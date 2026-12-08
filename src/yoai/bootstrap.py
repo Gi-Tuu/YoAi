@@ -166,7 +166,21 @@ def build_main_model(data_dir=None, *, model_id: str = ""):
     )
     if archive.root is None:
         archive.create_root("通用根", ExpertSpec())
-    router = ExpertRouter(archive)
+    # R6.2：只在显式 YOAI_ROUTER=ts 时才构建画像并注入 router；
+    # 默认关时下面两行不执行，路由行为与旧版逐字一致（零额外 IO）。
+    profiles = None
+    from yoai.evolution.thompson import thompson_enabled
+    if thompson_enabled():
+        try:
+            from yoai.evidence import EvidenceStore, FeedbackStore
+            from yoai.evolution import build_capability_profiles
+            root_dir = data_dir or _default_data_dir()
+            ev = EvidenceStore(root_dir / "evidence" / "evidence.json")
+            fb = FeedbackStore(root_dir)
+            profiles = build_capability_profiles(archive, ev, fb)
+        except Exception:  # noqa: BLE001 - 画像失败不应阻断对话；路由回退旧逻辑
+            profiles = None
+    router = ExpertRouter(archive, profiles=profiles)
     return ExpertModelProvider(base, router, archive), archive
 
 

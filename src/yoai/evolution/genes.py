@@ -103,6 +103,23 @@ def mutation_dims(parent: ExpertSpec, child: ExpertSpec) -> list[str]:
     return [d for d in MUTABLE_DIMS if getattr(parent, d) != getattr(child, d)]
 
 
+def same_cell_with(
+    candidate: ExpertSpec, parent: ExpertNode, siblings: list[ExpertNode],
+) -> str:
+    """§4.2 后半：候选与哪个已有节点同格（可替换的格精英）。
+
+    - 与**父**同格不算（那是无意义微调，R6.3 已拒绝）；
+    - 与兄弟同格 → 返回该兄弟 id，交由 R3 隔离验证决定是否替换；
+    - 无同格 → 返回空串（新格子，直接走正常晋升）。
+    """
+    for sibling in siblings:
+        if sibling.id == parent.id:
+            continue
+        if len(distinct_dims(candidate, sibling.spec)) < MIN_DISTINCT_DIMS:
+            return sibling.id
+    return ""
+
+
 def is_distinct(
     candidate: ExpertSpec, parent: ExpertNode, siblings: list[ExpertNode],
 ) -> tuple[bool, str]:

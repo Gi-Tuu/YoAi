@@ -9,6 +9,8 @@
 - 节能模式一次匹配、直接选中，不做试跑（试跑是 M3 最高性能模式的事）。
 - 只有 active 节点参与路由；candidate/probation/retired 不参与。
 - 每个决策产出 RouteDecision（指纹/候选/理由/回退标记），可审计、可留痕，不静默。
+- R6.2：显式 ``YOAI_ROUTER=ts`` 且注入 profiles 时改用 Thompson 采样；
+  **默认关时下层打分/选优逐字不变**（见 thompson.py）。
 - 零第三方依赖。
 """
 
@@ -35,10 +37,13 @@ class RouteDecision:
     fingerprint: TaskFingerprint
     selected_id: str | None
     selected_name: str
-    scores: dict[str, int]          # node_id -> score
+    scores: dict[str, int]          # node_id -> score（Thompson 模式为采样分取整，仅审计用）
     reason: str
     fallback: bool                  # 是否回退根节点
     mode: str = "efficient"
+    # R6.2 审计字段：默认空，阈下不影响旧消费者
+    thompson_samples: tuple[dict[str, Any], ...] = ()
+    router_mode: str = "deterministic"   # deterministic / thompson
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -50,6 +55,8 @@ class RouteDecision:
             "reason": self.reason,
             "fallback": self.fallback,
             "mode": self.mode,
+            "thompson_samples": [dict(s) for s in self.thompson_samples],
+            "router_mode": self.router_mode,
         }
 
 
@@ -62,12 +69,19 @@ class ExpertRouter:
         *,
         tag_lexicon: dict[str, tuple[str, ...]] | None = None,
         mode: str = "efficient",
+        profiles: Any = None,
+        thompson_on: bool | None = None,
+        rng: Any = None,
     ) -> None:
         if mode not in ("efficient", "max_performance"):
             raise ValueError(f"未知路由模式：{mode}")
         self.archive = archive
         self.tag_lexicon = tag_lexicon
         self.mode = mode
+        self.profiles = profiles           # list[NodeProfile] | None，R6.2 注入
+        self.rng = rng
+        from yoai.evolution.thompson import thompson_enabled
+        self.thompson_on = thompson_enabled() if thompson_on is None else thompson_on
         self._last_decision: RouteDecision | None = None
         # R3.2 试用覆盖：(node_id, scope_type, scope_value)；目前支持 tag:<标签>
         self.trial_override: tuple[str, str, str] | None = None
@@ -114,6 +128,47 @@ class ExpertRouter:
             raise NotImplementedError(
                 "最高性能模式（预算内候选试验）属 M3，尚未实现；请用 efficient 模式"
             )
+
+        # R6.2：显式开 + 注入 profiles 才走 Thompson；否则原打分逐字不变
+        if self.thompson_on and self.profiles is not None:
+            from yoai.evolution.thompson import choose, sample_candidates
+
+            active_ids = {n.id for n in self.archive.routing_candidates()}
+            samples = sample_candidates(
+                self.profiles, fp, allowed_ids=active_ids, rng=self.rng,
+            )
+            picked, fell_back, thompson_reason = choose(samples)
+            if picked is None or fell_back:
+                root = self.archive.root
+                if root and root.lifecycle == "active":
+                    decision = RouteDecision(
+                        task=task, fingerprint=fp, selected_id=root.id,
+                        selected_name=root.name,
+                        scores={s.node_id: int(s.score * 1000) for s in samples},
+                        reason=thompson_reason, fallback=True,
+                        thompson_samples=tuple(s.to_dict() for s in samples),
+                        router_mode="thompson",
+                    )
+                    self._last_decision = decision
+                    return decision
+                decision = RouteDecision(
+                    task=task, fingerprint=fp, selected_id=None, selected_name="",
+                    scores={}, reason="Thompson 无可判定样本且无 active 根节点，路由失败",
+                    fallback=False, router_mode="thompson",
+                )
+                self._last_decision = decision
+                return decision
+            node = self.archive.get(picked.node_id)
+            decision = RouteDecision(
+                task=task, fingerprint=fp, selected_id=picked.node_id,
+                selected_name=node.name if node else "",
+                scores={s.node_id: int(s.score * 1000) for s in samples},
+                reason=thompson_reason, fallback=False,
+                thompson_samples=tuple(s.to_dict() for s in samples),
+                router_mode="thompson",
+            )
+            self._last_decision = decision
+            return decision
 
         candidates = self.archive.routing_candidates()
         scores: dict[str, int] = {}
