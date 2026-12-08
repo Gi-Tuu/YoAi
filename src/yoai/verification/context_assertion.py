@@ -29,6 +29,21 @@ _VALUE_PATTERNS = (
     r"[:：]\s*([^\s，,。；;]{1,30})",
 )
 
+# 2026-12-09：工单式任务里的"验收：…"段落不是记忆目标。
+# 真实案例："回忆并复述你当前记住的关于我偏好的事实…验收：给出可核对的事实条目"
+# 被误抽成状态断言 → verified_failure，污染 RSI 成功率。
+_META_SECTION = re.compile(
+    r"(?:^|\n)\s*(?:验收|要求|约束|验收标准|输出格式|注意事项)\s*[:：]?.*$",
+    re.MULTILINE,
+)
+# 回顾性表述（"记住的…事实""还记得吗"）不是写入意图
+_RECALL_ONLY = re.compile(r"(?:记住|记得|记下)的(?:关于|事实|内容|东西|事)")
+
+
+def _goal_for_assertion(goal: str) -> str:
+    """去掉元指令段落，只留真正的任务正文供记忆意图判定与取值。"""
+    return _META_SECTION.sub("", goal).strip()
+
 
 def make_context_assertion(context: Any):
     """构造一个查询真实 context 状态的断言函数。"""
@@ -37,15 +52,21 @@ def make_context_assertion(context: Any):
         evidence: Sequence[Evidence],
         metadata: Mapping[str, Any],
     ) -> tuple[str, str, float]:
-        if not any(w in goal for w in _REMEMBER_WORDS):
+        goal_clean = _goal_for_assertion(goal)
+        if not any(w in goal_clean for w in _REMEMBER_WORDS):
             return ("not_verifiable", "目标无可硬验证的记忆意图，状态断言跳过", 0.0)
+        # 回顾性表述（"记住的…事实"）只读不写，不能当状态断言
+        if _RECALL_ONLY.search(goal_clean) and not re.search(
+            r"(?:记住|记下|记录|牢记)\s*[:：]|[「\"'][^」\"']+[」\"']\s*(?:为|是|叫)",
+            goal_clean,
+        ):
+            return ("not_verifiable", "目标为回顾而非写入，状态断言跳过", 0.0)
 
         facts = context.list_all() if hasattr(context, "list_all") else {}
         if not isinstance(facts, dict):
             return ("not_verifiable", "个人事实状态不可读", 0.0)
 
         values = [str(v) for v in facts.values()]
-        goal_clean = goal.strip()
         candidates: list[str] = []
         for pattern in _VALUE_PATTERNS:
             candidates.extend(re.findall(pattern, goal_clean))

@@ -27,6 +27,10 @@ DEFAULT_TAG_LEXICON: dict[str, tuple[str, ...]] = {
     "research": ("搜索", "查询", "检索", "查一下", "调研", "资料", "search", "find"),
     "planning": ("计划", "规划", "拆解", "步骤", "安排", "目标", "plan", "schedule"),
     "memory": ("记住", "回忆", "偏好", "记得", "取回", "remember", "recall"),
+    # temporal（2026-12-09）：真实任务"今天几号/星期几/距离周末几天"全落 (untagged)。
+    # 只放日常时间词，不与 planning 的"目标/安排"重叠。
+    "temporal": ("时间", "日期", "几号", "星期", "周几", "周末", "今天", "明天", "昨天",
+                 "几点", "时刻", "时区", "日历", "duration", "deadline"),
     # files（2026-11-27）：真实数据里"看看这个文件夹：<盘符路径>"类任务占无标签的 1/4，原词典没有这一类
     "files": ("文件", "目录", "路径", "落盘", "folder", "directory"),  # 不放 "file"：会误中 profile
     "chat": ("你好", "聊聊", "闲聊", "早上好", "下午好", "晚上好", "hi", "hello"),
@@ -35,6 +39,24 @@ DEFAULT_TAG_LEXICON: dict[str, tuple[str, ...]] = {
 # 文本里出现 Windows 盘符路径也算 files——归一化会吃掉冒号和斜杠，所以在原文上匹配
 _DRIVE_PATH = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]")
 _PATH_TAG = "files"
+
+# 2026-12-09：否定式约束不算能力标签。
+# 真实案例："不要写任何文件/不写任何文件"被标 files，6 条任务里 4 条误标。
+# 只在标签匹配时屏蔽否定片段，不改 norm / key（保持历史指纹稳定）。
+# 注意：不能把单独的"不"当否定词——"能不能落盘？"是疑问不是禁止。
+# 只认明确的禁止/否定动词结构。
+_NEGATION = (
+    r"(?:不要|不许|不可|不得|别|禁止|请勿|无需|不用|避免|不打|不改|不删|不写|不创建|不复制|不移动)"
+)
+# 否定词到最近的句读之间的片段（限制长度，避免吃掉整段任务）
+_NEGATIVE_CLAUSE = re.compile(
+    _NEGATION + r"[^，,。；;！!？?\n]{0,12}(?:文件|目录|路径|落盘|代码|写|修改|删除|保存|执行|运行|创建|复制|移动)",
+)
+
+
+def _tag_text(norm: str) -> str:
+    """能力标签匹配用的文本：屏蔽否定约束片段。"""
+    return _NEGATIVE_CLAUSE.sub("", norm)
 
 # 结构信号词：供 ExpertSpec.strategy_bias 匹配
 _MULTI_STEP = ("然后", "再", "接着", "之后", "同时", "最后", "先", "分步", "步骤")
@@ -101,9 +123,11 @@ def fingerprint(
     unigrams, bigrams = tokenize(norm)
 
     # 能力标签：命中词子串即算命中（在归一文本上匹配，保证跨大小写/全角稳定）
+    # 用 _tag_text 屏蔽"不写文件"这类否定约束，避免把禁止做的事当成能力需求
+    tag_text = _tag_text(norm)
     tags: list[str] = []
     for tag, words in lexicon.items():
-        if any(normalize(w) and normalize(w) in norm for w in words):
+        if any(normalize(w) and normalize(w) in tag_text for w in words):
             tags.append(tag)
     if _PATH_TAG in lexicon and _DRIVE_PATH.search(unicodedata.normalize("NFKC", task or "")):
         tags.append(_PATH_TAG)
