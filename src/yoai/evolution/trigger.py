@@ -6,12 +6,13 @@
 安全规则：
 - 只对 weak 边界触发；watch 只记录观察，不改能力。
 - 样本/归因/冷却三条硬门槛，任缺不生成候选。
-- 一次只改一个能力维度（工具或提示/标签），diff 写明来源。
+- R6.3：按 §4.6 规则表变异 ≤2 维（工具只偏好不删除），并按 §4.2 差异化判据
+  拒绝同质候选；理由写进进化报告。旧 `_one_dimension_spec` 保留为兼容包装。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -103,6 +104,24 @@ class TriggerEngine:
         if parent is None:
             return TriggerDecision(row.tag, False, "找不到父节点，跳过")
         spec, diff, reason = self._one_dimension_spec(parent.spec, items, row, causes)
+
+        # R6.3 §4.2 差异化判据：与父和兄弟至少 2 维不同才长分支；同质拒绝并写理由
+        from yoai.evolution.genes import is_distinct, mutation_dims
+        siblings = [n for n in self.archive.list_nodes()
+                    if n.parent_id == parent.id and n.id != parent.id]
+        ok, why = is_distinct(spec, parent, siblings)
+        dims = mutation_dims(parent.spec, spec)
+        if len(dims) > 2:
+            ok, why = False, f"一次变异 {len(dims)} 维，超过上限 2 维"
+        if not ok:
+            self.reports.add({
+                "id": f"trg-reject-{parent.id}-{row.tag}", "evidence_id": "",
+                "triggered": False, "cause": "rsi_shadow_trigger", "new_node_id": "",
+                "reason": why, "created_at": datetime.now(timezone.utc).isoformat(),
+                "kind": "rsi_trigger_reject", "tag": row.tag,
+            })
+            return TriggerDecision(row.tag, False, why)
+
         node = self.archive.create_child(parent.id, f"{parent.name}·{row.tag}候选",
                                          spec, diff=diff)
         self.archive.add_evidence(node.id, EvidenceRef(
@@ -148,30 +167,10 @@ class TriggerEngine:
         parent: ExpertSpec, items: list[ExecutionEvidence],
         row: BoundaryRow, causes: list[Any],
     ) -> tuple[ExpertSpec, dict[str, Any], str]:
-        capability_cause = sum(1 for a in causes
-                               if a.cause == ATTRIBUTION_CAPABILITY)
-        if capability_cause >= len(causes) / 2:
-            used = sorted({tool for item in items for tool in item.tool_calls
-                           if tool and tool not in parent.tools})
-            if used:
-                spec = replace(parent, tools=tuple(sorted(set(parent.tools) | set(used))))
-                diff = {"dimension": "tools", "tag": row.tag,
-                        "tools_added": used, "rework_rate": row.rework_rate}
-                reason = (f"{row.tag} 返工率 {row.rework_rate:.0%}，能力归因；"
-                          f"shadow 候选仅补工具：{', '.join(used)}")
-                return spec, diff, reason
-            spec = replace(parent, prompt_suffix="\n".join(
-                s for s in (parent.prompt_suffix, "执行前先核对同类任务的已知约束。") if s))
-            diff = {"dimension": "prompt", "tag": row.tag,
-                    "prompt_added": "执行前先核对同类任务的已知约束。",
-                    "rework_rate": row.rework_rate}
-            reason = f"{row.tag} 返工率 {row.rework_rate:.0%}，能力归因；shadow 候选仅补提示"
-            return spec, diff, reason
+        """兼容包装：名字保留给旧调用，R6.3 起改走 §4.6 规则表变异。
 
-        tags = sorted(set(parent.capability_tags) | {row.tag})
-        spec = replace(parent, capability_tags=tuple(tags))
-        diff = {"dimension": "capability_tags", "tag": row.tag,
-                "tags_added": sorted({row.tag} - set(parent.capability_tags)),
-                "rework_rate": row.rework_rate}
-        reason = f"{row.tag} 返工率 {row.rework_rate:.0%}，路由归因；shadow 候选仅补能力标签"
-        return spec, diff, reason
+        不再把"补工具白名单"当能力增强（方向与本意相反，且生产路径根本不裁工具表）；
+        工具只作为偏好写进 ``tool_preference``，不写 ``tools``。
+        """
+        from yoai.evolution.genes import from_evidence
+        return from_evidence(parent, row.tag, items, row, causes)

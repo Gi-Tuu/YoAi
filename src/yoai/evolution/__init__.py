@@ -22,6 +22,11 @@ from yoai.evolution.trial import TrialController, TrialRecord, TrialReport, Tria
 from yoai.evolution.rollback import RollbackDecision, RollbackMonitor
 from yoai.evolution.meta import MetaEvolution, MetaPolicy, MetaPolicyStore
 from yoai.evolution.profile import NodeProfile, TagProfile, build_capability_profiles
+from yoai.evolution.genes import (
+    DESCRIPTOR_DIMS, MUTABLE_DIMS, MAX_MUTATION_DIMS, MIN_DISTINCT_DIMS,
+    RULE_TABLE, behavior_descriptor, distinct_dims, is_distinct,
+    mutation_dims, mutate_for_tag,
+)
 
 __all__ = [
     "EvolutionArchive", "ExpertNode", "ExpertSpec", "Checkpoint",
@@ -37,4 +42,7 @@ __all__ = [
     "RollbackDecision", "RollbackMonitor",
     "MetaEvolution", "MetaPolicy", "MetaPolicyStore",
     "NodeProfile", "TagProfile", "build_capability_profiles",
+    "DESCRIPTOR_DIMS", "MUTABLE_DIMS", "MAX_MUTATION_DIMS", "MIN_DISTINCT_DIMS",
+    "RULE_TABLE", "behavior_descriptor", "distinct_dims", "is_distinct",
+    "mutation_dims", "mutate_for_tag",
 ]

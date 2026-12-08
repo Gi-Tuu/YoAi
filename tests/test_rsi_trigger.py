@@ -52,8 +52,11 @@ def test_trigger_creates_candidate_once(tmp_path):
 
     node = ar.get(temporal.node_id)
     assert node and node.lifecycle == "candidate" and node.parent_id == root.id
-    assert "events_between" in node.spec.tools
-    assert node.spec.prompt_suffix == root.spec.prompt_suffix
+    # R6.3：工具只偏好、不删除。旧断言 `"events_between" in node.spec.tools`
+    # 断言的正是被取消的"补工具白名单"做法，故改为断言 tool_preference；
+    # tools 必须与父节点完全一致（不裁工具表）。
+    assert "events_between" in node.spec.tool_preference
+    assert node.spec.tools == root.spec.tools
     assert len(reports.list()) == 1
 
     again = [d for d in engine.evaluate(report) if d.tag == "temporal"]

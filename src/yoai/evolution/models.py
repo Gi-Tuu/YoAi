@@ -32,14 +32,24 @@ def _now() -> str:
 
 @dataclass(frozen=True)
 class ExpertSpec:
-    """专家的轻量能力配置（能力切面，不含人格与记忆）。"""
+    """专家的轻量能力配置（能力切面，不含人格与记忆）。
 
-    tools: tuple[str, ...] = ()              # 工具白名单
+    R6.3 基因维度（见 docs/RSI-TREE-V2-DESIGN.md §4.1）：可变异的能力切面。
+    **工具只偏好、不删除**：``tools`` 字段保留以兼容旧档案，语义改为 tool_preference
+    （提示与排序信号），真正的工具白名单只留给评测脚本。
+    """
+
+    tools: tuple[str, ...] = ()              # 旧字段，语义=工具偏好（不裁工具表）
     strategy_bias: str = ""                  # 策略偏好：direct/react/plan/clarify
     prompt_suffix: str = ""                  # 提示词片段（能力导向，非人格）
     model_tier: str = "standard"             # standard / strong
     budget: dict[str, int] | None = None     # 可选预算上限
     capability_tags: tuple[str, ...] = ()    # 能力标签，供路由指纹匹配
+    # R6.3 新增：基因维度；旧档案缺这些字段时从旧字段派生，行为不变
+    method: str = ""                         # 方法论片段（替代单句 prompt_suffix）
+    tool_preference: str = ""                # 优先工具 + 使用提示，只影响提示/排序
+    verify: str = "off"                      # off / self_check / state_assert
+    memory_policy: str = ""                  # 不查 / 先查事实 / 先查事件时间线
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -49,10 +59,19 @@ class ExpertSpec:
             "model_tier": self.model_tier,
             "budget": dict(self.budget) if self.budget else None,
             "capability_tags": list(self.capability_tags),
+            "method": self.method,
+            "tool_preference": self.tool_preference,
+            "verify": self.verify,
+            "memory_policy": self.memory_policy,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ExpertSpec:
+        # 旧档案没有 method / tool_preference：从旧字段派生，保证原样加载、行为不变
+        method = data.get("method")
+        if method is None:
+            method = data.get("prompt_suffix", "")
+        tool_preference = data.get("tool_preference", "")
         return cls(
             tools=tuple(data.get("tools", [])),
             strategy_bias=data.get("strategy_bias", ""),
@@ -60,6 +79,10 @@ class ExpertSpec:
             model_tier=data.get("model_tier", "standard"),
             budget=data.get("budget"),
             capability_tags=tuple(data.get("capability_tags", [])),
+            method=method,
+            tool_preference=tool_preference,
+            verify=data.get("verify", "off"),
+            memory_policy=data.get("memory_policy", ""),
         )
 
 
