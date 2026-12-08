@@ -108,7 +108,7 @@ def _send_one(task: dict, *, timeout: int = 180) -> bool:
     """启动一个 runtime，发一条 chat.send，等证据条数增加。"""
     before = _count_evidence()
     env = os.environ.copy()
-    env["YAI_CORE_SRC"] = "E:/Competition/YAI Agent Core/src"
+    env["YAI_CORE_SRC"] = os.environ.get("YAI_CORE_SRC", "")
     env["PYTHONPATH"] = str(ROOT / "src")
     p = subprocess.Popen(
         [PYTHON, str(RUNTIME)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
