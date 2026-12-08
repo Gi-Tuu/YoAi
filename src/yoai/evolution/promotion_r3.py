@@ -18,7 +18,13 @@ from yoai.evolution.validation import CandidateValidation
 
 MIN_VALIDATION_SAMPLES = 5
 MAX_COST_RATIO = 1.20
-ALLOWED_DIMENSIONS = {"tools", "prompt", "capability_tags"}
+# R6.3：diff.dimension 可能是逗号分隔的多维（如 "tool_preference,verify"），
+# 且新基因维度必须能晋升，否则 R6.3 候选永远进不了 probation。
+ALLOWED_DIMENSIONS = {
+    "tools", "prompt", "capability_tags",          # 旧档案
+    "strategy_bias", "method", "tool_preference",  # R6.3 基因
+    "verify", "memory_policy", "model_tier",
+}
 
 
 @dataclass
@@ -29,11 +35,13 @@ class R3Decision:
     changed: bool
     reason: str
     verdict: str
+    retired: str = ""      # §4.2 同格替换中被 retired 的旧精英 id（R6.2）
 
     def to_dict(self) -> dict[str, Any]:
         return {"node_id": self.node_id, "from_state": self.from_state,
                 "to_state": self.to_state, "changed": self.changed,
-                "reason": self.reason, "verdict": self.verdict}
+                "reason": self.reason, "verdict": self.verdict,
+                "retired": self.retired}
 
 
 class R3Promoter:
@@ -78,16 +86,35 @@ class R3Promoter:
         if guard:
             return self._commit(validation, before, "candidate", guard)
 
+        # §4.2 后半：同格候选隔离验证显著更好 → 替换该格精英，旧精英转 retired（留档）。
+        # 新节点仍只进 probation：probation→active 必须人工批准（硬条件不变）。
+        cell_peer = str(node.diff.get("same_cell_with", ""))
+        retired = ""
+        if cell_peer:
+            peer = self.archive.get(cell_peer)
+            if peer is not None and peer.lifecycle == "active":
+                if self.archive.transition(cell_peer, "retired"):
+                    retired = cell_peer
+            elif peer is not None and peer.lifecycle not in ("retired",):
+                retired = f"未替换（格精英状态 {peer.lifecycle}，非 active）"
+
         self.archive.transition(node.id, "probation")
         reason = (f"隔离验证 improved：{validation.note}；"
                   "自动进入 probation，但不进路由、不直接 active")
-        return self._commit(validation, before, "probation", reason)
+        if retired:
+            reason += f"；同格替换：旧精英 {retired} 转 retired（留档）"
+        return self._commit(validation, before, "probation", reason, retired=retired)
 
     def _guards(self, validation: CandidateValidation) -> str:
         node = self.archive.get(validation.node_id)
         assert node is not None
-        if node.diff.get("dimension") not in ALLOWED_DIMENSIONS:
-            return "候选 diff 不是单维度（tools/prompt/capability_tags），拒绝晋升"
+        dimension = str(node.diff.get("dimension", ""))
+        # R6.3 多维变异：dimension 逗号分隔，每个子维度都要合法
+        parts = [p.strip() for p in dimension.split(",") if p.strip()]
+        if not parts or any(p not in ALLOWED_DIMENSIONS for p in parts):
+            return f"候选 diff 含非法维度（{dimension}），拒绝晋升"
+        if len(parts) > 2:
+            return f"候选一次变异 {len(parts)} 维，超过上限 2，拒绝晋升"
         boundaries = validation.report.get("boundaries") or []
         if not boundaries:
             return "缺少能力边界验证结果，拒绝晋升"
@@ -122,19 +149,19 @@ class R3Promoter:
         return avg(node_id) / parent
 
     def _commit(self, validation: CandidateValidation, before: str,
-                to: str, reason: str) -> R3Decision:
+                to: str, reason: str, *, retired: str = "") -> R3Decision:
         self.reports.add({
             "id": f"prom-{validation.node_id}-{int(datetime.now(timezone.utc).timestamp())}",
             "evidence_id": "", "triggered": to != before,
             "cause": "r3_promotion", "new_node_id": validation.node_id,
             "reason": reason, "created_at": datetime.now(timezone.utc).isoformat(),
             "kind": "rsi_promotion", "verdict": validation.verdict,
-            "from_state": before, "to_state": to,
+            "from_state": before, "to_state": to, "retired": retired,
         })
-        return self._decision(validation, before, to, to != before, reason)
+        return self._decision(validation, before, to, to != before, reason, retired=retired)
 
     @staticmethod
     def _decision(validation: CandidateValidation, node_state: str, to: str,
-                  changed: bool, reason: str) -> R3Decision:
+                  changed: bool, reason: str, *, retired: str = "") -> R3Decision:
         return R3Decision(validation.node_id, node_state, to, changed,
-                          reason, validation.verdict)
+                          reason, validation.verdict, retired=retired)

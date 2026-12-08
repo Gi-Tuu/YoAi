@@ -153,16 +153,18 @@ def test_rule_mutation_skips_unchanged_dims():
 
 
 # --- trigger 拒绝同质候选并写报告 ---
-def test_trigger_rejects_homogeneous_candidate(tmp_path):
-    """父节点已带规则维度时，候选同质 → 拒绝、不写档案、报告写明理由。"""
+def test_trigger_marks_same_cell_candidate_for_r3(tmp_path):
+    """R6.2 §4.2 后半：与兄弟同格 → 生成候选并标记 same_cell_with，替换交给 R3 隔离验证。
+
+    R6.3 的"同格拒绝"只针对**与父同格**（无意义微调）；与兄弟同格是新格子竞争者，
+    由 R3 验证显著更好才让旧精英 retired。
+    """
     from yoai.evidence import Attribution, EvidenceStore, ExecutionEvidence, FeedbackStore, build_boundary_report
     from yoai.evolution import EvolutionArchive, EvolutionReportStore, TriggerEngine
 
     ev = EvidenceStore(tmp_path / "evidence.json")
     fb = FeedbackStore(tmp_path)
     ar = EvolutionArchive(tmp_path / "evolution" / "evolution.json")
-    # 父节点自身无基因；但先长出一个"兄弟"节点已占 temporal 规则格。
-    # 这样规则表变异出的候选与兄弟同格 → §4.2 拒绝。
     root = ar.create_root("root", ExpertSpec(tools=("list_facts",), capability_tags=("root",)))
     brother = ar.create_child(root.id, "已占格", ExpertSpec(
         tools=("list_facts",), memory_policy="先查事件时间线",
@@ -191,7 +193,8 @@ def test_trigger_rejects_homogeneous_candidate(tmp_path):
     before = len(ar.list_nodes())
     decisions = TriggerEngine(ar, ev, reports).evaluate(build_boundary_report(ev, fb))
     temporal = next(d for d in decisions if d.tag == "temporal")
-    assert temporal.created is False
-    # 要么因同质拒绝、要么因冷却（兄弟已带 tag）拒绝——两者都不是长分支
-    assert "同质" in temporal.reason or "冷却" in temporal.reason
-    assert len(ar.list_nodes()) == before  # 没长出同质分支
+    assert temporal.created and temporal.node_id
+    node = ar.get(temporal.node_id)
+    assert node.diff.get("same_cell_with") == brother.id
+    assert "同格" in temporal.reason and "R3" in temporal.reason
+    assert len(ar.list_nodes()) == before + 1  # 候选已生成，但仍是 candidate

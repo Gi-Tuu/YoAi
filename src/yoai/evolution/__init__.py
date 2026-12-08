@@ -25,7 +25,11 @@ from yoai.evolution.profile import NodeProfile, TagProfile, build_capability_pro
 from yoai.evolution.genes import (
     DESCRIPTOR_DIMS, MUTABLE_DIMS, MAX_MUTATION_DIMS, MIN_DISTINCT_DIMS,
     RULE_TABLE, behavior_descriptor, distinct_dims, is_distinct,
-    mutation_dims, mutate_for_tag,
+    mutation_dims, mutate_for_tag, same_cell_with,
+)
+from yoai.evolution.thompson import (
+    THOMPSON_ENV, THOMPSON_VALUE, ThompsonSample,
+    choose as thompson_choose, sample_candidates, thompson_enabled,
 )
 
 __all__ = [
@@ -44,5 +48,7 @@ __all__ = [
     "NodeProfile", "TagProfile", "build_capability_profiles",
     "DESCRIPTOR_DIMS", "MUTABLE_DIMS", "MAX_MUTATION_DIMS", "MIN_DISTINCT_DIMS",
     "RULE_TABLE", "behavior_descriptor", "distinct_dims", "is_distinct",
-    "mutation_dims", "mutate_for_tag",
+    "mutation_dims", "mutate_for_tag", "same_cell_with",
+    "THOMPSON_ENV", "THOMPSON_VALUE", "ThompsonSample",
+    "thompson_choose", "sample_candidates", "thompson_enabled",
 ]

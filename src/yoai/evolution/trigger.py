@@ -105,22 +105,35 @@ class TriggerEngine:
             return TriggerDecision(row.tag, False, "找不到父节点，跳过")
         spec, diff, reason = self._one_dimension_spec(parent.spec, items, row, causes)
 
-        # R6.3 §4.2 差异化判据：与父和兄弟至少 2 维不同才长分支；同质拒绝并写理由
-        from yoai.evolution.genes import is_distinct, mutation_dims
+        # §4.2 差异化判据：
+        # - 与父同格（没真正变异）→ 拒绝（R6.3 行为）
+        # - 与兄弟同格 → 标记 same_cell_with，生成候选由 R3 隔离验证决定是否替换格精英
+        from yoai.evolution.genes import (
+            MIN_DISTINCT_DIMS, distinct_dims, mutation_dims, same_cell_with,
+        )
         siblings = [n for n in self.archive.list_nodes()
                     if n.parent_id == parent.id and n.id != parent.id]
-        ok, why = is_distinct(spec, parent, siblings)
         dims = mutation_dims(parent.spec, spec)
+        from_parent = distinct_dims(spec, parent.spec)
+        reject_reason = ""
         if len(dims) > 2:
-            ok, why = False, f"一次变异 {len(dims)} 维，超过上限 2 维"
-        if not ok:
+            reject_reason = f"一次变异 {len(dims)} 维，超过上限 2 维"
+        elif len(from_parent) < MIN_DISTINCT_DIMS:
+            reject_reason = (f"与父节点 {parent.id} 同质：仅 {len(from_parent)} 维不同"
+                             f"（{', '.join(from_parent) or '无'}），不足 {MIN_DISTINCT_DIMS} 维")
+        if reject_reason:
             self.reports.add({
                 "id": f"trg-reject-{parent.id}-{row.tag}", "evidence_id": "",
                 "triggered": False, "cause": "rsi_shadow_trigger", "new_node_id": "",
-                "reason": why, "created_at": datetime.now(timezone.utc).isoformat(),
+                "reason": reject_reason, "created_at": datetime.now(timezone.utc).isoformat(),
                 "kind": "rsi_trigger_reject", "tag": row.tag,
             })
-            return TriggerDecision(row.tag, False, why)
+            return TriggerDecision(row.tag, False, reject_reason)
+
+        cell_peer = same_cell_with(spec, parent, siblings)
+        if cell_peer:
+            diff["same_cell_with"] = cell_peer
+            reason += f"；与格精英 {cell_peer} 同格，须在 R3 隔离验证显著更好才替换（旧精英 retired）"
 
         node = self.archive.create_child(parent.id, f"{parent.name}·{row.tag}候选",
                                          spec, diff=diff)
