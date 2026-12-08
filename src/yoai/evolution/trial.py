@@ -19,6 +19,7 @@ from typing import Any
 from yoai.evidence.benchmark_lab import wilson_interval
 from yoai.evidence.feedback import FeedbackStore
 from yoai.evidence.models import SAMPLE_TRIAL
+from yoai.evidence.outcome import SUCCESS, UNDECIDED, outcome
 from yoai.evidence.store import EvidenceStore
 from yoai.evolution.archive import EvolutionArchive
 from yoai.evolution.reports import EvolutionReportStore
@@ -210,29 +211,33 @@ class TrialController:
         tag = record.primary_tag
 
         def ok_count(rows):
-            return sum(1 for e in rows
-                       if (e.verification or {}).get("status") == "verified_success")
+            return sum(1 for e in rows if outcome(e) == SUCCESS)
+        def decided(rows):
+            # 无法判定的样本不进成功率分母、不计入样本数门槛（见 evidence/outcome.py）
+            return [e for e in rows if outcome(e) != UNDECIDED]
         def rework_count(rows):
             negatives = {s.evidence_id for s in self.feedback.list() if s.polarity < 0}
             return sum(1 for e in rows if e.id in negatives)
         def tokens(rows):
             return int(sum(int(e.usage.get("total_tokens", 0) or 0) for e in rows) / len(rows)) if rows else 0
 
-        c_n, p_n = len(child), len(parent)
+        c_all, p_all = len(child), len(parent)
+        c_dec, p_dec = decided(child), decided(parent)
+        c_n, p_n = len(c_dec), len(p_dec)
         c_ok, p_ok = ok_count(child), ok_count(parent)
         c_rate = c_ok / c_n if c_n else 0.0
         p_rate = p_ok / p_n if p_n else 0.0
         c_ci = list(wilson_interval(c_ok, c_n)) if c_n else [0.0, 0.0]
         p_ci = list(wilson_interval(p_ok, p_n)) if p_n else [0.0, 0.0]
-        c_rework = rework_count(child) / c_n if c_n else 0.0
-        p_rework = rework_count(parent) / p_n if p_n else 0.0
+        c_rework = rework_count(child) / c_all if c_all else 0.0
+        p_rework = rework_count(parent) / p_all if p_all else 0.0
         c_tokens, p_tokens = tokens(child), tokens(parent)
         failures = sum(1 for e in child
                        if (e.verification or {}).get("status") == "verified_failure")
 
         reasons = []
         if c_n < MIN_TRIAL_SAMPLES or p_n < MIN_TRIAL_SAMPLES:
-            reasons.append(f"样本不足：child={c_n} parent={p_n}（需各≥{MIN_TRIAL_SAMPLES}）")
+            reasons.append(f"可判定样本不足：child={c_n} parent={p_n}（需各≥{MIN_TRIAL_SAMPLES}）")
         if c_rate < p_rate - RATE_TOLERANCE:
             reasons.append(f"成功率下降：child={c_rate:.1%} parent={p_rate:.1%}")
         if c_ci[0] < p_ci[0] - CI_TOLERANCE:

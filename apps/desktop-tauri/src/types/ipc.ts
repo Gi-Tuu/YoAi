@@ -281,6 +281,39 @@ export interface BoundaryRow {
   baseline_gap: number;
   status: "insufficient" | "weak" | "watch" | "healthy";
   sample_enough: boolean;
+  /** 可判定样本数（成功率分母）；旧 runtime 不带此字段 */
+  decided?: number;
+  /** 无法判定（纯聊天等），不算成功也不算失败 */
+  undecided?: number;
+  /** 早于该标签证据基线（修复前）而不计入的样本 */
+  excluded?: number;
+}
+
+/** RSI R6.1 节点能力画像：某节点在某能力标签上的后验 Beta(alpha, beta) */
+export interface TagProfile {
+  tag: string;
+  wins: number;
+  losses: number;
+  decided: number;
+  undecided: number;
+  excluded: number;
+  alpha: number;
+  beta: number;
+  posterior_mean: number;
+  interval: number[];
+  positive: number;
+  negative: number;
+  median_tokens: number;
+}
+
+export interface NodeProfile {
+  node_id: string;
+  name: string;
+  lifecycle: string;
+  parent_id: string | null;
+  declared_tags: string[];
+  samples: number;
+  tags: TagProfile[];
 }
 
 export interface TrialRecordMsgData {
@@ -542,7 +575,12 @@ export interface BoundaryStateMsg extends BaseMsg {
     success_rate: number;
     rework: number;
     rework_rate: number;
+    decided?: number;
+    undecided?: number;
+    excluded?: number;
     rows: BoundaryRow[];
+    /** RSI R6.1；旧 runtime 不带 */
+    profiles?: NodeProfile[];
   };
 }
 

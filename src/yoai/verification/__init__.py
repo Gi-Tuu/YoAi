@@ -5,11 +5,11 @@
 """
 
 from yoai.verification.verifiers import (
-    ReceiptVerifier, StateAssertionVerifier, build_default_verifier,
+    ReceiptVerifier, SkipUndecidedComposite, StateAssertionVerifier, build_default_verifier,
 )
 from yoai.verification.context_assertion import make_context_assertion
 
 __all__ = [
-    "ReceiptVerifier", "StateAssertionVerifier",
+    "ReceiptVerifier", "SkipUndecidedComposite", "StateAssertionVerifier",
     "build_default_verifier", "make_context_assertion",
 ]

@@ -120,6 +120,56 @@ def test_composite_no_assertion_only_receipt():
     assert r.status == "verified_success"
 
 
+# --- 组合器：不适用的验收器不参与合并（2026-11-27，真实数据 44 条 partial 的根因） ---
+def test_composite_skips_not_applicable_assertion():
+    """"记住我偏好深色主题"抽不出"X 是 Y"，记忆断言只能说不适用；工具全成功 → 成功，不是 partial。"""
+    ctx = FakeContext({"偏好": "深色主题"})
+    verifier = build_default_verifier(make_context_assertion(ctx))
+    r = asyncio.run(verifier.verify("记住我偏好深色主题",
+                                    evidence=[_receipt("remember_fact", "succeeded", True)]))
+    assert r.status == "verified_success"
+    assert "不适用" in r.reason
+
+
+def test_composite_all_not_applicable_stays_not_verifiable():
+    """纯聊天：没有工具收据、也没有记忆意图 → 仍然 not_verifiable，不假装成功。"""
+    ctx = FakeContext({})
+    verifier = build_default_verifier(make_context_assertion(ctx))
+    r = asyncio.run(verifier.verify("下午好！", evidence=[]))
+    assert r.status == "not_verifiable"
+
+
+def test_composite_failure_still_wins_over_skips():
+    ctx = FakeContext({})
+    verifier = build_default_verifier(make_context_assertion(ctx))
+    r = asyncio.run(verifier.verify("今天天气如何", evidence=[
+        _receipt("web_search", "succeeded", True), _receipt("web_fetch", "failed", False),
+    ]))
+    assert r.status == "verified_failure"
+
+
+def test_composite_unknown_receipt_is_not_promoted():
+    verifier = build_default_verifier(None)
+    r = asyncio.run(verifier.verify("t", evidence=[
+        Evidence(kind="receipt", summary="file_create: not_started", ok=None),
+    ]))
+    assert r.status == "unknown"
+
+
+def test_composite_treats_crashing_verifier_as_not_applicable():
+    from yoai.verification import SkipUndecidedComposite
+
+    class Boom:
+        async def verify(self, goal, *, evidence=(), metadata=None):
+            raise RuntimeError("炸了")
+
+    composite = SkipUndecidedComposite([ReceiptVerifier(), Boom()])
+    r = asyncio.run(composite.verify("t", evidence=[_receipt("a", "succeeded", True)]))
+    assert r.status == "verified_success" and "炸了" in r.reason
+    only_boom = asyncio.run(SkipUndecidedComposite([Boom()]).verify("t", evidence=[]))
+    assert only_boom.status == "not_verifiable"
+
+
 def test_attribution_uses_hard_verification_not_status(tmp_path):
     """关键：status=ok 但 verified_failure 时，归因不能当成功。"""
     from yoai.evidence import EvidenceStore, AttributionEngine, ExecutionEvidence, ATTRIBUTION_CAPABILITY

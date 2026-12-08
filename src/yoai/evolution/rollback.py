@@ -9,6 +9,7 @@ from typing import Any
 from yoai.evidence.benchmark_lab import wilson_interval
 from yoai.evidence.feedback import FeedbackStore
 from yoai.evidence.models import SAMPLE_EVOLUTION
+from yoai.evidence.outcome import SUCCESS, UNDECIDED, outcome
 from yoai.evidence.store import EvidenceStore
 from yoai.evolution.archive import EvolutionArchive
 from yoai.evolution.reports import EvolutionReportStore
@@ -71,15 +72,17 @@ class RollbackMonitor:
         now = datetime.now(timezone.utc)
         items = [e for e in self.store.query(sample_class=SAMPLE_EVOLUTION)
                  if _in_window(e.created_at, window_days, now)]
-        child = [e for e in items if e.expert_id == node_id]
-        p_items = [e for e in items if e.expert_id == parent.id]
+        child_all = [e for e in items if e.expert_id == node_id]
+        parent_all = [e for e in items if e.expert_id == parent.id]
+        # 成功率只看可判定样本（见 evidence/outcome.py）；返工与成本仍按全部样本
+        child = [e for e in child_all if outcome(e) != UNDECIDED]
+        p_items = [e for e in parent_all if outcome(e) != UNDECIDED]
         if len(child) < self.policy.min_validation_samples:
             return RollbackDecision(node_id, False,
-                                    f"active 样本不足 {self.policy.min_validation_samples}", {})
+                                    f"active 可判定样本不足 {self.policy.min_validation_samples}", {})
 
         def rate(rows) -> tuple[int, float]:
-            ok = sum(1 for e in rows
-                     if (e.verification or {}).get("status") == "verified_success")
+            ok = sum(1 for e in rows if outcome(e) == SUCCESS)
             return ok, ok / len(rows) if rows else 0.0
         c_ok, c_rate = rate(child)
         p_ok, p_rate = rate(p_items)
@@ -87,17 +90,19 @@ class RollbackMonitor:
         p_ci = wilson_interval(p_ok, len(p_items)) if p_items else (0.0, 0.0)
 
         negatives = {s.evidence_id for s in self.feedback.list() if s.polarity < 0}
-        c_rework = sum(1 for e in child if e.id in negatives) / len(child)
-        p_rework = (sum(1 for e in p_items if e.id in negatives) / len(p_items)
-                    if p_items else 0.0)
+        c_rework = sum(1 for e in child_all if e.id in negatives) / len(child_all)
+        p_rework = (sum(1 for e in parent_all if e.id in negatives) / len(parent_all)
+                    if parent_all else 0.0)
         failures = sum(1 for e in child
                        if (e.verification or {}).get("status") == "verified_failure")
-        c_tokens = sum(int(e.usage.get("total_tokens", 0) or 0) for e in child) / len(child)
-        p_tokens = (sum(int(e.usage.get("total_tokens", 0) or 0) for e in p_items)
-                    / len(p_items) if p_items else 0.0)
+        c_tokens = sum(int(e.usage.get("total_tokens", 0) or 0) for e in child_all) / len(child_all)
+        p_tokens = (sum(int(e.usage.get("total_tokens", 0) or 0) for e in parent_all)
+                    / len(parent_all) if parent_all else 0.0)
 
         detail = {
             "child_samples": len(child), "parent_samples": len(p_items),
+            "child_undecided": len(child_all) - len(child),
+            "parent_undecided": len(parent_all) - len(p_items),
             "child_rate": round(c_rate, 4), "parent_rate": round(p_rate, 4),
             "child_ci": [round(v, 4) for v in c_ci],
             "parent_ci": [round(v, 4) for v in p_ci],

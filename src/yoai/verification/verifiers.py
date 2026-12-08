@@ -121,13 +121,90 @@ class StateAssertionVerifier:
         )
 
 
-def build_default_verifier(assertion: AssertionFn | None = None):
-    """组合收据验收 + 状态断言（最坏情况优先）。
+class SkipUndecidedComposite:
+    """组合多个验收器：**不适用（not_verifiable）的那一个不参与合并**（2026-11-27）。
 
-    无断言时只装收据验收器；两者都无证据时结果为 not_verifiable（诚实）。
+    为什么不用 Core 的 CompositeVerifier：它把"收据全部成功 + 记忆断言不适用"合成 ``partial``，
+    真实数据里 44 条 partial 有 38 条工具全成功——"记住我偏好深色主题"这类句子没有
+    "X 是 Y"，记忆断言抽不出值，只能说不适用，结果整条任务被记成没完成。
+
+    合并规则（最坏优先，跳过不适用的；参照 pytest 的 skipped 不算失败）：
+    - 全部不适用 → not_verifiable
+    - 任一 verified_failure → verified_failure
+    - 其余全部 verified_success → verified_success
+    - 有成功也有 partial / unknown → partial；只剩 unknown → unknown
+    子验收器抛异常 → 视为不适用并写明原因（不吞成成功）。
     """
-    from yai_core.verification import CompositeVerifier
+
+    def __init__(self, verifiers: Sequence[Any]) -> None:
+        self.verifiers = list(verifiers)
+
+    async def verify(
+        self,
+        goal: str,
+        *,
+        evidence: Sequence[Evidence] = (),
+        metadata: Mapping[str, Any] | None = None,
+    ) -> VerificationResult:
+        results: list[VerificationResult] = []
+        for verifier in self.verifiers:
+            try:
+                result = await verifier.verify(goal, evidence=evidence, metadata=metadata)
+            except Exception as exc:  # noqa: BLE001 - 单个验收器坏了不能拖垮整条验收
+                result = VerificationResult(
+                    status="not_verifiable", goal=goal,
+                    reason=f"{type(verifier).__name__} 异常：{type(exc).__name__}: {exc}",
+                )
+            results.append(result)
+
+        decided = [r for r in results if r.status != "not_verifiable"]
+        skipped = [r for r in results if r.status == "not_verifiable"]
+        merged_evidence: list[Any] = []
+        for r in decided:
+            for item in (getattr(r, "evidence", ()) or ()):
+                if item not in merged_evidence:
+                    merged_evidence.append(item)
+
+        if not decided:
+            return VerificationResult(
+                status="not_verifiable", goal=goal,
+                reason="所有验收器均不可判定" + _skip_note(skipped),
+            )
+
+        statuses = [r.status for r in decided]
+        if "verified_failure" in statuses:
+            picked = [r for r in decided if r.status == "verified_failure"]
+            status, confidence = "verified_failure", max(r.confidence for r in picked)
+        elif all(s == "verified_success" for s in statuses):
+            picked = decided
+            status, confidence = "verified_success", min(r.confidence for r in picked)
+        elif any(s in ("verified_success", "partial") for s in statuses):
+            picked = decided
+            status, confidence = "partial", min(r.confidence for r in picked)
+        else:
+            picked = decided
+            status, confidence = "unknown", min(r.confidence for r in picked)
+
+        reason = "；".join(r.reason for r in picked if r.reason) + _skip_note(skipped)
+        return VerificationResult(
+            status=status, goal=goal, confidence=confidence,
+            reason=reason, evidence=tuple(merged_evidence),
+        )
+
+
+def _skip_note(skipped: Sequence[VerificationResult]) -> str:
+    if not skipped:
+        return ""
+    reasons = "；".join(r.reason for r in skipped if r.reason)
+    return f"（{len(skipped)} 个验收器不适用：{reasons}）" if reasons else f"（{len(skipped)} 个验收器不适用）"
+
+
+def build_default_verifier(assertion: AssertionFn | None = None):
+    """组合收据验收 + 状态断言（最坏情况优先，不适用的不参与合并）。
+
+    无断言时只装收据验收器；全部不适用时结果为 not_verifiable（诚实）。
+    """
     verifiers: list[Any] = [ReceiptVerifier()]
     if assertion is not None:
         verifiers.append(StateAssertionVerifier(assertion))
-    return CompositeVerifier(verifiers)
+    return SkipUndecidedComposite(verifiers)

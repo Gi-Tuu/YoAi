@@ -52,6 +52,8 @@ class ExecutionEvidence:
     created_at: str
     trial_id: str = ""                          # R3.2 试用批次
     trial_role: str = ""                        # child / parent（同题成对）
+    tag_sources: dict[str, str] = field(default_factory=dict)  # 标签 → text/tool/inherited（evidence/tags.py）
+    code_version: dict[str, str] = field(default_factory=dict)  # {"commit","src","core"}（yoai/code_version.py）
 
     @classmethod
     def create(cls, **kwargs: Any) -> ExecutionEvidence:
@@ -78,6 +80,8 @@ class ExecutionEvidence:
             final_text_preview=str(kwargs.pop("final_text_preview", ""))[:500],
             trial_id=str(kwargs.pop("trial_id", "")),
             trial_role=str(kwargs.pop("trial_role", "")),
+            tag_sources=dict(kwargs.pop("tag_sources", None) or {}),
+            code_version=dict(kwargs.pop("code_version", None) or {}),
             created_at=kwargs.pop("created_at", datetime.now(timezone.utc).isoformat()),
         )
 
@@ -98,6 +102,8 @@ class ExecutionEvidence:
             "route_decision": self.route_decision,
             "final_text_preview": self.final_text_preview,
             "trial_id": self.trial_id, "trial_role": self.trial_role,
+            "tag_sources": dict(self.tag_sources),
+            "code_version": dict(self.code_version),
             "created_at": self.created_at,
         }
 
