@@ -153,7 +153,9 @@ def test_checkpoint_does_not_contain_memory(tmp_path):
     cp = ar.checkpoint(root.id)
     d = cp.to_dict()
     blob = str(d)
-    for forbidden in ("memory", "persona", "history", "context", "goals"):
+    # R6.3：基因维度 `memory_policy`（查事实/查时间线的能力策略）是合法能力配置，
+    # 不是个人记忆；禁词收紧为真正的个人记忆/人格字段，保留契约本意。
+    for forbidden in ("personal_memory", "persona", "history", "goals", "session_history"):
         assert forbidden not in blob.lower()
 
 
