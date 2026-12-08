@@ -22,6 +22,7 @@ from typing import Any
 from yai_core.types import AgentEvent, EventType
 
 from yoai.evidence.models import ExecutionEvidence
+from yoai.evidence.tags import enrich_tags, gateway_error
 
 
 @dataclass
@@ -109,19 +110,41 @@ class ExecutionEvidenceCollector:
         route_decision: dict[str, Any] | None = None,
         trial_id: str = "",
         trial_role: str = "",
+        previous_tags: tuple[str, ...] = (),
+        code_version: dict[str, str] | None = None,
     ) -> ExecutionEvidence:
         """收尾产出不可变证据（事件流快照）。
 
         usage 优先取事件流（Core 配置 Budget 时 DONE 会带）；
         宿主可传 usage_override（如 GatewayModelProvider.total_usage）补充真实用量。
+
+        标签补全（evidence/tags.py）：在宿主给的文本标签之外，按本轮真实工具调用补标签；
+        都没有且是接话短句时继承 ``previous_tags``（同会话上一条证据的标签）。
+        网关错误：Provider 把网关异常转成"[模型网关错误]…"文本、Core 仍报 ok，
+        这里补一条 stage=gateway 的错误，避免网关故障被当成正常完成。
+        代码版本：默认记当前进程的 ``current_code_version()``（测试可显式传入）。
         """
         a = self._acc
         usage = dict(a.usage) if a.usage else dict(usage_override or {})
+        tags, tag_sources = enrich_tags(task, fingerprint_tags, a.tool_calls, previous_tags)
+        errors = list(a.errors)
+        gw = gateway_error(a.final_text)
+        if gw is not None and not any(e.get("stage") == "gateway" for e in errors):
+            errors.append(gw)
+        if code_version is None:
+            try:
+                from yoai.code_version import current_code_version
+
+                code_version = current_code_version()
+            except Exception:  # noqa: BLE001 - 版本拿不到不能让证据落盘失败
+                code_version = {}
         return ExecutionEvidence.create(
             session_id=session_id,
             task=task,
             task_fingerprint=task_fingerprint,
-            fingerprint_tags=fingerprint_tags,
+            fingerprint_tags=tags,
+            tag_sources=tag_sources,
+            code_version=dict(code_version or {}),
             sample_class=sample_class,
             expert_id=expert_id,
             parent_id=parent_id,
@@ -131,7 +154,7 @@ class ExecutionEvidenceCollector:
             standard_calls=a.standard_calls,
             strong_calls=a.strong_calls,
             usage=usage,
-            errors=a.errors,
+            errors=errors,
             diagnostics=a.diagnostics,
             tool_calls=a.tool_calls,
             verification=a.verification,

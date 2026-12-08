@@ -692,6 +692,14 @@ class Runtime:
         else:
             report = build_boundary_report(
                 self.evidence_store, self.feedback_store).to_dict()
+            # RSI R6.1：节点能力画像（只读统计，不改路由）；失败不影响看板
+            try:
+                from yoai.evolution import EvolutionArchive, build_capability_profiles
+                archive = EvolutionArchive(_data_dir() / "evolution" / "evolution.json")
+                report["profiles"] = [p.to_dict() for p in build_capability_profiles(
+                    archive, self.evidence_store, self.feedback_store)]
+            except Exception as exc:  # noqa: BLE001
+                _log(f"capability profile failed: {exc}")
         await self.send(boundary_state(report=report))
 
     # ---- 任务执行 ----
@@ -855,6 +863,10 @@ class Runtime:
                         expert_id = getattr(provider, "last_expert_id", None) or expert_id
                         get_parent = getattr(provider, "last_parent_id", None)
                         parent_id = get_parent if get_parent is not None else parent_id
+                    # 接话短句（"？""再试一次"）继承同会话上一条证据的标签（evidence/tags.py）
+                    from yoai.evidence.tags import previous_session_tags
+                    prev_tags = previous_session_tags(
+                        self.evidence_store.query(), meta.get("session_id", ""))
                     evidence = collector.finish(
                         session_id=meta.get("session_id", ""),
                         task=user_input,
@@ -867,6 +879,7 @@ class Runtime:
                         route_decision=decision.to_dict() if decision else None,
                         trial_id=meta.get("trial_id", ""),
                         trial_role=meta.get("trial_role", ""),
+                        previous_tags=prev_tags,
                     )
                     self.evidence_store.add(evidence)
                     self.run_evidence[run_id] = evidence.id

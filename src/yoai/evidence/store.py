@@ -98,6 +98,17 @@ class EvidenceStore:
         """隔离的验证样本（不得参与进化，只用于评测）。"""
         return self.query(sample_class=SAMPLE_VALIDATION)
 
+    @property
+    def baselines_path(self) -> Path:
+        """证据基线文件：与 evidence.json 同目录（evidence/baseline.py）。"""
+        from yoai.evidence.baseline import FILE_NAME
+        return self.path.parent / FILE_NAME
+
+    def baselines(self) -> dict[str, dict[str, Any]]:
+        """每次现读（命令行工具改了基线，运行中的 YoAi 下次统计就生效）。"""
+        from yoai.evidence.baseline import load
+        return load(self.baselines_path)
+
     def add_attribution(self, attribution: Attribution) -> str:
         self._attributions[attribution.attribution_id] = attribution.to_dict()
         self._save()

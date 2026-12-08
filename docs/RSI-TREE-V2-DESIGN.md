@@ -1,7 +1,7 @@
-# RSI 进化树 2.0 · 设计稿（待拍板，未改代码）
+# RSI 进化树 2.0 · 设计稿（11-27 已拍板，进化机制尚未改代码）
 
 > 2026-11-27 起草。依据：项目所有者（你）澄清的本意 + 现有代码只读核对 + 成熟方案调研。
-> 状态：**只写设计，`src/yoai/evolution/` 一行未改**——进化机制是核心，需要两位拍板后再动。
+> 状态：**4 问已拍板（见第 7 节）**；进化机制（`src/yoai/evolution/` 路由与候选）尚未改动，已实现的只有前置的证据版本与基线（7.1）。
 
 ---
 
@@ -121,12 +121,48 @@ DGM 的另一个要点保留：**retired 节点也留在档案里**，以后可�
 
 每阶段都保留现有硬条件：自动触发默认关、probation → active 必须人工批准、回滚监控、签名 / 依赖隔离不变。
 
-## 7. 需要拍板
+## 7. 拍板结果（2026-11-27）
 
-1. **工具维度**：同意"工具只能偏好、不能删除"，`tool_filter` 只留给评测？
-2. **差异化门槛**：至少 2 个维度不同，可以吗？还是更严格（3 个）？
-3. **探索比例**：上限 10% 是否合适？哪些标签算"高风险、不探索"？
-4. **先做哪一步**：建议从 R6.1（只读画像，零风险）开始。
+1. **工具维度：同意"只偏好、不删除"**，`tool_filter` 只留给评测脚本。真实数据也支持：files 的失败全是
+   工具能力不足（盘符路径、参数被截断），不是工具太多。
+   ⚠️ 现有 `evolution/trigger.py::_one_dimension_spec` 仍在"补工具白名单"，R6.3 时改掉。
+2. **差异化门槛：2 维**。4.2 规定一次变异最多改 2 维，子节点与父节点最多差 2 维，门槛定 3 会永远长不出分支；
+   想要 3 维，需同时放开"一次 ≤2 维"，代价是归因变难。
+3. **探索比例：先写 10% 上限，现在用不上**（真实进化树只有根节点 `2be19f58dc`，没有可探索的别的节点）。
+   - 高风险**按动作判断，不按标签**：原话带"创建/删除/修改/保存"等动作信号、可能写文件或执行命令的任务，只用当前最优；
+   - **探索优先放在定时任务上**：只读工具、同一 prompt 每天重复，风险低、对照干净（见第 5 节）。
+4. **顺序改为 R6.1 → R6.3 → R6.2 / R6.4**：只有一个节点时路由没得选，先让树能长出有差异的分支，路由才有意义。
+
+### 7.1 进化前置：证据版本与基线（已实现，2026-11-27）
+
+问题：files 标签 19 条样本里 18 条早于最后一个相关修复（`9cb7f82`，11-25 17:11 UTC，取消模型总时长上限；
+之前还有 `d405ab6` 只读挂载、`573e3c8` 参数截断、`8ce7174` 网关 400）。直接拿来触发 RSI，会长出一个
+分支去"解决"已经修好的问题。
+
+做法参照 Sentry：每个事件带 release（https://docs.sentry.io/platforms/python/guides/falcon/configuration/releases/），
+"Resolve in next release" 之后旧版本里的事件不再算这个问题（https://blog.sentry.io/resolve-in-next-release/）。
+
+- `src/yoai/code_version.py`：每条证据记 `code_version = {commit, src, core}`；commit 直接读 `.git`（不起子进程），
+  `src` 是 `src/yoai` 源码摘要（未提交的改动也能区分）。
+- `src/yoai/evidence/baseline.py` + `<数据目录>/evidence/baselines.json`：按标签设时间基线，看板与 RSI 触发
+  只统计基线之后的样本；证据不删不改，被排除的数量写在 `excluded` 里。
+- `tools/evidence_baseline.py`：`set files --commit 9cb7f82 --reason ...`（默认只预览，`--apply` 写入）/ `clear` / 查看。
+
+真实数据预览：files 设基线后 18 条排除、只剩 1 条（无法判定）→ 看板显示"样本不足"，不会误触发。
+
+## 8. R6.1 交付（2026-12-08）· 节点能力画像（只读）
+
+- `src/yoai/evolution/profile.py::build_capability_profiles(archive, evidence_store, feedback_store)`：
+  每个节点 × 每个能力标签一行，后验 Beta(1+wins, 1+losses)，另给 Wilson 区间、token 中位数、R0 反馈正负数。
+- 口径与看板完全一致：只用 `evolution` 样本（validation 隔离、trial 单独比较）、`evidence/outcome.py` 判成败、
+  `evidence/baseline.py` 排除修复前样本、30 天窗口；节点归属用证据上的 `expert_id`，不在档案里的归到 `(unknown)`。
+- 桌面端：`boundary.state` 的 report 追加 `profiles` 字段（只追加，旧前端忽略）；看板页底部新增"节点能力画像"表。
+- **不改路由**：R6.2（Thompson 采样）才会读这些后验。耗时没有采集，暂不统计。
+- 测试：`tests/test_capability_profile.py`（4 项）。
+
+真实数据（85 条，全部由根节点 `2be19f58dc` 执行）回填 + files 基线后的画像：
+memory 33/2（后验 91.9%），files 修复后 0 条可判定，其余标签样本都在个位数——
+**树上还只有一个节点，画像目前只能"看清根节点"，要等 R6.3 长出分支才有对比的意义。**
 
 ## 参考
 

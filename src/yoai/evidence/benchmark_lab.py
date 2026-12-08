@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from yoai.evidence.models import ExecutionEvidence
+from yoai.evidence.outcome import SUCCESS, UNDECIDED, outcome
 from yoai.evidence.store import EvidenceStore
 
 
@@ -79,10 +80,13 @@ class BenchmarkLab:
         self.z = z
 
     def evaluate(self, node_id: str, parent_id: str | None = None) -> EvaluationReport:
-        """只用验证样本评测节点 vs 父节点。"""
+        """只用验证样本评测节点 vs 父节点。无法判定的样本不参与评测（见 evidence/outcome.py）。"""
         validation = self.store.validation_set()
-        node_items = [e for e in validation if e.expert_id == node_id]
-        parent_items = [e for e in validation if e.expert_id == parent_id] if parent_id else []
+        node_items = [e for e in validation
+                      if e.expert_id == node_id and outcome(e) != UNDECIDED]
+        parent_items = ([e for e in validation
+                         if e.expert_id == parent_id and outcome(e) != UNDECIDED]
+                        if parent_id else [])
 
         tags = sorted({
             tag for e in node_items + parent_items for tag in e.fingerprint_tags
@@ -132,12 +136,7 @@ class BenchmarkLab:
 
     @staticmethod
     def _success(e: ExecutionEvidence) -> bool:
-        if e.status == "error":
-            return False
-        v = e.verification or {}
-        if v:
-            return v.get("status") == "verified_success"
-        return not e.errors
+        return outcome(e) == SUCCESS
 
 
 def wilson_interval(successes: int, total: int, z: float = 1.96) -> tuple[float, float]:

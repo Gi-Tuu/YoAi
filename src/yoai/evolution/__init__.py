@@ -21,6 +21,7 @@ from yoai.evolution.promotion_r3 import R3Decision, R3Promoter
 from yoai.evolution.trial import TrialController, TrialRecord, TrialReport, TrialStore
 from yoai.evolution.rollback import RollbackDecision, RollbackMonitor
 from yoai.evolution.meta import MetaEvolution, MetaPolicy, MetaPolicyStore
+from yoai.evolution.profile import NodeProfile, TagProfile, build_capability_profiles
 
 __all__ = [
     "EvolutionArchive", "ExpertNode", "ExpertSpec", "Checkpoint",
@@ -35,4 +36,5 @@ __all__ = [
     "TrialController", "TrialRecord", "TrialReport", "TrialStore",
     "RollbackDecision", "RollbackMonitor",
     "MetaEvolution", "MetaPolicy", "MetaPolicyStore",
+    "NodeProfile", "TagProfile", "build_capability_profiles",
 ]

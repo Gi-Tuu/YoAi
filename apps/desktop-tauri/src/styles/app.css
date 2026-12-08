@@ -32,6 +32,22 @@ code, pre { font-family: var(--mono); }
 
 .workspace { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .chat-scroll { flex: 1; overflow-y: auto; padding: var(--sp-5); min-height: 0; }
+/* 对话区上下边缘渐隐（2026-12-08）：内容滚到边缘时淡出，不再被生硬截断。
+   渐隐高度 = 上下内边距（24px），停在顶部 / 底部时第一条、最后一条消息不受影响；
+   右侧 12px 滚动条列单独用实心遮罩，滚动条本身不跟着淡出。 */
+.chat-scroll {
+  --chat-fade: var(--sp-5);
+  --chat-fade-mask: linear-gradient(to bottom, transparent 0, #000 var(--chat-fade),
+    #000 calc(100% - var(--chat-fade)), transparent 100%);
+  -webkit-mask-image: var(--chat-fade-mask), linear-gradient(#000, #000);
+  mask-image: var(--chat-fade-mask), linear-gradient(#000, #000);
+  -webkit-mask-size: calc(100% - 12px) 100%, 12px 100%;
+  mask-size: calc(100% - 12px) 100%, 12px 100%;
+  -webkit-mask-position: left top, right top;
+  mask-position: left top, right top;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
 .empty { color: var(--weak); text-align: center; margin-top: 30vh; }
 
 .user-turn { display: flex; flex-direction: column; align-items: flex-end;
@@ -578,6 +594,14 @@ button.primary { background: var(--brick); color: var(--on-accent); border-color
 .boundary-trigger { display: block; margin-top: 4px; padding: 2px 7px; font-size: var(--fs-cap); }
 
 /* MCP 管理页 */
+/* RSI R6.1 节点能力画像 */
+.profile-section { margin-top: var(--sp-5); }
+.profile-section h3 { margin: 0 0 var(--sp-1); font-family: var(--font-title); }
+.profile-node { margin-top: var(--sp-4); }
+.profile-node-head { display: flex; align-items: baseline; gap: var(--sp-2); flex-wrap: wrap; margin-bottom: var(--sp-2); }
+.profile-node-head code { color: var(--dim); font-size: var(--fs-note); }
+.profile-node-head small { color: var(--weak); }
+.profile-life { font-size: var(--fs-note); border: 1px solid var(--rule); padding: 0 6px; border-radius: var(--radius-sm); }
 .mcp-page { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-5) var(--sp-6); }
 .mcp-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); margin-bottom: var(--sp-3); }
 .mcp-card { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); padding: var(--sp-3); }

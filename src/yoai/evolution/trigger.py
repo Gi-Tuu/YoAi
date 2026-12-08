@@ -78,7 +78,12 @@ class TriggerEngine:
             return TriggerDecision(row.tag, False,
                                    f"{self.cooldown_days} 天内已有同方向候选，冷却中")
 
-        items = [e for e in self.store.query() if row.tag in e.fingerprint_tags]
+        # 与看板同口径：早于该标签证据基线（修复前）的样本不参与触发（evidence/baseline.py）
+        from yoai.evidence.baseline import after_baseline
+        baselines_fn = getattr(self.store, "baselines", None)
+        baselines = baselines_fn() if callable(baselines_fn) else {}
+        items = [e for e in self.store.query()
+                 if row.tag in e.fingerprint_tags and after_baseline(e, row.tag, baselines)]
         if len(items) < row.total:
             return TriggerDecision(row.tag, False, "证据与看板样本不一致，跳过")
         causes = [self.store.attribution_for(e.id) for e in items]

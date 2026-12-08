@@ -27,8 +27,14 @@ DEFAULT_TAG_LEXICON: dict[str, tuple[str, ...]] = {
     "research": ("搜索", "查询", "检索", "查一下", "调研", "资料", "search", "find"),
     "planning": ("计划", "规划", "拆解", "步骤", "安排", "目标", "plan", "schedule"),
     "memory": ("记住", "回忆", "偏好", "记得", "取回", "remember", "recall"),
-    "chat": ("你好", "聊聊", "闲聊", "hi", "hello"),
+    # files（2026-11-27）：真实数据里"看看这个文件夹：<盘符路径>"类任务占无标签的 1/4，原词典没有这一类
+    "files": ("文件", "目录", "路径", "落盘", "folder", "directory"),  # 不放 "file"：会误中 profile
+    "chat": ("你好", "聊聊", "闲聊", "早上好", "下午好", "晚上好", "hi", "hello"),
 }
+
+# 文本里出现 Windows 盘符路径也算 files——归一化会吃掉冒号和斜杠，所以在原文上匹配
+_DRIVE_PATH = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]")
+_PATH_TAG = "files"
 
 # 结构信号词：供 ExpertSpec.strategy_bias 匹配
 _MULTI_STEP = ("然后", "再", "接着", "之后", "同时", "最后", "先", "分步", "步骤")
@@ -99,6 +105,8 @@ def fingerprint(
     for tag, words in lexicon.items():
         if any(normalize(w) and normalize(w) in norm for w in words):
             tags.append(tag)
+    if _PATH_TAG in lexicon and _DRIVE_PATH.search(unicodedata.normalize("NFKC", task or "")):
+        tags.append(_PATH_TAG)
     tags = tuple(sorted(set(tags)))
 
     # 结构信号
