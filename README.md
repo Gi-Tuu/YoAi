@@ -1,337 +1,230 @@
-# YoAi — 个人自主智能体
+# YoAi — 会记住你、也会主动做事的个人智能体
 
 [![tests](https://github.com/Gi-Tuu/YoAi/actions/workflows/tests.yml/badge.svg)](https://github.com/Gi-Tuu/YoAi/actions/workflows/tests.yml)
 
-基于 [YAI Agent Core](https://github.com/Gi-Tuu/yai-agent-core) 构建的开源个人智能体。
-Core 是嵌入式自适应内核（规划 / 工具 / 治理 / 事件流），YoAi 是它之上的**产品层**：
-补上个人上下文、长期目标与跨会话状态，并把二者组装成可独立使用的智能体。
+YoAi 是一个跑在你自己电脑上的开源个人智能体。它记得你是谁、在做什么、想达成什么，
+能按时间或事件主动替你做事，还能从每一次真实执行里攒证据，一点点长出更擅长某类任务的"分身"。
 
-> **当前状态（2026-11-27）**：可运行的 Tauri 2 纸墨工作台 + 长期记忆实验平台 + 定时任务 / MCP / Skill 扩展体系。
-> 下表按"能用 / 实验 / 未做"分层，读者不必从正文中自行拼凑成熟度。标"实验"的部分
-> 产品价值尚未证实，不作为能力承诺。
->
-> | 能力 | 状态 | 依据 |
-> |---|---|---|
-> | 桌面窗口 / 离线演示模型 | 可用 | 420 项 Python 测试 + 41 项前端测试 + exe 自检 |
-> | 真实模型接入（讯飞 spark-x2.6 / 百度百炼） | 可用 | 端到端实测，见 `docs/MODEL-GATEWAY-CANDIDATES.md` |
-> | 个人事实 / 长期目标 / 会话持久化 | 可用 | 单测覆盖 |
-> | 通讯协作（阶段 A/B/C，含外部智能体分级接入） | 可用 | 离线三智能体 + 真接入分级标注 |
-> | **实操工具（文件读写 / 联网）** | **可用** | 18 工具，写操作带作用域 gate，见 `docs/PRODUCTION-TOOL-SILENT-FAILURE.md` |
-> | 长期记忆层（temporal_memory） | 实验 | 评测口径与分数见 `docs/FINAL-SUMMARY.md` |
-> | M2 进化引擎 | 实验 | 门控已接通，验证样本 0 条，尚无晋升 |
-> | Event & Scheduler（S1–S5） | 可用（默认开启） | 定时任务 / 事件触发 / 中断提示 / 证据采集，见 `docs/SCHEDULER-PLAN.md` |
-> | 弱网适配 | 未做 | 见文末"尚未实现" |
->
-> 许可证：**PolyForm Noncommercial 1.0.0**（禁止商用，见 `LICENSE`）。
+- **记住你**：个人事实、长期目标、带时间的事件记忆，跨会话共享，重启不丢。
+- **主动做事**：定时任务、事件触发（新建目标、目标停滞等）、应用重开后提示被打断的对话。
+- **能动手**：读写工作区文件、联网搜索、受限终端、MCP 外部工具、技能包——写操作默认弹窗确认。
+- **会进化（实验中）**：执行证据 → 能力边界看板 → 候选分支 → 隔离验证 → 人工批准，全程可审计、可回滚。
 
-## 设计边界（与 Core 的职责划分）
+YoAi 是 [YAI Agent Core](https://github.com/Gi-Tuu/yai-agent-core) 之上的**产品层**：
+Core 负责"一次任务怎么完成"（规划、工具执行、权限、事件流），YoAi 负责"长期地认识你、替你做事"。
 
-| 层 | 归属 | 职责 |
+> 许可证：**PolyForm Noncommercial 1.0.0**——可以学习、研究、个人使用，**不可商用**。见 [`LICENSE`](LICENSE)。
+
+---
+
+## 成熟度一览
+
+我们按"能用 / 实验 / 未做"诚实分层。标"实验"的部分技术已接通，但产品价值还没被真实数据证实，不作为能力承诺。
+
+| 能力 | 状态 | 说明 |
 |---|---|---|
-| 规划 / 路由 / 工具执行 / 权限 / 事件 / 收据 | YAI Agent Core | 单次任务怎么完成 |
-| Personal Context（个人事实与偏好） | **YoAi** | 跨会话记住"用户是谁、偏好什么" |
-| Goal Manager（长期目标与进度） | **YoAi** | 跨会话记住"要达成什么" |
-| 门面 / CLI / 未来 Web·桌面壳 | **YoAi** | 把能力组装成终端产品 |
+| 桌面工作台（Tauri 2 + React） | 能用 | 对话、会话管理、项目模式、过程 / 思考可见、流式输出、文件改动卡片、纸墨双主题 |
+| 个人事实 / 长期目标 / 事件记忆 | 能用 | 多会话共享同一份记忆，读写前自动同步，不会互相覆盖 |
+| 定时任务与事件触发 | 能用（默认开启） | 一次 / 间隔 / 每天 / 每周 / cron、目标事件、对话里直接创建；仅在应用打开时运行 |
+| 实操工具 | 能用 | 文件读写（写限工作区子目录）、联网搜索与抓取、受限终端、打开浏览器 |
+| MCP 外部工具 | 能用 | stdio / Streamable HTTP / SSE；暂不支持 OAuth |
+| 技能包（Skill） | 能用 | 脚本包 / 资源包、本地与远程市场、签名链与 CT 回执校验、依赖隔离安装 |
+| 多智能体通讯 | 能用 | 群聊、外部智能体分级接入（能自动回答的 / 只能唤起的，诚实标注） |
+| 长期记忆层（temporal memory） | 实验 | LongMemEval 自测成绩见下文"评测" |
+| RSI 自我进化 | 实验 | R0–R5 全链接通，自动触发默认关闭，晋升必须人工批准；收益仍在观察期 |
+| 应用关闭后继续运行、弱网适配、手机端 | 未做 | 见文末"已知限制" |
 
-**与 Core 的边界**：Core 是产品内核、可以改，但改动必须能跟随 Core 自身更新。
-当前所有改造都在 YoAi 侧——通过 Core 的公开扩展点（`AgentCore` / `discover` /
-`RouteSelector` / 公开 Router 继承 / filesystem 电池）实现，`src/yai_core/` 零改动；
-个人状态走自己的 JSON 存储。这样 Core 升级时天然兼容，不必 rebase 私有改动。
+## 快速开始
 
-## 目录结构
+> 目前**没有现成安装包**：正式安装包需要内置 Python，这一步还没做（见 [`WINDOWS-BUILD.md`](apps/desktop-tauri/docs/WINDOWS-BUILD.md)）。
+> 下面是从源码运行的方式，主要在 Windows 上验证过。
 
-```
-src/yoai/
-  context.py       Personal Context：个人事实持久化（原子写 + 损坏隔离）
-  goals.py         Goal Manager：长期目标 CRUD + 状态流转
-  capabilities.py   宿主业务能力（被 Core 内省成工具）
-  agent.py          YoAiAgent 门面：组装 Core + Context + Goals
-  routing.py        工具优先路由（有工具就注入完整 schema，消除静默失败）
-  tools_builtin.py  实操工具：filesystem 电池（文件读写）+ 联网（搜索/抓取）
-  temporal_memory.py 时间记忆层（YoAi 内覆盖层）
-  session.py        SessionManager：会话隔离 + 历史持久化
-  cli.py            命令行入口
-tests/
-  test_state.py     Context / Goals 持久化单测
-  test_agent.py     工具内省 + 端到端事件流 + 默认模型
-  test_routing.py   工具优先路由
-  test_tools_builtin.py 文件读写 gate + 联网
-  test_gateway_continuation.py 过渡语 re-ask
-output/             本地状态（context.json / goals.json），gitignore
-workspace/          实操工具的默认文件根目录（AI 可读写，写限子目录）
-docs/               设计、根因案例、成绩与台账（见 docs/PROJECT-LEDGER-STATUS.md）
-```
+### 1. 准备
 
-## 桌面 APP（真实窗口）
-
-YoAi 是标准 Qt Widgets 桌面应用，采用纸墨工作台布局：左侧导航、中央对话、
-右侧可收起上下文检查器。检查器显示可读执行步骤、个人事实、长期目标和本轮记忆写入；
-通讯页与星球系页会切换成自己的上下文信息。离线演示模型可交互，无需 API Key。
-
-先约定两个路径变量（下面所有命令都复用）：
+| 依赖 | 用途 |
+|---|---|
+| Python 3.11+（开发用 3.13） | 智能体本体与 runtime |
+| [YAI Agent Core](https://github.com/Gi-Tuu/yai-agent-core) 源码 | 内核，不随本仓库分发 |
+| Node.js 22 | 桌面前端 |
+| Rust stable（Windows 需 MSVC 工具链） | 桌面宿主 |
 
 ```bash
-export YOAI_ROOT=/path/to/YoAi          # 本仓库根目录
-export CORE_ROOT=/path/to/YAI-Agent-Core # YAI Agent Core 源码根目录（产品内核，当前零改动）
-export CORE_PY="$CORE_ROOT/.venv/Scripts/python.exe"  # Windows；Linux/macOS 去掉 .exe 与 Scripts/
-export PYTHONPATH="$YOAI_ROOT/src;$CORE_ROOT/src"     # Linux/macOS 用冒号分隔
+git clone https://github.com/Gi-Tuu/YoAi.git
+git clone https://github.com/Gi-Tuu/yai-agent-core.git
 ```
+
+把 Core 和 YoAi 放成兄弟目录，测试会自动找到 Core；也可以用环境变量 `YAI_CORE_SRC` 显式指定。
+Core 的依赖按 Core 仓库的说明安装。
+
+### 2. 先跑测试（离线，不需要任何 API Key）
 
 ```bash
-# 启动真实桌面窗口（Core venv 已装 PySide6）
-"$CORE_PY" -m yoai.desktop.app
+cd YoAi
+pip install pytest pytest-asyncio anthropic   # 与 CI 一致
+python -m pytest -q
 
-# 试试输入：
-#   记住我偏好深色主题
-#   创建一个目标：完成 YoAi 原型
-#   列出我的目标
-#   列出我记住的事实
-#   在 notes 目录写一个文件 hello.txt，内容是你好
-#   读一下 notes/hello.txt
-#   搜索一下 Python 教程
+cd apps/desktop-tauri
+npm install
+npm run typecheck && npm test
 ```
 
-界面消费 Core 的 21 类事件（路由/工具调用/授权/错误/完成等），把原始事件转成
-可读步骤；工具参数与结果保留在检查器提示中，不混进最终回答。执行在后台 `QThread`
-里跑 asyncio，不阻塞 UI。检查器在每次任务完成后自动刷新，个人状态落盘到 `output/`，
-重启仍在。
+### 3. 配置模型（可选）
 
-无头验证（CI）：`QT_QPA_PLATFORM=offscreen python -m pytest` 运行完整测试套件。
+不配置也能用：YoAi 会回退到**离线演示模型**，可以体验记忆、目标、界面，但回答很简单。
 
-## 独立 exe（可双击运行）
+| 网关类型 | 配置方式 |
+|---|---|
+| OpenAI 兼容 | Core 的 `.env` 里写 `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `LLM_MODEL`；或者同时设置 `YOAI_BASE_URL` / `YOAI_API_KEY` / `YOAI_MODEL` 三个环境变量覆盖 |
+| Anthropic 兼容 | 环境变量 `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL`，走 Core 官方 `AnthropicProvider` |
 
-`dist/YoAi.exe` 是单文件应用（约 82 MB），**不依赖 Python、不依赖 Core venv**，
-双击即开。个人状态保存在 exe 同目录的 `output/`，重启仍在；AI 的实操工具以
-exe 同目录 `workspace/` 为根目录。
+实测可用过的网关：讯飞星辰 spark-x2.6、百度百炼（DeepSeek）。更多候选与实测记录见
+[`MODEL-GATEWAY-CANDIDATES.md`](docs/MODEL-GATEWAY-CANDIDATES.md)。
+key 只读进内存，不回显、不写日志、不进结果。
 
-> ⚠️ 打包产物必须和源码同步：改完源码要重新构建，否则双击运行的是旧代码。
-> 用自检确认产物里工具数为 **18**（12 记忆/目标 + 4 文件 + 2 联网）：
-> `selfcheck.json` 的 `tools` 少于 18 就说明 exe 是旧的。
+### 4. 启动桌面端
 
-**单实例 + 干净退出**：同时只能开一个桌面实例，第二个启动会直接退出
-（用 `QLocalSocket` 检测，进程异常终止时 OS 自动释放，不会留下"陈旧锁"）。
-关闭窗口时会真正取消后台任务（worker 的 `requestInterruption` 会 cancel asyncio
-任务），不再出现"窗口关了但 YoAi.exe 进程残留"。
+```bash
+# Windows（PowerShell 用 $env:NAME="..."）
+set YOAI_PYTHON=<能 import yoai 与 yai_core 的 python.exe>
+set YAI_CORE_SRC=<YAI Agent Core 目录>
 
-**权限 3 档（Core 的 `AllowlistPolicy`）**：桌面用 `auto` 档而非默认的 `allow_all`：
+cd apps/desktop-tauri
+node scripts/dev.mjs
+```
+
+窗口打开后可以试试：
+
+```
+记住我偏好深色主题
+创建一个目标：这周读完一本书
+20 分钟后提醒我喝水
+我有哪些定时任务？
+在 notes 目录写一个 hello.txt，内容是你好
+```
+
+左侧导航：**对话 · 通讯 · 星球 · 定时 · 边界 · MCP · 技能 · 元策略**。
+
+### 只想用命令行
+
+```bash
+# 需要能 import yoai 与 yai_core（Linux / macOS 用冒号分隔）
+set PYTHONPATH=src;<YAI Agent Core 目录>\src
+
+python -m yoai.cli "记住我偏好深色主题"   # 单次任务
+python -m yoai.cli --tools               # 列出工具
+python -m yoai.scheduler list            # 管理定时任务（add / enable / disable / remove / runs）
+```
+
+## 它是怎么组织的
+
+```
+┌──────────────────────────────┐
+│  桌面前端  React + TypeScript   │  对话、定时、边界看板、MCP / 技能管理……
+└──────────────┬───────────────┘
+               │  Tauri 2（Rust）：拉起 Python 子进程，转发消息
+┌──────────────┴───────────────┐
+│  runtime   JSONL IPC v1         │  命令 → 智能体事件流 → 界面消息
+├──────────────────────────────┤
+│  YoAi 产品层  src/yoai/          │  记忆、目标、调度、证据、进化、MCP、技能、通讯
+├──────────────────────────────┤
+│  YAI Agent Core                │  规划、路由、工具执行、权限审批、事件流
+└──────────────────────────────┘
+```
+
+**和 Core 的边界**：Core 是产品内核，可以改，但改动必须能跟随 Core 自身升级。
+目前 YoAi 的能力都通过 Core 的公开扩展点实现（`AgentCore`、工具内省、路由继承、文件系统电池等），
+Core 源码不需要私有补丁。
+
+| 目录 | 内容 |
+|---|---|
+| `src/yoai/` | 产品层：`agent.py` 组装入口；`context.py` / `goals.py` / `temporal_memory.py` 记忆；`scheduler/` 定时任务；`evidence/` 执行证据与归因；`evolution/` 进化树；`mcp/`、`skills/`、`chat/`、`adapters/` 扩展与通讯 |
+| `apps/desktop-tauri/` | 桌面端：`src/` 前端、`src-tauri/` Rust 宿主、`runtime/` Python 桥 |
+| `tests/` | Python 测试（离线、无需 key） |
+| `bench/` | 评测脚本（不在桌面默认路径里） |
+| `docs/` | 设计、根因复盘、评测与项目台账 |
+| `tools/` | 维护脚本，例如 `sync_runtime_copies.py` |
+
+## 安全与隐私
+
+**写操作默认要你点头。** 每个会话独立设置权限档位：
 
 | 档位 | 行为 |
 |---|---|
-| `allow_all` | 全放行（仅自检用，启动有安全警告） |
-| **`auto`（桌面默认）** | 白名单内自动放行；白名单外弹窗等用户确认 |
-| `deny_all` | 白名单外一律拒绝 |
+| 智能（默认） | 只读与记忆 / 目标类工具自动执行；写文件、执行命令、删除记忆、建定时任务等弹窗确认 |
+| 手动 | 每个工具调用都弹窗确认 |
+| 完全放行 | 全部自动执行——只在你信任的环境里用 |
 
-白名单 = 只读工具 + 记忆/目标内部写入；**文件写（`file_create` / `file_patch`）必须弹窗确认**。
-弹窗默认选中"拒绝"（失败关闭）；关窗时所有等待中的审批一律拒绝，绝不放行。
-实现见 `src/yoai/desktop/approval.py`。
+**没人在场时更严格。** 定时任务运行时没人能点弹窗，所以只允许只读和记忆类工具；
+执行命令、写文件、删除记忆、MCP / 技能写操作、再去管理定时任务这些工具**永远不会**自动放行，
+即使会话设成了"完全放行"。
 
-> 想临时免弹窗（信任环境/测试）：启动前设环境变量 `YOAI_PERMISSION_MODE=allow_all`
-> 即切回 `allow_all` 全放行；不设则默认 `auto`。exe 是 GUI 程序，环境变量需在
-> 启动它的进程里设（例如从命令行 `set YOAI_PERMISSION_MODE=allow_all && YoAi.exe`）。
+**把外部内容当作不可信。** 网页、外部智能体、MCP 返回的内容都可能夹带指令。
+权限放得越宽，这类注入越可能沿着调用链摸到写操作——这是当前架构最需要警惕的地方。
 
-```bash
-# 重新构建（需要 Core venv 里的 PyInstaller）
-"$CORE_PY" build_exe.py
+**哪些数据会离开你的电脑：**
+- 对话内容 → 你配置的模型网关；
+- `web_search` 的查询词 → 公开搜索接口 freeserp.ai；`web_fetch` → 你让它抓取的网址；
+- MCP / 技能 / 外部智能体 → 你自己接入的那些服务。
 
-# 无控制台自检（脱离 venv 验证 exe 内部真的跑通）
-QT_QPA_PLATFORM=offscreen "$YOAI_ROOT/dist/YoAi.exe" --self-check
-# 结果写入 dist/output/selfcheck.json
-```
+记忆、目标、会话历史、执行证据都只存在本地数据目录里。
 
-构建配置见 `yoai.spec`：纳入 yoai 与 yai_core 两个源码树，PySide6 平台插件由官方
-hook 收集，`console=False` 所以双击不弹黑框。
+## 常用环境变量
 
-> 注意：exe 的 `--self-check` 用 offscreen 平台，不会弹窗；正式使用直接双击即可。
+| 变量 | 作用 |
+|---|---|
+| `YOAI_PYTHON` / `YAI_CORE_SRC` | 桌面端用哪个 Python、Core 在哪 |
+| `YOAI_DATA_DIR` | 数据目录（默认：源码运行时为项目根下 `output/`） |
+| `YOAI_SCHEDULER=0` | 关闭定时任务（默认开启；预置任务默认全关，不会自己跑） |
+| `YOAI_SCHEDULER_FRESH=0` | 定时任务每次运行改为看得到之前的运行（默认每次全新上下文） |
+| `YOAI_PERMISSION_MODE=allow_all` | 启动时全部放行（仅测试用） |
+| `YOAI_BUILTIN_TOOLS=0` | 关闭文件 / 联网 / 终端等实操工具 |
+| `YOAI_READONLY_ROOTS` | 额外只读挂载的目录（分号分隔），用于让智能体查看宿主机上的项目 |
+| `YOAI_EVOLUTION=1` | 每次对话后尝试显式进化（默认关闭） |
+| `YOAI_STREAM=0` | 关闭流式输出 |
+| `YOAI_MODEL_TIMEOUT` | 单次模型调用总时长上限（秒，默认不设；卡住由传输层超时处理） |
 
-## 通讯协作（Phase 1.5 · 已实现阶段 A + B）
+## 评测
 
-YoAi 内置社交式通讯：多个智能体作为 peer 接入同一个 `Channel`，可单聊、可拉群、
-群内广播，每个 peer 用自己的 Core 实例独立思考并回复。桌面"通讯"标签页可建群、
-拉人、实时看消息。全部离线可跑（3 个 DemoModel 智能体：小策/小满/老K）。
+长期记忆在 **LongMemEval** 全量 500 题上，按"每轮对话递增写入"的真实使用方式测得
+**87.2%（436/500，Wilson 95% 区间 84.0–89.8%）**，换网关全量复跑同分。
 
-- 内核（`src/yoai/chat/`）：`Message` / `Group` / `AgentPeer` / `Channel` / `ChatStore`
-- 防循环：只有 chat 消息触发 peer 回复，reply 不再触发；群广播排除发送者本人
-- 并发：各 peer 独立 YoAiAgent 实例（契合 Core"一实例一会话"契约），`asyncio.gather` 并行投递
-- 持久化：`output/chat/chat.json`（exe 模式为 exe 同目录），跨会话可查
-- 边界：不改 Core 实现编排（当前 Core 源码零改动）、不做对等 Multi-Agent 编排，只做消息路由/群状态
+需要说明：本机没有 OpenAI key，评分用的 judge 由官方的 gpt-4o 换成了 DeepSeek，
+**所以这个分数不能和官方榜单直接比较**。方法、对照实验与根因分析见
+[`FINAL-SUMMARY.md`](docs/FINAL-SUMMARY.md)，复现命令在同一文档第八节。
 
-`python -m pytest tests/test_chat.py tests/test_chat_ui.py` 覆盖内核与 UI（详见
-[`docs/COMMUNICATION-PLAN.md`](docs/COMMUNICATION-PLAN.md)）。
+## 文档导航
 
-> 阶段 C（外部智能体接入）已实现，见下节。
+| 想了解 | 从这里开始 |
+|---|---|
+| 项目现在的真实状态 / 接下来做什么 | [`PROJECT-LEDGER-STATUS.md`](docs/PROJECT-LEDGER-STATUS.md) · [`PROJECT-LEDGER-PLAN.md`](docs/PROJECT-LEDGER-PLAN.md) |
+| 定时任务与事件触发 | [`SCHEDULER-PLAN.md`](docs/SCHEDULER-PLAN.md) · [`SCHEDULER-SMOKE-CHECKLIST.md`](docs/SCHEDULER-SMOKE-CHECKLIST.md) |
+| 自我进化（RSI） | [`RSI-PRODUCT-RESEARCH.md`](docs/RSI-PRODUCT-RESEARCH.md) · [`RSI-PROMOTION-PLAN.md`](docs/RSI-PROMOTION-PLAN.md) · [`RSI-TREE-V2-DESIGN.md`](docs/RSI-TREE-V2-DESIGN.md)（设计中） |
+| MCP 与技能包 | [`MCP-SUPPORT.md`](docs/MCP-SUPPORT.md) · [`SKILL-SUPPORT.md`](docs/SKILL-SUPPORT.md) |
+| 桌面端协议与构建 | [`IPC-PROTOCOL.md`](apps/desktop-tauri/docs/IPC-PROTOCOL.md) · [`WINDOWS-BUILD.md`](apps/desktop-tauri/docs/WINDOWS-BUILD.md) |
+| 权限与会话隔离 | [`PERMISSION-SESSION-ISOLATION.md`](docs/PERMISSION-SESSION-ISOLATION.md) |
+| 终端与浏览器工具 | [`TERMINAL-AND-BROWSER.md`](docs/TERMINAL-AND-BROWSER.md) |
+| 记忆评测与根因复盘 | [`FINAL-SUMMARY.md`](docs/FINAL-SUMMARY.md) · [`ASSISTANT-ROOT-CAUSE-BREAKTHROUGH.md`](docs/ASSISTANT-ROOT-CAUSE-BREAKTHROUGH.md) |
+| 多智能体通讯与外部接入 | [`COMMUNICATION-PLAN.md`](docs/COMMUNICATION-PLAN.md) · [`AGENT-PROBE.md`](docs/AGENT-PROBE.md) |
 
-## 纸墨工作台与星球系 UI
+## 开发与贡献
 
-桌面主窗口已重做为纸墨工作台：左侧导航、中央对话、右侧可收起上下文检查器。
-默认纸色 `#F6F5F1` / 墨色 `#242522` / 朱砂 `#B64732`，深色主题使用冷 charcoal 底；
-主界面不用渐变、玻璃或大面积阴影，动画只服务导航与检查器收放。
+- 改动前后都跑一遍 `python -m pytest -q`；动了前端再跑 `npm run typecheck && npm test && npm run build`。
+- 桌面 runtime 有多份副本（源码、Tauri 资源、构建产物），改了 `apps/desktop-tauri/runtime/` 后运行
+  `python tools/sync_runtime_copies.py`，`tests/test_runtime_copies.py` 会检查它们是否一致。
+- 文档与沟通用简体中文，含中文的文件一律 UTF-8 无 BOM。
+- 提交 PR 前请阅读 [`CONTRIBUTING.md`](CONTRIBUTING.md)，并在 PR 描述里同意 [`CLA.md`](CLA.md)。
 
-- `src/yoai/desktop/cosmic/theme.py`：纸墨/深色 tokens、完整 QSS、焦点与禁用状态。
-- `src/yoai/desktop/widgets.py`：轨道标记、导航、消息、输入、检查器与记忆写入摘要。
-- `src/yoai/desktop/cosmic/galaxy.py`：恒星=根节点、行星=专家、轨道=血统，点击看详情。
-- `texture.py` / `planet.py`：程序化无缝贴图与固定光照自转，保留原有星球资产。
-- `starfield.py`：星空只在深色主题且星球系标签可见时运行；隐藏或切走立即暂停。
-- 通讯页使用“会话列表＋消息线程＋会话检查器”，不再重复显示主对话侧栏。
+## 已知限制
 
-## M2 进化引擎（候选生成 + 隔离评测晋升）
+- 定时任务只在应用打开时运行；关闭期间错过的任务，下次打开时补跑一次。
+- "上次被中断"的对话只能用原输入**重新发送**——Core 没有断点续跑接口，YoAi 不假装能从中间继续。
+- 正式安装包还没有内置 Python，暂时只能在装好 Python 与 Core 的机器上运行；未做代码签名。
+- MCP 未支持 OAuth；技能市场不会下载未登记的地址。
+- 长期记忆的语义召回、时间版本与冲突解决还没做。
+- 进化树正在从"补工具 / 补标签"转向"按能力偏好选节点"的新设计，见 [`RSI-TREE-V2-DESIGN.md`](docs/RSI-TREE-V2-DESIGN.md)。
+- 弱网 / 低带宽适配、手机端：未做。
 
-`src/yoai/evolution/` 现在有完整的进化链：
-- `CandidateGenerator`：只对 capability/routing 归因生成候选（**environment 问题不进化**），
-  从**本次实际执行节点**派生，不覆盖父节点；diff 记录改动理由。
-- `PromotionGate`：candidate→probation 靠隔离验证样本评测（样本不足/退化不晋升），
-  probation→active 靠试用证据，退化→retired（保留档案）。
-- `EvolutionEngine.evolve(evidence_id)`：归因→门控→候选→评测→晋升决策，产出可审计报告落盘。
-- **诚实实测**：谎称记住未落盘 → 验收失败 → 生成候选，但验证样本 0 条 → 评测 insufficient
-  → 不晋升，候选留在 candidate。引擎不自动在每次对话后触发（避免分支泛滥）。
+## 许可证
 
-> 边界：候选增强是朴素确定性规则（补工具/标签/提示），策略改写留未来。M3（预算内候选试验）、
-> M4（长期指标）尚未实现。
-
-## 证据基础设施（M2 前置 · 已打通）
-
-日常每次对话自动采集**真实执行事件**（DONE/ERROR/TOOL_CALL/DiagnosticEvent），
-落盘为带任务指纹 + 父节点 id + 样本类别的证据，并做三分归因：
-- `src/yoai/evidence/`：`ExecutionEvidenceCollector` / `EvidenceStore` /
-  `AttributionEngine` / `BenchmarkLab`。
-- **诚实原则**：证据只来自真实事件流，不从模型自评生成；usage 拿不到就留空不臆造。
-- **三分归因**：工具环境问题（DiagnosticEvent）/ 能力问题（OutcomeVerifier+DONE）/
-  路由不适配（同类指纹历史成功率对比）；证据不足时低置信、不硬造分支。
-- **样本隔离**：日常对话=进化样本；验证样本单独构造，`BenchmarkLab` 只用验证样本评测，
-  报样本量 + Wilson 置信区间，样本不足不下晋升结论。
-- **专家身份接入**：主对话用 `ExpertModelProvider` 包装，每次调用前由 M1 路由真实选专家，
-  把选中专家的 `prompt_suffix` 注入 system（真参与执行）；证据记录 `expert_id` / `parent_id` /
-  完整路由决策，归因据此定位"哪个专家在干活"。无可靠候选时回退根节点并记理由。
-- **真实验收（OutcomeVerifier）**：`src/yoai/verification/` 默认开启——`ReceiptVerifier` 看执行收据，
-  `StateAssertionVerifier` 查 PersonalContext 真实状态。核心防线：**DONE.status=ok 但状态没落盘
-  时判 `verified_failure`**（模型谎称"已记住"也能抓到），验收结果流入证据，归因不再被 status 蒙蔽。
-  无证据时诚实返回 `not_verifiable`，不假装验收过。
-- 落盘位置：`output/evidence/evidence.json`（exe 模式为 exe 同目录）。
-
-## 会话身份（不再每次新开对话）
-
-桌面主对话顶部有会话下拉 + "新建"按钮：
-- 每个 session = 一个独立 `AgentCore` + `SqliteStore(scope=session_id)`，历史按会话隔离；
-- 切换会话即切到对应实例，**历史自动重载**；跨启动仍在（不新建、不丢历史）；
-- 个人事实 / 长期目标跨会话共享（符合进化设计单"人格记忆不分裂"）；
-- 实现见 `src/yoai/session.py`（`SessionManager`）。
-
-> 关键实现细节：Core 的 `AgentLoop` 在构造时就绑定 memory，所以必须在 `AgentCore(memory=...)`
-> 构造时传入持久化 store，事后替换无效——`YoAiAgent` 已支持 `memory=` 参数。
-
-## 真实模型工具调用
-
-真实模型能**自己决定调用工具**，当前共 18 个（12 记忆/目标 + 4 文件 + 2 联网）：
-- 适配器透传 Core 的工具 schema 与完整对话（含 tool 结果轮），解析 `tool_calls` / `tool_use` 块；
-- `GatewayModelProvider` 把结果转成 Core 的 `ToolCallRequest`，工具循环由 Core 统一治理；
-- **工具优先路由**（`src/yoai/routing.py`）：有工具就一律注入完整 schema，让模型自己判断调不调。
-  不再靠关键词表猜意图——旧做法会漏词导致"模型吐协议文本被拒"的静默失败（见
-  `docs/PRODUCTION-TOOL-SILENT-FAILURE.md`）。
-- **过渡语兜底**：模型若只说"我去查一下"却没真调工具，适配层自动追问一次再执行，
-  不会把过渡语当最终答案（见 `docs/PRODUCTION-STALL-REASK.md`）。
-- 历史实测（2026-11-21）：算里调用 `remember_fact(城市=杭州)`、DeepSeek 调用
-  `remember_fact(宠物名字=旺财)`，落盘确认。
-
-## 真实模型接入（当前：讯飞 · 2026-11-24）
-
-YoAi 主对话与群聊 peer 都走 HTTP 网关（绕开被沙箱拦的 CLI 子进程）。
-网关配置统一读 Core `.env` 的 `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `LLM_MODEL`：
-
-- **当前生产**：讯飞星辰 `spark-x2.6`（10 亿 token / 31 天，串行 12/12 稳定，
-  tool_calls 实测完美）——`https://maas-api.cn-huabei-1.xf-yun.com/v2`。
-- **可切换**：百度百炼（DeepSeek 同款模型，评测口径，16 并发稳定）；
-  Groq / OpenRouter / DeepSeek 等兼容端点见 `docs/MODEL-GATEWAY-CANDIDATES.md`。
-- 历史：算里 key 已于 2026-11-24 到期（401），不再可用；DeepSeek Anthropic 端点曾实测通过。
-
-key 只在内存使用，不回显/不写盘/不进结果，usage 透传给预算。
-
-主对话接法（一行换模型）：
-```python
-from yoai.models import CoreAnthropicModelProvider   # Anthropic 兼容网关（DeepSeek 等）
-from yoai.models import GatewayModelProvider, SuanliAdapter  # OpenAI 兼容网关
-agent = YoAiAgent(model=CoreAnthropicModelProvider())        # 内部用 Core 官方 AnthropicProvider
-```
-> Anthropic 协议网关已迁移到 **Core 官方 `AnthropicProvider`**（协议翻译 / prompt cache /
-> 多模态 / thinking 块回传由 Core 维护），YoAi 包装层保留异常降级与过渡语重试，
-> 详见 [`docs/MODEL-MIGRATION-CORE-ANTHROPIC.md`](docs/MODEL-MIGRATION-CORE-ANTHROPIC.md)。
-> 第一轮真实模型端到端测试（算里免费 DeepSeek：单轮对话 / 工具调用 / 多轮工具链）
-> 已跑通，详见 [`docs/ROUND1-REAL-MODEL-TEST.md`](docs/ROUND1-REAL-MODEL-TEST.md)。
-
-## 外部智能体接入（Phase 1.5 阶段 C）
-
-通讯页左侧"外部智能体"清单列出本机 10 个智能体，**双击即可注册为 peer 并加入当前群**。
-接入分三级，诚实标注、不伪装（实测清单见 [`docs/AGENT-PROBE.md`](docs/AGENT-PROBE.md)）：
-
-- **L2 真接入**（自动回答）：Claude Code（`claude -p`）、OpenCode Zen（直连
-  `https://opencode.ai/zen/v1` OpenAI 兼容 API，key 从 opencode 的 auth.json 读取，
-  只在内存使用不回显）——子进程非交互 / API 直连 + 超时 + 错误翻译，结果作为群回复。
-  > Zen 现状（2026-11-21 实测）：key 有效、69 模型可见，但付费模型返回 402 余额不足、
-  > 免费模型返回 429 额度用尽。适配器已实现，充值/额度重置后立即可用；当前诚实报错不伪装成功。
-  > 详见 [`docs/AGENT-PROBE.md`](docs/AGENT-PROBE.md)。
-- **L1 仅唤起**（需人工转发）：Qoder / Qoder CN / Trae CN / MiniMax Code CN / ZCode /
-  WorkBuddy / ChatGPT / DeepSeek Harness——本机只有 URL 协议或 GUI，无消息级 API；
-  适配器把消息写进 `output/drops/*.md` 投递文件，回复靠人工贴回，**不伪造自动回答**。
-- 统一 `PeerAdapter` 契约（`src/yoai/adapters/`）：外部调用带超时、可禁用、fail closed；
-  注册表 `registry.py` 一处配置谁能接、怎么接。
-
-> 说明：真实调用 Claude Code 时若当前环境禁用子进程（沙箱进程黑名单），
-> 适配器会返回 `ok=False` 并写明原因，不会让群聊卡死或假装成功。
-
-## 运行（开发环境 CLI / 测试）
-
-项目未假定有 `uv`；沿用上面约定的 `YOAI_ROOT` / `CORE_ROOT` / `CORE_PY` / `PYTHONPATH`。
-
-```bash
-# 跑测试（离线、零 API Key）
-"$CORE_PY" -m pytest -q
-
-# 查看本地状态 / 已注册工具
-"$CORE_PY" -m yoai.cli
-"$CORE_PY" -m yoai.cli --tools
-
-# 单次任务（默认占位模型，演示事件流）
-"$CORE_PY" -m yoai.cli "你好"
-```
-
-## 接真实模型
-
-只换模型注入一行（Core 侧 `[llm]` extra，OpenAI 兼容 DeepSeek / 通义 / OpenAI）：
-
-```python
-from yai_core import OpenAICompatProvider
-from yoai import YoAiAgent
-
-agent = YoAiAgent(model=OpenAICompatProvider())
-```
-
-Anthropic 协议网关（如 DeepSeek `/anthropic` 端点）用 Core 官方 Provider 的 YoAi 包装：
-
-```python
-from yoai.models import CoreAnthropicModelProvider
-
-agent = YoAiAgent(model=CoreAnthropicModelProvider())
-# 需环境变量 ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN / ANTHROPIC_MODEL
-```
-
-## 安全提醒（使用前必读）
-
-**默认 `allow_all`：工具免审批自动执行。** `AgentCore` 起步阶段使用 Core 的默认
-`allow_all` 权限策略，Core 会打印 `ProductionSafetyWarning`。这不是生产配置：
-
-- 生产 / 多用户环境必须显式配置 `PermissionPolicy` 或设 `auto_approve_tools=False`，
-  见 Core 的 `docs/guides/production-permissions.md`。
-- **接入外部智能体或处理不可信内容时尤其要收紧**：通讯页可把本机智能体注册为 peer，
-  任一 peer 读到不可信内容后，全放行策略会让注入沿调用链触达工具写操作。这是当前
-  架构最需要警惕的失效模式，不是已修复项。
-- OpenCode Zen 的 key 只从本机 `auth.json` 读入内存，不回显、不写盘；本项目不自带
-  任何凭据。
-
-## 尚未实现 / 已知边界
-
-- Event & Scheduler 的应用关闭后仍运行（需系统级常驻服务）；应用打开时的周期任务 / 事件触发 / 中断提示已实现。
-- 实操工具的边界：文件仅限 `workspace/`（写限白名单子目录，带作用域 gate），
-  联网仅只读的搜索/抓取（无终端、无桌面控制、无写外部系统）。
-- 弱网 / 低带宽适配、手机自动化：未做。
-- 长期记忆高级能力：语义召回、时间版本、冲突解决。
-- 进化引擎 M3（预算内候选试验）、M4（长期指标）：未实现；当前验证样本 0 条，
-  晋升门控不会在无证据时放行。
-- 评测脚本在 `bench/`，结果归档在 `bench_results/`，不属于桌面默认执行路径。
+[PolyForm Noncommercial License 1.0.0](LICENSE) · Copyright (c) 2026 YoAi contributors。
+允许个人学习、研究、实验等非商业用途，禁止商业使用。
