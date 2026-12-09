@@ -112,6 +112,7 @@ class ExecutionEvidenceCollector:
         trial_role: str = "",
         previous_tags: tuple[str, ...] = (),
         code_version: dict[str, str] | None = None,
+        blocked_tools: tuple[str, ...] = (),
     ) -> ExecutionEvidence:
         """收尾产出不可变证据（事件流快照）。
 
@@ -120,13 +121,16 @@ class ExecutionEvidenceCollector:
 
         标签补全（evidence/tags.py）：在宿主给的文本标签之外，按本轮真实工具调用补标签；
         都没有且是接话短句时继承 ``previous_tags``（同会话上一条证据的标签）。
+        被门控拦下的调用补标签：这些调用在 Core 里没有 TOOL_CALL 事件，
+        宿主需把 ``blocked_tools``（门控记录）传进来，否则这类轮次会掉进 (untagged)。
         网关错误：Provider 把网关异常转成"[模型网关错误]…"文本、Core 仍报 ok，
         这里补一条 stage=gateway 的错误，避免网关故障被当成正常完成。
         代码版本：默认记当前进程的 ``current_code_version()``（测试可显式传入）。
         """
         a = self._acc
         usage = dict(a.usage) if a.usage else dict(usage_override or {})
-        tags, tag_sources = enrich_tags(task, fingerprint_tags, a.tool_calls, previous_tags)
+        tags, tag_sources = enrich_tags(task, fingerprint_tags, a.tool_calls,
+                                         previous_tags, blocked_tools)
         errors = list(a.errors)
         gw = gateway_error(a.final_text)
         if gw is not None and not any(e.get("stage") == "gateway" for e in errors):
@@ -145,6 +149,7 @@ class ExecutionEvidenceCollector:
             fingerprint_tags=tags,
             tag_sources=tag_sources,
             code_version=dict(code_version or {}),
+            blocked_tools=tuple(blocked_tools or ()),
             sample_class=sample_class,
             expert_id=expert_id,
             parent_id=parent_id,

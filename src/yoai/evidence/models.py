@@ -52,8 +52,11 @@ class ExecutionEvidence:
     created_at: str
     trial_id: str = ""                          # R3.2 试用批次
     trial_role: str = ""                        # child / parent（同题成对）
-    tag_sources: dict[str, str] = field(default_factory=dict)  # 标签 → text/tool/inherited（evidence/tags.py）
+    tag_sources: dict[str, str] = field(default_factory=dict)  # 标签 → text/tool/inherited/gate（evidence/tags.py）
     code_version: dict[str, str] = field(default_factory=dict)  # {"commit","src","core"}（yoai/code_version.py）
+    # 被门控拦下的工具名（2026-12-09）：这些调用没有 TOOL_CALL 事件，
+    # 单独存下来，重算标签时才能把 memory 之类的标签补回来（见 evidence/tags.py）。
+    blocked_tools: tuple[str, ...] = ()
 
     @classmethod
     def create(cls, **kwargs: Any) -> ExecutionEvidence:
@@ -82,6 +85,7 @@ class ExecutionEvidence:
             trial_role=str(kwargs.pop("trial_role", "")),
             tag_sources=dict(kwargs.pop("tag_sources", None) or {}),
             code_version=dict(kwargs.pop("code_version", None) or {}),
+            blocked_tools=tuple(kwargs.pop("blocked_tools", ()) or ()),
             created_at=kwargs.pop("created_at", datetime.now(timezone.utc).isoformat()),
         )
 
@@ -104,6 +108,7 @@ class ExecutionEvidence:
             "trial_id": self.trial_id, "trial_role": self.trial_role,
             "tag_sources": dict(self.tag_sources),
             "code_version": dict(self.code_version),
+            "blocked_tools": list(self.blocked_tools),
             "created_at": self.created_at,
         }
 

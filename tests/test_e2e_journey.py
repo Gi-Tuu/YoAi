@@ -690,3 +690,32 @@ def test_rsi_meta_commands(tmp_path):
     run(rt.handle({"type": "rsi.meta_approve", "version": 2, "approved_by": "tester"}))
     state = next(m for m in out if m["type"] == "rsi.meta.state")
     assert state["status"]["active"]["version"] == 2
+
+
+def test_gate_blocked_memory_write_still_tagged_memory(tmp_path, monkeypatch):
+    """2026-12-09 真实数据复现：门控拦下的记忆写入，证据仍要算 memory 标签。
+
+    Core 只在 gate 通过之后才发 TOOL_CALL，被门控拒绝的调用拿不到工具名——
+    宿主必须把 ``gate.blocked_tools()`` 传进采集器，否则这一轮掉进 (untagged)，
+    看板就看不出"模型反复想写记忆却被拒"（RSI 最该盯的信号）。
+    """
+    from yoai.evidence import EvidenceStore
+
+    monkeypatch.setattr(yoai_runtime, "_data_dir", lambda: tmp_path)
+    rt = make_runtime(script=[("done", {"final_text": "好的"})], store_dir=tmp_path)
+    # 假件的门控：这一轮拦下了 remember_fact
+    rt.agent.memory_gate = SimpleNamespace(blocked_tools=lambda: ["remember_fact"])
+    rt.evidence_store = EvidenceStore(tmp_path / "evidence" / "evidence.json")
+
+    out = collect(rt)
+    run(rt.handle({"type": "task.start", "task_id": "t1", "run_id": "r1",
+                   "input": "这周六下午我要去超市采购日用品。"}))
+
+    items = list(rt.evidence_store.query())
+    assert len(items) == 1, items
+    ev = items[0]
+    assert "memory" in ev.fingerprint_tags, ev.fingerprint_tags
+    assert ev.tag_sources.get("memory") == "gate", ev.tag_sources
+    assert ev.blocked_tools == ("remember_fact",)
+    # 协议层照常收尾，没有因为取门控记录而炸掉
+    assert any(m["type"] == "final" for m in out)

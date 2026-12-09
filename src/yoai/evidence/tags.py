@@ -30,6 +30,9 @@ from typing import Any, Iterable
 TOOL_TAGS_EXACT: dict[str, str] = {
     "remember_fact": "memory", "recall_fact": "memory",
     "list_facts": "memory", "forget_fact": "memory",
+    # remember_event 与 remember_fact 受同一道长期记忆门控管
+    # （agent._with_memory_gate），漏了它，被门控拦下的事件写入就仍然丢标签。
+    "remember_event": "memory",
     "web_search": "research", "web_fetch": "research",
 }
 TOOL_TAG_PREFIXES: tuple[tuple[str, str], ...] = (
@@ -47,6 +50,10 @@ NON_INHERITABLE = frozenset({"chat"})
 SOURCE_TEXT = "text"
 SOURCE_TOOL = "tool"
 SOURCE_INHERITED = "inherited"
+#: 门控拦下的调用（2026-12-09）：Core 只在 gate 通过之后才发 TOOL_CALL，
+#: 被拒的调用没有该事件 → 采集器拿不到工具名 → 这类轮次掉进 (untagged)。
+#: 用门控自己的记录补回来，来源单独记成 "gate"，看板上可追溯。
+SOURCE_GATE = "gate"
 
 
 def tool_tags(tool_calls: Iterable[str]) -> tuple[str, ...]:
@@ -78,13 +85,21 @@ def enrich_tags(
     text_tags: Iterable[str],
     tool_calls: Iterable[str] = (),
     previous_tags: Iterable[str] = (),
+    blocked_tools: Iterable[str] = (),
 ) -> tuple[tuple[str, ...], dict[str, str]]:
-    """返回 (标签, {标签: 来源})。文本标签永远保留，来源按优先级记最先命中的那个。"""
+    """返回 (标签, {标签: 来源})。文本标签永远保留，来源按优先级记最先命中的那个。
+
+    ``blocked_tools``：被长期记忆门控拦下的工具名。这些调用在 Core 里**没有**
+    TOOL_CALL 事件（gate 先于 TOOL_CALL 判定），只能由门控自己的记录补回来；
+    补回来的标签来源记成 ``gate``，和真实执行过的 ``tool`` 区分开。
+    """
     sources: dict[str, str] = {}
     for tag in text_tags or ():
         sources.setdefault(str(tag), SOURCE_TEXT)
     for tag in tool_tags(tool_calls):
         sources.setdefault(tag, SOURCE_TOOL)
+    for tag in tool_tags(blocked_tools):
+        sources.setdefault(tag, SOURCE_GATE)
     if not sources and is_follow_up(task):
         for tag in previous_tags or ():
             if str(tag) not in NON_INHERITABLE:

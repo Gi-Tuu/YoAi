@@ -76,7 +76,6 @@ from protocol import (  # noqa: E402  (自举后导入)
 
 def _data_dir() -> Path:
     """数据目录（对齐旧端便携语义：exe/runtime 同级的 output）。
-
     优先级：① 宿主显式传 YOAI_DATA_DIR；② dist/runtime → dist/output（旧端
     数据连续性）；③ yoai.agent._default_data_dir()（源码开发态=项目根/output）。
     """
@@ -90,6 +89,24 @@ def _data_dir() -> Path:
         return sibling
     from yoai.agent import _default_data_dir
     return _default_data_dir()
+
+
+def _gate_blocked_tools(agent: Any) -> tuple[str, ...]:
+    """本轮被长期记忆门控拦下的工具名。
+
+    为什么需要（2026-12-09）：Core 只在 gate 通过**之后**才发 TOOL_CALL 事件，
+    被门控拒绝的调用只有收据（status=not_started）、没有 TOOL_CALL。采集器因此
+    拿不到工具名，这类轮次会掉进 (untagged)——看板就看不出"模型反复想写记忆
+    却被拒"，而这正是 RSI 最该盯的信号。这里从门控自己的记录里取回来。
+    """
+    gate = getattr(agent, "memory_gate", None)
+    blocked = getattr(gate, "blocked_tools", None)
+    if not callable(blocked):
+        return ()
+    try:
+        return tuple(str(t) for t in blocked() or ())
+    except Exception:  # noqa: BLE001 - 取不到门控记录就按旧规则算，不反噬收尾
+        return ()
 
 
 def _log(msg: str) -> None:
@@ -767,6 +784,7 @@ class Runtime:
                 sample_class=SAMPLE_TRIAL, expert_id=parent.id,
                 parent_id=parent.parent_id or "", trial_id=trial.id,
                 trial_role="parent",
+                blocked_tools=_gate_blocked_tools(shadow_agent),
             )
             self.evidence_store.add(evidence)
         except Exception as exc:  # noqa: BLE001
@@ -871,7 +889,9 @@ class Runtime:
                         "trial_role": "child",
                     })
 
-                async for ev in self.agent.astream(user_input):
+                # 本轮用的 agent：门控记录挂在它身上，收尾时要取出来
+                agent = self.agent
+                async for ev in agent.astream(user_input):
                     name = getattr(ev.type, "value", str(ev.type))
                     data = dict(getattr(ev, "data", {}) or {})
                     seq = self.seq.for_run(task_id, run_id)
@@ -978,6 +998,7 @@ class Runtime:
                         trial_id=meta.get("trial_id", ""),
                         trial_role=meta.get("trial_role", ""),
                         previous_tags=prev_tags,
+                        blocked_tools=_gate_blocked_tools(agent),
                     )
                     self.evidence_store.add(evidence)
                     self.run_evidence[run_id] = evidence.id
