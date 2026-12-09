@@ -113,6 +113,88 @@ def test_backend_switch_defaults_to_suanli(monkeypatch):
     assert os.environ.get("YOAI_MODEL_BACKEND", "").strip().lower() != "responses"
 
 
+# --- 重试与超时（2026-12-09：524/慢 90s） ---
+def test_default_timeout_and_retries(monkeypatch):
+    monkeypatch.delenv("YOAI_RESPONSES_TIMEOUT", raising=False)
+    monkeypatch.delenv("YOAI_RESPONSES_RETRIES", raising=False)
+    a = ResponsesAdapter()
+    assert a.timeout_s == 240.0 and a.retries == 2
+    monkeypatch.setenv("YOAI_RESPONSES_TIMEOUT", "300")
+    monkeypatch.setenv("YOAI_RESPONSES_RETRIES", "4")
+    b = ResponsesAdapter()
+    assert b.timeout_s == 300.0 and b.retries == 4
+
+
+def test_retries_transport_then_success(monkeypatch):
+    a = _adapter(monkeypatch)
+    a.retries = 2
+    calls = []
+
+    def fake_post(url, payload, headers, timeout_s):
+        calls.append(timeout_s)
+        if len(calls) < 3:
+            from yoai.models.http_base import ModelTransportError
+            raise ModelTransportError("TimeoutError: simulated")
+        return {"output": [{"type": "message", "content": [
+            {"type": "output_text", "text": "重试后成功"}]}], "usage": {}}
+
+    monkeypatch.setattr("yoai.models.responses_adapter.post_json", fake_post)
+    monkeypatch.setattr("yoai.models.responses_adapter.time.sleep", lambda _s: None)
+    r = a.send("hi")
+    assert r.ok and r.text == "重试后成功"
+    assert len(calls) == 3 and r.meta["attempts"] == 3
+
+
+def test_retries_524_then_success(monkeypatch):
+    a = _adapter(monkeypatch)
+    from yoai.models.http_base import ModelHTTPError
+
+    def fake_post(url, payload, headers, timeout_s):
+        if not hasattr(fake_post, "n"):
+            fake_post.n = 0
+        fake_post.n += 1
+        if fake_post.n == 1:
+            raise ModelHTTPError(524, "origin timed out")
+        return {"output": [{"type": "message", "content": [
+            {"type": "output_text", "text": "524 后成功"}]}], "usage": {}}
+
+    monkeypatch.setattr("yoai.models.responses_adapter.post_json", fake_post)
+    monkeypatch.setattr("yoai.models.responses_adapter.time.sleep", lambda _s: None)
+    r = a.send("hi")
+    assert r.ok and r.text == "524 后成功" and r.meta["attempts"] == 2
+
+
+def test_no_retry_on_auth_error(monkeypatch):
+    a = _adapter(monkeypatch)
+    from yoai.models.http_base import ModelHTTPError
+    calls = []
+
+    def fake_post(url, payload, headers, timeout_s):
+        calls.append(1)
+        raise ModelHTTPError(401, "bad key")
+
+    monkeypatch.setattr("yoai.models.responses_adapter.post_json", fake_post)
+    monkeypatch.setattr("yoai.models.responses_adapter.time.sleep", lambda _s: None)
+    r = a.send("hi")
+    assert not r.ok and len(calls) == 1 and r.meta["http_status"] == 401
+    assert "认证被拒" in r.detail
+
+
+def test_no_retry_on_429(monkeypatch):
+    a = _adapter(monkeypatch)
+    from yoai.models.http_base import ModelHTTPError
+    calls = []
+
+    def fake_post(url, payload, headers, timeout_s):
+        calls.append(1)
+        raise ModelHTTPError(429, "rate limited")
+
+    monkeypatch.setattr("yoai.models.responses_adapter.post_json", fake_post)
+    monkeypatch.setattr("yoai.models.responses_adapter.time.sleep", lambda _s: None)
+    r = a.send("hi")
+    assert not r.ok and len(calls) == 1
+
+
 def test_no_codex_config_reader_in_product_code():
     """守护：YoAi 不读 ~/.codex，避免碰用户的 Codex 账号/凭据。
 

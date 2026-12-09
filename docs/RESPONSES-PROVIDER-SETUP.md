@@ -42,11 +42,19 @@ YOAI_RESPONSES_API_KEY=<你的 token，不要写进仓库>
 YOAI_RESPONSES_MODEL=gpt-6.1-sol
 YOAI_RESPONSES_HEADERS=x-openai-actor-authorization=local-image-extension
 YOAI_RESPONSES_STORE=0
+YOAI_RESPONSES_TIMEOUT=240
+YOAI_RESPONSES_RETRIES=2
 YOAI_MODEL_BACKEND=responses
 ```
 
 - `YOAI_RESPONSES_HEADERS` 是逗号分隔的 `k=v`；Cloudflare 站点必须带 actor header。
 - `YOAI_RESPONSES_STORE=0` 对应 `disable_response_storage=true`。
+- `YOAI_RESPONSES_TIMEOUT` 单次读超时，默认 **240s**（带 tools 实测可慢到 90s）。
+- `YOAI_RESPONSES_RETRIES` 重试次数，默认 **2**（最多 3 次尝试，指数退避 0.5s/1s）：
+  - ✅ 重试：transport 错误（超时/连接）+ 瞬态网关 `524/502/503/504/408`
+  - ❌ 不重试：`401/403/402/429`（认证/额度问题，重试只会放大）
+  - 成功与失败结果都带 `attempts` 字段，可审计重试了几次。
+- 顺带修复：`friendly_http_error` 原先传参错误（传 exc 对象而非 status），HTTP 错误路径会崩，已修正。
 - **不设 `YOAI_MODEL_BACKEND` 时仍走算里网关**，随时可回退；也可在 UI 的模型选择里选 `responses`。
 - 原配置里的 `web_search`、`goals`、`image_generation` 等 `[features]` 是 Codex 独有，YoAi 无对应开关，未实现。
 
@@ -67,14 +75,15 @@ YOAI_MODEL_BACKEND=responses
 - 真机端到端：纯文本请求回"链路正常"，usage 正确（prompt 32 / completion 7）
 - 脱敏：全部新增文件 0 命中（无真实 token、无绝对路径）
 
-## 6. 自检补充（修正后）
+## 6. 自检补充（最终）
 
-- Python 全量 **500 passed, 3 skipped**（491 + 9；Codex 兼容层撤销后回到此数）
+- Python 全量 **506 passed, 3 skipped**（491 + 15 守护测试；Codex 兼容层已撤销）
+- 前端 **41 passed / 13 files**
 - 真机端到端：纯文本回"链路正常"；工具调用两次正确返回 `function_call`
+- 重试测试 5 项：transport 重试后成功、524 重试后成功、401/429 不重试、默认超时/重试数
 - 脱敏：无真实 token、无绝对路径
 
 ## 7. 待你决定
 
-1. 带 tools 偶发 524 / 慢到 90s——是否加自动重试 + 调大默认 timeout（当前 120s）？
-2. 是否把默认后端切到 responses（目前默认仍是算里，随时可回退）。
-3. 那段服务"每天 200 美元额度"的规则与有效期，你确认即可；我不做判断。
+1. 是否把默认后端切到 responses（目前默认仍是算里，随时可回退）。
+2. 那段服务"每天 200 美元额度"的规则与有效期，你确认即可；我不做判断。

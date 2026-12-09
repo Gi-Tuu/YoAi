@@ -11,6 +11,8 @@ CLI 协议的中转）。这类服务**不支持** `chat/completions`（实测�
 - ``YOAI_RESPONSES_HEADERS``：可选，额外请求头，``k=v,k2=v2`` 逗号分隔
   （Cloudflare 站点可能需要传 ``x-openai-actor-authorization``）
 - ``YOAI_RESPONSES_STORE``：默认 0（``store=false``，不保留响应存储）
+- ``YOAI_RESPONSES_TIMEOUT``：单次 HTTP 读超时秒数，默认 240（带 tools 的请求实测可慢到 90s）
+- ``YOAI_RESPONSES_RETRIES``：重试次数，默认 2（仅 transport 错误 + 瞬态网关 524/502/503/504/408）
 
 协议转换：
 - OpenAI messages → responses ``instructions`` + ``input``
@@ -25,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from typing import Any
 
 from yoai.adapters.base import AdapterResult, PeerAdapter
@@ -49,18 +52,34 @@ class ResponsesAdapter(PeerAdapter):
     def reset_usage_stats(cls) -> None:
         cls.usage_stats = {k: 0 for k in cls.usage_stats}
 
+    # 瞬态网关错误：524（Cloudflare 源站超时）、502/503/504、408 请求超时。
+    # 这类是服务端抖动，重试有意义；401/403/402/429 不重试（认证/额度问题，重试只会放大）。
+    RETRYABLE_HTTP = frozenset({408, 502, 503, 504, 524})
+
     def __init__(
         self,
         name: str = "Responses API",
         *,
         enabled: bool = True,
-        timeout_s: float = 120.0,
+        timeout_s: float | None = None,
         store: bool | None = None,
+        retries: int | None = None,
     ) -> None:
+        if timeout_s is None:
+            try:
+                timeout_s = float(os.environ.get("YOAI_RESPONSES_TIMEOUT", "240").strip())
+            except ValueError:
+                timeout_s = 240.0
+        if retries is None:
+            try:
+                retries = int(os.environ.get("YOAI_RESPONSES_RETRIES", "2").strip())
+            except ValueError:
+                retries = 2
         super().__init__(name, enabled=enabled, timeout_s=timeout_s)
         if store is None:
             store = os.environ.get("YOAI_RESPONSES_STORE", "0").strip() == "1"
         self.store = store
+        self.retries = max(0, retries)
 
     # --- 配置 ---
     def _config(self) -> tuple[str, str, str, dict[str, str]]:
@@ -208,12 +227,33 @@ class ResponsesAdapter(PeerAdapter):
             "Authorization": f"Bearer {key}",
             **extra_headers,
         }
-        try:
-            data = post_json(base + "/responses", payload, headers, self.timeout_s)
-        except ModelHTTPError as exc:
-            return AdapterResult(ok=False, detail=friendly_http_error(exc, "Responses API"))
-        except ModelTransportError as exc:
-            return AdapterResult(ok=False, detail=f"Responses API 传输失败：{exc}")
+        # 重试：transport 错误 + 瞬态网关错误（524/502/503/504/408）；
+        # 认证/额度类 HTTP 错误不重试，避免放大问题。指数退避 0.5s/1s。
+        data: dict[str, Any] | None = None
+        last_error: Exception | None = None
+        for attempt in range(self.retries + 1):
+            try:
+                data = post_json(base + "/responses", payload, headers, self.timeout_s)
+                break
+            except ModelHTTPError as exc:
+                last_error = exc
+                if exc.status not in self.RETRYABLE_HTTP or attempt >= self.retries:
+                    return AdapterResult(
+                        ok=False,
+                        detail=friendly_http_error(exc.status, exc.message),
+                        meta={"http_status": exc.status, "attempts": attempt + 1},
+                    )
+            except ModelTransportError as exc:
+                last_error = exc
+                if attempt >= self.retries:
+                    return AdapterResult(
+                        ok=False,
+                        detail=f"Responses API 传输失败：{exc}",
+                        meta={"attempts": attempt + 1},
+                    )
+            time.sleep(0.5 * (2 ** attempt))
+        if data is None:
+            return AdapterResult(ok=False, detail=f"Responses API 请求失败：{last_error}")
 
         text, calls = self._from_responses_output(data)
         usage = self._usage(data)
@@ -224,5 +264,5 @@ class ResponsesAdapter(PeerAdapter):
             ok=True, text=text, tool_calls=calls,
             detail=f"responses/{model}",
             meta={"usage": usage, "response_id": data.get("id", ""),
-                  "status": data.get("status", "")},
+                  "status": data.get("status", ""), "attempts": attempt + 1},
         )
