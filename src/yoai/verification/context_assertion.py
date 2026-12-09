@@ -55,6 +55,16 @@ def make_context_assertion(context: Any):
         goal_clean = _goal_for_assertion(goal)
         if not any(w in goal_clean for w in _REMEMBER_WORDS):
             return ("not_verifiable", "目标无可硬验证的记忆意图，状态断言跳过", 0.0)
+        # 2026-12-09：同一套长期记忆门控判断——"别记住 / 只用于这次"不是写入意图，
+        # 引号里或转述的"记住"也不是用户本人的要求，都不能拿来判"没落盘 = 失败"。
+        from yoai.capabilities import _QUOTED, classify_turn
+        intent = classify_turn(goal_clean)
+        if intent.negated:
+            return ("not_verifiable", "用户本轮要求不要长期记住，状态断言跳过", 0.0)
+        unquoted = _QUOTED.sub(" ", goal_clean)
+        reported_only = (not intent.explicit) and any("转述" in r for r in intent.reasons)
+        if reported_only or not any(w in unquoted for w in _REMEMBER_WORDS):
+            return ("not_verifiable", "'记住'只出现在引号或转述里，不是本人的写入要求，状态断言跳过", 0.0)
         # 回顾性表述（"记住的…事实"）只读不写，不能当状态断言
         if _RECALL_ONLY.search(goal_clean) and not re.search(
             r"(?:记住|记下|记录|牢记)\s*[:：]|[「\"'][^」\"']+[」\"']\s*(?:为|是|叫)",

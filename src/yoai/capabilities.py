@@ -3,10 +3,15 @@
 这些是普通业务方法，没有任何 Agent 代码。AgentCore 通过内省把它们
 变成工具（见 Core 的 discovery/introspect.py）。YoAi 与 Core 的职责边界：
 Core 决定"何时调用、如何规划、如何执行"，这里只提供"个人上下文与目标"能力。
+
+本文件还放了长期记忆写入门控 ``MemoryWriteGate``（2026-12-09）：它不是工具，
+由 ``agent.py`` 挂到 remember_fact / remember_event 的 ``ToolGovernance.gate`` 上。
 """
 
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass, field
 from typing import Any
 
 from yoai.context import PersonalContext
@@ -127,3 +132,382 @@ class PersonalCapabilities:
         if count == 0:
             return "没有精确匹配的事件（先用 recent_events / facts_by_tag 查准确原文）"
         return f"已删除 {count} 条匹配事件"
+
+
+# =============================================================================
+# 长期记忆写入门控（2026-12-09，工单"临时安排误写长期记忆"）
+#
+# 问题：周末四轮临时安排里，模型自己调了三次 remember_fact，留下两条"周末长期偏好"；
+# 收据 succeeded → 整轮 verified_success。remember_fact 在落盘前没有任何检查。
+#
+# 参照：OpenClaw 把长期记忆（MEMORY.md：耐久事实、偏好、决定）和日常运行上下文
+# （按日期的 daily notes）分开，用户要记就直接说"Remember that…"；并且"记忆不负责执法"，
+# 硬控制交给审批 / 沙箱。LangGraph 同样分短期（会话线程内）和长期（跨线程的事实 / 偏好）。
+# YoAi 的临时安排本来就在本轮会话上下文里，所以门控只决定"能不能进长期层"。
+#
+# 判断只看**用户本轮原话**（不看模型参数里写了什么，旧轮授权不延续），综合几条信号，
+# 不靠单个关键词：明确的长期要求、否定指令、引号 / 转述、临时安排、稳定自述、写入内容与原话的重合度。
+# 低置信时拒绝：内容留在本轮会话上下文，不跨会话落盘。拒绝发生在 Core 的 gate（handler 之前），
+# 所以收据是 not_started、没有副作用，也不会被记成 succeeded。
+# =============================================================================
+
+_QUOTED = re.compile(r"「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\"|‘[^’]*’|《[^》]*》")
+_CLAUSE_END = re.compile(r"[，,。；;！!？?\n]|\.(?=\s|$)")
+
+_NEGATION = re.compile(
+    r"(?:别|不要|不用|无需|不必|勿|没必要|不需要)(?:再|帮我|给我|把它|把这些?|这些?)?"
+    r"(?:记住|记下|记录|记成|记为|记作|记到|存下|存成|存起来|保存|写进|写入|当成|当作|作为|记(?![错混反得]))"
+    r"|(?:只|仅)(?:是|用于|用在|限于|限|针对|适用于|在)?(?:这一?次|本次|今天|这周末?|这个周末|当前|眼下)"
+    r"|(?:这一?次|本次)(?:就行|就好|而已|用一下|用完就算)"
+    r"|\b(?:don'?t|do not|never)\s+(?:remember|save|store|memori[sz]e)\b"
+    r"|\b(?:just|only)\s+for\s+(?:now|this time|today)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT = re.compile(
+    r"记住|记下|记一下|记好|牢记|存一下|存下来|存起来|保存下来|写进(?:长期)?记忆|别忘了|别忘记|不要忘了"
+    r"|(?:帮我|给我|请|麻烦)记录|记录(?:一下|下来)|记录[:：]|记个|记一笔"
+    r"|\b(?:remember(?: that)?|keep in mind|don'?t forget)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_NOT_REQUEST_AFTER = re.compile(r"^(?:了吗|了没|没有|吗|的|了么)")
+_SELF_REMEMBERED_BEFORE = re.compile(r"我(?:已经|都|也)?$")
+_ASKED_ME_BEFORE = re.compile(r"[帮让叫给替请]我(?:已经|都|也)?$")
+_REPORTED = re.compile(
+    r"(?:他|她|他们|她们|别人|有人|朋友|同事|老板|老师|妈妈|爸爸|对方|客户)[^，,。；;]{0,6}"
+    r"(?:说|讲|让|叫|要求|告诉|提醒)"
+)
+_DURABLE = re.compile(
+    r"(?:从今以后|从现在(?:起|开始)|以后(?!再)|今后|往后|将来|每次都|一直都|长期|永远|默认)"
+    r"(?=[^，,。；;]{0,8}(?:都|每次|给我|帮我|请|要|别|不要|总是|一律|默认|就|按))"
+    r"|从今以后|从现在(?:起|开始)"
+    r"|\b(?:from now on|going forward|every time|always)\b",
+    re.IGNORECASE,
+)
+_TEMPORAL = re.compile(
+    r"这周末?|这个周末|本周末?|下周|今天|明天|后天|今晚|今早|明早|明晚|当天|这几天|最近几天"
+    r"|周[一二三四五六日天末]|星期[一二三四五六日天]|礼拜[一二三四五六日天]"
+    r"|上午|下午|中午|晚上|早上|这一?次|本次|临时|暂时"
+    r"|\b(?:today|tonight|tomorrow|this (?:weekend|week|time))\b",
+    re.IGNORECASE,
+)
+_PLAN_INTENT = re.compile(r"安排|计划|日程|行程|清单|待办|备忘|规划|排一下|排松|重排|理一下|想|打算|准备|得|要去|要做")
+_PLAN_STRONG = re.compile(r"安排|日程|行程|清单|待办|备忘|排一下|排松|重排|理一下")
+# 2026-12-09 复审：授权要绑定到"记住"指向的那句话，临时待办要按分句识别
+_SENTENCE_END = re.compile(r"[。！!？?；;\n]|\.(?=\s|$)")
+_SCOPE_LEAD = re.compile(r"^[\s:：，,、]*(?:that\s+)?", re.IGNORECASE)
+_FUTURE_TIME = re.compile(
+    r"这周末?|这个周末|本周末?|下周|下个?月|明天|后天|今晚|明早|明晚|待会|一会儿|回头"
+    r"|周[一二三四五六日天末]|星期[一二三四五六日天]|礼拜[一二三四五六日天]"
+    r"|\b(?:tomorrow|tonight|next (?:week|month)|this (?:weekend|week))\b",
+    re.IGNORECASE,
+)
+_PAST = re.compile(
+    r"上周|上个?月|上次|昨天|前天|去年|前年|之前|以前|已经|刚才|刚刚|那天|当时"
+    r"|[一-鿿]了(?![吗呢吧啊么嘛])[一-鿿\d]|(?<!不)过(?![一会儿])[一-鿿\d]"
+    r"|\b(?:yesterday|last (?:week|month|year|night)|ago|went|bought|got|was|were|had|did)\b",
+    re.IGNORECASE,
+)
+_SELF_STABLE = re.compile(
+    r"我(?:叫|的名字(?:是|叫)|名字叫|住在|来自|老家|对[^，,。；;]{1,10}过敏|的生日|生日是|不吃|吃素"
+    r"|平时|习惯|通常|一般都?|总是|一直|喜欢|讨厌|偏好|爱吃|爱喝"
+    r"|在[^，,。；;]{1,12}(?:工作|上班|上学|读书)"
+    r"|是(?:个|一名|一位)?[^，,。；;]{0,8}(?:人|工程师|学生|老师|程序员|设计师|医生))"
+    r"|\b(?:my (?:name|birthday)|i (?:am|'m) (?:a|an)|i live|i work|i prefer|i usually|i always|i'?m allergic)\b",
+    re.IGNORECASE,
+)
+_PREFERENCE_LIKE = re.compile(
+    r"偏好|喜好|习惯|规则|原则|以后|今后|总是|每次|默认|每天最多|每周最多"
+    r"|\b(?:preference|prefer|habit|rule|always|style)\b",
+    re.IGNORECASE,
+)
+_CJK = re.compile(r"[一-鿿]")
+_LATIN = re.compile(r"[a-z0-9]{2,}")
+
+GROUNDED_RATIO = 0.5          # 写入内容至少一半的字片段要出现在本轮原话里
+# 算重合度前先去掉模型改写时常加的套话（"用户偏好…""User prefers…"），只比实际内容
+_GENERIC = re.compile(
+    r"用户|偏好|喜欢|习惯|通常|一般|总是|平时|我的?|他的?|她的?"
+    r"|\b(?:user'?s?|prefers?|likes?|loves?|usually|always|the|an?|is|are|to)\b",
+    re.IGNORECASE,
+)
+
+
+def _tokens(text: str) -> set[str]:
+    """中文按连续汉字段取相邻两字（单字段取单字），拉丁按词。"""
+    text = (text or "").lower()
+    out: set[str] = set()
+    for run in re.findall(r"[一-鿿]+", text):
+        if len(run) > 1:
+            out.update(run[i:i + 2] for i in range(len(run) - 1))
+        else:
+            out.add(run)
+    out.update(_LATIN.findall(text))
+    return out
+
+
+def grounding(value: str, turn: str) -> float:
+    """写入内容与本轮原话的重合度（中文按相邻两字、拉丁按词）。"""
+    value = str(value or "").strip()
+    if not value:
+        return 0.0
+    tokens = _tokens(_GENERIC.sub(" ", value)) or _tokens(value)
+    if not tokens:
+        return 1.0 if value in (turn or "") else 0.0
+    return len(tokens & _tokens(turn)) / len(tokens)
+
+
+@dataclass(frozen=True)
+class TurnIntent:
+    """一轮用户原话里与"长期记忆"有关的信号。"""
+
+    text: str
+    explicit: bool = False        # 明确要求长期记住（不在引号里、不是转述、不是提问）
+    negated: bool = False         # 明确不让记 / 只用于这次
+    temporary: bool = False       # 临时安排（且没有明确的长期要求）
+    self_stable: bool = False     # 稳定的个人自述（我叫 / 住在 / 对…过敏 / 习惯…）
+    stable_clauses: tuple[str, ...] = ()   # 哪几个分句是稳定自述（分句里没有时间词）
+    explicit_scopes: tuple[str, ...] = ()  # "记住"实际指向的内容（只到本句结束）
+    plan_clauses: tuple[str, ...] = ()     # 临时待办 / 计划分句（未来时间、安排类词）
+    past_clauses: tuple[str, ...] = ()     # 已经发生的事（上周 / 昨天 / 买了…）
+    clauses: tuple[str, ...] = ()
+    reasons: tuple[str, ...] = ()
+
+
+def _sentence_bounds(text: str, pos: int) -> tuple[int, int]:
+    start = max((x.end() for x in _SENTENCE_END.finditer(text, 0, pos)), default=0)
+    m = _SENTENCE_END.search(text, pos)
+    return start, (m.start() if m else len(text))
+
+
+def _scope_of(text: str, start_pos: int, end_pos: int) -> str:
+    """"记住"指向的内容：标记之后到本句结束；标记在句尾（"这个要记住"）时取标记之前。"""
+    s_start, s_end = _sentence_bounds(text, start_pos)
+    after = _SCOPE_LEAD.sub("", text[end_pos:s_end]).strip()
+    if after:
+        return after
+    return text[s_start:start_pos].strip(" ：:，,、")
+
+
+def classify_turn(text: str) -> TurnIntent:
+    raw = str(text or "")
+    main = _QUOTED.sub(" ", raw)                     # 引号里的"记住"是引用，不是授权
+    reasons: list[str] = []
+    negated = bool(_NEGATION.search(main))
+    if negated:
+        reasons.append("否定指令")
+
+    explicit = False
+    scopes: list[str] = []
+    for m in _EXPLICIT.finditer(main):
+        clause_start = max((x.end() for x in _CLAUSE_END.finditer(main, 0, m.start())), default=0)
+        before = main[clause_start:m.start()]
+        after = main[m.end():m.end() + 3]
+        if _EXPLICIT_NOT_REQUEST_AFTER.match(after):
+            continue                                 # 记住了吗 / 记住的…：提问或回顾
+        if _REPORTED.search(before):
+            reasons.append("转述他人的'记住'")
+            continue
+        if _SELF_REMEMBERED_BEFORE.search(before) and not _ASKED_ME_BEFORE.search(before):
+            continue                                 # 我记住了：用户自己的状态（"帮我记住"不算）
+        prefix = main[max(0, m.start() - 3):m.start()]
+        if re.search(r"(?:别|不要|不用)$", prefix) and not m.group(0).startswith(("别忘", "不要忘")):
+            continue                                 # 别记住：交给否定
+        explicit = True
+        scope = _scope_of(main, m.start(), m.end())
+        if scope:
+            scopes.append(scope)
+    durable = _DURABLE.search(main)
+    if durable and not negated:
+        explicit = True
+        d_start, d_end = _sentence_bounds(main, durable.start())
+        scopes.append(main[d_start:d_end].strip())
+        reasons.append("明确的长期范围")
+    elif explicit:
+        reasons.append("明确要求记住")
+    if _QUOTED.search(raw) and _EXPLICIT.search(raw) and not explicit:
+        reasons.append("'记住'只出现在引号里")
+
+    temporal = bool(_TEMPORAL.search(main))
+    temporary = (not explicit) and (
+        (temporal and bool(_PLAN_INTENT.search(main))) or bool(_PLAN_STRONG.search(main))
+    )
+    if temporary:
+        reasons.append("临时安排")
+    # 按分句看：一句话里可以既有稳定自述又有临时安排（"我住在杭州，这周末想去西湖"），
+    # 只有不带时间词的那个分句算稳定自述，写入内容必须落在它上面。
+    clauses = tuple(c.strip() for c in _CLAUSE_END.split(main) if c and c.strip())
+    stable = tuple(c for c in clauses if _SELF_STABLE.search(c) and not _TEMPORAL.search(c))
+    if stable:
+        reasons.append("稳定自述")
+    plan = tuple(
+        c for c in clauses
+        if not _PAST.search(c) and (
+            _FUTURE_TIME.search(c) or _PLAN_STRONG.search(c)
+            or (_TEMPORAL.search(c) and _PLAN_INTENT.search(c)))
+    )
+    if plan and not temporary:
+        reasons.append("含临时待办分句")
+    past = tuple(c for c in clauses if _PAST.search(c) and c not in plan)
+    return TurnIntent(text=raw, explicit=explicit, negated=negated, temporary=temporary,
+                      self_stable=bool(stable), stable_clauses=stable,
+                      explicit_scopes=tuple(dict.fromkeys(scopes)), plan_clauses=plan,
+                      past_clauses=past, clauses=clauses, reasons=tuple(reasons))
+
+
+def _lang_mismatch(value: str, reference: str) -> bool:
+    return bool(_CJK.search(value or "")) != bool(_CJK.search(reference or ""))
+
+
+@dataclass
+class GateRecord:
+    tool: str
+    allowed: bool
+    reason: str
+
+
+@dataclass
+class MemoryWriteGate:
+    """长期记忆写入门控：每轮 ``begin_turn``，按本轮原话放行或拦截。
+
+    没有开始过对话轮（例如测试或宿主直接调执行器）时不表态，保持旧行为。
+    """
+
+    intent: TurnIntent | None = None
+    records: list[GateRecord] = field(default_factory=list)
+
+    def begin_turn(self, text: str) -> TurnIntent:
+        self.intent = classify_turn(text)
+        self.records = []
+        return self.intent
+
+    def end_turn(self) -> None:
+        """本轮结束：之后的写入不再沿用这一轮的判断（记录保留，供事后查看）。"""
+        self.intent = None
+
+    def blocked_tools(self) -> list[str]:
+        return [r.tool for r in self.records if not r.allowed]
+
+    # --- 判定 ---
+    def decide(self, tool: str, arguments: dict[str, Any]) -> tuple[bool, str]:
+        intent = self.intent
+        if intent is None:
+            return True, "未在对话轮内，门控不表态"
+        args = arguments or {}
+        if tool == "remember_fact":
+            value = str(args.get("value", ""))
+            ok, why = self._decide_fact(intent, value)
+        elif tool == "remember_event":
+            text = " ".join([str(args.get("what", "")), str(args.get("tag", "")),
+                             " ".join(str(t) for t in (args.get("topics") or []))])
+            ok, why = self._decide_event(intent, text, str(args.get("what", "")))
+        else:
+            ok, why = True, "非长期记忆工具"
+        self.records.append(GateRecord(tool=tool, allowed=ok, reason=why))
+        return ok, why
+
+    def _explicit_match(self, intent: TurnIntent, value: str) -> tuple[bool, str]:
+        """授权只覆盖"记住"指向的那句话（2026-12-09 复审：不能拿整轮文本比）。"""
+        scope = " ".join(intent.explicit_scopes)
+        if not scope:
+            return False, "找不到用户要求记住的具体内容"
+        score = grounding(value, scope)
+        if score >= GROUNDED_RATIO:
+            return True, "用户本轮明确要求长期记住"
+        if _lang_mismatch(value, scope):
+            return False, ("要写的内容和用户原话不是同一种语言，无法核对是不是用户要求记住的那句话；"
+                           "请用用户原话的说法写入")
+        return False, f"要写的内容不是用户本轮要求记住的那句话（重合度 {score:.0%}）"
+
+    def _decide_fact(self, intent: TurnIntent, value: str) -> tuple[bool, str]:
+        if intent.negated:
+            return False, "用户本轮明确说不要记 / 只用于这次"
+        explicit_miss = ""
+        if intent.explicit:
+            ok, why = self._explicit_match(intent, value)
+            if ok:
+                return True, why
+            explicit_miss = why
+        if intent.stable_clauses and grounding(value, " ".join(intent.stable_clauses)) >= GROUNDED_RATIO:
+            return True, "用户本轮的稳定自述"
+        if intent.plan_clauses and grounding(value, " ".join(intent.plan_clauses)) >= GROUNDED_RATIO:
+            return False, "这是本轮的临时安排，用户没有要求长期记住"
+        if explicit_miss:
+            return False, explicit_miss
+        if intent.temporary:
+            return False, "这是本轮的临时安排，用户没有要求长期记住"
+        return False, "用户本轮没有明确要求长期记住，暂不跨会话写入"
+
+    def _decide_event(self, intent: TurnIntent, text: str, what: str) -> tuple[bool, str]:
+        if intent.negated:
+            return False, "用户本轮明确说不要记 / 只用于这次"
+        if _PREFERENCE_LIKE.search(text):
+            # 把偏好伪装成事件写进时间线，是 remember_fact 的同条绕路，按事实的规则判
+            return self._decide_fact(intent, what)
+        if intent.explicit_scopes and grounding(what, " ".join(intent.explicit_scopes)) >= GROUNDED_RATIO:
+            return True, "用户本轮明确要求记录这件事"
+        # 2026-12-09 二次复审：改述能绕开"和计划分句的重合度"（"这个周六去超市"→"星期六采购日用品"），
+        # 所以不再只靠黑名单。先看事件自身：带未来时间、没有已发生标记 → 临时待办。
+        if _FUTURE_TIME.search(what) and not _PAST.search(what):
+            return False, "这是一件还没发生的临时待办，用户没有要求记录"
+        if intent.plan_clauses and grounding(what, " ".join(intent.plan_clauses)) >= GROUNDED_RATIO:
+            return False, "这是本轮的临时待办 / 计划，用户没有要求记录"
+        # 白名单：本轮有明确"记住"、临时安排或待办分句时，事件必须落在允许的内容上——
+        # 已经发生的事、稳定自述；没有"记住"时再加上不属于待办的普通分句。落不上就拒绝。
+        if intent.explicit or intent.temporary or intent.plan_clauses:
+            allowed = [*intent.past_clauses, *intent.stable_clauses]
+            if not intent.explicit and not intent.temporary:
+                allowed += [c for c in intent.clauses
+                            if c not in intent.plan_clauses and c not in allowed]
+            if allowed and grounding(what, " ".join(allowed)) >= GROUNDED_RATIO:
+                return True, "本轮提到的已经发生的事 / 稳定情况"
+            if intent.explicit:
+                return False, "用户本轮只要求记住指定的内容，这件事不在其中"
+            return False, "这是本轮的临时安排，用户没有要求记录"
+        return True, "普通事件记录"
+
+    def authorized_transcript(self, text: str, source: str) -> str | None:
+        """规则兜底 / 数字补充（不经过工具）写入前取"允许写的那部分原话"；None = 不写。
+
+        - 否定 → 不写；
+        - 有明确"记住" → 只给它指向的那句话，再加稳定自述分句；
+        - 临时安排的一轮 → 只给稳定自述和已经发生的事；
+        - 其他 → 去掉临时待办分句后的原话（没有待办分句时原样返回）。
+        """
+        intent = classify_turn(text) if self.intent is None else self.intent
+        if intent.negated:
+            parts: list[str] = []
+        elif intent.explicit:
+            scope = " ".join(intent.explicit_scopes)
+            parts = [*intent.explicit_scopes,
+                     *(c for c in intent.stable_clauses if grounding(c, scope) < GROUNDED_RATIO)]
+        elif intent.temporary:
+            parts = [*intent.stable_clauses, *intent.past_clauses]
+        elif not intent.plan_clauses:
+            parts = [text]
+        else:
+            parts = [c for c in intent.clauses if c not in intent.plan_clauses]
+        authorized = "，".join(dict.fromkeys(p for p in parts if p)) or None
+        self.records.append(GateRecord(
+            tool=source, allowed=authorized is not None,
+            reason=("" if authorized is not None
+                    else ("否定指令" if intent.negated else "临时安排")),
+        ))
+        return authorized
+
+    def allow_transcript_write(self, text: str, source: str) -> bool:
+        return self.authorized_transcript(text, source) is not None
+
+    def gate_for(self, tool: str):
+        """给 ToolGovernance.gate 用的函数：(arguments, subject) -> GateDecision。"""
+        from yai_core.governance import GateDecision
+
+        def _gate(arguments: dict[str, Any], subject: Any) -> GateDecision:
+            ok, why = self.decide(tool, arguments)
+            if ok:
+                return GateDecision()
+            return GateDecision(reject=(
+                f"未写入长期记忆：{why}。这条内容只在本次对话里有效；"
+                "不要告诉用户已经记住。如果用户希望以后都按这个来，请他明确说\u201c记住……\u201d。"
+            ))
+
+        return _gate

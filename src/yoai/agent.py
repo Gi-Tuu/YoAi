@@ -29,7 +29,7 @@ class YoAiEvent:
     type: Any
     data: dict[str, Any]
 
-from yoai.capabilities import PersonalCapabilities
+from yoai.capabilities import MemoryWriteGate, PersonalCapabilities
 from yoai.context import PersonalContext
 from yoai.goals import GoalManager
 
@@ -111,6 +111,9 @@ class YoAiAgent:
             self.temporal_memory = temporal_memory   # 允许注入自定义实例
         self.memory_fallback = bool(memory_fallback)
         self.number_supplement = bool(number_supplement)
+        # 长期记忆写入门控（2026-12-09）：按用户本轮原话决定 remember_fact / remember_event
+        # 能不能跨会话落盘；临时安排、否定、转述、旧轮授权都不自动放行（见 capabilities.py）。
+        self.memory_gate = MemoryWriteGate()
         self.capabilities = PersonalCapabilities(
             self.context, self.goals, self.temporal_memory
         )
@@ -120,7 +123,8 @@ class YoAiAgent:
         # None=关闭（Core 默认不验收）；也可注入自定义 verifier。
         from yoai.verification import build_default_verifier, make_context_assertion
         if outcome_verifier == "auto":
-            verifier = build_default_verifier(make_context_assertion(self.context))
+            verifier = build_default_verifier(
+                make_context_assertion(self.context), memory_gate=self.memory_gate)
         else:
             verifier = outcome_verifier
         # memory 必须在构造时传入：Core 的 AgentLoop 在构造时就绑定 memory 引用，
@@ -218,7 +222,7 @@ class YoAiAgent:
         project_name: str = "",
     ) -> list[Any]:
         """构造基础工具表（capabilities + 实操 + meta），__init__ 与 refresh 共用。"""
-        specs = discover(self.capabilities)
+        specs = [self._with_memory_gate(s) for s in discover(self.capabilities)]
         # 实操工具（文件/联网）：Core 公开 API 注册，内核零改动、升级兼容。
         # 默认关闭，验证后再决定是否设默认。
         if builtin_tools:
@@ -292,6 +296,29 @@ class YoAiAgent:
         # request_capability 由 Core 的 discovery 机制注册为 meta_tool 并拦截处理。
         specs.append(self._build_list_tools_spec())
         return specs
+
+    def _with_memory_gate(self, spec: Any) -> Any:
+        """给长期记忆写入工具挂门控（Core 的 ToolGovernance.gate，handler 之前判定）。
+
+        被拦下的调用不进 handler：收据 not_started、没有副作用，模型收到真实的拒绝原因。
+        已有 gate 时先跑原 gate，原 gate 拒绝就以它为准。
+        """
+        gate_owner = getattr(self, "memory_gate", None)
+        if gate_owner is None or getattr(spec, "name", "") not in ("remember_fact", "remember_event"):
+            return spec
+        from dataclasses import replace as _replace
+
+        memory_gate = gate_owner.gate_for(spec.name)
+        previous = getattr(spec.governance, "gate", None)
+        if previous is None:
+            combined = memory_gate
+        else:
+            def combined(arguments, subject, _prev=previous, _mine=memory_gate):
+                decision = _prev(arguments, subject)
+                if decision is not None and getattr(decision, "reject", ""):
+                    return decision
+                return _mine(arguments, subject)
+        return _replace(spec, governance=_replace(spec.governance, gate=combined))
 
     def _build_list_tools_spec(self) -> Any:
         """构造 list_tools 工具：运行时读 Core registry（真实全量工具表）。"""
@@ -459,6 +486,7 @@ class YoAiAgent:
     async def astream(self, task: str):
         """驱动 Core 执行任务，逐条透出内核事件（不改动事件语义）。"""
         self.reset_write_stats()   # 旁路：本轮写入统计清零
+        self.memory_gate.begin_turn(task)   # 长期记忆门控只认本轮原话
         try:
             self.refresh_tools()   # 插件热加载（无 plugins 目录时零开销）
         except Exception:  # noqa: BLE001
@@ -553,25 +581,41 @@ class YoAiAgent:
             for extra in _drain_model_events():
                 yield extra
         # 阶段B/C：确定性补充（均 opt-in，默认关闭；失败不能反噬主任务）
-        if self.temporal_memory is None or not (self.memory_fallback or self.number_supplement):
-            return
-        turns = [{"role": "user", "content": task}]
-        if final_text:
-            turns.append({"role": "assistant", "content": final_text})
+        # 不经过工具，所以同样先问长期记忆门控：否定指令或临时安排时不补写。
+        try:
+            if self.temporal_memory is None or not (self.memory_fallback or self.number_supplement):
+                return
+            self._transcript_supplements(task, final_text)
+        finally:
+            self.memory_gate.end_turn()
+
+    def _transcript_supplements(self, task: str, final_text: str) -> None:
+        def _turns(authorized: str) -> list[dict[str, str]]:
+            # 只把门控允许的那部分用户原话交给规则抽取；整轮都被允许时才带上助手回复
+            # （临时安排那一轮，助手回复复述的也是临时安排）。
+            turns = [{"role": "user", "content": authorized}]
+            if final_text and authorized == task:
+                turns.append({"role": "assistant", "content": final_text})
+            return turns
+
         # 阶段B：模型本轮一个都没记 + 用户话有事实信号 → 规则兜底
         if (self.memory_fallback
                 and self.last_write_stats()["events"] == 0
                 and self._has_memory_worthy_fact(task)):
-            try:
-                self.temporal_memory.remember_from_transcript(turns)
-            except Exception:  # noqa: BLE001
-                pass
+            authorized = self.memory_gate.authorized_transcript(task, "memory_fallback")
+            if authorized and self._has_memory_worthy_fact(authorized):
+                try:
+                    self.temporal_memory.remember_from_transcript(_turns(authorized))
+                except Exception:  # noqa: BLE001
+                    pass
         # 阶段C：无条件叠加数字事实（内部按 existing 去重，不重复写）
         if self.number_supplement:
-            try:
-                self.temporal_memory.supplement_number_facts(turns)
-            except Exception:  # noqa: BLE001
-                pass
+            authorized = self.memory_gate.authorized_transcript(task, "number_supplement")
+            if authorized:
+                try:
+                    self.temporal_memory.supplement_number_facts(_turns(authorized))
+                except Exception:  # noqa: BLE001
+                    pass
 
     @staticmethod
     def is_done(event: Any) -> bool:

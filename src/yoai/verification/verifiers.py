@@ -33,7 +33,36 @@ class ReceiptVerifier:
     - 全部 receipt succeeded → verified_success；
     - 有 unknown → partial；
     - 无 receipt 证据 → not_verifiable（不假装验收过）。
+
+    长期记忆门控（2026-12-09）：本轮被门控拦下的记忆写入，在 Core 里是 handler 之前的拒绝，
+    收据为 ``not_started``、没有副作用。它既不是"工具执行成功"，也不是"任务失败"，
+    所以从收据里剔除：剩下别的工具就按别的工具判（不把整轮虚报成记忆写入成功），
+    什么都不剩就是 not_verifiable。``blocked_tools`` 由宿主注入，返回本轮被拦的工具名。
     """
+
+    def __init__(self, blocked_tools: Callable[[], Sequence[str]] | None = None) -> None:
+        self.blocked_tools = blocked_tools
+
+    def _drop_gate_blocked(self, receipts: list[Evidence]) -> tuple[list[Evidence], int]:
+        if self.blocked_tools is None:
+            return receipts, 0
+        try:
+            pending: dict[str, int] = {}
+            for name in self.blocked_tools() or ():
+                pending[str(name)] = pending.get(str(name), 0) + 1
+        except Exception:  # noqa: BLE001 - 取不到门控记录就按旧规则判，不吞成成功
+            return receipts, 0
+        kept: list[Evidence] = []
+        dropped = 0
+        for e in receipts:
+            detail = getattr(e, "detail", None) or {}
+            tool = str(detail.get("tool", ""))
+            if detail.get("status") == "not_started" and pending.get(tool, 0) > 0:
+                pending[tool] -= 1
+                dropped += 1
+                continue
+            kept.append(e)
+        return kept, dropped
 
     async def verify(
         self,
@@ -43,10 +72,12 @@ class ReceiptVerifier:
         metadata: Mapping[str, Any] | None = None,
     ) -> VerificationResult:
         receipts = [e for e in evidence if getattr(e, "kind", "") == "receipt"]
+        receipts, gated = self._drop_gate_blocked(receipts)
         if not receipts:
             return VerificationResult(
                 status="not_verifiable", goal=goal,
-                reason="无执行收据证据，工具层面无法验收",
+                reason=(f"{gated} 次长期记忆写入被门控拦下、未落盘，不算成功也不算失败"
+                        if gated else "无执行收据证据，工具层面无法验收"),
             )
         oks = [bool(getattr(e, "ok", False)) for e in receipts if getattr(e, "ok", None) is not None]
         unknowns = [e for e in receipts if getattr(e, "ok", None) is None]
@@ -67,9 +98,10 @@ class ReceiptVerifier:
                 status="unknown", goal=goal, confidence=0.3,
                 reason=f"工具收据均为未知状态：{reasons}", evidence=tuple(receipts),
             )
+        note = f"（另有 {gated} 次长期记忆写入被门控拦下、未落盘，不计入）" if gated else ""
         return VerificationResult(
             status="verified_success", goal=goal, confidence=0.85,
-            reason=f"全部工具收据成功：{reasons}", evidence=tuple(receipts),
+            reason=f"全部工具收据成功：{reasons}{note}", evidence=tuple(receipts),
         )
 
 
@@ -199,12 +231,14 @@ def _skip_note(skipped: Sequence[VerificationResult]) -> str:
     return f"（{len(skipped)} 个验收器不适用：{reasons}）" if reasons else f"（{len(skipped)} 个验收器不适用）"
 
 
-def build_default_verifier(assertion: AssertionFn | None = None):
+def build_default_verifier(assertion: AssertionFn | None = None, *, memory_gate: Any = None):
     """组合收据验收 + 状态断言（最坏情况优先，不适用的不参与合并）。
 
     无断言时只装收据验收器；全部不适用时结果为 not_verifiable（诚实）。
+    ``memory_gate``（可选）：长期记忆门控，提供 ``blocked_tools()``，见 ReceiptVerifier。
     """
-    verifiers: list[Any] = [ReceiptVerifier()]
+    blocked = getattr(memory_gate, "blocked_tools", None) if memory_gate is not None else None
+    verifiers: list[Any] = [ReceiptVerifier(blocked if callable(blocked) else None)]
     if assertion is not None:
         verifiers.append(StateAssertionVerifier(assertion))
     return SkipUndecidedComposite(verifiers)

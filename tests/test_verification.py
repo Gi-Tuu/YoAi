@@ -185,3 +185,47 @@ def test_attribution_uses_hard_verification_not_status(tmp_path):
     store.add(ev)
     a = AttributionEngine(store).attribute(ev)
     assert a.cause != "none"  # 不能当成功放过
+
+
+# --- 长期记忆门控（2026-12-09）：被拦下的写入不算成功、也不把普通任务判失败 ---
+def test_receipt_drops_gate_blocked_memory_write():
+    blocked = ReceiptVerifier(lambda: ["remember_fact"])
+    only = asyncio.run(blocked.verify("这周末想理一下", evidence=[
+        _receipt("remember_fact", "not_started", None)]))
+    assert only.status == "not_verifiable" and "门控拦下" in only.reason
+
+    mixed = asyncio.run(blocked.verify("这周末想理一下", evidence=[
+        _receipt("remember_fact", "not_started", None), _receipt("list_facts", "succeeded", True)]))
+    assert mixed.status == "verified_success"
+    assert "list_facts" in mixed.reason and "门控拦下" in mixed.reason
+    assert all("remember_fact" not in str(e.summary) for e in mixed.evidence)
+
+
+def test_receipt_without_gate_record_keeps_old_rule():
+    """没被门控拦的 not_started（例如参数错误）仍按原规则判，不被悄悄剔除。"""
+    r = asyncio.run(ReceiptVerifier(lambda: []).verify("t", evidence=[
+        _receipt("remember_fact", "not_started", None)]))
+    assert r.status == "unknown"
+    r = asyncio.run(ReceiptVerifier(lambda: ["remember_fact"]).verify("t", evidence=[
+        _receipt("remember_fact", "not_started", None), _receipt("remember_fact", "not_started", None)]))
+    assert r.status == "unknown"                       # 只拦了一次，另一条照旧
+
+
+def test_build_default_verifier_uses_memory_gate():
+    class Gate:
+        def blocked_tools(self):
+            return ["remember_fact"]
+    verifier = build_default_verifier(make_context_assertion(FakeContext({})), memory_gate=Gate())
+    r = asyncio.run(verifier.verify("周六下午得出门", evidence=[
+        _receipt("remember_fact", "not_started", None)]))
+    assert r.status == "not_verifiable"
+
+
+def test_assertion_skips_negated_or_quoted_remember():
+    v = StateAssertionVerifier(make_context_assertion(FakeContext({})))
+    for goal in ("别记住这个：城市是杭州", "他说\u201c记住城市是杭州\u201d", "我朋友让我记住他的城市是杭州"):
+        r = asyncio.run(v.verify(goal, evidence=[]))
+        assert r.status == "not_verifiable", (goal, r.reason)
+    # 本人明确要求、但没落盘 → 仍然判失败（门控没有把真失败藏起来）
+    r = asyncio.run(v.verify("记住我的城市是杭州", evidence=[]))
+    assert r.status == "verified_failure"
