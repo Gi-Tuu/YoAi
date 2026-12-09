@@ -686,6 +686,12 @@ button.primary { background: var(--brick); color: var(--on-accent); border-color
 .sched-denied { margin-top: 4px; font-size: var(--fs-cap); color: var(--bad); }
 @media (max-width: 860px) { .sched-layout { grid-template-columns: 1fr; } }
 
+/* ---- 离线演示提示（未配置真实网关，2026-12-09） ---- */
+.offline-demo-banner { margin: 0 var(--sp-3) var(--sp-2); padding: 7px 10px;
+  border: 1px solid var(--warn); background: var(--surface); font-size: var(--fs-note);
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.offline-demo-banner strong { color: var(--warn); font-weight: 600; }
+
 /* ---- 上次被打断的对话（S5-2） ---- */
 .interrupted-banner { margin: 0 var(--sp-3) var(--sp-2); border: 1px solid var(--warn); background: var(--surface); }
 .interrupted-item { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2);
@@ -696,3 +702,19 @@ button.primary { background: var(--brick); color: var(--on-accent); border-color
 .interrupted-dim { color: var(--dim); font-size: var(--fs-cap); }
 .interrupted-input { word-break: break-all; }
 .interrupted-actions { display: flex; gap: 6px; flex-shrink: 0; }
+
+/* ---- 模型配置页（2026-12-09：用户自填网关） ---- */
+.model-config-page { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-5) var(--sp-6); }
+.model-config-state { margin: var(--sp-2) 0; padding: 6px 10px; font-size: var(--fs-note);
+  color: var(--ok); border: 1px solid var(--ok); background: var(--surface); }
+.model-config-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3);
+  margin-top: var(--sp-3); }
+.model-config-field { display: flex; flex-direction: column; gap: 4px;
+  font-size: var(--fs-note); color: var(--dim); }
+.model-config-field input, .model-config-field select { padding: 5px 8px;
+  background: var(--bg); color: var(--ink); border: 1px solid var(--rule);
+  font-family: var(--mono); font-size: var(--fs-note); }
+.model-config-actions { display: flex; gap: var(--sp-2); margin-top: var(--sp-4); }
+.model-config-actions .primary { color: var(--accent); border-color: var(--accent); }
+.model-config-hint { font-size: var(--fs-cap); color: var(--dim); margin-top: var(--sp-3); }
+@media (max-width: 860px) { .model-config-page { padding: var(--sp-3); } }

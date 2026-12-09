@@ -22,6 +22,7 @@ import { McpPage } from "./components/McpPage";
 import { SkillPage } from "./components/SkillPage";
 import { MetaPage } from "./components/MetaPage";
 import { SchedulerPage } from "./components/SchedulerPage";
+import { ModelConfigPage } from "./components/ModelConfigPage";
 import { InterruptedBanner } from "./components/InterruptedBanner";
 import { ModalConfirm, ModalInput } from "./components/Dialog";
 import { MessageActions } from "./components/MessageActions";
@@ -169,7 +170,7 @@ export default function App() {
   const [floating, setFloating] = useState(false);
   const savedWindow = useRef<Awaited<ReturnType<typeof shrinkWindow>> | null>(null);
   const changingWindow = useRef(false);
-  const [page, setPage] = useState<"chat" | "comms" | "galaxy" | "boundary" | "mcp" | "skill" | "meta" | "schedule">("chat");
+  const [page, setPage] = useState<"chat" | "comms" | "galaxy" | "boundary" | "mcp" | "skill" | "meta" | "schedule" | "model">("chat");
   const [snap, setSnap] = useState<SnapshotMsg | null>(null);
   const [interrupted, setInterrupted] = useState<InterruptedTurn[]>([]);   // S5-2 上次被打断的轮次
   const [permission, setPermission] = useState<{
@@ -377,6 +378,12 @@ export default function App() {
   const percent = usage ? Math.round(100 * used / usage.limit) : 0;
   const contextLabel = usage ? `历史与草稿约 ${used.toLocaleString()} / ${usage.limit.toLocaleString()} 字符（${percent}%）` : "正在读取上下文";
   const modelOptions = snap?.model_options ?? [];
+  // 没配真实网关时 runtime 会静默降级到 DemoModel —— 必须让用户看见，别误以为是真 AI。
+  // model_id 缺失时（旧版本 runtime）若只有 demo 选项，同样提示。
+  const offlineDemo = ready && (
+    snap?.model_id === "demo" ||
+    (!snap?.model_id && modelOptions.length > 0 && modelOptions.every((m) => m.id === "demo"))
+  );
   const runList = useMemo(() => [...runs.values()], [runs]);
   const sessions = snap?.sessions ?? [];
 
@@ -502,6 +509,8 @@ export default function App() {
                 onClick={() => setPage("skill")}>技能</button>
         <button className={`nav-item ${page === "meta" ? "active" : ""}`} title="元策略" aria-current={page === "meta" ? "page" : undefined}
                 onClick={() => setPage("meta")}>元策略</button>
+        <button className={`nav-item ${page === "model" ? "active" : ""}`} title="模型配置" aria-current={page === "model" ? "page" : undefined}
+                onClick={() => setPage("model")}>模型</button>
         <div className="nav-spacer" />
         <button className="nav-item ghost" title="切换纸墨主题" onClick={toggleTheme}>
           {theme === "light" ? "墨" : "纸"}
@@ -561,6 +570,12 @@ export default function App() {
                 onSwitch={(sid) => { void ipc.switchSession(sid).catch((e) => setErr(String(e))); }}
                 onDismiss={(runId) => { void ipc.dismissInterrupted(runId).catch((e) => setErr(String(e))); }}
               />
+              {offlineDemo && (
+                <div className="offline-demo-banner" role="status" aria-label="模型配置提示">
+                  <strong>离线演示模式</strong>
+                  <span>当前未配置真实模型网关，回复由本地演示模型生成，不代表真实 AI 能力。请参照 .env.example 配置你自己的网关。</span>
+                </div>
+              )}
               <div className="composer">
                 <div className="composer-toolbar">
                   <button type="button" className="attach-btn" title="添加附件"
@@ -629,6 +644,7 @@ export default function App() {
         {page === "mcp" && <McpPage />}
         {page === "skill" && <SkillPage />}
         {page === "meta" && <MetaPage />}
+        {page === "model" && <ModelConfigPage />}
         {page === "schedule" && (
           <SchedulerPage onOpenSession={(sid) => { void ipc.switchSession(sid); setPage("chat"); }} />
         )}

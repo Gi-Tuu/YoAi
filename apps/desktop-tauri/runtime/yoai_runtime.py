@@ -65,7 +65,8 @@ from protocol import (  # noqa: E402  (自举后导入)
     attachment_ready, boundary_state, browser_opened, chat_msg, chat_state,
     encode, error, event, file_changed, file_content, file_tree, final,
     evolution_report, feedback_recorded, mcp_ack, mcp_config, mcp_state,
-    message_updated, permission_state, ready, rsi_meta_ack, rsi_meta_state,
+    message_updated, model_config, model_config_ack,
+    permission_state, ready, rsi_meta_ack, rsi_meta_state,
     rsi_promoted, rsi_rolled_back, rsi_triggered, rsi_validated, share_exported,
     skill_ack, skill_config, skill_ct_result, skill_market_state, skill_state,
     snapshot, status,
@@ -170,6 +171,9 @@ class Runtime:
         self.skill_store = SkillStore(data_dir)
         self.skill_market = SkillMarket(data_dir, self.skill_store)
         channel_cb = make_sidecar_channel(self._request_host)
+        # 用户在配置页保存的模型网关 → 注入环境变量（仅内存），再枚举可用模型
+        from yoai.model_config import ModelConfig
+        ModelConfig(data_dir).apply_to_env()
         self.model_options = available_main_models()
         preferred = UserConfig(data_dir).load().get("desktop_model")
         self.model_id = preferred if isinstance(preferred, str) and preferred in self.model_options else next(iter(self.model_options))
@@ -419,6 +423,100 @@ class Runtime:
         self.model_id = model_id
         await self._push_snapshot()
         await self._push_permission_state()
+
+    async def _handle_model_config(self, typ: str, cmd: dict[str, Any]) -> None:
+        """模型网关配置：读取（脱敏）/ 保存并生效 / 测试连接。"""
+        from yoai.model_config import ModelConfig
+        cfg = ModelConfig(_data_dir())
+        try:
+            if typ == "model.config_get":
+                await self.send(model_config(config=cfg.masked()))
+                return
+
+            if typ == "model.config_test":
+                # 用请求里的临时配置做最小验证，不落盘、不改当前生效配置
+                patch = {k: cmd.get(k, "") for k in
+                         ("backend", "base_url", "api_key", "model")}
+                headers = cmd.get("headers") or {}
+                patch["headers"] = headers if isinstance(headers, dict) else {}
+                ok, detail = await asyncio.to_thread(self._test_model_config, patch)
+                await self.send(model_config_ack(
+                    message=f"连接{'成功' if ok else '失败'}：{detail}",
+                    config=cfg.masked(),
+                ))
+                return
+
+            # model.config_set
+            patch = {k: cmd.get(k, "") for k in
+                     ("backend", "base_url", "api_key", "model")}
+            headers = cmd.get("headers") or {}
+            patch["headers"] = headers if isinstance(headers, dict) else {}
+            cfg.save(patch)
+            cfg.apply_to_env()
+            # 重建主对话模型：有任务在跑时不打断（与 _select_model 同口径）
+            if self.agent is not None and not any(not t.done() for t in self.tasks.values()):
+                from yoai.bootstrap import available_main_models, build_main_model
+                from yoai.user_config import UserConfig
+                self.model_options = available_main_models()
+                data_dir = _data_dir()
+                saved = UserConfig(data_dir).load().get("desktop_model")
+                model_id = saved if isinstance(saved, str) and saved in self.model_options \
+                    else next(iter(self.model_options))
+                provider, _archive = build_main_model(data_dir, model_id=model_id)
+                self.sessions.replace_model_factory(lambda: provider)
+                self.agent = self.sessions.current_agent()
+                self.model_id = model_id
+                await self._push_snapshot()
+                await self._push_permission_state()
+            await self.send(model_config_ack(
+                message="模型配置已保存并生效", config=cfg.masked(),
+            ))
+        except (ValueError, OSError) as exc:
+            await self.send(error("model", f"模型配置操作失败：{exc}"))
+
+    @staticmethod
+    def _test_model_config(patch: dict[str, Any]) -> tuple[bool, str]:
+        """最小连通性验证：列模型 + 一句 chat，不发真实任务。key 不回显。"""
+        backend = str(patch.get("backend", "openai")).strip().lower()
+        base = str(patch.get("base_url", "")).strip().rstrip("/")
+        key = str(patch.get("api_key", "")).strip()
+        model = str(patch.get("model", "")).strip()
+        if not (base and key and model):
+            return False, "URL / API Key / 模型名不能为空"
+        # 临时覆盖环境变量，测试后恢复：不能污染当前正在生效的配置
+        keys = (("YOAI_RESPONSES_BASE_URL", "YOAI_RESPONSES_API_KEY",
+                 "YOAI_RESPONSES_MODEL", "YOAI_RESPONSES_HEADERS")
+                if backend == "responses" else
+                ("YOAI_BASE_URL", "YOAI_API_KEY", "YOAI_MODEL"))
+        saved = {k: os.environ.get(k) for k in keys}
+        try:
+            from yoai.models.responses_adapter import ResponsesAdapter
+            if backend == "responses":
+                adapter = ResponsesAdapter(timeout_s=30)
+                os.environ["YOAI_RESPONSES_BASE_URL"] = base
+                os.environ["YOAI_RESPONSES_API_KEY"] = key
+                os.environ["YOAI_RESPONSES_MODEL"] = model
+                hdrs = patch.get("headers") or {}
+                os.environ["YOAI_RESPONSES_HEADERS"] = ",".join(
+                    f"{k}={v}" for k, v in hdrs.items())
+            else:
+                from yoai.models.openai_compat_adapter import OpenAICompatAdapter
+                adapter = OpenAICompatAdapter(timeout_s=30)
+                os.environ["YOAI_BASE_URL"] = base
+                os.environ["YOAI_API_KEY"] = key
+                os.environ["YOAI_MODEL"] = model
+            result = adapter.send("只回复：OK")
+            if not result.ok:
+                return False, result.detail[:120]
+            return True, f"模型 {model} 响应正常"
+        except Exception as exc:  # noqa: BLE001 - 测试连接要吞掉所有异常返回友好信息
+            return False, f"{type(exc).__name__}: {str(exc)[:100]}"
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
     def _session_id(self) -> str:
         current = getattr(self.sessions, "current", None) if self.sessions else None
@@ -1471,6 +1569,8 @@ class Runtime:
                 self.mcp_manager.refresh()
                 await self.send(mcp_ack(message="MCP 已重新加载"))
                 await self.send(mcp_state(status=self.mcp_manager.status()))
+        elif typ in ("model.config_get", "model.config_set", "model.config_test"):
+            await self._handle_model_config(typ, cmd)
         elif typ == "rsi.meta_status":
             if self.meta_evolution is None:
                 await self.send(error("message", "元策略尚未初始化"))

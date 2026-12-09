@@ -299,6 +299,19 @@ def mcp_ack(*, message: str) -> dict[str, Any]:
     return {"v": PROTOCOL_VERSION, "type": "mcp.ack", "message": message}
 
 
+def model_config(*, config: dict[str, Any]) -> dict[str, Any]:
+    """模型网关配置（api_key 已脱敏，只含后 4 位）。"""
+    return {"v": PROTOCOL_VERSION, "type": "model.config", "config": config}
+
+
+def model_config_ack(*, message: str, config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """模型配置保存/测试完成；config 为脱敏视图。"""
+    out: dict[str, Any] = {"v": PROTOCOL_VERSION, "type": "model.config_ack", "message": message}
+    if config is not None:
+        out["config"] = config
+    return out
+
+
 def boundary_state(*, report: dict[str, Any]) -> dict[str, Any]:
     """能力边界看板：按标签聚合的成功率、返工率与 Wilson 区间。"""
     return {
