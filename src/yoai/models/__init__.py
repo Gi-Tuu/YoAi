@@ -18,9 +18,11 @@ from yoai.models.http_base import (
     read_env_file,
 )
 from yoai.models.suanli_adapter import SuanliAdapter
+from yoai.models.responses_adapter import ResponsesAdapter
 
 __all__ = [
-    "DeepSeekAnthropicAdapter", "SuanliAdapter", "GatewayModelProvider", "ExpertModelProvider",
+    "DeepSeekAnthropicAdapter", "SuanliAdapter", "ResponsesAdapter",
+    "GatewayModelProvider", "ExpertModelProvider",
     "CoreAnthropicModelProvider", "core_anthropic_available",
     "ModelHTTPError", "ModelTransportError", "friendly_http_error", "read_env_file",
 ]
