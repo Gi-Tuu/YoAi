@@ -686,6 +686,12 @@ button.primary { background: var(--brick); color: var(--on-accent); border-color
 .sched-denied { margin-top: 4px; font-size: var(--fs-cap); color: var(--bad); }
 @media (max-width: 860px) { .sched-layout { grid-template-columns: 1fr; } }
 
+/* ---- 离线演示提示（未配置真实网关，2026-12-09） ---- */
+.offline-demo-banner { margin: 0 var(--sp-3) var(--sp-2); padding: 7px 10px;
+  border: 1px solid var(--warn); background: var(--surface); font-size: var(--fs-note);
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.offline-demo-banner strong { color: var(--warn); font-weight: 600; }
+
 /* ---- 上次被打断的对话（S5-2） ---- */
 .interrupted-banner { margin: 0 var(--sp-3) var(--sp-2); border: 1px solid var(--warn); background: var(--surface); }
 .interrupted-item { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2);

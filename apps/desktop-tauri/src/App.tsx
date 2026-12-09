@@ -377,6 +377,12 @@ export default function App() {
   const percent = usage ? Math.round(100 * used / usage.limit) : 0;
   const contextLabel = usage ? `历史与草稿约 ${used.toLocaleString()} / ${usage.limit.toLocaleString()} 字符（${percent}%）` : "正在读取上下文";
   const modelOptions = snap?.model_options ?? [];
+  // 没配真实网关时 runtime 会静默降级到 DemoModel —— 必须让用户看见，别误以为是真 AI。
+  // model_id 缺失时（旧版本 runtime）若只有 demo 选项，同样提示。
+  const offlineDemo = ready && (
+    snap?.model_id === "demo" ||
+    (!snap?.model_id && modelOptions.length > 0 && modelOptions.every((m) => m.id === "demo"))
+  );
   const runList = useMemo(() => [...runs.values()], [runs]);
   const sessions = snap?.sessions ?? [];
 
@@ -561,6 +567,12 @@ export default function App() {
                 onSwitch={(sid) => { void ipc.switchSession(sid).catch((e) => setErr(String(e))); }}
                 onDismiss={(runId) => { void ipc.dismissInterrupted(runId).catch((e) => setErr(String(e))); }}
               />
+              {offlineDemo && (
+                <div className="offline-demo-banner" role="status" aria-label="模型配置提示">
+                  <strong>离线演示模式</strong>
+                  <span>当前未配置真实模型网关，回复由本地演示模型生成，不代表真实 AI 能力。请参照 .env.example 配置你自己的网关。</span>
+                </div>
+              )}
               <div className="composer">
                 <div className="composer-toolbar">
                   <button type="button" className="attach-btn" title="添加附件"
