@@ -111,3 +111,18 @@ def test_backend_switch_defaults_to_suanli(monkeypatch):
     import os
     monkeypatch.delenv("YOAI_MODEL_BACKEND", raising=False)
     assert os.environ.get("YOAI_MODEL_BACKEND", "").strip().lower() != "responses"
+
+
+def test_no_codex_config_reader_in_product_code():
+    """守护：YoAi 不读 ~/.codex，避免碰用户的 Codex 账号/凭据。
+
+    2026-12-09 你明确要求删掉 Codex 配置兼容层，只留环境变量路径。
+    """
+    import importlib.util
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / "src" / "yoai"
+    for p in root.rglob("*.py"):
+        text = p.read_text(encoding="utf-8")
+        assert "load_codex_config" not in text, f"配置读取器被加回：{p}"
+        assert ".codex" not in text, f"不应读 ~/.codex：{p}"
+    assert importlib.util.find_spec("yoai.models.codex_config") is None

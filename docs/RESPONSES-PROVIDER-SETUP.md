@@ -19,9 +19,18 @@
 | Cloudflare | 不带 UA + `x-openai-actor-authorization` → 403（Error 1010）；带则通 |
 | `POST /v1/chat/completions` | ❌ HTTP 404 `This service only supports Codex CLI, Claude Code and Gemini CLI` |
 | `POST /v1/responses` 纯文本 | ✅ HTTP 200，`output[0].content[0].text` 正确，支持 `store=false` |
-| `POST /v1/responses` 带 tools | ⚠️ 不稳定：一次超时、一次 Cloudflare 524。**工具调用链路该服务未验证可用** |
+| `POST /v1/responses` 带 tools | ✅ 实测两次均正确返回 `function_call`（2.6s / 89.9s）；偶发 524 是服务端抖动，非协议不兼容 |
+| WebSocket 升级 | ❌ `426` + `websocket not supported, use HTTP`——配置写 `supports_websockets=true` 也无效 |
 
-结论：**纯文本可用，工具调用不可靠**。主对话强依赖工具，现阶段不建议设为默认后端。
+结论：**纯文本与工具调用都可用**；带 tools 可能慢到 90s，需调大 timeout 并对偶发 524 重试。
+WebSocket 不要尝试（服务端明确不支持）。
+
+### 与 Codex 的关系（重要）
+
+**YoAi 是原生 HTTP 调用，不经过 Codex CLI、不读 `~/.codex/`、不碰你的 Codex 账号。**
+- 上一版曾加过"直接读 Codex `config.toml`/`auth.json`"的兼容层，已按你的要求**整个撤销**（见 `27518b1`）。
+- 现在只有环境变量一条路：key 你自己独立填，和 Codex 零交集。
+- `sk-...` 是 openminds.one 这个第三方服务发的 key，不是你 ChatGPT/Codex 官方账号凭据。
 
 ## 3. 配置方式（key 不进仓库）
 
@@ -58,8 +67,14 @@ YOAI_MODEL_BACKEND=responses
 - 真机端到端：纯文本请求回"链路正常"，usage 正确（prompt 32 / completion 7）
 - 脱敏：全部新增文件 0 命中（无真实 token、无绝对路径）
 
-## 6. 待你决定
+## 6. 自检补充（修正后）
 
-1. 工具调用不稳定（524/超时）——是否继续投入适配（可能需要按 Codex CLI 的 tool 协议改造），还是只当纯文本备用后端？
-2. 是否把默认后端切到 responses（不建议，工具不可靠）。
+- Python 全量 **500 passed, 3 skipped**（491 + 9；Codex 兼容层撤销后回到此数）
+- 真机端到端：纯文本回"链路正常"；工具调用两次正确返回 `function_call`
+- 脱敏：无真实 token、无绝对路径
+
+## 7. 待你决定
+
+1. 带 tools 偶发 524 / 慢到 90s——是否加自动重试 + 调大默认 timeout（当前 120s）？
+2. 是否把默认后端切到 responses（目前默认仍是算里，随时可回退）。
 3. 那段服务"每天 200 美元额度"的规则与有效期，你确认即可；我不做判断。
