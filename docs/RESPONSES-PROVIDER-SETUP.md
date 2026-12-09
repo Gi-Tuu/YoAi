@@ -1,89 +1,92 @@
-# OpenAI Responses API 接入说明（2026-12-09）
+# 模型配置指南（2026-12-09 整理）
 
 > 仓库归项目所有者（你）所有，AI 只是协作方。
+> 本文是当前模型接入的**唯一入口文档**：怎么配、有哪两条链路、实测结论、安全边界。
 
-## 1. 你贴的那段配置是什么
+---
 
-那段是 **Codex CLI 的 `config.toml`**，不是 YoAi 的配置格式：
+## 0. 快速开始（给别人安装用它）
 
-- `wire_api = "responses"`、`model_catalog_url`、`[features]`、`disable_response_storage` 都是 Codex 专有字段；
-- YoAi/Core 不读取 `config.toml`，Core 的 `openai_compat.py` 走 `chat/completions`，**不支持** `responses`。
+别人安装 exe 后**不会自动配置**（包里没有 `.env`）。两条路：
 
-所以不能"贴一下配置"就用，必须有适配层。已新增 `src/yoai/models/responses_adapter.py`。
+1. **UI 配置（推荐）**：启动 exe → 左侧"模型"页 → 填 Base URL / API Key / 模型名 → 测试连接 → 保存并生效。配置存本地 `model_config.json`（gitignore），key 只显示脱敏串（后 4 位），**无需重启**。
+2. **`.env` 配置**：参照仓库根 `.env.example`（纯占位符）填 Core 的 `.env`。
 
-## 2. 实测结论（真跑，2026-12-09）
+**没配任何网关会怎样**：静默降级到离线 DemoModel（假回答）。现在 UI 会显示"**离线演示模式**"横幅明确提示，不再误导。
+
+---
+
+## 1. 当前两条模型链路
+
+| 链路 | 适配器 | 协议 | 启用方式 | 状态 |
+|---|---|---|---|---|
+| **通用 OpenAI 兼容网关（默认）** | `OpenAICompatAdapter`（旧名 SuanliAdapter） | `chat/completions` | Core `.env` 或 UI 配置页选"OpenAI 兼容" | ✅ 当前默认；你本机指向讯飞 MaaS `spark-x2.6`（10 亿词元/9 天） |
+| **OpenAI Responses API** | `ResponsesAdapter` | `responses` | UI 配置页选"Responses API"，或 `YOAI_MODEL_BACKEND=responses` | ✅ 已实现、实测可用，默认关闭 |
+
+- 算里免费活动已结束（12-09），类名已从主链路移除，旧名仅兼容别名。
+- 两条链路都不经过 Codex CLI、不读 `~/.codex/`、不碰你的 Codex 账号（有守护测试锁死）。
+
+## 2. 你贴的 Codex 配置是什么
+
+那段 `model_provider = "OpenAI"` / `wire_api = "responses"` / `[features]` 是 **Codex CLI 的 `config.toml`**，YoAi/Core 不读它。所以做了原生适配层，不是"贴配置就能用"。
+
+曾加过"直接读 Codex `config.toml`/`auth.json`"的兼容层，你担心影响 Codex 账号后**已整个撤销**（`27518b1`）。现在 key 只能你自己独立填，和 Codex 零交集。
+
+## 3. Responses API 实测结论（真跑）
 
 | 项 | 结果 |
 |---|---|
-| `GET /v1/models` | ✅ HTTP 200，模型 `gpt-6.1-sol`、`gpt-6-astra` 真实存在 |
-| Cloudflare | 不带 UA + `x-openai-actor-authorization` → 403（Error 1010）；带则通 |
-| `POST /v1/chat/completions` | ❌ HTTP 404 `This service only supports Codex CLI, Claude Code and Gemini CLI` |
-| `POST /v1/responses` 纯文本 | ✅ HTTP 200，`output[0].content[0].text` 正确，支持 `store=false` |
-| `POST /v1/responses` 带 tools | ✅ 实测两次均正确返回 `function_call`（2.6s / 89.9s）；偶发 524 是服务端抖动，非协议不兼容 |
-| WebSocket 升级 | ❌ `426` + `websocket not supported, use HTTP`——配置写 `supports_websockets=true` 也无效 |
+| `GET /v1/models` | ✅ 200，模型 `gpt-6.1-sol`、`gpt-6-astra` 等 17 个真实存在 |
+| 不带 UA + `x-openai-actor-authorization` | ❌ Cloudflare 403（Error 1010） |
+| `POST /v1/chat/completions` | ❌ 404：`only supports Codex CLI, Claude Code and Gemini CLI` |
+| `POST /v1/responses` 纯文本 | ✅ 200，`output[0].content[0].text` 正确，支持 `store=false` |
+| `POST /v1/responses` 带 tools | ✅ 正确返回 `function_call`（2.6s / 89.9s）；偶发 524 是服务端抖动 |
+| WebSocket 升级 | ❌ 426 `websocket not supported, use HTTP`——配置写 `supports_websockets=true` 也无效，**不要尝试** |
 
-结论：**纯文本与工具调用都可用**；带 tools 可能慢到 90s，需调大 timeout 并对偶发 524 重试。
-WebSocket 不要尝试（服务端明确不支持）。
+结论：**纯文本与工具调用都可用**；带 tools 慢到 90s，已内置超时 240s + 重试 2 次（仅 transport 与 524/502/503/504/408，401/403/402/429 不重试），结果带 `attempts` 可审计。
 
-### 与 Codex 的关系（重要）
+## 4. 配置方式
 
-**YoAi 是原生 HTTP 调用，不经过 Codex CLI、不读 `~/.codex/`、不碰你的 Codex 账号。**
-- 上一版曾加过"直接读 Codex `config.toml`/`auth.json`"的兼容层，已按你的要求**整个撤销**（见 `27518b1`）。
-- 现在只有环境变量一条路：key 你自己独立填，和 Codex 零交集。
-- `sk-...` 是 openminds.one 这个第三方服务发的 key，不是你 ChatGPT/Codex 官方账号凭据。
+### UI（推荐，无需重启）
 
-## 3. 配置方式（key 不进仓库）
+"模型"页填：后端协议 / Base URL / API Key / 模型名（Responses 还可填额外请求头）。
+- **测试连接**：临时配置发最小请求，不落盘、不改当前生效配置，测完恢复环境。
+- **保存并生效**：写本地 `model_config.json` + 注入环境变量（仅内存）+ 重建主对话模型。
+- key 脱敏显示；留空表示保持旧 key 不变。
 
-在 Core 的 `.env`（已 gitignore）或系统环境变量里设置：
+### 环境变量 / `.env`
 
+`.env.example`（仓库根，纯占位符）列了三种方式。Responses 专用变量：
 ```
-YOAI_RESPONSES_BASE_URL=https://openminds.one/v1
-YOAI_RESPONSES_API_KEY=<你的 token，不要写进仓库>
-YOAI_RESPONSES_MODEL=gpt-6.1-sol
-YOAI_RESPONSES_HEADERS=x-openai-actor-authorization=local-image-extension
-YOAI_RESPONSES_STORE=0
-YOAI_RESPONSES_TIMEOUT=240
-YOAI_RESPONSES_RETRIES=2
-YOAI_MODEL_BACKEND=responses
+YOAI_RESPONSES_BASE_URL / YOAI_RESPONSES_API_KEY / YOAI_RESPONSES_MODEL
+YOAI_RESPONSES_HEADERS=k=v,k2=v2    # Cloudflare 站点需带 actor header
+YOAI_RESPONSES_STORE=0              # 对应 disable_response_storage
+YOAI_RESPONSES_TIMEOUT=240          # 默认 240s
+YOAI_RESPONSES_RETRIES=2            # 默认 2 次
+YOAI_MODEL_BACKEND=responses        # 启用 Responses；不设则走通用网关
 ```
 
-- `YOAI_RESPONSES_HEADERS` 是逗号分隔的 `k=v`；Cloudflare 站点必须带 actor header。
-- `YOAI_RESPONSES_STORE=0` 对应 `disable_response_storage=true`。
-- `YOAI_RESPONSES_TIMEOUT` 单次读超时，默认 **240s**（带 tools 实测可慢到 90s）。
-- `YOAI_RESPONSES_RETRIES` 重试次数，默认 **2**（最多 3 次尝试，指数退避 0.5s/1s）：
-  - ✅ 重试：transport 错误（超时/连接）+ 瞬态网关 `524/502/503/504/408`
-  - ❌ 不重试：`401/403/402/429`（认证/额度问题，重试只会放大）
-  - 成功与失败结果都带 `attempts` 字段，可审计重试了几次。
-- 顺带修复：`friendly_http_error` 原先传参错误（传 exc 对象而非 status），HTTP 错误路径会崩，已修正。
-- **不设 `YOAI_MODEL_BACKEND` 时仍走算里网关**，随时可回退；也可在 UI 的模型选择里选 `responses`。
-- 原配置里的 `web_search`、`goals`、`image_generation` 等 `[features]` 是 Codex 独有，YoAi 无对应开关，未实现。
+Codex 独有的 `[features]`（`web_search` / `goals` / `image_generation`）YoAi 无对应开关，未实现。
 
-## 4. 适配层实现
+## 5. 安全边界
 
-- `ResponsesAdapter`（`src/yoai/models/responses_adapter.py`）：
-  - OpenAI messages → responses `instructions` + `input`（tool 结果 → `function_call_output`）
-  - OpenAI tools → responses `tools`
-  - responses `output[]` → 文本 + `function_call` 工具调用
-  - key/base_url/model 全走环境变量，不落盘、不回显、不进结果
-- `bootstrap.py`：`YOAI_MODEL_BACKEND=responses` 时才接入，默认不变。
-- 9 项守护测试 `tests/test_responses_adapter.py`，不发真实请求、不含真实凭据。
+- key 只在内存/本地配置文件使用，**不回显、不写日志、不进仓库**。
+- `model_config.json` 在 `dist/output/`，已 gitignore；GUI 显示脱敏串。
+- 第三方 endpoint 的信誉与额度规则由项目所有者自行确认；AI 不做判断。
+- 你的 Codex 账号与 openminds.one 的 key 是两套凭据，互不关联。
 
-## 5. 自检
+## 6. 自检（2026-12-09 最终）
 
-- Python 全量：**500 passed, 3 skipped**（491 + 9 新增）
-- 前端：**41 passed / 13 files**
-- 真机端到端：纯文本请求回"链路正常"，usage 正确（prompt 32 / completion 7）
-- 脱敏：全部新增文件 0 命中（无真实 token、无绝对路径）
+- Python 全量 **521 passed, 3 skipped**；前端 **48 passed / 15 files**
+- `npm run build` 通过；runtime 五副本一致
+- 真机端到端：纯文本"链路正常"、工具调用正确返回 `function_call`、Codex config 直驱（已撤销前验证）、UI 配置页协议回环（get→set→ack 脱敏 key）
+- 脱敏：所有改动文件 0 命中（无真实 token / 供应商域名 / 绝对路径）
+- GUI：你启动 exe 目视验收通过（模型页 + 按钮配色修复后）
 
-## 6. 自检补充（最终）
+## 7. 相关文件
 
-- Python 全量 **506 passed, 3 skipped**（491 + 15 守护测试；Codex 兼容层已撤销）
-- 前端 **41 passed / 13 files**
-- 真机端到端：纯文本回"链路正常"；工具调用两次正确返回 `function_call`
-- 重试测试 5 项：transport 重试后成功、524 重试后成功、401/429 不重试、默认超时/重试数
-- 脱敏：无真实 token、无绝对路径
-
-## 7. 待你决定
-
-1. 是否把默认后端切到 responses（目前默认仍是算里，随时可回退）。
-2. 那段服务"每天 200 美元额度"的规则与有效期，你确认即可；我不做判断。
+- `src/yoai/models/responses_adapter.py` / `openai_compat_adapter.py`：两个适配器
+- `src/yoai/model_config.py`：配置数据层
+- `apps/desktop-tauri/src/components/ModelConfigPage.tsx`：UI 配置页
+- `tests/test_responses_adapter.py` / `test_model_config.py` / `test_openai_compat_rename.py`：守护测试
+- `PROJECT-LEDGER-STATUS.md`：项目当前进度总表

@@ -3,9 +3,11 @@
 > 周期：2026-11-21 ~ 2026-11-22（主体，105 项任务全部完成）；
 > 2026-11-24 产品能力补全（工具/渲染/过程可见/流式），见第九节；
 > 2026-11-25 ~ 11-26 桌面端切换 Tauri 2、RSI 闭环与扩展体系（MCP/Skill），见第十节。
-> 测试数已随产品与扩展能力增长至 **324 passed + 1 skipped**（前端 28 passed），成绩口径不变（仍能复现）。
-> 模型：算里 `deepseek/deepseek-v4.1-flash-1017`（免费；用户确认额度近乎无限，
-> 故所有实验按"用量非约束"设计，关键结论均全量 500 题验证）
+> 2026-12-09 模型网关改造 + 模型配置页，见文末"近期更新"。
+> 测试数已随产品与扩展能力增长至 **521 passed + 3 skipped**（前端 48 passed），成绩口径不变（仍能复现）。
+> 模型（评测期历史口径）：算里 `deepseek/deepseek-v4.1-flash-1017`（当时免费额度近乎无限，
+> 故所有实验按"用量非约束"设计，关键结论均全量 500 题验证）。**当前生产后端**：
+> 讯飞 MaaS `spark-x2.6`（10 亿词元/9 天）+ 可选 Responses API，见 `RESPONSES-PROVIDER-SETUP.md`。
 > 口径声明：anscheck prompt / yes-no 判定逐字保留官方，**judge 由 gpt-4o 替换为 deepseek**
 > （本机无 OpenAI key），分数不可与官方榜单直接对比。
 > **内核改动口径（2026-11-24 修正）**：Core 是 YoAi 的产品内核，不是外部第三方，
@@ -142,6 +144,7 @@ bug 修复 + 全量 500 题，即真实对话形态的最终成绩。
 
 - 全量 pytest：**主体阶段 188 passed** → 产品能力补全后 **288 passed**（2026-11-24）
   → Tauri/RSI/扩展体系后 **324 passed + 1 skipped**（2026-11-26）
+  → **521 passed + 3 skipped**（2026-12-09，当前，前端 48 passed）
 - 原 Core：主体阶段零改动；2026-11-24 thinking 透传分支 d4a2204 已合并进 Core main
 - 所有文档 UTF-8 无 BOM、乱码 0
 - 关键 A/B 均全量 500 题 + McNemar 检验（不是小样本）
@@ -230,8 +233,22 @@ exe 22:38 重打包自检通过。
 | 扩展体系 | MCP 走标准 JSON-RPC（stdio + Streamable HTTP + GET SSE）与桌面管理页；Skill 支持脚本包/资源包/强制工具白名单、requirements/lockfile、本地与远程市场、自动 venv 依赖、安装后自动建 RSI candidate | `MCP-SUPPORT.md` / `SKILL-SUPPORT.md` |
 | 定时任务（S1–S5） | 默认开启、开箱即食：`YOAI_SCHEDULER=0` 可显式关闭，预置心跳默认关。对话工具 `schedule_*`、桌面「定时」页、目标事件、中断提示、每次运行新上下文、定时运行证据均已落地并通过真模型验证 | `SCHEDULER-PLAN.md` / `SCHEDULER-S4-UI-PLAN.md` / `SCHEDULER-SMOKE-CHECKLIST.md` |
 | 安全边界 | 插件/MCP/Skill 工具全部走 Core 权限审批；签名链 root→signer；远端 CT 公钥只信 catalog，回执自带公钥不一致即拒绝；安装前复验 sha256/签名/Merkle proof；`ct_anchor` 必须显式调用 | `SKILL-SUPPORT.md` / `RSI-META-RECURSION.md` |
-| 工程状态 | Python 420 passed + 3 skipped，前端 41 passed；runtime 五副本 hash 一致；dist exe 已重打包（sha256 `7aa60dd4…`）；PR #1–#4 全部合并进 master | `PROJECT-LEDGER-STATUS.md` |
+| 工程状态（11-27 快照，当前见第十一节） | Python 420 passed + 3 skipped，前端 41 passed；runtime 五副本 hash 一致；dist exe 曾重打包（sha256 `7aa60dd4…`）；PR #1–#4 合并 | `PROJECT-LEDGER-STATUS.md` |
 
 **当前判断**：架构骨架和工程闭环已经齐备，RSI 的产品收益仍需真实使用数据验证；
 边界看板某标签样本 ≥20 且状态 weak 才生成候选，没有 weak 不硬造候选。
 R4 元策略只调阈值/权重，不改审计、人工批准、回滚硬条件与签名/依赖隔离。
+
+---
+
+## 十一、2026-12-09 模型网关改造与开箱配置（当前状态）
+
+| 方向 | 当前能力 | 文档 |
+|---|---|---|
+| 模型后端 | 算里免费活动结束后，默认改为 Core `.env` 的通用 OpenAI 兼容网关（你本机为讯飞 MaaS `spark-x2.6`）；`SuanliAdapter` 改名 `OpenAICompatAdapter`，旧名仅兼容别名。另有原生 `ResponsesAdapter`（openminds.one，`gpt-6.1-sol`），默认关闭、显式启用 | `RESPONSES-PROVIDER-SETUP.md` |
+| 开箱配置 | 左侧"模型"页：用户自填 URL/API Key/模型名，测试连接 + 保存即生效（无需重启）；key 脱敏显示、只落本地 `model_config.json`。未配网关时显示"离线演示模式"横幅，不再静默假回答 | `RESPONSES-PROVIDER-SETUP.md` / `.env.example` |
+| RSI 修复 | 真实使用反馈 #11/#13/#14 修复（断言误判、否定标签、temporal 词典），看板回到 95.0%；进化机制仍观察期，R6.4 暂缓 | `USAGE-FEEDBACK-20261209.md` / `PROJECT-LEDGER-STATUS.md` |
+| 工程状态 | Python **521 passed + 3 skipped**，前端 **48 passed / 15 files**；runtime 五副本一致；dist exe sha256 `1feeb6de…`（GUI 已由项目所有者启动验收通过）；PR #1–#12 全部 squash 合并进 master | `PROJECT-LEDGER-STATUS.md` |
+
+**当前判断**：87.2% 评测成绩口径未变；产品进入"模型可配置 + RSI 攒真实数据"阶段。
+模型后端可随时切换/回退，你的 Codex 账号零接触。
