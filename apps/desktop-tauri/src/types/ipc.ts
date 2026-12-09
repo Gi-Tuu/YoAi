@@ -246,7 +246,7 @@ export interface ApprovalRequestMsg extends BaseMsg {
 
 export interface ErrorMsg extends BaseMsg {
   type: "error";
-  stage: "startup" | "runtime" | "protocol" | "file" | "browser" | "message" | "share" | "mcp" | "skill";
+  stage: "startup" | "runtime" | "protocol" | "file" | "browser" | "message" | "share" | "mcp" | "skill" | "model";
   message: string;
 }
 
