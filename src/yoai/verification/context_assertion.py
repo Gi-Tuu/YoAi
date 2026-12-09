@@ -23,8 +23,9 @@ from yai_core.types import Evidence
 from yoai.verification.verifiers import _REMEMBER_WORDS
 
 # 从"记住：我的城市是杭州"/"记住 X 叫 Y"/"记住「偏好」为深色"里抽 value
+# 系词"为"要排除"什么为"里的那个"为"（问句），否则会抽出整句问句当值。
 _VALUE_PATTERNS = (
-    r"[是为叫]\s*([^\s，,。；;]{1,30})",
+    r"(?<!么)[是为叫]\s*([^\s，,。；;]{1,30})",
     r"[「\"']([^」\"']{1,30})[」\"']",
     r"[:：]\s*([^\s，,。；;]{1,30})",
 )
@@ -38,6 +39,13 @@ _META_SECTION = re.compile(
 )
 # 回顾性表述（"记住的…事实""还记得吗"）不是写入意图
 _RECALL_ONLY = re.compile(r"(?:记住|记得|记下)的(?:关于|事实|内容|东西|事)")
+# 疑问句不是写入意图。真实案例（2026-12-09 采样）："再写一段，讲讲为什么聊天记录需要脱敏"
+# 里的"记录"只是普通名词，"为什么"的"为"又被当成系词 → 抽出"什么聊天记录需要脱敏"
+# 当作待核对的值 → 个人事实里当然没有 → verified_failure，污染 writing 标签成功率。
+_QUESTION = re.compile(
+    r"为什么|为何|什么是|怎么|如何|哪些|哪个|哪种|是否|是不是|有没有|多少|多久|多长"
+    r"|[？?]"
+)
 
 
 def _goal_for_assertion(goal: str) -> str:
@@ -55,6 +63,10 @@ def make_context_assertion(context: Any):
         goal_clean = _goal_for_assertion(goal)
         if not any(w in goal_clean for w in _REMEMBER_WORDS):
             return ("not_verifiable", "目标无可硬验证的记忆意图，状态断言跳过", 0.0)
+        # 疑问句不是写入要求："讲讲为什么聊天记录需要脱敏"里的"记录"是普通名词。
+        # 不排除的话会抽出整句问句当待核对的值 → 个人事实里没有 → 假的失败。
+        if _QUESTION.search(goal_clean):
+            return ("not_verifiable", "目标是疑问句，不是长期记忆写入要求，状态断言跳过", 0.0)
         # 2026-12-09：同一套长期记忆门控判断——"别记住 / 只用于这次"不是写入意图，
         # 引号里或转述的"记住"也不是用户本人的要求，都不能拿来判"没落盘 = 失败"。
         from yoai.capabilities import _QUOTED, classify_turn

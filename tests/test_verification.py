@@ -229,3 +229,40 @@ def test_assertion_skips_negated_or_quoted_remember():
     # 本人明确要求、但没落盘 → 仍然判失败（门控没有把真失败藏起来）
     r = asyncio.run(v.verify("记住我的城市是杭州", evidence=[]))
     assert r.status == "verified_failure"
+
+
+def test_assertion_skips_questions():
+    """2026-12-09 采样复现：疑问句被当成记忆写入要求 → 假的 verified_failure。
+
+    真实案例："再写一段，讲讲为什么聊天记录需要脱敏"——
+    "记录"只是普通名词，"为什么"的"为"被当成系词，抽出整句问句当待核对的值，
+    个人事实里当然没有 → verified_failure，把 writing 标签的成功率拉低。
+    """
+    v = StateAssertionVerifier(make_context_assertion(FakeContext({"城市": "杭州"})))
+    for goal in ("再写一段，讲讲为什么聊天记录需要脱敏。",
+                 "帮我记一下什么是 Wilson 置信区间",
+                 "记录里为什么要脱敏？"):
+        r = asyncio.run(v.verify(goal, evidence=[]))
+        assert r.status == "not_verifiable", (goal, r.status, r.reason)
+    # 带"记录"的那两条走的是疑问句分支（原因要写明，不能和"无记忆意图"混为一谈）
+    for goal in ("再写一段，讲讲为什么聊天记录需要脱敏。", "记录里为什么要脱敏？"):
+        r = asyncio.run(v.verify(goal, evidence=[]))
+        assert "疑问句" in r.reason, (goal, r.reason)
+
+
+def test_assertion_question_check_does_not_hide_real_failures():
+    """护栏：真要求记住却没落盘，仍然要判失败（别被疑问句规则误伤）。"""
+    v = StateAssertionVerifier(make_context_assertion(FakeContext({})))
+    r = asyncio.run(v.verify("记住我的城市是杭州", evidence=[]))
+    assert r.status == "verified_failure", r.reason
+    r = asyncio.run(v.verify("记住：偏好是深色主题", evidence=[]))
+    assert r.status == "verified_failure", r.reason
+
+
+def test_assertion_question_check_does_not_hide_real_failures():
+    """护栏：真要求记住却没落盘，仍然要判失败（别被疑问句规则误伤）。"""
+    v = StateAssertionVerifier(make_context_assertion(FakeContext({})))
+    r = asyncio.run(v.verify("记住我的城市是杭州", evidence=[]))
+    assert r.status == "verified_failure", r.reason
+    r = asyncio.run(v.verify("记住：偏好是深色主题", evidence=[]))
+    assert r.status == "verified_failure", r.reason
