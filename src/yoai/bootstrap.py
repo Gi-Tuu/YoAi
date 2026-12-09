@@ -44,6 +44,7 @@ _SMART_ALLOWED = {
     "recall_fact", "related_events", "summarize_theme",
     "file_list", "file_read", "web_search", "web_fetch", "open_url",
     "remember_event", "remember_fact", "create_goal", "complete_goal",
+    "set_goal_status", "update_goal_steps",
     "now", "recent_events", "list_tools",
     "file_ro_list", "file_ro_read",
     "proj_list", "proj_read",
@@ -102,6 +103,8 @@ def agent_kwargs(data_dir=None, *, channel=None, auto_approve: bool = False) -> 
         "recall_fact", "related_events", "summarize_theme",
         "file_list", "file_read", "web_search", "web_fetch", "open_url",
         "remember_event", "remember_fact", "create_goal", "complete_goal",
+        # 目标状态 / 步骤更新：只改目标元数据，不删数据 → 自动放行
+        "set_goal_status", "update_goal_steps",
         "now", "recent_events", "list_tools",
         "file_ro_list", "file_ro_read",
         # 项目读工具自动放行；proj_write/proj_patch 是写操作，不进白名单 → 弹窗确认

@@ -123,6 +123,31 @@ class GoalManager(SharedJsonFile):
         return True
 
     @synced
+    def update_steps(self, goal_id: str, steps: list[str],
+                     *, mode: str = "replace") -> bool:
+        """更新一个目标的步骤列表。目标不存在返回 False。
+
+        mode="replace"：整份替换（默认）；mode="append"：在现有步骤后追加。
+        两种方式都会刷新 ``updated_at``——改了步骤说明目标有新进展，
+        "停滞 N 天未更新"的计时随之重置（见 scheduler 的 goal_stale 触发）。
+
+        不发事件：调度器的事件名只有 goal_created / goal_status_changed
+        （见 scheduler/models.py 的 EVENT_NAMES），改步骤不属于状态变化。
+        """
+        goal = self._goals.get(goal_id)
+        if not goal:
+            return False
+        cleaned = [str(s).strip() for s in (steps or []) if str(s).strip()]
+        if mode == "append":
+            existing = [str(s) for s in (goal.get("steps") or [])]
+            goal["steps"] = existing + cleaned
+        else:
+            goal["steps"] = cleaned
+        goal["updated_at"] = datetime.now(timezone.utc).isoformat()
+        self._save()
+        return True
+
+    @synced
     def get_goal(self, goal_id: str) -> dict[str, Any] | None:
         """按 id 取目标详情。"""
         return self._goals.get(goal_id)

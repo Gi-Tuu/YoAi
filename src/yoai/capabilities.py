@@ -15,8 +15,22 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from yoai.context import PersonalContext
-from yoai.goals import GoalManager
+from yoai.goals import VALID_STATUS, GoalManager
 from yoai.temporal_memory import TemporalMemory
+
+# 目标状态的常见说法 → 规范值。模型说的是中文或 in_progress 这类变体，
+# 直接判非法会让它以为没有这个能力（2026-12-09 真实采样：模型只能说"做不到"）。
+_STATUS_ALIASES: dict[str, str] = {
+    "active": "active", "in_progress": "active", "inprogress": "active",
+    "doing": "active", "started": "active", "进行中": "active",
+    "开始": "active", "启动": "active", "在做": "active",
+    "pending": "pending", "todo": "pending", "not_started": "pending",
+    "待开始": "pending", "未开始": "pending", "待办": "pending",
+    "done": "done", "completed": "done", "finished": "done",
+    "已完成": "done", "完成": "done", "做完了": "done",
+    "cancelled": "cancelled", "canceled": "cancelled", "abandoned": "cancelled",
+    "已取消": "cancelled", "取消": "cancelled", "放弃": "cancelled",
+}
 
 
 class PersonalCapabilities:
@@ -70,6 +84,43 @@ class PersonalCapabilities:
     def complete_goal(self, goal_id: str) -> bool:
         """把一个长期目标标记为已完成。"""
         return self._goals.set_status(goal_id, "done")
+
+    def set_goal_status(self, goal_id: str, status: str) -> str:
+        """把一个长期目标的状态改成指定状态。
+
+        status 取 pending（待开始）/ active（进行中）/ done（已完成）/ cancelled（已取消），
+        也接受中文说法（"进行中""完成""取消"）和 in_progress / completed 这类常见写法。
+        goal_id 不确定时先用 list_goals 查准确 id。"""
+        goal = self._goals.get_goal(goal_id)
+        if goal is None:
+            return f"找不到目标 {goal_id}；先用 list_goals 查准确 id。"
+        canonical = _STATUS_ALIASES.get(str(status).strip().lower(),
+                                        str(status).strip().lower())
+        if canonical not in VALID_STATUS:
+            return (f"状态只能是 {'/'.join(VALID_STATUS)}（或中文说法"
+                    f"「待开始/进行中/已完成/已取消」），收到的是 {status!r}。")
+        self._goals.set_status(goal_id, canonical)
+        return f"目标 {goal_id}（{goal.get('title', '')}）的状态已改为 {canonical}。"
+
+    def update_goal_steps(self, goal_id: str, steps: list[str],
+                          mode: str = "replace") -> str:
+        """更新一个**已存在**长期目标的步骤列表。
+
+        要拆解一个目标的步骤时用这个，**不要为"改步骤"另建一个目标**——
+        那会在列表里留下同名重复目标。goal_id 不确定时先用 list_goals 查准确 id。
+
+        mode="replace"（默认）整份替换成你给的步骤；mode="append" 追加到现有步骤后面。
+        返回更新后的步骤数。"""
+        goal = self._goals.get_goal(goal_id)
+        if goal is None:
+            return f"找不到目标 {goal_id}；先用 list_goals 查准确 id。"
+        if mode not in ("replace", "append"):
+            return f"mode 只能是 replace（整份替换）或 append（追加），收到的是 {mode!r}。"
+        if not self._goals.update_steps(goal_id, steps, mode=mode):
+            return f"更新目标 {goal_id} 的步骤失败。"
+        updated = self._goals.get_goal(goal_id) or {}
+        return (f"目标 {goal_id}（{goal.get('title', '')}）的步骤已更新："
+                f"现在共 {len(updated.get('steps') or [])} 条。")
 
     def list_goals(self) -> list[dict[str, Any]]:
         """列出全部长期目标及其状态。"""

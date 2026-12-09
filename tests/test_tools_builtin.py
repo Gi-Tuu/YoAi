@@ -31,7 +31,8 @@ def test_tool_registration(tmp_path):
     # off = 12 原有能力 + 4 新增（now/forget_fact/recent_events/forget_event，
     # 2026-11-24）+ 2 常驻 meta（list_tools/request_capability）
     # + 4 Skill 元工具（skill_list/load/run/resource_read，2026-11-26）
-    assert len(off.list_tools()) == 22
+    # + 2 目标更新工具（set_goal_status/update_goal_steps，2026-12-09）
+    assert len(off.list_tools()) == 24
     assert {"skill_list", "skill_load", "skill_run", "skill_resource_read"}.issubset(
         set(off.list_tools()))
 
