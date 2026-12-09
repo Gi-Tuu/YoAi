@@ -130,3 +130,45 @@ def test_corrupt_index_isolated(tmp_path):
     mgr = SessionManager(tmp_path, model_factory=_factory())
     assert mgr.list_sessions() == []
     assert (tmp_path / "sessions.json.corrupt").exists()
+
+
+def test_stale_current_id_falls_back_to_a_live_session(tmp_path):
+    """2026-12-09 实测：索引里 current_id 失效 → runtime 直接 fatal 退出。
+
+    触发路径：外部改过 sessions.json（或删会话时没同步改索引），current_id
+    变成空串 / 指向一条已不存在的会话。原来的 _load_index 原样读回来，
+    agent_for() 抛 KeyError → runtime 起不来，整个应用打不开。
+    这里锁住"退回最近活跃的会话"，不让一条脏索引卡死启动。
+    """
+    import json
+
+    mgr = SessionManager(tmp_path, model_factory=_factory())
+    s1 = mgr.create("第一条")
+    s2 = mgr.create("第二条")
+    # 把索引改成 current_id 指向一条不存在的会话
+    index = tmp_path / "sessions.json"
+    raw = json.loads(index.read_text(encoding="utf-8"))
+    raw["current_id"] = "deadbeef00"
+    index.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+
+    mgr2 = SessionManager(tmp_path, model_factory=_factory())
+    assert mgr2.current is not None, "脏 current_id 不能让会话列表变成空的"
+    assert mgr2.current.id in (s1.id, s2.id)
+    # 兜底之后仍能拿到 agent（不再抛 KeyError）
+    assert mgr2.current_agent() is not None
+
+
+def test_empty_current_id_falls_back(tmp_path):
+    """current_id 被写成空串（删会话时索引没同步）同样要能起来。"""
+    import json
+
+    mgr = SessionManager(tmp_path, model_factory=_factory())
+    mgr.create("唯一一条")
+    index = tmp_path / "sessions.json"
+    raw = json.loads(index.read_text(encoding="utf-8"))
+    raw["current_id"] = ""
+    index.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+
+    mgr2 = SessionManager(tmp_path, model_factory=_factory())
+    assert mgr2.current is not None
+    assert mgr2.current.name == "唯一一条"

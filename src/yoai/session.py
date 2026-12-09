@@ -115,6 +115,15 @@ class SessionManager:
             except OSError:
                 pass
             self._sessions, self._current_id = {}, None
+        # current_id 为空、或指向一条已不存在的会话（索引被外部改过、
+        # 删会话时没同步改索引……）——不能让 agent_for() 抛 KeyError 把
+        # runtime 整个卡在启动阶段（2026-12-09 实测：runtime 直接 fatal 退出）。
+        # 退回最近活跃的那条会话；一条都没有就留空（上层会自己建）。
+        if not self._current_id or self._current_id not in self._sessions:
+            self._current_id = (
+                max(self._sessions.values(), key=lambda s: str(s.last_active)).id
+                if self._sessions else None
+            )
 
     def _save_index(self) -> None:
         fd, tmp = tempfile.mkstemp(
