@@ -22,6 +22,7 @@ import { McpPage } from "./components/McpPage";
 import { SkillPage } from "./components/SkillPage";
 import { MetaPage } from "./components/MetaPage";
 import { SchedulerPage } from "./components/SchedulerPage";
+import { ModelConfigPage } from "./components/ModelConfigPage";
 import { InterruptedBanner } from "./components/InterruptedBanner";
 import { ModalConfirm, ModalInput } from "./components/Dialog";
 import { MessageActions } from "./components/MessageActions";
@@ -169,7 +170,7 @@ export default function App() {
   const [floating, setFloating] = useState(false);
   const savedWindow = useRef<Awaited<ReturnType<typeof shrinkWindow>> | null>(null);
   const changingWindow = useRef(false);
-  const [page, setPage] = useState<"chat" | "comms" | "galaxy" | "boundary" | "mcp" | "skill" | "meta" | "schedule">("chat");
+  const [page, setPage] = useState<"chat" | "comms" | "galaxy" | "boundary" | "mcp" | "skill" | "meta" | "schedule" | "model">("chat");
   const [snap, setSnap] = useState<SnapshotMsg | null>(null);
   const [interrupted, setInterrupted] = useState<InterruptedTurn[]>([]);   // S5-2 上次被打断的轮次
   const [permission, setPermission] = useState<{
@@ -508,6 +509,8 @@ export default function App() {
                 onClick={() => setPage("skill")}>技能</button>
         <button className={`nav-item ${page === "meta" ? "active" : ""}`} title="元策略" aria-current={page === "meta" ? "page" : undefined}
                 onClick={() => setPage("meta")}>元策略</button>
+        <button className={`nav-item ${page === "model" ? "active" : ""}`} title="模型配置" aria-current={page === "model" ? "page" : undefined}
+                onClick={() => setPage("model")}>模型</button>
         <div className="nav-spacer" />
         <button className="nav-item ghost" title="切换纸墨主题" onClick={toggleTheme}>
           {theme === "light" ? "墨" : "纸"}
@@ -641,6 +644,7 @@ export default function App() {
         {page === "mcp" && <McpPage />}
         {page === "skill" && <SkillPage />}
         {page === "meta" && <MetaPage />}
+        {page === "model" && <ModelConfigPage />}
         {page === "schedule" && (
           <SchedulerPage onOpenSession={(sid) => { void ipc.switchSession(sid); setPage("chat"); }} />
         )}

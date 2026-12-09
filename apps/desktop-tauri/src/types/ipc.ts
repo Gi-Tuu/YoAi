@@ -622,6 +622,26 @@ export interface FileContentMsg extends BaseMsg {
   truncated: boolean;
 }
 
+export interface ModelConfigInfo {
+  backend: string;        // openai | responses
+  base_url: string;
+  api_key: string;        // 脱敏视图：只留后 4 位
+  model: string;
+  headers?: Record<string, string>;
+  configured: boolean;
+}
+
+export interface ModelConfigMsg extends BaseMsg {
+  type: "model.config";
+  config: ModelConfigInfo;
+}
+
+export interface ModelConfigAckMsg extends BaseMsg {
+  type: "model.config_ack";
+  message: string;
+  config?: ModelConfigInfo;
+}
+
 export type RuntimeMsg =
   | ReadyMsg | StatusMsg | EventMsg | FinalMsg | ApprovalRequestMsg | ErrorMsg
   | SnapshotMsg | ChatStateMsg | ChatMsgMsg | ArchiveStateMsg | PermissionStateMsg
@@ -629,7 +649,8 @@ export type RuntimeMsg =
   | AttachmentReadyMsg | MessageUpdatedMsg | ShareExportedMsg | FeedbackRecordedMsg
   | BoundaryStateMsg | RsiTriggeredMsg | RsiValidatedMsg | RsiPromotedMsg
   | TrialStateMsg | TrialReportMsg | ApprovalRecordedMsg | RsiRolledBackMsg
-  | McpStateMsg | McpConfigMsg | McpAckMsg | SkillStateMsg | SkillConfigMsg
+  | McpStateMsg | McpConfigMsg | McpAckMsg | ModelConfigMsg | ModelConfigAckMsg
+  | SkillStateMsg | SkillConfigMsg
   | SkillAckMsg | SkillCtResultMsg | SkillMarketStateMsg
   | RsiMetaStateMsg | RsiMetaAckMsg
   | ScheduleStateMsg | ScheduleAckMsg | ScheduleRunEventMsg | ScheduleJobDisabledMsg | ScheduleRunsMsg
@@ -709,6 +730,11 @@ export type Command =
   | { v: 1; type: "schedule.run_now"; job_id: string }
   | { v: 1; type: "schedule.cancel"; job_id: string }
   | { v: 1; type: "schedule.runs"; job_id?: string; limit?: number }
+  | { v: 1; type: "model.config_get" }
+  | { v: 1; type: "model.config_set"; backend: string; base_url: string; api_key: string;
+      model: string; headers: Record<string, string> }
+  | { v: 1; type: "model.config_test"; backend: string; base_url: string; api_key: string;
+      model: string; headers: Record<string, string> }
   | { v: 1; type: "config.get" }
   | { v: 1; type: "config.set"; patch: Record<string, unknown> }
   | { v: 1; type: "approval.reply"; task_id: string; run_id: string; allow: boolean }

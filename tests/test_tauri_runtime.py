@@ -17,7 +17,8 @@ sys.path.insert(0, str(_TAURI))
 
 from protocol import (  # noqa: E402
     PROTOCOL_VERSION, Seq, approval_request, archive_state, chat_msg,
-    chat_state, encode, error, event, final, ready, snapshot, status,
+    chat_state, encode, error, event, final, model_config, model_config_ack,
+    ready, snapshot, status,
 )
 from yoai.bootstrap import agent_kwargs, clean_final_text, resolve_model_name  # noqa: E402
 
@@ -179,3 +180,21 @@ def test_thinking_store_append_load_and_trim(tmp_path):
         store.append(session_id="s1", run_id=f"r{i}", text=f"t{i}")
     assert len(store.load("s1")) == MAX_RECORDS
     assert store.load("s1")[-1]["text"] == f"t{MAX_RECORDS + 4}"
+
+
+# ---- model.config 协议（2026-12-09 配置页） ----
+
+def test_model_config_message_carries_masked_config_only():
+    cfg = {"backend": "openai", "base_url": "https://example.test/v1",
+           "api_key": "sk-***abcd", "model": "m1", "configured": True}
+    msg = model_config(config=cfg)
+    assert msg["type"] == "model.config"
+    assert msg["config"] == cfg
+    assert "sk-***abcd" in json.dumps(msg) and "synthetic" not in json.dumps(msg)
+
+
+def test_model_config_ack_optional_config():
+    a = model_config_ack(message="已保存")
+    assert a["type"] == "model.config_ack" and "config" not in a
+    b = model_config_ack(message="已保存", config={"configured": True})
+    assert b["config"]["configured"] is True
