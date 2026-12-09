@@ -109,6 +109,15 @@ def _gate_blocked_tools(agent: Any) -> tuple[str, ...]:
         return ()
 
 
+def _claim_guard_enabled() -> bool:
+    """「宣称完成但无工具收据」护栏开关。默认开。
+
+    关掉（YOAI_CLAIM_GUARD=0）只是不再追问——模型的假宣称照样会出现，
+    只是证据系统仍会如实记成 not_verifiable（无收据 → 不算成功）。
+    """
+    return os.environ.get("YOAI_CLAIM_GUARD", "1") != "0"
+
+
 def _log(msg: str) -> None:
     """日志只走 stderr，stdout 保持协议纯净。"""
     print(f"[yoai-runtime] {msg}", file=sys.stderr, flush=True)
@@ -891,58 +900,90 @@ class Runtime:
 
                 # 本轮用的 agent：门控记录挂在它身上，收尾时要取出来
                 agent = self.agent
-                async for ev in agent.astream(user_input):
-                    name = getattr(ev.type, "value", str(ev.type))
-                    data = dict(getattr(ev, "data", {}) or {})
-                    seq = self.seq.for_run(task_id, run_id)
-                    if collector is not None:
-                        collector.observe(ev)
-                    if name == "delta":
-                        self.stream_text[run_id] = (
-                            self.stream_text.get(run_id, "") + str(data.get("text", "")))
-                    if name == "thinking":
-                        self.think_buffer[run_id] = (
-                            self.think_buffer.get(run_id, "") + str(data.get("text", "")))
-                    if name == "done":
-                        # thinking 落盘（历史消息也能展开查看）
-                        think = self.think_buffer.get(run_id, "")
-                        if self.thinking_store is not None and think.strip():
-                            try:
-                                sid = (self.sessions.current.id
-                                       if self.sessions and self.sessions.current else "")
-                                self.thinking_store.append(
-                                    session_id=sid, run_id=run_id,
-                                    text=think, user_input=user_input)
-                            except Exception as exc:  # noqa: BLE001
-                                _log(f"thinking persist failed: {exc}")
-                        text = str(data.get("final_text", ""))
-                        if not text.strip():
-                            # final 空但流式有内容（异常收尾/网关差异）→ 流式兜底
-                            text = self.stream_text.get(run_id, "")
+
+                async def _consume(text_in: str) -> tuple[int, str, dict[str, Any], int]:
+                    """跑一轮对话，返回 (工具收据数, 最终文本, DONE 事件数据, DONE 的 seq)。
+
+                    护栏可能要求重跑一次，所以 DONE 的收尾（final / status / snapshot）
+                    统一由外层做一次——不能发两条 final。
+                    """
+                    receipts = 0
+                    text_out = ""
+                    done_data: dict[str, Any] = {}
+                    done_seq = self.seq.for_run(task_id, run_id)
+                    async for ev in agent.astream(text_in):
+                        name = getattr(ev.type, "value", str(ev.type))
+                        data = dict(getattr(ev, "data", {}) or {})
+                        seq = self.seq.for_run(task_id, run_id)
+                        if name == "tool_result":
+                            receipts += 1
+                        if collector is not None:
+                            collector.observe(ev)
+                        if name == "delta":
+                            self.stream_text[run_id] = (
+                                self.stream_text.get(run_id, "") + str(data.get("text", "")))
+                        if name == "thinking":
+                            self.think_buffer[run_id] = (
+                                self.think_buffer.get(run_id, "") + str(data.get("text", "")))
+                        if name == "done":
+                            done_data = data
+                            done_seq = seq
+                            text_out = str(data.get("final_text", ""))
+                        else:
+                            await self.send(event(task_id, run_id, seq, name, data))
+                    if done_data and not text_out.strip():
+                        # final 空但流式有内容（异常收尾/网关差异）→ 流式兜底
+                        text_out = self.stream_text.get(run_id, "")
+                    return receipts, text_out, done_data, done_seq
+
+                receipts, text, done_data, done_seq = await _consume(user_input)
+
+                # 护栏（2026-12-09）：模型宣称"已完成"但本轮**没有任何工具收据** →
+                # 实际根本没做。真实案例：说"已把目标状态改成进行中"，状态其实没变，
+                # 下一轮它自查才发现。追问一次，让它真去调工具；做不到就如实说。
+                if _claim_guard_enabled():
+                    from yoai.verification.unverified_claim import CLAIM_NUDGE, should_reask
+                    if should_reask(user_input, text, receipts):
+                        _log("claim guard: 宣称完成但无工具收据，追问一次")
+                        self.stream_text[run_id] = ""   # 第二轮的流式文本另记
+                        r2, t2, d2, s2 = await _consume(CLAIM_NUDGE)
+                        if t2:
+                            text, done_data, done_seq = t2, (d2 or done_data), s2
+
+                if done_data:
+                    # thinking 落盘（历史消息也能展开查看）
+                    think = self.think_buffer.get(run_id, "")
+                    if self.thinking_store is not None and think.strip():
                         try:
-                            from yoai.bootstrap import clean_final_text
-                            text = clean_final_text(text)
-                        except Exception:  # noqa: BLE001
-                            pass
-                        # 本轮的文件操作 → file.changed，前端实时出产物/改动卡片
-                        if self.file_changes is not None:
-                            try:
-                                mine = [r for r in self.file_changes.load(
-                                    session_id=self._session_id())
-                                    if r.get("run_id") == run_id]
-                                for rec in mine:
-                                    await self.send(file_changed(
-                                        task_id, run_id, self.seq.for_run(task_id, run_id),
-                                        record=self.file_changes._public(rec)))
-                            except Exception as exc:  # noqa: BLE001
-                                _log(f"file.changed push failed: {exc}")
-                        await self.send(final(task_id, run_id, seq, text))
-                        await self.send(status(task_id, run_id,
-                                               self.seq.for_run(task_id, run_id),
-                                               "done"))
-                        await self._push_snapshot()   # 刷新侧栏（记忆/事实/目标）
-                    else:
-                        await self.send(event(task_id, run_id, seq, name, data))
+                            sid = (self.sessions.current.id
+                                   if self.sessions and self.sessions.current else "")
+                            self.thinking_store.append(
+                                session_id=sid, run_id=run_id,
+                                text=think, user_input=user_input)
+                        except Exception as exc:  # noqa: BLE001
+                            _log(f"thinking persist failed: {exc}")
+                    try:
+                        from yoai.bootstrap import clean_final_text
+                        text = clean_final_text(text)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    # 本轮的文件操作 → file.changed，前端实时出产物/改动卡片
+                    if self.file_changes is not None:
+                        try:
+                            mine = [r for r in self.file_changes.load(
+                                session_id=self._session_id())
+                                if r.get("run_id") == run_id]
+                            for rec in mine:
+                                await self.send(file_changed(
+                                    task_id, run_id, self.seq.for_run(task_id, run_id),
+                                    record=self.file_changes._public(rec)))
+                        except Exception as exc:  # noqa: BLE001
+                            _log(f"file.changed push failed: {exc}")
+                    await self.send(final(task_id, run_id, done_seq, text))
+                    await self.send(status(task_id, run_id,
+                                           self.seq.for_run(task_id, run_id),
+                                           "done"))
+                    await self._push_snapshot()   # 刷新侧栏（记忆/事实/目标）
             except asyncio.CancelledError:
                 keep_inflight = run_id not in self._user_cancelled
                 self._user_cancelled.discard(run_id)
