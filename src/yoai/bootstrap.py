@@ -122,9 +122,6 @@ def available_main_models() -> dict[str, str]:
     from yoai.models.core_anthropic_provider import core_anthropic_available
 
     choices = {}
-    responses = ResponsesAdapter.from_codex()
-    if responses is not None and responses.available():
-        choices["codex"] = responses.codex_config.model if responses.codex_config else "Codex"
     responses = ResponsesAdapter()
     if responses.available():
         choices["responses"] = os.environ.get("YOAI_RESPONSES_MODEL", "Responses API")
@@ -156,13 +153,8 @@ def build_main_model(data_dir=None, *, model_id: str = ""):
     # CLI 协议的服务）。默认仍走算里；显式 YOAI_MODEL_BACKEND=responses 或
     # model_id="responses" 才启用，随时可回退。
     backend = os.environ.get("YOAI_MODEL_BACKEND", "").strip().lower()
-    # Codex 配置兼容：YOAI_MODEL_BACKEND=codex 时读 config.toml / auth.json
-    if backend == "codex" or model_id == "codex":
-        responses = ResponsesAdapter.from_codex()
-    else:
-        responses = ResponsesAdapter()
-    if ((backend in ("responses", "codex") or model_id in ("responses", "codex"))
-            and responses is not None and responses.available()):
+    responses = ResponsesAdapter()
+    if (backend == "responses" or model_id == "responses") and responses.available():
         base = GatewayModelProvider(responses)
     if base is None:
         adapter = SuanliAdapter()

@@ -19,11 +19,9 @@ from yoai.models.http_base import (
 )
 from yoai.models.suanli_adapter import SuanliAdapter
 from yoai.models.responses_adapter import ResponsesAdapter
-from yoai.models.codex_config import CodexConfig, load_codex_config
 
 __all__ = [
     "DeepSeekAnthropicAdapter", "SuanliAdapter", "ResponsesAdapter",
-    "CodexConfig", "load_codex_config",
     "GatewayModelProvider", "ExpertModelProvider",
     "CoreAnthropicModelProvider", "core_anthropic_available",
     "ModelHTTPError", "ModelTransportError", "friendly_http_error", "read_env_file",
