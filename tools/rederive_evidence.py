@@ -28,6 +28,7 @@ import copy
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -111,6 +112,68 @@ def rederive_gateway(data: dict, tags_mod) -> list[str]:
     return changed
 
 
+# ---- 规则 4：门控拦下的记忆写入，补回 blocked_tools ----
+# 2026-12-09：Core 对被门控拒绝的调用不发 TOOL_CALL，采集器拿不到工具名，
+# 那一轮证据就掉进 (untagged)。修复后新证据会单独存 blocked_tools；
+# 但**修复前**采到的历史证据没有这个字段，只能从验收原因里回收——
+# 原因里记着每条收据的 "工具名: 状态"，被门控拦下的记忆写入是 not_started。
+# 只认 remember_fact / remember_event：这两个工具的 handler 前置拒绝路径只有
+# 长期记忆门控（权限上它们在自动放行名单里），不会和权限拒绝混在一起。
+GATE_TOOLS = ("remember_fact", "remember_event")
+_RECEIPT_IN_REASON = re.compile(r"([a-z_]+): (not_started|failed|unknown)")
+
+
+def rederive_blocked_tools(data: dict) -> list[str]:
+    changed = []
+    for ev_id, ev in (data.get("evidence") or {}).items():
+        if ev.get("blocked_tools"):
+            continue
+        v = ev.get("verification") or {}
+        reason = str(v.get("reason") or "")
+        found = [t for t, status in _RECEIPT_IN_REASON.findall(reason)
+                 if t in GATE_TOOLS and status == "not_started"]
+        if not found:
+            continue
+        ev["blocked_tools"] = sorted(set(found))
+        changed.append(ev_id)
+    return changed
+
+
+# ---- 规则 5：疑问句造成的假失败，改回无法判定 ----
+# 2026-12-09 采样复现："再写一段，讲讲为什么聊天记录需要脱敏"——"记录"是普通名词，
+# "为什么"的"为"被当成系词 → 抽出整句问句当待核对的值 → 个人事实里没有 →
+# verified_failure。问句不是写入要求，应判 not_verifiable（不进分母）。
+RULE_QUESTION = "question_is_not_a_memory_write"
+_ASSERT_FAIL = re.compile(r"^状态断言失败：目标值\s*\[?")
+# 与 src/yoai/verification/context_assertion.py 的 _QUESTION 保持一致
+# （那个模块依赖 Core，不能像 tags.py 那样独立加载，所以这里照抄一份）。
+_QUESTION_RE = re.compile(
+    r"为什么|为何|什么是|怎么|如何|哪些|哪个|哪种|是否|是不是|有没有|多少|多久|多长"
+    r"|[？?]"
+)
+
+
+def rederive_question_failures(data: dict, now: str) -> list[str]:
+    changed = []
+    for ev_id, ev in (data.get("evidence") or {}).items():
+        v = ev.get("verification")
+        if not isinstance(v, dict) or v.get("status") != "verified_failure":
+            continue
+        reason = str(v.get("reason") or "")
+        if not _ASSERT_FAIL.match(reason):
+            continue
+        task = str(ev.get("task") or "")
+        if not _QUESTION_RE.search(task):
+            continue
+        v["rederived"] = {"from_status": v["status"], "from_reason": reason,
+                          "rule": RULE_QUESTION, "at": now}
+        v["status"] = "not_verifiable"
+        v["reason"] = "目标是疑问句，不是长期记忆写入要求（按 2026-12-09 新口径改判为无法判定）"
+        v["confidence"] = 0.0
+        changed.append(ev_id)
+    return changed
+
+
 # ---- 规则 3：能力标签 ----
 def rederive_tags(data: dict, tags_mod, fp_mod) -> list[str]:
     evidence = data.get("evidence") or {}
@@ -125,8 +188,11 @@ def rederive_tags(data: dict, tags_mod, fp_mod) -> list[str]:
             old_tags = tuple(ev.get("fingerprint_tags") or ())
             text_tags = tuple(sorted(set(old_tags) | set(fp_mod.fingerprint(ev.get("task", "")).tags)))
             prev = previous if session_id else ()
+            # blocked_tools：被门控拦下的调用没有 TOOL_CALL 事件，只能从
+            # 证据里单独存的字段补回来（2026-12-09）。
             tags, sources = tags_mod.enrich_tags(ev.get("task", ""), text_tags,
-                                                 ev.get("tool_calls") or (), prev)
+                                                 ev.get("tool_calls") or (), prev,
+                                                 ev.get("blocked_tools") or ())
             # 旧标签原本就来自原话；已有来源记录的保留（例如新代码写的 inherited）
             for tag, src in (ev.get("tag_sources") or {}).items():
                 if tag in sources:
@@ -187,12 +253,15 @@ def main(argv: list[str] | None = None) -> int:
     before = copy.deepcopy(list((data.get("evidence") or {}).values()))
 
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    c0 = rederive_blocked_tools(data)
     c1 = rederive_verification(data, now)
     c2 = rederive_gateway(data, tags_mod)
     c3 = rederive_tags(data, tags_mod, fp_mod)
+    c4 = rederive_question_failures(data, now)
     after = list((data.get("evidence") or {}).values())
 
-    print(f"证据 {len(before)} 条。将修改：验收 {len(c1)} 条 · 网关错误 {len(c2)} 条 · 标签 {len(c3)} 条\n")
+    print(f"证据 {len(before)} 条。将修改：门控补标签 {len(c0)} 条 · 验收 {len(c1)} 条 · "
+          f"网关错误 {len(c2)} 条 · 标签 {len(c3)} 条 · 疑问句假失败 {len(c4)} 条\n")
     _print_table("修改前（已按新统计口径算，无法判定不进分母）：", summarize(before, outcome_mod))
     print()
     _print_table("修改后：", summarize(after, outcome_mod))
@@ -202,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.apply:
         print("\n只是预览，没有写入。确认后先关掉 YoAi，再加 --apply 运行。")
         return 0
-    if not (c1 or c2 or c3):
+    if not (c0 or c1 or c2 or c3 or c4):
         print("\n没有需要改的记录。")
         return 0
     backup = path.with_name(f"{path.name}.bak-rederive-{datetime.now():%Y%m%d%H%M%S}")
