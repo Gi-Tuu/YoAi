@@ -2,10 +2,10 @@
 
 > 2026-11-23 建立。只记录当前事实，不写计划（待办见 `PROJECT-LEDGER-PLAN.md`）。
 
-## 当前快照（2026-12-09 12:00）
+## 当前快照（2026-12-09 15:00）
 
 - **成绩**：权威仍为单轮递增+不截断+全量 500 题 **87.2%（436/500）**，CI 84.0–89.8%；评测口径未随产品扩展改变。
-- **桌面**：Tauri 2 是唯一入口，Python runtime 走 IPC v1；消息动作/附件/项目模式/右侧三格工具面板已落地。全量 **512 passed + 3 skipped**，前端 **41 passed**（定时任务页 8 项 + 中断横幅 5 项），exe 已重打包（sha256 `34d83c1a…`，含 R6.1 节点能力画像、对话区渐隐、统一验收口径与证据基线）。
+- **桌面**：Tauri 2 是唯一入口，Python runtime 走 IPC v1；消息动作/附件/项目模式/右侧三格工具面板已落地。全量 **521 passed + 3 skipped**，前端 **48 passed**，exe 已重打包（sha256 `1feeb6de…`）。**模型配置页**（PR #12）：左侧"模型"导航，用户自填 URL/API Key/模型名，支持测试连接 + 保存即生效（无需重启），key 脱敏显示、只落本地 `model_config.json`（gitignore）；未配网关时显示"离线演示模式"横幅。你已启动 exe 目视验收通过（按钮配色修复后）。含 R6.1 节点能力画像、对话区渐隐、统一验收口径与证据基线。
 - **RSI**：R0 反馈信号 → R1 边界看板 → R2.1 shadow 触发 → R2.2 child/parent 隔离验证 → R3.1/3.2/3.3 晋升·试用·回滚 → R4 元策略 → **R5 远端 CT 回执** 全链落地；12-08 修复「看板恒 0/78、RSI 盲」：统一验收口径（`not_verifiable` 不进分母）、网关错误补录、按工具补能力标签、代码版本与按标签证据基线（参照 Sentry release）、**R6.1 节点能力画像（只读，不改路由）**；improved 只进 probation，probation→active 必须人工批准，retired 为终态。真实数据回填后看板 67 样本 / 94.7%（修复前 9.4%），memory 33 成功 / 94.3%，files 18 条修复前样本被基线排除、样本不足不触发进化；**真实数据收益仍在观察期**。
 - **扩展体系**：MCP 支持 stdio/Streamable HTTP/GET SSE 与管理页；Skill 支持脚本包/资源包/强制白名单/requirements+lockfile/本地与远程市场/自动 venv 依赖/RSI candidate/签名链/远端 CT。所有扩展工具走 Core 权限审批。
 - **安全边界**：自动触发默认关；R4 元策略只改阈值权重不改安全边界；远端 CT 公钥只信 catalog；`ct_anchor` 显式调用，不自动提交公网；签名/依赖安装隔离，失败拒绝安装。
@@ -16,7 +16,7 @@
 - **数据积累（12-09）**：助手自己用 YoAi 发了 6 条工单式只读小任务（memory/temporal/research/files/coding/chat），经 `task.start` 主对话链落 **6 条真实 evolution 证据**（85→91）；工具 `tools/collect_rsi_data.py` 默认预览。真实使用发现 15 条问题，记在 `docs/USAGE-FEEDBACK-20261209.md`；#11/#13/#14 已由 PR #9（`7a8b10a`）修复（断言误判、否定式标签、temporal 词典），历史证据两份备份后重算，看板总览 92.7%→**95.0%**、memory 91.7%→**94.3%**（回到 12-08 基线）、temporal 0→3 条样本。#4–#7 协议问题只记录未改代码。
 - **模型后端（12-09 PR #10 `4f59ca4`）**：新增**原生** Responses API 适配器（自写 HTTP，不经 Codex CLI、不读 `~/.codex/`、不碰 Codex 账号）；`YOAI_MODEL_BACKEND=responses` 才启用，默认仍算里可回退。key/base_url/model 全走环境变量，不落盘。默认读超时 240s + 重试 2 次（仅 transport 与 524/502/503/504/408，401/403/402/429 不重试），结果带 `attempts` 可审计。实测 endpoint 可达、纯文本与工具调用均正确，WebSocket 服务端不支持（426）。**Codex 配置兼容层按你的要求整个 revert**，并有守护测试锁死"零读取 ~/.codex"。配置说明 `docs/RESPONSES-PROVIDER-SETUP.md`。
 - **后端供应商（12-09 PR #11 `20fce32`）**：算里免费活动结束，实际后端换成 Core `.env` 的通用 OpenAI 兼容网关（当前**讯飞 MaaS** `maas-api.cn-huabei-1.xf-yun.com/v2` / `spark-x2.6`，10 亿词元 / 9 天）。`SuanliAdapter` 改名 **`OpenAICompatAdapter`**（去掉算里品牌），旧名与旧导入路径通过 `sys.modules` 别名兼容、零改动可用；主链路改用新名。顺带修 `YAI_CORE_SRC` 口径（兼容 Core 根目录与 Core/src 两种，本机是后者，之前读不到 `.env`）。真机回"收到"验证通过。PR #10 的 responses 适配器（默认关、环境变量、不碰 Codex）仍在。
-- **下一步**：见 `PROJECT-LEDGER-PLAN.md`；PR #1–#11 全部 squash 合并进 master。23:55 你拍板 **R6 开发暂收**：R6.1–R6.3 先跑一段真实数据再评估，R6.4 暂不开工、不作为待办反复提；当前只做 RSI 真实数据观察。
+- **下一步**：见 `PROJECT-LEDGER-PLAN.md`；PR #1–#12 全部 squash 合并进 master（另有 2 个构建/样式修复提交 `0a868a3` / `dc20ca7`）。23:55 你拍板 **R6 开发暂收**：R6.1–R6.3 先跑一段真实数据再评估，R6.4 暂不开工、不作为待办反复提；当前只做 RSI 真实数据观察。
 
 ## A. 成绩与评测
 
