@@ -56,14 +56,30 @@ class ResponsesAdapter(PeerAdapter):
         enabled: bool = True,
         timeout_s: float = 120.0,
         store: bool | None = None,
+        codex_config: Any = None,
     ) -> None:
         super().__init__(name, enabled=enabled, timeout_s=timeout_s)
         if store is None:
             store = os.environ.get("YOAI_RESPONSES_STORE", "0").strip() == "1"
         self.store = store
+        # Codex 配置兼容层：只存连接信息对象，key 仅在 send() 时读，不回显
+        self.codex_config = codex_config
+
+    @classmethod
+    def from_codex(cls, *, timeout_s: float = 120.0) -> "ResponsesAdapter | None":
+        """从 Codex config.toml / auth.json 构造适配器；配置不全返回 None。"""
+        from yoai.models.codex_config import load_codex_config
+        cfg = load_codex_config()
+        if cfg is None:
+            return None
+        return cls(f"Codex/{cfg.model}", timeout_s=timeout_s, codex_config=cfg)
 
     # --- 配置 ---
     def _config(self) -> tuple[str, str, str, dict[str, str]]:
+        # Codex 配置优先（若通过 from_codex 构造）
+        if self.codex_config is not None:
+            c = self.codex_config
+            return c.base_url, c.api_key, c.model, dict(c.headers)
         base = os.environ.get("YOAI_RESPONSES_BASE_URL", "").strip().rstrip("/")
         key = os.environ.get("YOAI_RESPONSES_API_KEY", "").strip()
         model = os.environ.get("YOAI_RESPONSES_MODEL", "").strip()
