@@ -91,3 +91,4 @@ describe("模型配置页", () => {
     expect(document.body.textContent).not.toContain("sk-synthetic-real-key");
   });
 });
+

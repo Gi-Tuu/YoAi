@@ -715,6 +715,7 @@ button.primary { background: var(--brick); color: var(--on-accent); border-color
   background: var(--bg); color: var(--ink); border: 1px solid var(--rule);
   font-family: var(--mono); font-size: var(--fs-note); }
 .model-config-actions { display: flex; gap: var(--sp-2); margin-top: var(--sp-4); }
-.model-config-actions .primary { color: var(--accent); border-color: var(--accent); }
+/* 不覆盖 button.primary 的配色：全局已是 --brick 底 + --on-accent 字。
+   之前这里写 color:var(--accent) 导致深红字压深红底，按钮变纯色块看不清。 */
 .model-config-hint { font-size: var(--fs-cap); color: var(--dim); margin-top: var(--sp-3); }
 @media (max-width: 860px) { .model-config-page { padding: var(--sp-3); } }
