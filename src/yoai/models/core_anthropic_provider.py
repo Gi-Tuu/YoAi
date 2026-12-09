@@ -8,7 +8,7 @@ DeepSeekAnthropicAdapter + GatewayModelProvider 切到 Core 官方
 保留范围约定：
 - **peer 聊天仍走 DeepSeekAnthropicAdapter**（ExternalPeer 依赖同步 send +
   AdapterResult 吞异常的语义，迁移需 asyncio 桥接且零收益）；
-- SuanliAdapter（OpenAI 兼容网关）不适用 Anthropic 协议，维持原样。
+- OpenAICompatAdapter（OpenAI chat/completions 网关）不适用 Anthropic 协议，维持原样。
 
 包装两件 YoAi 生产需要、Core 不管的事：
 
