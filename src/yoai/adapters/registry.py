@@ -101,8 +101,8 @@ def _resolve_l1_exe(name: str) -> str:
 def build_registry(drop_dir: str | Path | None = None) -> dict[str, PeerAdapter]:
     """构造全部适配器。drop_dir 为 L1 投递文件目录。"""
     # 延迟导入真实模型适配器（避免上述循环导入）
-    from yoai.models import DeepSeekAnthropicAdapter, SuanliAdapter
-    l2_model_adapters = [DeepSeekAnthropicAdapter, SuanliAdapter]
+    from yoai.models import DeepSeekAnthropicAdapter, OpenAICompatAdapter
+    l2_model_adapters = [DeepSeekAnthropicAdapter, OpenAICompatAdapter]
 
     registry: dict[str, PeerAdapter] = {}
 

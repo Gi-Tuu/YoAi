@@ -17,11 +17,13 @@ from yoai.models.http_base import (
     friendly_http_error,
     read_env_file,
 )
+from yoai.models.openai_compat_adapter import OpenAICompatAdapter
+# 旧名兼容别名（历史品牌名已改为通用名，实现不变）
 from yoai.models.suanli_adapter import SuanliAdapter
 from yoai.models.responses_adapter import ResponsesAdapter
 
 __all__ = [
-    "DeepSeekAnthropicAdapter", "SuanliAdapter", "ResponsesAdapter",
+    "DeepSeekAnthropicAdapter", "OpenAICompatAdapter", "SuanliAdapter", "ResponsesAdapter",
     "GatewayModelProvider", "ExpertModelProvider",
     "CoreAnthropicModelProvider", "core_anthropic_available",
     "ModelHTTPError", "ModelTransportError", "friendly_http_error", "read_env_file",

@@ -118,14 +118,14 @@ def agent_kwargs(data_dir=None, *, channel=None, auto_approve: bool = False) -> 
 
 
 def available_main_models() -> dict[str, str]:
-    from yoai.models import SuanliAdapter, ResponsesAdapter
+    from yoai.models import OpenAICompatAdapter, ResponsesAdapter
     from yoai.models.core_anthropic_provider import core_anthropic_available
 
     choices = {}
     responses = ResponsesAdapter()
     if responses.available():
         choices["responses"] = os.environ.get("YOAI_RESPONSES_MODEL", "Responses API")
-    adapter = SuanliAdapter()
+    adapter = OpenAICompatAdapter()
     if adapter.available():
         choices["openai"] = resolve_model_name(adapter)
     if core_anthropic_available():
@@ -141,7 +141,7 @@ def build_main_model(data_dir=None, *, model_id: str = ""):
     """
     from yoai.demo_model import DemoModel
     from yoai.models import (
-        SuanliAdapter, GatewayModelProvider, ExpertModelProvider, ResponsesAdapter,
+        OpenAICompatAdapter, GatewayModelProvider, ExpertModelProvider, ResponsesAdapter,
     )
     from yoai.models.core_anthropic_provider import (
         CoreAnthropicModelProvider, core_anthropic_available,
@@ -150,14 +150,14 @@ def build_main_model(data_dir=None, *, model_id: str = ""):
 
     base = None
     # R6 后新增：responses wire API（如 openminds.one 一类只支持 Codex/Claude/Gemini
-    # CLI 协议的服务）。默认仍走算里；显式 YOAI_MODEL_BACKEND=responses 或
+    # CLI 协议的服务）。默认仍走 .env 里的 OpenAI 兼容网关；显式 YOAI_MODEL_BACKEND=responses 或
     # model_id="responses" 才启用，随时可回退。
     backend = os.environ.get("YOAI_MODEL_BACKEND", "").strip().lower()
     responses = ResponsesAdapter()
     if (backend == "responses" or model_id == "responses") and responses.available():
         base = GatewayModelProvider(responses)
     if base is None:
-        adapter = SuanliAdapter()
+        adapter = OpenAICompatAdapter()
         if model_id in ("", "openai") and adapter.available():
             # OpenAI 兼容网关：仍走自写适配器桥接
             base = GatewayModelProvider(adapter)

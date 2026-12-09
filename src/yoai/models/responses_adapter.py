@@ -2,7 +2,7 @@
 
 用途：接开放 `responses` wire API 的 OpenAI 兼容服务（含只支持 Codex/Claude/Gemini
 CLI 协议的中转）。这类服务**不支持** `chat/completions`（实测返回 404
-`unsupported_endpoint`），所以不能复用 SuanliAdapter，需要单独适配。
+`unsupported_endpoint`），所以不能复用 OpenAICompatAdapter，需要单独适配。
 
 配置（全部走环境变量，key 不落盘、不回显、不进仓库）：
 - ``YOAI_RESPONSES_BASE_URL``：如 https://openminds.one/v1
