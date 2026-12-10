@@ -38,7 +38,24 @@ from yai_core import EventType  # noqa: E402
 from yai_core.tools import ToolRegistry  # noqa: E402
 
 from yoai.agent import YoAiAgent  # noqa: E402
-from yoai.models import GatewayModelProvider, SuanliAdapter  # noqa: E402
+from yoai.models import GatewayModelProvider, SuanliAdapter, ResponsesAdapter  # noqa: E402
+
+# 评测后端工厂（2026-12-10）：默认 openai（SuanliAdapter，原口径）；
+# --backend responses 走 ResponsesAdapter（openminds.one 等只支持 responses 的服务）。
+# 两个适配器 send() 签名兼容、usage_stats 同构，故工厂对评测主循环透明。
+_BACKEND = "openai"
+
+
+def _new_adapter(*, temperature: float | None = None):
+    if _BACKEND == "responses":
+        # Responses API 不支持 temperature（用 variants/reasoning effort 代替），
+        # 与 openai 后端的 0.1 自记口径不同——config.json 会如实记录。
+        return ResponsesAdapter(timeout_s=240)
+    return SuanliAdapter(temperature=temperature)
+
+
+def _usage_adapter():
+    return ResponsesAdapter if _BACKEND == "responses" else SuanliAdapter
 from yoai.temporal_memory import TemporalMemory  # noqa: E402
 from run_longmemeval_retrieval import _iso_date, _topics  # noqa: E402
 
@@ -80,7 +97,7 @@ async def _write_one_turn(
     """处理单条消息：一次模型调用，模型只看到这一条。返回工具调用次数。"""
     turn_dir = out_dir / f"turn_{i}"
     turn_dir.mkdir(parents=True, exist_ok=True)
-    adapter = SuanliAdapter(temperature=temperature)
+    adapter = _new_adapter(temperature=temperature)
     agent = YoAiAgent(
         model=GatewayModelProvider(adapter), data_dir=turn_dir / "ctx",
         temporal_memory=tmem,
@@ -146,7 +163,7 @@ async def _write_incremental(
 
 async def _answer(case: dict, out_dir: Path, tmem: TemporalMemory) -> tuple[str, dict]:
     """答题阶段：与批量版逐字一致（question_date 锚点 + 工具检索 prompt）。"""
-    adapter = SuanliAdapter()   # 答题用默认温度（生产一致）
+    adapter = _new_adapter()   # 答题用默认温度（生产一致）
     agent = YoAiAgent(
         model=GatewayModelProvider(adapter), data_dir=out_dir / "answer_ctx",
         temporal_memory=tmem,
@@ -186,7 +203,7 @@ async def _answer_one(case: dict, out_dir: Path, temperature: float, max_chars: 
 
 
 def main() -> int:
-    SuanliAdapter.reset_usage_stats()   # 进程级统计清零（旁路，不影响答题）
+    _usage_adapter().reset_usage_stats()   # 进程级统计清零（旁路，不影响答题）
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", default=str(ROOT / "bench_data" / "longmemeval_oracle.json"))
     ap.add_argument("--type", default="")
@@ -203,7 +220,13 @@ def main() -> int:
                     help="写入时每条消息截断长度；默认0=不截断（600是旧bug值，"
                          "会砍掉助手长列表后半段答案：A/B 66.7%%→96.7%%, p=0.0039）")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--backend", choices=["openai", "responses"], default="openai",
+                    help="评测后端：openai=SuanliAdapter(chat/completions,原口径，默认)；"
+                         "responses=ResponsesAdapter(openminds.one 等)")
     args = ap.parse_args()
+    global _BACKEND
+    _BACKEND = args.backend
+    import os  # 局部导入：脚本头部 os 只在 sys.path 缺 yai_core 时条件导入，此处必须确保可用
 
     cases = json.load(open(args.data, encoding="utf-8"))
     if args.type:
@@ -215,8 +238,15 @@ def main() -> int:
     config = {
         "benchmark": "LongMemEval", "mode": "incremental single-turn write (贴近生产)",
         "split": "oracle", "question_type": args.type, "n": len(sample), "seed": args.seed,
-        "answer_model": "deepseek/deepseek-v4.1-flash-1017 (suanli.cn, free)",
-        "write_temperature": args.temperature,
+        "answer_model": (
+            os.environ.get("YOAI_RESPONSES_MODEL", "responses") if args.backend == "responses"
+            else "deepseek/deepseek-v4.1-flash-1017 (openai-compatible)"),
+        "backend": args.backend,
+        "backend_note": (
+            "responses: 走 Responses API，无 temperature 参数（variants/reasoning effort 代替），"
+            "与权威 87.2% 的 openai 后端口径不同，分数不可直接对比"
+            if args.backend == "responses" else "openai-compatible chat/completions（权威口径）"),
+        "write_temperature": args.temperature if args.backend == "openai" else None,
         "max_chars": args.max_chars,
         "concurrency": args.concurrency,
         "case_concurrency": args.case_concurrency,
@@ -322,7 +352,7 @@ def main() -> int:
         "\n".join(json.dumps(t, ensure_ascii=False) for t in traces), encoding="utf-8"
     )
     # 旁路 usage 统计（降本分析用，不影响任何答题/评分逻辑）
-    stats = dict(SuanliAdapter.usage_stats)
+    stats = dict(_usage_adapter().usage_stats)
     pt = stats.get("prompt_tokens", 0)
     stats["cached_ratio"] = round(stats.get("cached_tokens", 0) / pt, 4) if pt else 0
     (out / "usage_stats.json").write_text(

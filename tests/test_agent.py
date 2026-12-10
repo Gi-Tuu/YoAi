@@ -432,6 +432,10 @@ def test_rule_fallback_only_gets_authorized_sentence():
     ("我记住了", False, False),
     ("以后再说吧", False, False),
     ("别记住这个", False, True),
+    # 2026-12-10：否定只作用于它指向的内容，「不要记寒暄」不该整轮拦掉所有记忆写入
+    ("不要记寒暄", False, False),
+    ("别记寒暄", False, False),
+    ("只记数字和名字，不要记寒暄", False, False),
     ("只用于这次安排，别记成偏好", False, True),
 ])
 def test_classify_turn_signals(text, explicit, negated):
