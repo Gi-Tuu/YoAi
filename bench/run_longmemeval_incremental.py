@@ -60,11 +60,14 @@ from yoai.temporal_memory import TemporalMemory  # noqa: E402
 from run_longmemeval_retrieval import _iso_date, _topics  # noqa: E402
 
 # 单轮抽取 prompt（已验证触发率 10/10，见 SINGLE-TURN-MEMORY-FEASIBILITY.md）
+# 2026-12-10 门控适配：旧 prompt 含「不要记寒暄」（否定整轮）+「记下来（类型枚举）」
+# （被当 explicit_scopes），12-09 新增的 MemoryWriteGate 会拦掉全部 remember_event。
+# 改为纯任务指令（无否定词、无"记住"授权表述）：门控按"普通事件记录"放行，
+# 语义仍是"抽取这条消息里的事实"，更贴近生产批量写入。安全机制零改动。
 TURN_PROMPT = (
-    "请从下面这条消息中提取事实，用 remember_event 工具逐条记下来"
-    "（数字、名字、时间、地点、偏好、所有物、明确结论）。"
+    "请从下面这条消息中提取值得长期记住的事实，用 remember_event 工具逐条记录。"
     "用户说的 speaker 填 user，助手给出的具体结论 speaker 填 assistant，"
-    "每条给 event_time 和 topics。不要记寒暄。记完回复你记了几条。\n\n消息：\n{msg}"
+    "每条给 event_time 和 topics。只关注有长期价值的内容。记完回复你记了几条。\n\n消息：\n{msg}"
 )
 
 

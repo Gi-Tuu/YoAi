@@ -54,3 +54,21 @@ def test_topic_extraction():
     assert "jewelry" in _topics("I bought a new silver necklace")
     assert "camping" in _topics("went camping in Yellowstone")
     assert _topics("the weather is nice") == []
+
+
+def test_incremental_prompt_not_blocked_by_memory_gate():
+    """评测写入 prompt 必须能通过 12-09 记忆写入门控，否则 events_recorded=0 静默失真。"""
+    from yoai.capabilities import MemoryWriteGate, classify_turn
+    from run_longmemeval_incremental import TURN_PROMPT
+
+    text = TURN_PROMPT.format(msg="[2025-06-15] user: 我妹妹叫小美，我们有共同的父母。")
+    intent = classify_turn(text)
+    assert not intent.negated, f"评测 prompt 被判否定：{intent.reasons}"
+
+    gate = MemoryWriteGate()
+    gate.begin_turn(text)
+    ok, why = gate.decide("remember_event", {
+        "what": "用户说她有一个妹妹叫小美，且两人有共同的父母。",
+        "tag": "family", "topics": ["family", "siblings"],
+    })
+    assert ok, f"评测写入被门控拦：{why}"
