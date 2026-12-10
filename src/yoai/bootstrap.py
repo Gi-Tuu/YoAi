@@ -159,16 +159,18 @@ def build_main_model(data_dir=None, *, model_id: str = ""):
     responses = ResponsesAdapter()
     if (backend == "responses" or model_id == "responses") and responses.available():
         base = GatewayModelProvider(responses)
+    if base is None and model_id == "anthropic" and core_anthropic_available():
+        # Anthropic 兼容网关（DeepSeek）：走 Core 官方 AnthropicProvider。
+        # 协议翻译/thinking 回传/prompt cache 由 Core 维护；异常降级与
+        # stall 重试由 CoreAnthropicModelProvider 包装保留（2026-11-24 迁移）。
+        # 2026-12-10 修复：原代码把此分支挂在 `if base is None` 的 elif 上，
+        # 导致显式选 anthropic 时反而走不到（base 已由 responses 分支设置）。
+        base = CoreAnthropicModelProvider()
     if base is None:
         adapter = OpenAICompatAdapter()
         if model_id in ("", "openai") and adapter.available():
             # OpenAI 兼容网关：仍走自写适配器桥接
             base = GatewayModelProvider(adapter)
-    elif model_id in ("", "anthropic") and core_anthropic_available():
-        # Anthropic 兼容网关（DeepSeek）：走 Core 官方 AnthropicProvider。
-        # 协议翻译/thinking 回传/prompt cache 由 Core 维护；异常降级与
-        # stall 重试由 CoreAnthropicModelProvider 包装保留（2026-11-24 迁移）。
-        base = CoreAnthropicModelProvider()
     if base is None:
         base = DemoModel()
 

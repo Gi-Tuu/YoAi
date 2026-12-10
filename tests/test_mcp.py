@@ -58,3 +58,33 @@ def test_mcp_manager_registers_tool_spec(tmp_path):
 
 def test_mcp_version_is_standard():
     assert MCP_VERSION == "2025-06-18"
+
+
+def test_tool_specs_refreshes_when_config_mtime_changes(tmp_path, monkeypatch):
+    """2026-12-10：已有缓存时 servers.json 改了也必须触发刷新。"""
+    config = tmp_path / "mcp" / "servers.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"servers": []}, ensure_ascii=False), encoding="utf-8")
+
+    manager = McpManager(tmp_path, timeout=2)
+    calls = {"n": 0}
+
+    def fake_refresh():
+        calls["n"] += 1
+        manager._specs = []
+        manager._mtime = manager._config_mtime()
+        return []
+
+    monkeypatch.setattr(manager, "refresh", fake_refresh)
+    manager.tool_specs()          # 首次：mtime None != float → refresh
+    assert calls["n"] == 1
+    manager.tool_specs()          # mtime 未变 → 缓存命中
+    assert calls["n"] == 1
+
+    # 模拟配置被修改（mtime 变化）
+    import os
+    import time
+    future = config.stat().st_mtime + 10
+    os.utime(config, (future, future))
+    manager.tool_specs()
+    assert calls["n"] == 2, "配置 mtime 变化后必须重新 refresh"

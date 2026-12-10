@@ -79,3 +79,28 @@ def test_no_regression_or_cost_guard_keeps_candidate(tmp_path):
         _validation(child2.id, root2.id, "improved"))
     assert not decision.changed and "成本守卫" in decision.reason
     assert ar2.get(child2.id).lifecycle == "candidate"
+
+
+def test_transition_failure_regression_not_recorded_as_retired(tmp_path, monkeypatch):
+    """2026-12-10：regression 分支 transition 失败时不能记成 retired。"""
+    ev = EvidenceStore(tmp_path / "evidence.json")
+    ar = EvolutionArchive(tmp_path / "evolution.json")
+    reports = EvolutionReportStore(tmp_path)
+    root = ar.create_root("root", ExpertSpec())
+    child = ar.create_child(root.id, "child", ExpertSpec())
+
+    monkeypatch.setattr(ar, "transition", lambda nid, target: False)
+    d = R3Promoter(ar, ev, reports).apply(_validation(child.id, root.id, "regression"))
+    assert d.changed is False
+    assert d.to_state == "candidate"   # 实际仍在 candidate
+    assert "失败" in d.reason
+
+
+def test_transition_failure_improved_not_recorded_as_probation(tmp_path, monkeypatch):
+    """2026-12-10：improved 分支 transition 失败时不能记成 probation。"""
+    ev, ar, reports, root, child = _fixture(tmp_path)
+    monkeypatch.setattr(ar, "transition", lambda nid, target: False)
+    d = R3Promoter(ar, ev, reports).apply(_validation(child.id, root.id, "improved"))
+    assert d.changed is False
+    assert d.to_state == "candidate"
+    assert "失败" in d.reason

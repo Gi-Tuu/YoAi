@@ -219,9 +219,14 @@ class McpManager:
                   file=__import__("sys").stderr, flush=True)
 
     def tool_specs(self) -> list[ToolSpec]:
-        """按需刷新：配置没变时直接返回缓存，不重连 server。"""
+        """按需刷新：仅当配置 mtime 未变时返回缓存，不重连 server。
+
+        2026-12-10 修复：原条件 `if self._specs or self._mtime == ...`
+        在已有任意工具时短路返回，servers.json 改了也不刷新。
+        改为只以 mtime 判定（refresh 成功后会同步更新 _mtime）。
+        """
         with self._lock:
-            if self._specs or self._mtime == self._config_mtime():
+            if self._mtime == self._config_mtime():
                 return list(self._specs)
         return self.refresh()
 

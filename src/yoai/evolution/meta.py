@@ -57,18 +57,31 @@ class MetaPolicyStore:
         self._policies: list[MetaPolicy] = []
         self._load()
         if not self._policies:
-            self.add(MetaPolicy(version=1, reason="初始元策略"))
-            self.set_active(1)
+            # 2026-12-10：没有可解析策略时，内存里建 v1 保证系统可用，
+            # 但若原文件已存在（坏行/空文件/OSError）则不落盘覆盖，保留原文件供人工排查。
+            default = MetaPolicy(version=1, reason="初始元策略")
+            self._policies = [default]
+            if not self.path.exists():
+                self._save()
+                self.set_active(1)
 
     def _load(self) -> None:
         if not self.path.exists():
             return
+        # 2026-12-10 修复：原实现用一整个 try 包住所有行，任意一行坏掉就
+        # self._policies=[]，随后 __init__ 建 v1 并 _save 覆盖原文件 → 数据丢失。
+        # 改为逐行处理：坏行跳过，保留所有能解析的策略；读取失败也不清空已加载内容。
         try:
-            for line in self.path.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    self._policies.append(MetaPolicy.from_dict(json.loads(line)))
-        except (OSError, ValueError):
-            self._policies = []
+            lines = self.path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return   # 读不到文件：保持空列表，交给调用方决定，不覆盖原文件
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                self._policies.append(MetaPolicy.from_dict(json.loads(line)))
+            except (ValueError, TypeError, KeyError):
+                continue   # 跳过坏行，不牵连其它策略
 
     def _save(self) -> None:
         self.path.write_text("\n".join(

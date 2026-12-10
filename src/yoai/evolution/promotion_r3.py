@@ -70,7 +70,10 @@ class R3Promoter:
 
         verdict = validation.verdict
         if verdict == "regression":
-            self.archive.transition(node.id, "retired")
+            # 2026-12-10 修复：原实现忽略 transition 返回值，迁移失败也记成 retired。
+            if not self.archive.transition(node.id, "retired"):
+                return self._decision(validation, before, before, False,
+                                      f"隔离验证退化但转 retired 失败（当前 {before}），保持原状态")
             reason = f"隔离验证退化：{validation.note}；保留档案，退出候选池"
             return self._commit(validation, before, "retired", reason)
 
@@ -98,7 +101,10 @@ class R3Promoter:
             elif peer is not None and peer.lifecycle not in ("retired",):
                 retired = f"未替换（格精英状态 {peer.lifecycle}，非 active）"
 
-        self.archive.transition(node.id, "probation")
+        # 2026-12-10 修复：迁移失败不能记为已进 probation（同格替换处已有此检查）。
+        if not self.archive.transition(node.id, "probation"):
+            return self._decision(validation, before, before, False,
+                                  f"已通过守卫但转 probation 失败（当前 {before}），保持 candidate")
         reason = (f"隔离验证 improved：{validation.note}；"
                   "自动进入 probation，但不进路由、不直接 active")
         if retired:
