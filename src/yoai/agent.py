@@ -194,6 +194,8 @@ class YoAiAgent:
         # 避免 Core 循环内压缩只改单轮 ctx、每轮重复摘要。前提是 memory 带
         # plan/commit_compaction（ConversationMemory）；普通 store 由循环兜底。
         self._compaction_policy = compaction_value
+        # 子代理完成事件暂存：poll 时 drain 进流式队列（前端可见 + 证据采集归属）。
+        self._subagent_events: list[YoAiEvent] = []
         core_kwargs: dict[str, Any] = {
             "outcome_verifier": verifier,
             "discovery": StaticCatalog([]),   # 空目录：允许声明缺口，不动态加工具
@@ -537,6 +539,15 @@ class YoAiAgent:
         # 有明确事实信号时，短中文句（"我叫小明"）也算；无信号的长句仍需18字符防寒暄误记
         return len(s) >= 4
 
+    def record_subagent_run(self, data: dict) -> None:
+        """子代理跑完后由 subagent.py 回调：把归属记录排队进事件流。
+
+        事件名 subagent_completed，data 含 task/status/tool_calls/
+        final_preview/errors。collector 据此把内部运行记进证据，
+        前端过程面板据此显示子代理明细行。"""
+        self._subagent_events.append(
+            YoAiEvent(_YoAiType("subagent_completed"), dict(data)))
+
     async def _compact_memory_if_needed(self):
         """运行前把超水位的旧轮摘要写回记忆覆盖层（增量压缩，见 __init__ 注）。
 
@@ -631,6 +642,9 @@ class YoAiAgent:
                 if callable(drain_x):
                     out.extend(YoAiEvent(_YoAiType("delta"), {"round": r, "text": t})
                                for r, t in drain_x() if t)
+                if self._subagent_events:
+                    out.extend(self._subagent_events)
+                    self._subagent_events = []
                 return out
             except Exception:  # noqa: BLE001
                 return []

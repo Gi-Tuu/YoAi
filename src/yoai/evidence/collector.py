@@ -38,6 +38,7 @@ class _Accumulator:
     tool_calls: list[str] = field(default_factory=list)
     verification: dict[str, Any] | None = None
     final_text: str = ""
+    subagent_runs: list[dict[str, Any]] = field(default_factory=list)
 
 
 class ExecutionEvidenceCollector:
@@ -50,7 +51,10 @@ class ExecutionEvidenceCollector:
         """观察一条 Core 事件（同步、旁路，不影响主流程）。"""
         data = event.data or {}
         et = event.type
-        if et == EventType.DONE:
+        if getattr(et, "value", None) == "subagent_completed":
+            # YoAi 侧子代理完成事件（agent.py 补充事件）：内部归属进证据。
+            self._acc.subagent_runs.append(dict(data))
+        elif et == EventType.DONE:
             self._acc.strategy = str(data.get("strategy", ""))
             self._acc.status = str(data.get("status", "ok"))
             self._acc.model_calls = int(data.get("model_calls", 0) or 0)
@@ -150,6 +154,7 @@ class ExecutionEvidenceCollector:
             tag_sources=tag_sources,
             code_version=dict(code_version or {}),
             blocked_tools=tuple(blocked_tools or ()),
+            subagent_runs=tuple(a.subagent_runs),
             sample_class=sample_class,
             expert_id=expert_id,
             parent_id=parent_id,

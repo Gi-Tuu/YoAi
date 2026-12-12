@@ -40,6 +40,7 @@
 - **历史空标签回填（12-12）**：`tools/classify_untagged_evidence.py` 复用旁路分类模块对存量回填（默认预览、`--limit` 分批、`--min-chars` 跳过无语义短句；无网关时拒写；apply 前备份）。已实跑：35 条候选补上 31 条（来源 model），(无标签) 40→9 条（余下为纯标点与模型判无匹配，按「不误标」保留）；备份 `evidence.json.bak-classify-20261212232308` 等。新增 4 项脚本测试，全量 **621 passed**。
 - **子代理并行派发 spawn_agents（12-12）**：`spawn_agent` 的批量版——一次多个互不依赖子任务，信号量限并发（默认 3，`YOAI_SUBAGENT_CONCURRENCY` 可调，钳制 1..8；单次条数上限 8），逐项编号回结果、单项失败不拖其余；深度仍封顶 1（排除集同步加 spawn_agents）。新增 2 项测试（含并发峰值钉死断言），全量 **623 passed**，工具总数 26。
 - **Anthropic 400 复核关闭（12-12）**：复核 `docs/ANTHROPIC-TOOL-RESULT-400.md` 两坑现状——多 tool_result 合并（Core `8ce7174`）与 thinking 块回传链路（Core `raw_content_blocks` 全链路 + 测试覆盖，OpenAI 路径发请求前剔除）均已在 Core 落地，YoAi 已切 Core 官方 Anthropic provider；遗留 DeepSeek adapter 仅剩 peer 同步路径（不启用 thinking）。文档已补复核结论，本机缺 `anthropic` 包、provider 测试以 CI 为准。
+- **子代理证据归属与过程可见（12-12）**：每次子代理运行以 `subagent_completed` 事件进主事件流（复用流式 poller 的 drain 通道），前端过程面板显示「[子代理] ✓ 任务（工具：…）」；collector 采集进证据新增字段 `subagent_runs`（task/status/tool_calls/final_preview/errors，老记录缺键兼容为空）。主证据仍只记 spawn 收据、结果未经主流程验收的口径不变，只是内部运行从「只在返回文本里」升级为结构化归属。新增 2 项测试（事件进流、证据往返），全量 **624 passed** / 前端 51 passed。本轮另已 push 此前 14 笔到 origin（6906900..4168f94）。
 - **下一步**：见 `PROJECT-LEDGER-PLAN.md`；PR #1–#12 全部 squash 合并进 master（另有 2 个构建/样式修复提交 `0a868a3` / `dc20ca7`）。23:55 你拍板 **R6 开发暂收**：R6.1–R6.3 先跑一段真实数据再评估，R6.4 暂不开工、不作为待办反复提；当前只做 RSI 真实数据观察。
 
 ## A. 成绩与评测

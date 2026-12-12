@@ -57,6 +57,10 @@ class ExecutionEvidence:
     # 被门控拦下的工具名（2026-12-09）：这些调用没有 TOOL_CALL 事件，
     # 单独存下来，重算标签时才能把 memory 之类的标签补回来（见 evidence/tags.py）。
     blocked_tools: tuple[str, ...] = ()
+    # 子代理运行记录（2026-12-12）：spawn_agent 内部任务的归属证据——
+    # 每项 {task, status, tool_calls, final_preview, errors}，由 collector
+    # 从 agent 的 subagent_completed 事件采集；无子代理的证据为空。
+    subagent_runs: tuple[dict[str, Any], ...] = ()
 
     @classmethod
     def create(cls, **kwargs: Any) -> ExecutionEvidence:
@@ -86,6 +90,7 @@ class ExecutionEvidence:
             tag_sources=dict(kwargs.pop("tag_sources", None) or {}),
             code_version=dict(kwargs.pop("code_version", None) or {}),
             blocked_tools=tuple(kwargs.pop("blocked_tools", ()) or ()),
+            subagent_runs=tuple(kwargs.pop("subagent_runs", ()) or ()),
             created_at=kwargs.pop("created_at", datetime.now(timezone.utc).isoformat()),
         )
 
@@ -109,6 +114,7 @@ class ExecutionEvidence:
             "tag_sources": dict(self.tag_sources),
             "code_version": dict(self.code_version),
             "blocked_tools": list(self.blocked_tools),
+            "subagent_runs": [dict(r) for r in self.subagent_runs],
             "created_at": self.created_at,
         }
 

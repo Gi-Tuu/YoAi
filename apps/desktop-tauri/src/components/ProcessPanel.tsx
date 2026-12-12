@@ -11,6 +11,7 @@ const EVENT_LABELS: Record<string, string> = {
   tool_discovered: "发现工具", tool_composed: "组合工具",
   code_tool_created: "创建代码工具", code_tool_retired: "停用代码工具",
   context_compacted: "压缩上下文", memories_recalled: "召回记忆",
+  subagent_completed: "子代理",
   plan_revised: "修订计划", tier_changed: "切换档位",
   budget_exceeded: "预算超限", error: "出错", done: "完成",
 };
@@ -22,6 +23,12 @@ function describe(e: ProcEvent): { label: string; text: string; kind: string } {
   if (e.name === "context_compacted") {
     return { label, kind: "step", text:
       `${d.compacted_messages ?? "?"} 条早期消息 → 摘要 ${d.summary_chars ?? "?"} 字，保留最近 ${d.kept_recent_rounds ?? "?"} 轮` };
+  }
+  if (e.name === "subagent_completed") {
+    const tools = Array.isArray(d.tool_calls) ? d.tool_calls.join("、") : "";
+    const mark = d.status === "ok" ? "✓" : "✗";
+    return { label, kind: "step", text:
+      `${mark} ${String(d.task ?? "")}（工具：${tools || "无"}）` };
   }
   if (e.name === "tool_call") return { label, text: `${d.tool ?? ""} ${formatValue(d.arguments)}`, kind: "step" };
   if (e.name === "tool_result") return { label, text: `${d.tool ?? ""} ${formatValue(d.result ?? "")}`, kind: "result" };

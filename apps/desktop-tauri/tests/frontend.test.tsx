@@ -60,4 +60,17 @@ describe("ProcessPanel", () => {
     expect(row?.textContent).toContain("摘要 900 字");
     expect(row?.textContent).not.toContain("compacted_messages");
   });
+
+  it("subagent_completed 显示子代理明细（状态与内部工具）", () => {
+    const events: ProcEvent[] = [{
+      seq: 0, name: "subagent_completed", at: 0,
+      data: { task: "数一下工作区文件", status: "ok", tool_calls: ["file_list"],
+              final_preview: "共 3 个" },
+    }];
+    const { container } = render(<ProcessPanel events={events} thinking="" />);
+    fireEvent.click(screen.getByRole("button", { name: /执行过程/ }));
+    const row = container.querySelector(".proc-row");
+    expect(row?.textContent).toContain("[子代理]");
+    expect(row?.textContent).toContain("✓ 数一下工作区文件（工具：file_list）");
+  });
 });

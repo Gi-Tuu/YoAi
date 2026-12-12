@@ -17,8 +17,10 @@
   往长期记忆里写的事实算谁的、谁确认的，说不清；读类记忆工具
   （list_facts/recall_fact 等）保留。``list_tools`` 同样不进：它读的是主注册表，
   会误导子代理以为 ``spawn_agent`` 可用。
-- **证据归属**：主证据只记一条 ``spawn_agent`` 收据；子代理内部的工具调用写进
-  返回文本的清单，不单独落证据（v1 不做嵌套证据，结果未经主流程验收）。
+- **证据归属**：主证据记一条 ``spawn_agent`` 收据；子代理的每次运行另以
+  ``subagent_completed`` 事件进事件流（前端过程面板可见），collector 采集进
+  证据的 ``subagent_runs``（内部任务/工具清单/终稿预览）；仍不单独生成一条
+  执行证据，结果未经主流程验收。
 - **开关/超时**：``YOAI_SUBAGENT=0`` 关闭（注册表根本不出现该工具）；
   ``YOAI_SUBAGENT_TIMEOUT`` 秒（默认 600）。失败以结果文本说明、不抛异常，
   主模型可据此改派或自己处理。
@@ -64,6 +66,23 @@ def subagent_concurrency() -> int:
 
 def filter_subagent_specs(specs) -> list[Any]:
     return [s for s in specs if getattr(s, "name", "") not in SUBAGENT_EXCLUDED_TOOLS]
+
+
+def _record_run(agent, *, task: str, status: str, tool_calls=(), final_text: str = "",
+                errors: int = 0) -> None:
+    """把内部运行记进证据/事件流（宿主无此能力时跳过，不影响执行）。"""
+    recorder = getattr(agent, "record_subagent_run", None)
+    if not callable(recorder):
+        return
+    try:
+        recorder({
+            "task": str(task)[:200], "status": str(status),
+            "tool_calls": [str(t) for t in tool_calls],
+            "final_preview": str(final_text).strip()[:500],
+            "errors": int(errors),
+        })
+    except Exception:  # noqa: BLE001 - 记账失败不拖垮子任务结果
+        pass
 
 
 async def run_subagent_task(model, specs, task: str, *, policy=None, channel=None,
@@ -130,10 +149,15 @@ def build_spawn_agent_spec(get_agent) -> Any:
                 timeout=timeout,
             )
         except asyncio.TimeoutError:
+            _record_run(agent, task=full_task, status="timeout")
             return (f"子代理超时（{timeout:g}s 内未完成），子任务可能未做完；"
                     "请缩短任务、拆小后重试，或改由主智能体直接处理。")
         except Exception as exc:  # noqa: BLE001 - 结果文本说明，不抛给执行器判失败
+            _record_run(agent, task=full_task, status="error", final_text=str(exc))
             return f"子代理执行失败：{type(exc).__name__}: {exc}"
+        _record_run(agent, task=full_task, status=result["status"],
+                    tool_calls=result["tool_calls"], final_text=result["final_text"],
+                    errors=len(result["errors"]))
         tools_line = "、".join(result["tool_calls"]) or "无"
         final_text = result["final_text"].strip()
         if result["status"] == "ok":
@@ -219,9 +243,14 @@ def build_spawn_agents_spec(get_agent) -> Any:
                 try:
                     result = await _delegate(agent, full_task, timeout)
                 except asyncio.TimeoutError:
+                    _record_run(agent, task=full_task, status="timeout")
                     return f"[{index}] ✗ 子代理超时（{timeout:g}s 内未完成），该子任务可能未做完。"
                 except Exception as exc:  # noqa: BLE001 - 逐项说明，不拖累其余项
+                    _record_run(agent, task=full_task, status="error", final_text=str(exc))
                     return f"[{index}] ✗ 子代理失败：{type(exc).__name__}: {exc}"
+            _record_run(agent, task=full_task, status=result["status"],
+                        tool_calls=result["tool_calls"], final_text=result["final_text"],
+                        errors=len(result["errors"]))
             tools_line = "、".join(result["tool_calls"]) or "无"
             final_text = result["final_text"].strip()
             if result["status"] == "ok":

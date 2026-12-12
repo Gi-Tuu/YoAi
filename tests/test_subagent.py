@@ -68,6 +68,12 @@ def test_spawn_agent_end_to_end(tmp_path, monkeypatch):
     events = _run_agent(agent, "帮我看看工作区有多少文件")
     done = next(e for e in events if e.type == EventType.DONE)
     assert done.data["final_text"] == "已完成：工作区共 3 个文件。"
+    # 子代理完成事件进事件流：前端可见、证据可归属
+    sub_events = [e for e in events if getattr(e.type, "value", None) == "subagent_completed"]
+    assert len(sub_events) == 1
+    assert sub_events[0].data["status"] == "ok"
+    assert "数一下工作区" in sub_events[0].data["task"]
+    assert "工作区共有 3 个文件" in sub_events[0].data["final_preview"]
 
 
 def _fake_host(model):
@@ -111,6 +117,29 @@ def test_spawn_agents_validation_and_concurrency_cap(monkeypatch):
     out = asyncio.run(spec.handler(tasks=[f"任务{i}" for i in range(5)]))
     assert slow.peak == 2                            # 并发被信号量钉在上限
     assert out.count("✓ 完成") == 5
+
+
+def test_collector_records_subagent_runs_into_evidence():
+    """collector 从 subagent_completed 事件采集运行归属，落进证据 subagent_runs。"""
+    from yoai.evidence.collector import ExecutionEvidenceCollector
+    from yoai.evidence.models import SAMPLE_EVOLUTION
+    c = ExecutionEvidenceCollector()
+    c.observe(SimpleNamespace(
+        type=SimpleNamespace(value="subagent_completed"),
+        data={"task": "数文件", "status": "ok", "tool_calls": ["file_list"],
+              "final_preview": "共 3 个", "errors": 0}))
+    c.observe(SimpleNamespace(type=EventType.DONE,
+                              data={"status": "ok", "final_text": "已完成"}))
+    ev = c.finish(session_id="s", task="看看文件", task_fingerprint="k",
+                  fingerprint_tags=("files",), sample_class=SAMPLE_EVOLUTION,
+                  expert_id=None, parent_id=None)
+    assert ev.subagent_runs == ({"task": "数文件", "status": "ok",
+                                 "tool_calls": ["file_list"], "final_preview": "共 3 个",
+                                 "errors": 0},)
+    # 落盘往返不丢（老记录缺该键时为空的兼容也在 create 默认值里）
+    from yoai.evidence.models import ExecutionEvidence
+    assert ExecutionEvidence.from_dict(ev.to_dict()).subagent_runs == ev.subagent_runs
+    assert ExecutionEvidence.from_dict({"id": "old"}).subagent_runs == ()
 
 
 def test_spawn_agent_returns_failure_text_not_exception(tmp_path, monkeypatch):
