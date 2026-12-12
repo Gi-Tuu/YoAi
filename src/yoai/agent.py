@@ -338,9 +338,11 @@ class YoAiAgent:
         # 子代理工具：委派独立子任务（handler 惰性取宿主，构造次序无关）。
         # YOAI_SUBAGENT=0 可关；坏导入不影响其余工具表。
         try:
-            from yoai.subagent import build_spawn_agent_spec, subagent_enabled
+            from yoai.subagent import (
+                build_spawn_agent_spec, build_spawn_agents_spec, subagent_enabled)
             if subagent_enabled():
                 specs.append(build_spawn_agent_spec(lambda: self))
+                specs.append(build_spawn_agents_spec(lambda: self))
         except Exception as exc:  # noqa: BLE001
             import sys as _sys
             print(f"[yoai] subagent spec failed: {exc}", file=_sys.stderr, flush=True)

@@ -38,6 +38,7 @@
 - **未打标签证据的模型分类（12-12）**：词典判不出的长句约占证据两成、永远进不了能力桶。证据落盘后旁路异步补标签：`evidence/classify.py` 固定 8 标签表（与词典同口径，差集有守护测试）+ 容错解析（只收表内词）+ 触发条件（进化样本 ∧ 空标签 ∧ 未判过）；runtime 在 `evidence.recorded` 后登记后台任务问主模型一次，`EvidenceStore.update_tags` 只增不删写回（来源 `model` 可审计）；`YOAI_EVIDENCE_CLASSIFY=0` 可关。已有标签/验证集样本不触发，不多花钱。新增 5 项测试（含 runtime 链路），全量 **609 passed**（`test_web_tools_real` 为联网不稳定用例，单跑通过，与本改动无关）。历史存量空标签证据的批量回填（脚本走 bootstrap 模型）留待需要时再做。
 - **子代理工具 spawn_agent（12-12，第一梯队差距专项）**：主智能体把自成一体的子任务派给隔离上下文的子代理，只取回结果文本，主上下文不被中间过程污染。新模块 `yoai/subagent.py`：全新 InMemoryStore、不带主会话历史（背景写进 task/context）；深度封顶 1（子代理工具表排除 spawn_agent）；权限与审批通道与主智能体共用同一对象（只读档下同样只读，测试钉死）；remember_fact/remember_event 与 list_tools 不进子表（记忆归属与误导问题）；超时 `YOAI_SUBAGENT_TIMEOUT` 默认 600s、开关 `YOAI_SUBAGENT=0`；失败以结果文本说明不抛异常。证据只记一条 spawn_agent 收据，内部工具调用写进返回文本（v1 不做嵌套证据）。新增 7 项测试，全量 **616 passed**。后续可演进：嵌套证据、子代理数并发上限、并行下派多个。
 - **历史空标签回填（12-12）**：`tools/classify_untagged_evidence.py` 复用旁路分类模块对存量回填（默认预览、`--limit` 分批、`--min-chars` 跳过无语义短句；无网关时拒写；apply 前备份）。已实跑：35 条候选补上 31 条（来源 model），(无标签) 40→9 条（余下为纯标点与模型判无匹配，按「不误标」保留）；备份 `evidence.json.bak-classify-20261212232308` 等。新增 4 项脚本测试，全量 **621 passed**。
+- **子代理并行派发 spawn_agents（12-12）**：`spawn_agent` 的批量版——一次多个互不依赖子任务，信号量限并发（默认 3，`YOAI_SUBAGENT_CONCURRENCY` 可调，钳制 1..8；单次条数上限 8），逐项编号回结果、单项失败不拖其余；深度仍封顶 1（排除集同步加 spawn_agents）。新增 2 项测试（含并发峰值钉死断言），全量 **623 passed**，工具总数 26。
 - **下一步**：见 `PROJECT-LEDGER-PLAN.md`；PR #1–#12 全部 squash 合并进 master（另有 2 个构建/样式修复提交 `0a868a3` / `dc20ca7`）。23:55 你拍板 **R6 开发暂收**：R6.1–R6.3 先跑一段真实数据再评估，R6.4 暂不开工、不作为待办反复提；当前只做 RSI 真实数据观察。
 
 ## A. 成绩与评测

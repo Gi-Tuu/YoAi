@@ -15,8 +15,8 @@ from yai_core import ToolSpec  # noqa: E402
 
 from yoai.agent import YoAiAgent  # noqa: E402
 from yoai.subagent import (  # noqa: E402
-    SUBAGENT_EXCLUDED_TOOLS, build_spawn_agent_spec, filter_subagent_specs,
-    run_subagent_task, subagent_enabled,
+    SUBAGENT_EXCLUDED_TOOLS, build_spawn_agent_spec, build_spawn_agents_spec,
+    filter_subagent_specs, run_subagent_task, subagent_concurrency, subagent_enabled,
 )
 
 
@@ -31,9 +31,9 @@ def _run_agent(agent, task):
 
 def test_filter_excludes_recursion_memory_writes_and_list_tools():
     specs = [SimpleNamespace(name=n) for n in
-             ("spawn_agent", "remember_fact", "remember_event", "list_tools", "file_read", "web_search")]
+             ("spawn_agent", "spawn_agents", "remember_fact", "remember_event", "list_tools", "file_read", "web_search")]
     assert [s.name for s in filter_subagent_specs(specs)] == ["file_read", "web_search"]
-    assert SUBAGENT_EXCLUDED_TOOLS == {"spawn_agent", "remember_fact", "remember_event", "list_tools"}
+    assert SUBAGENT_EXCLUDED_TOOLS == {"spawn_agent", "spawn_agents", "remember_fact", "remember_event", "list_tools"}
 
 
 def test_subagent_enabled_env_switch(monkeypatch):
@@ -70,6 +70,49 @@ def test_spawn_agent_end_to_end(tmp_path, monkeypatch):
     assert done.data["final_text"] == "已完成：工作区共 3 个文件。"
 
 
+def _fake_host(model):
+    return SimpleNamespace(model=model, _all_tool_specs=[], _policy=None,
+                           _channel=None, _router=None)
+
+
+def test_spawn_agents_runs_all_and_numbers_results():
+    model = ScriptedModel([ModelResponse(content="结果甲"), ModelResponse(content="结果乙")])
+    spec = build_spawn_agents_spec(lambda: _fake_host(model))
+    out = asyncio.run(spec.handler(tasks=["任务一", {"task": "任务二", "context": "背景"}]))
+    assert "[1]" in out and "[2]" in out
+    assert "结果甲" in out and "结果乙" in out       # 并发次序不定，但两份都要回来
+    assert "未经主流程验收" in out
+
+
+def test_spawn_agents_validation_and_concurrency_cap(monkeypatch):
+    monkeypatch.setenv("YOAI_SUBAGENT_CONCURRENCY", "2")
+    assert subagent_concurrency() == 2
+    monkeypatch.setenv("YOAI_SUBAGENT_CONCURRENCY", "99")
+    assert subagent_concurrency() == 8              # 钳制在条数上限内
+    spec = build_spawn_agents_spec(lambda: _fake_host(ScriptedModel([])))
+    assert "非空数组" in asyncio.run(spec.handler(tasks=[]))
+    assert "最多派 8" in asyncio.run(spec.handler(tasks=["x"] * 9))
+    assert "缺少 task" in asyncio.run(spec.handler(tasks=["ok", {"context": "没任务"}]))
+
+    class SlowModel:
+        def __init__(self):
+            self.current = 0
+            self.peak = 0
+        async def achat(self, messages, tools=None, *, tier="standard"):
+            self.current += 1
+            self.peak = max(self.peak, self.current)
+            await asyncio.sleep(0.05)
+            self.current -= 1
+            return ModelResponse(content="ok")
+
+    monkeypatch.setenv("YOAI_SUBAGENT_CONCURRENCY", "2")
+    slow = SlowModel()
+    spec = build_spawn_agents_spec(lambda: _fake_host(slow))
+    out = asyncio.run(spec.handler(tasks=[f"任务{i}" for i in range(5)]))
+    assert slow.peak == 2                            # 并发被信号量钉在上限
+    assert out.count("✓ 完成") == 5
+
+
 def test_spawn_agent_returns_failure_text_not_exception(tmp_path, monkeypatch):
     """空 task：以结果文本说明，不炸执行器（收据不判失败）。"""
     monkeypatch.delenv("YOAI_SUBAGENT", raising=False)
@@ -83,6 +126,7 @@ def test_subagent_disabled_by_env(tmp_path, monkeypatch):
     monkeypatch.setenv("YOAI_SUBAGENT", "0")
     agent = YoAiAgent(model=ScriptedModel([ModelResponse(content="ok")]), data_dir=tmp_path)
     assert "spawn_agent" not in agent.list_tools()
+    assert "spawn_agents" not in agent.list_tools()
 
 
 def test_subagent_inherits_parent_permission_policy(tmp_path, monkeypatch):

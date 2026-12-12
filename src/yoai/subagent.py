@@ -8,8 +8,9 @@
 
 - **隔离**：子代理用全新 InMemoryStore，不带主会话历史。背景信息必须写进
   ``task``（或附加的 ``context``），它看不到调用方的对话。
-- **深度封顶 1**：子代理工具表里没有 ``spawn_agent``，无法继续往下派，
-  防递归失控与成本爆炸。
+- **深度封顶 1**：子代理工具表里没有 ``spawn_agent``/``spawn_agents``，
+  无法继续往下派，防递归失控与成本爆炸。并行派发用 ``spawn_agents``
+  一次多个子任务（条数与并发上限见常量），仍是深度 1。
 - **权限继承**：与主智能体共用同一个 PermissionPolicy 与审批通道——只读档下
   子代理同样只能调白名单内工具，写操作直接拒绝；它无权给自己提权。
 - **记忆归属**：``remember_fact``/``remember_event`` 不进子代理工具表——子代理
@@ -31,8 +32,12 @@ from typing import Any
 
 #: 子代理工具表排除集：递归入口、长期记忆写入、以及读主注册表的自省工具。
 SUBAGENT_EXCLUDED_TOOLS = frozenset({
-    "spawn_agent", "remember_fact", "remember_event", "list_tools",
+    "spawn_agent", "spawn_agents", "remember_fact", "remember_event", "list_tools",
 })
+
+#: 并行派发单次条数上限与默认并发上限（环境变量可调，钳制在 1..条数上限）。
+MAX_PARALLEL_TASKS = 8
+DEFAULT_CONCURRENCY = 3
 
 DEFAULT_TIMEOUT_SECONDS = 600.0
 
@@ -47,6 +52,14 @@ def subagent_timeout() -> float:
         return value if value > 0 else DEFAULT_TIMEOUT_SECONDS
     except ValueError:
         return DEFAULT_TIMEOUT_SECONDS
+
+
+def subagent_concurrency() -> int:
+    try:
+        value = int(os.environ.get("YOAI_SUBAGENT_CONCURRENCY", "").strip())
+    except ValueError:
+        value = DEFAULT_CONCURRENCY
+    return max(1, min(value, MAX_PARALLEL_TASKS))
 
 
 def filter_subagent_specs(specs) -> list[Any]:
@@ -147,4 +160,98 @@ def build_spawn_agent_spec(get_agent) -> Any:
             "required": ["task"],
         },
         handler=spawn_agent,
+    )
+
+
+async def _delegate(agent, full_task: str, timeout: float) -> dict[str, Any]:
+    return await asyncio.wait_for(
+        run_subagent_task(
+            agent.model,
+            getattr(agent, "_all_tool_specs", []) or [],
+            full_task,
+            policy=getattr(agent, "_policy", None),
+            channel=getattr(agent, "_channel", None),
+            router=getattr(agent, "_router", None),
+        ),
+        timeout=timeout,
+    )
+
+
+def _normalize_parallel_tasks(tasks) -> tuple[list[tuple[str, str]] | None, str]:
+    if not isinstance(tasks, list) or not tasks:
+        return None, "spawn_agents 的 tasks 必须是非空数组：每项是一个子任务。"
+    if len(tasks) > MAX_PARALLEL_TASKS:
+        return None, f"一次最多派 {MAX_PARALLEL_TASKS} 个子任务（收到 {len(tasks)} 个），请分批。"
+    items: list[tuple[str, str]] = []
+    for i, item in enumerate(tasks, 1):
+        if isinstance(item, str):
+            task, context = item.strip(), ""
+        elif isinstance(item, dict):
+            task = str(item.get("task") or "").strip()
+            context = str(item.get("context") or "").strip()
+        else:
+            return None, f"第 {i} 项类型不对：应为字符串或 {{task, context}} 对象。"
+        if not task:
+            return None, f"第 {i} 项缺少 task：一句话说清要独立完成的子任务。"
+        items.append((task, context))
+    return items, ""
+
+
+def build_spawn_agents_spec(get_agent) -> Any:
+    """并行派发规格：一次多个独立子任务，信号量限并发，逐项回结果。"""
+    from yai_core import ToolSpec
+
+    async def spawn_agents(tasks: list) -> str:
+        items, error = _normalize_parallel_tasks(tasks)
+        if error:
+            return error
+        assert items is not None
+        agent = get_agent()
+        if agent is None:
+            return "子代理不可用：宿主智能体未就绪。"
+        timeout = subagent_timeout()
+        concurrency = subagent_concurrency()
+        semaphore = asyncio.Semaphore(concurrency)
+
+        async def one(index: int, task: str, context: str) -> str:
+            full_task = f"{context}\n\n{task}" if context else task
+            async with semaphore:
+                try:
+                    result = await _delegate(agent, full_task, timeout)
+                except asyncio.TimeoutError:
+                    return f"[{index}] ✗ 子代理超时（{timeout:g}s 内未完成），该子任务可能未做完。"
+                except Exception as exc:  # noqa: BLE001 - 逐项说明，不拖累其余项
+                    return f"[{index}] ✗ 子代理失败：{type(exc).__name__}: {exc}"
+            tools_line = "、".join(result["tool_calls"]) or "无"
+            final_text = result["final_text"].strip()
+            if result["status"] == "ok":
+                return f"[{index}] ✓ 完成（内部工具：{tools_line}）：\n{final_text}"
+            return (f"[{index}] ✗ 未正常完成（状态 {result['status']}，"
+                    f"内部工具：{tools_line}，错误 {len(result['errors'])} 条）：\n{final_text}")
+
+        parts = await asyncio.gather(*(
+            one(i, task, context) for i, (task, context) in enumerate(items, 1)))
+        return (f"已并行派发 {len(items)} 个子代理（并发上限 {concurrency}）：\n\n"
+                + "\n\n".join(parts)
+                + "\n\n以上结果未经主流程验收，请核对编号再汇总使用。")
+
+    return ToolSpec(
+        name="spawn_agents",
+        description=(
+            "并行派发多个互不依赖的子任务给独立子代理（spawn_agent 的批量版）。"
+            "tasks 是数组，每项为子任务字符串或 {task, context} 对象（背景写 context）。"
+            "一次最多 8 项、并发上限默认 3；无依赖的子任务优先用这个，比逐个派发快。"
+            "有先后依赖的不要并行（后一步需要前一步结果时先派一步）。"),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "tasks": {
+                    "type": "array",
+                    "description": "子任务数组：每项为字符串，或含 task/context 的对象",
+                    "items": {"type": ["string", "object"]},
+                },
+            },
+            "required": ["tasks"],
+        },
+        handler=spawn_agents,
     )
