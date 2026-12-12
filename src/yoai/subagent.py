@@ -25,12 +25,21 @@
   ``YOAI_SUBAGENT_TIMEOUT`` 秒（默认 600）；单轮派发上限
   ``YOAI_SUBAGENT_MAX_PER_TURN``（默认 16，防一轮里无限派发烧钱）。
   失败以结果文本说明、不抛异常，主模型可据此改派或自己处理。
+- **工作区隔离（可选）**：派发时带 ``isolated=true`` 且生效根是 git 仓库、
+  非只读档时，子代理在基于 HEAD 的临时 git worktree 里执行（文件/测试工具
+  根都指向副本），完成后以补丁应用回主工作区；应用失败保留副本并报告路径，
+  绝不强行覆盖。基于 HEAD 意味着主工作区未提交改动不在副本内，结果文本会
+  如实说明。``YOAI_SUBAGENT_WORKTREE=0`` 可整体关闭。
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
 from typing import Any
 
 #: 子代理工具表排除集：递归入口、长期记忆写入、以及读主注册表的自省工具。
@@ -91,24 +100,169 @@ def filter_subagent_specs(specs) -> list[Any]:
 
 
 def _record_run(agent, *, task: str, status: str, tool_calls=(), final_text: str = "",
-                errors: int = 0) -> None:
+                errors: int = 0, extra: dict | None = None) -> None:
     """把内部运行记进证据/事件流（宿主无此能力时跳过，不影响执行）。"""
     recorder = getattr(agent, "record_subagent_run", None)
     if not callable(recorder):
         return
+    data: dict[str, Any] = {
+        "task": str(task)[:200], "status": str(status),
+        "tool_calls": [str(t) for t in tool_calls],
+        "final_preview": str(final_text).strip()[:500],
+        "errors": int(errors),
+    }
+    if extra:
+        data.update(extra)
     try:
-        recorder({
-            "task": str(task)[:200], "status": str(status),
-            "tool_calls": [str(t) for t in tool_calls],
-            "final_preview": str(final_text).strip()[:500],
-            "errors": int(errors),
-        })
+        recorder(data)
     except Exception:  # noqa: BLE001 - 记账失败不拖垮子任务结果
         pass
 
 
+def worktree_enabled() -> bool:
+    return os.environ.get("YOAI_SUBAGENT_WORKTREE", "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _git_bytes(root: Path, args: list[str], *, input_bytes: bytes | None = None,
+               timeout: float = 60.0) -> tuple[int | None, bytes, str]:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), *args], input=input_bytes,
+            capture_output=True, timeout=timeout)
+        return proc.returncode, proc.stdout or b"", (proc.stderr or b"").decode("utf-8", "replace")
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None, b"", "git 不可用或超时"
+
+
+def _git_text(root: Path, args: list[str], timeout: float = 60.0) -> tuple[int | None, str, str]:
+    code, out, err = _git_bytes(root, args, timeout=timeout)
+    return code, out.decode("utf-8", "replace"), err
+
+
+def _changed_files(wt: Path) -> list[str]:
+    code, out, _err = _git_text(wt, ["status", "--porcelain=v1", "-uall"])
+    if code != 0:
+        return []
+    files: list[str] = []
+    for line in out.splitlines():
+        path = line[3:].strip() if len(line) > 3 else line.strip()
+        if " -> " in path:
+            path = path.split(" -> ", 1)[1].strip()
+        files.append(path.strip('"'))
+    return files
+
+
+def _remove_worktree(root: Path, wt: Path, tmpdir: Path) -> None:
+    _git_text(root, ["worktree", "remove", "--force", str(wt)])
+    shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _apply_worktree_patch(root: Path, wt: Path, changed: list[str]) -> tuple[list[str], str]:
+    """把副本改动以补丁应用回主工作区；先 --check，冲突就整体放弃（不部分应用）。"""
+    _git_text(wt, ["add", "-A"])
+    code, patch, err = _git_bytes(wt, ["diff", "--cached", "HEAD", "--binary"])
+    if code is None:
+        return [], err
+    if not patch.strip():
+        return [], "副本没有实际 diff（改动可能为空文件等无内容变更）"
+    code, _out, err = _git_bytes(root, ["apply", "--check", "-"], input_bytes=patch)
+    if code != 0:
+        return [], f"应用前检查未通过：{err.strip()[:300]}"
+    code, _out, err = _git_bytes(root, ["apply", "-"], input_bytes=patch)
+    if code != 0:
+        return [], f"补丁应用失败：{err.strip()[:300]}"
+    return list(changed), ""
+
+
+async def _run_isolated_flow(agent, full_task: str, timeout: float):
+    """隔离执行：建 worktree → 按根重建工具跑子任务 → 补丁合并回主工作区。
+
+    返回 (result, extra, suffix)。隔离不可用时回退普通执行，extra 如实标注。"""
+    async def fallback(note: str):
+        result = await asyncio.wait_for(run_subagent_task(
+            agent.model, getattr(agent, "_all_tool_specs", []) or [], full_task,
+            policy=getattr(agent, "_policy", None),
+            channel=getattr(agent, "_channel", None),
+            router=getattr(agent, "_router", None),
+            context_max_chars=getattr(agent, "_context_max_chars", None),
+            full_schema_budget=getattr(agent, "_full_schema_budget", None)), timeout)
+        return result, {"isolated": False, "isolation_note": note}, \
+            f"\n\n[隔离不可用：{note}已在主工作区直接执行，请注意核对改动归属。]"
+
+    if not worktree_enabled():
+        return await fallback("YOAI_SUBAGENT_WORKTREE=0 已关闭隔离；")
+    policy = getattr(agent, "_policy", None)
+    if getattr(policy, "mode", "") == "deny_all":
+        return await fallback("只读权限档下不创建工作副本；")
+    root = getattr(agent, "_code_root", None) or getattr(agent, "_project_root_path", None)
+    if root is None:
+        return await fallback("宿主无生效根；")
+    root = Path(root)
+    code, _out, _err = _git_text(root, ["rev-parse", "--git-dir"])
+    if code != 0:
+        return await fallback("生效根不是 git 仓库（隔离需要 git worktree）；")
+    builder = getattr(agent, "subagent_specs_for_root", None)
+    if not callable(builder):
+        return await fallback("宿主不支持按根重建工具；")
+    tmpdir = Path(tempfile.mkdtemp(prefix="yoai-wt-"))
+    wt = tmpdir / "wt"
+    code, _out, err = _git_text(root, ["worktree", "add", "--detach", str(wt), "HEAD"])
+    if code != 0:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        return await fallback(f"创建工作副本失败（{err.strip()[:200]}）；")
+    extra: dict[str, Any] = {"isolated": True, "merged_files": []}
+    suffix = ""
+    try:
+        host_specs = filter_subagent_specs(getattr(agent, "_all_tool_specs", []) or [])
+        rebuilt = {getattr(s, "name", ""): s for s in builder(wt)}
+        specs = [rebuilt.get(getattr(s, "name", ""), s) for s in host_specs]
+        present = {getattr(s, "name", "") for s in specs}
+        specs += [s for name, s in rebuilt.items() if name and name not in present]
+        note_task = full_task + (
+            "\n\n[隔离工作副本] 你当前在一个基于主仓库 HEAD 的临时 git 工作副本中"
+            "工作，主工作区未提交的改动不在这里。文件/测试工具都作用于该副本，"
+            "路径仍写相对路径。完成时在结果中列出改过的文件；宿主会把改动以"
+            "补丁方式应用回主工作区（冲突时保留副本并报告路径，不强行覆盖）。")
+        result = await run_subagent_task(
+            agent.model, specs, note_task,
+            policy=getattr(agent, "_policy", None),
+            channel=getattr(agent, "_channel", None),
+            router=getattr(agent, "_router", None),
+            context_max_chars=getattr(agent, "_context_max_chars", None),
+            full_schema_budget=getattr(agent, "_full_schema_budget", None))
+    except BaseException:
+        _remove_worktree(root, wt, tmpdir)
+        raise
+    changed = _changed_files(wt)
+    if changed:
+        lock = getattr(agent, "_worktree_apply_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            try:
+                agent._worktree_apply_lock = lock
+            except Exception:  # noqa: BLE001 - 宿主对象拒绝设属性时退化为本次锁
+                pass
+        async with lock:
+            merged, merge_note = _apply_worktree_patch(root, wt, changed)
+        extra["merged_files"] = merged
+        if merged:
+            suffix += ("\n\n[隔离] 已把副本改动以补丁应用回主工作区："
+                       + "、".join(changed))
+        else:
+            extra["worktree"] = str(wt)
+            suffix += (f"\n\n[隔离] 改动未能应用回主工作区（{merge_note}），"
+                       f"副本保留在 {wt}；改过的文件：" + "、".join(changed)
+                       + "。请把该子任务视为未合并，人工处理副本。")
+    else:
+        suffix += "\n\n[隔离] 副本里没有文件改动，未应用任何补丁。"
+    if not extra.get("worktree"):
+        _remove_worktree(root, wt, tmpdir)
+    return result, extra, suffix
+
+
 async def run_subagent_task(model, specs, task: str, *, policy=None, channel=None,
-                            router=None, context_max_chars=None) -> dict[str, Any]:
+                            router=None, context_max_chars=None,
+                            full_schema_budget=None) -> dict[str, Any]:
     """在隔离上下文里跑完子任务，收集终稿/内部工具调用/错误（无嵌套证据）。"""
     from yai_core import AgentCore, EventType
     from yai_core.discovery import StaticCatalog
@@ -126,6 +280,16 @@ async def run_subagent_task(model, specs, task: str, *, policy=None, channel=Non
             import inspect as _inspect
             if "context_max_chars" in _inspect.signature(AgentCore.__init__).parameters:
                 kwargs["context_max_chars"] = int(context_max_chars)
+        except (TypeError, ValueError):
+            pass
+    # 工具数超过 Core 默认聚焦预算（24）时，模型每轮要先做一次「只输出工具名」
+    # 的聚焦调用——推理模型常把这步误当主任务（宿主侧 2026-11-25 实测）。
+    # 子代理工具表与宿主同量级，必须继承宿主预算（默认 64）整表注入。
+    if full_schema_budget:
+        try:
+            import inspect as _inspect2
+            if "full_schema_budget" in _inspect2.signature(AgentCore.__init__).parameters:
+                kwargs["full_schema_budget"] = int(full_schema_budget)
         except (TypeError, ValueError):
             pass
     if policy is not None:
@@ -158,7 +322,7 @@ def build_spawn_agent_spec(get_agent) -> Any:
     """构造 spawn_agent 工具规格；get_agent 惰性返回宿主 YoAiAgent。"""
     from yai_core import ToolSpec
 
-    async def spawn_agent(task: str, context: str = "") -> str:
+    async def spawn_agent(task: str, context: str = "", isolated: bool = False) -> str:
         task = str(task or "").strip()
         if not task:
             return "子代理调用缺少 task：请用一句话说清要它独立完成的子任务。"
@@ -171,18 +335,8 @@ def build_spawn_agent_spec(get_agent) -> Any:
         full_task = f"{str(context).strip()}\n\n{task}" if str(context or "").strip() else task
         timeout = subagent_timeout()
         try:
-            result = await asyncio.wait_for(
-                run_subagent_task(
-                    agent.model,
-                    getattr(agent, "_all_tool_specs", []) or [],
-                    full_task,
-                    policy=getattr(agent, "_policy", None),
-                    channel=getattr(agent, "_channel", None),
-                    router=getattr(agent, "_router", None),
-                    context_max_chars=getattr(agent, "_context_max_chars", None),
-                ),
-                timeout=timeout,
-            )
+            result, extra, suffix = await _delegate(
+                agent, full_task, timeout, isolated=bool(isolated))
         except asyncio.TimeoutError:
             _record_run(agent, task=full_task, status="timeout")
             return (f"子代理超时（{timeout:g}s 内未完成），子任务可能未做完；"
@@ -192,15 +346,15 @@ def build_spawn_agent_spec(get_agent) -> Any:
             return f"子代理执行失败：{type(exc).__name__}: {exc}"
         _record_run(agent, task=full_task, status=result["status"],
                     tool_calls=result["tool_calls"], final_text=result["final_text"],
-                    errors=len(result["errors"]))
+                    errors=len(result["errors"]), extra=extra or None)
         tools_line = "、".join(result["tool_calls"]) or "无"
         final_text = result["final_text"].strip()
         if result["status"] == "ok":
             return (f"子代理已完成（内部工具调用：{tools_line}）。"
-                    "以下结果未经主流程验收，请核对后使用：\n" + final_text)
+                    "以下结果未经主流程验收，请核对后使用：\n" + final_text + suffix)
         return (f"子代理未正常完成（状态 {result['status']}，"
                 f"内部工具调用：{tools_line}，错误 {len(result['errors'])} 条）。"
-                "已获得的部分结果如下：\n" + final_text)
+                "已获得的部分结果如下：\n" + final_text + suffix)
 
     return ToolSpec(
         name="spawn_agent",
@@ -209,12 +363,16 @@ def build_spawn_agent_spec(get_agent) -> Any:
             "与当前话题无关的支线任务、独立的文件处理。子代理看不到本会话历史，"
             "背景必须写进 task 或 context；它不能再派子代理、不能写长期记忆，"
             "权限与你相同（只读档下同样只能读）。一次派一个子任务；其结果未经"
-            "验收，拿到后请核对关键结论再回复用户。"),
+            "验收，拿到后请核对关键结论再回复用户。"
+            "会写文件的任务可带 isolated=true：子代理在临时 git 工作副本里改，"
+            "完成后补丁自动应用回主工作区（需 git 仓库、非只读档；多子任务"
+            "同时写文件时务必用它，防互相踩文件）。"),
         input_schema={
             "type": "object",
             "properties": {
                 "task": {"type": "string", "description": "要子代理独立完成的子任务，一句话说清目标"},
                 "context": {"type": "string", "description": "可选背景：子代理看不到本会话，所需背景都写这里"},
+                "isolated": {"type": "boolean", "description": "可选：true 时在临时 git 工作副本中隔离执行，改动以补丁合并回主工作区（并行写文件任务用）"},
             },
             "required": ["task"],
         },
@@ -222,8 +380,12 @@ def build_spawn_agent_spec(get_agent) -> Any:
     )
 
 
-async def _delegate(agent, full_task: str, timeout: float) -> dict[str, Any]:
-    return await asyncio.wait_for(
+async def _delegate(agent, full_task: str, timeout: float,
+                    isolated: bool = False) -> tuple[dict[str, Any], dict[str, Any], str]:
+    """统一派发入口：返回 (result, extra, suffix)。isolated 时走 worktree 流程。"""
+    if isolated:
+        return await asyncio.wait_for(_run_isolated_flow(agent, full_task, timeout), timeout)
+    result = await asyncio.wait_for(
         run_subagent_task(
             agent.model,
             getattr(agent, "_all_tool_specs", []) or [],
@@ -232,28 +394,32 @@ async def _delegate(agent, full_task: str, timeout: float) -> dict[str, Any]:
             channel=getattr(agent, "_channel", None),
             router=getattr(agent, "_router", None),
             context_max_chars=getattr(agent, "_context_max_chars", None),
+            full_schema_budget=getattr(agent, "_full_schema_budget", None),
         ),
         timeout=timeout,
     )
+    return result, {}, ""
 
 
-def _normalize_parallel_tasks(tasks) -> tuple[list[tuple[str, str]] | None, str]:
+def _normalize_parallel_tasks(tasks) -> tuple[list[tuple[str, str, bool]] | None, str]:
     if not isinstance(tasks, list) or not tasks:
         return None, "spawn_agents 的 tasks 必须是非空数组：每项是一个子任务。"
     if len(tasks) > MAX_PARALLEL_TASKS:
         return None, f"一次最多派 {MAX_PARALLEL_TASKS} 个子任务（收到 {len(tasks)} 个），请分批。"
-    items: list[tuple[str, str]] = []
+    items: list[tuple[str, str, bool]] = []
     for i, item in enumerate(tasks, 1):
+        isolated = False
         if isinstance(item, str):
             task, context = item.strip(), ""
         elif isinstance(item, dict):
             task = str(item.get("task") or "").strip()
             context = str(item.get("context") or "").strip()
+            isolated = item.get("isolated") is True
         else:
-            return None, f"第 {i} 项类型不对：应为字符串或 {{task, context}} 对象。"
+            return None, f"第 {i} 项类型不对：应为字符串或 {{task, context, isolated}} 对象。"
         if not task:
             return None, f"第 {i} 项缺少 task：一句话说清要独立完成的子任务。"
-        items.append((task, context))
+        items.append((task, context, isolated))
     return items, ""
 
 
@@ -276,11 +442,12 @@ def build_spawn_agents_spec(get_agent) -> Any:
         concurrency = subagent_concurrency()
         semaphore = asyncio.Semaphore(concurrency)
 
-        async def one(index: int, task: str, context: str) -> str:
+        async def one(index: int, task: str, context: str, isolated: bool) -> str:
             full_task = f"{context}\n\n{task}" if context else task
             async with semaphore:
                 try:
-                    result = await _delegate(agent, full_task, timeout)
+                    result, extra, suffix = await _delegate(
+                        agent, full_task, timeout, isolated=isolated)
                 except asyncio.TimeoutError:
                     _record_run(agent, task=full_task, status="timeout")
                     return f"[{index}] ✗ 子代理超时（{timeout:g}s 内未完成），该子任务可能未做完。"
@@ -289,16 +456,17 @@ def build_spawn_agents_spec(get_agent) -> Any:
                     return f"[{index}] ✗ 子代理失败：{type(exc).__name__}: {exc}"
             _record_run(agent, task=full_task, status=result["status"],
                         tool_calls=result["tool_calls"], final_text=result["final_text"],
-                        errors=len(result["errors"]))
+                        errors=len(result["errors"]), extra=extra or None)
             tools_line = "、".join(result["tool_calls"]) or "无"
             final_text = result["final_text"].strip()
             if result["status"] == "ok":
-                return f"[{index}] ✓ 完成（内部工具：{tools_line}）：\n{final_text}"
+                return f"[{index}] ✓ 完成（内部工具：{tools_line}）：\n{final_text}{suffix}"
             return (f"[{index}] ✗ 未正常完成（状态 {result['status']}，"
-                    f"内部工具：{tools_line}，错误 {len(result['errors'])} 条）：\n{final_text}")
+                    f"内部工具：{tools_line}，错误 {len(result['errors'])} 条）：\n{final_text}{suffix}")
 
         parts = await asyncio.gather(*(
-            one(i, task, context) for i, (task, context) in enumerate(items, 1)))
+            one(i, task, context, isolated)
+            for i, (task, context, isolated) in enumerate(items, 1)))
         return (f"已并行派发 {len(items)} 个子代理（并发上限 {concurrency}）：\n\n"
                 + "\n\n".join(parts)
                 + "\n\n以上结果未经主流程验收，请核对编号再汇总使用。")
@@ -307,7 +475,9 @@ def build_spawn_agents_spec(get_agent) -> Any:
         name="spawn_agents",
         description=(
             "并行派发多个互不依赖的子任务给独立子代理（spawn_agent 的批量版）。"
-            "tasks 是数组，每项为子任务字符串或 {task, context} 对象（背景写 context）。"
+            "tasks 是数组，每项为子任务字符串或 {task, context, isolated} 对象"
+            "（背景写 context；会写文件的任务设 isolated=true 在临时 git 工作"
+            "副本里隔离执行、完成后补丁合并回主工作区，防并行踩文件）。"
             "一次最多 8 项、并发上限默认 3；无依赖的子任务优先用这个，比逐个派发快。"
             "有先后依赖的不要并行（后一步需要前一步结果时先派一步）。"),
         input_schema={

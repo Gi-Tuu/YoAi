@@ -163,6 +163,78 @@ def test_per_turn_spawn_cap_refuses_beyond_limit(tmp_path, monkeypatch):
     assert agent._subagent_turn_count == 1
 
 
+def _init_git_repo(root: Path) -> bool:
+    import shutil as _shutil
+    import subprocess as _sp
+    git = _shutil.which("git")
+    if git is None:
+        return False
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "f.txt").write_text("内容A\n", encoding="utf-8")
+
+    def run(*args):
+        _sp.run([git, "-C", str(root), *args], check=True,
+                capture_output=True, text=True)
+    run("init", "-q")
+    run("-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+    run("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+    return True
+
+
+def test_spawn_agent_isolated_worktree_merges_patch(tmp_path, monkeypatch):
+    """isolated=true：子代理在临时 worktree 里改文件，完成后补丁应用回主仓库，
+    事件留痕 isolated/merged_files，临时副本清理。"""
+    monkeypatch.delenv("YOAI_SUBAGENT", raising=False)
+    monkeypatch.delenv("YOAI_SUBAGENT_WORKTREE", raising=False)
+    repo = tmp_path / "repo"
+    if not _init_git_repo(repo):
+        return
+    model = ScriptedModel([
+        ModelResponse(content="", tool_calls=[ToolCallRequest(
+            id="c1", name="spawn_agent",
+            arguments={"task": "把 f.txt 的内容A改成内容B", "isolated": True})]),
+        ModelResponse(content="", tool_calls=[ToolCallRequest(
+            id="i1", name="patch_text",
+            arguments={"path": "f.txt", "old_text": "内容A", "new_text": "内容B"})]),
+        ModelResponse(content="已把 f.txt 改为内容B。"),       # 子代理终稿
+        ModelResponse(content="已处理完。"),                    # 主模型收尾
+    ])
+    agent = YoAiAgent(model=model, data_dir=tmp_path / "data",
+                      builtin_tools=True, workspace_root=tmp_path / "ws",
+                      project_root=repo)
+    events = _run_agent(agent, "派个隔离子代理改文件")
+    assert "内容B" in (repo / "f.txt").read_text(encoding="utf-8")
+    sub_events = [e for e in events if getattr(e.type, "value", None) == "subagent_completed"]
+    assert len(sub_events) == 1
+    assert sub_events[0].data["isolated"] is True
+    assert sub_events[0].data["merged_files"] == ["f.txt"]
+    assert "worktree" not in sub_events[0].data      # 成功合并后副本已清理
+    import subprocess as _sp
+    listing = _sp.run(["git", "-C", str(repo), "worktree", "list", "--porcelain"],
+                      capture_output=True, text=True).stdout
+    assert listing.count("worktree ") == 1           # 只剩主工作区
+
+
+def test_spawn_agent_isolated_fallback_when_not_git(tmp_path, monkeypatch):
+    """非 git 根：隔离不可用时回退主工作区直跑，事件如实标注 isolated=false。"""
+    monkeypatch.delenv("YOAI_SUBAGENT", raising=False)
+    model = ScriptedModel([
+        ModelResponse(content="", tool_calls=[ToolCallRequest(
+            id="c1", name="spawn_agent",
+            arguments={"task": "随便看看", "isolated": True})]),
+        ModelResponse(content="看完了。"),
+        ModelResponse(content="收尾。"),
+    ])
+    agent = YoAiAgent(model=model, data_dir=tmp_path / "data2",
+                      builtin_tools=True, workspace_root=tmp_path / "ws2",
+                      project_root=tmp_path / "plain")
+    events = _run_agent(agent, "派个子代理")
+    sub_events = [e for e in events if getattr(e.type, "value", None) == "subagent_completed"]
+    assert len(sub_events) == 1
+    assert sub_events[0].data["isolated"] is False
+    assert "git" in sub_events[0].data["isolation_note"]
+
+
 def test_spawn_agent_returns_failure_text_not_exception(tmp_path, monkeypatch):
     """空 task：以结果文本说明，不炸执行器（收据不判失败）。"""
     monkeypatch.delenv("YOAI_SUBAGENT", raising=False)

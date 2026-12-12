@@ -180,6 +180,7 @@ class YoAiAgent:
         except ValueError:
             _ctx_budget = _default_ctx_chars
         self._context_max_chars = _ctx_budget
+        self._full_schema_budget = focus_budget   # 子代理继承（见 subagent.py）
         if context_compaction == "env":
             _compact_raw = os.environ.get("YOAI_CONTEXT_COMPACT", "1").strip().lower()
             if _compact_raw in ("0", "off", "false", "no"):
@@ -336,6 +337,7 @@ class YoAiAgent:
         # grep_search（不要逐个文件读），小改用 patch_text（不要整文件重写）。
         # 根路径同时记在 self 上，供子代理 worktree 隔离重建工具用。
         self._project_root_path = Path(project_root).resolve() if project_root else None
+        self._project_name_value = str(project_name or "")
         self._workspace_root_path = Path(workspace_root).resolve() if workspace_root else None
         if builtin_tools or project_root is not None:
             try:
@@ -585,6 +587,37 @@ class YoAiAgent:
             return False
         self._subagent_turn_count += max(0, int(count))
         return True
+
+    def subagent_specs_for_root(self, root) -> list[Any]:
+        """为子代理 worktree 隔离重建根绑定工具（以新根的闭包为准）。
+
+        只重建根绑定者：file_*（工作区电池）、shell_run、proj_*（项目模式才有）、
+        全部代码工具；其余（记忆/目标/MCP/网络）由调用方保留宿主规格。
+        patch_text 在隔离副本里不落主文件改动记录（合并时以结果文本说明）。"""
+        from pathlib import Path as _Path
+        root_path = _Path(root).resolve()
+        rebuilt: list[Any] = []
+        host_names = {getattr(s, "name", "") for s in getattr(self, "_all_tool_specs", [])}
+        try:
+            from yoai.tools_builtin import builtin_tool_specs
+            rebuilt += [s for s in builtin_tool_specs(root_path)
+                        if s.name in ("file_list", "file_read", "file_create",
+                                      "file_patch", "shell_run")]
+        except Exception:  # noqa: BLE001 - 重建失败由调用方回退宿主规格
+            pass
+        if any(n.startswith("proj_") for n in host_names):
+            try:
+                from yoai.project_tools import project_tool_specs
+                rebuilt += project_tool_specs(
+                    root_path, getattr(self, "_project_name_value", ""))
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            from yoai.code_tools import code_tool_specs
+            rebuilt += code_tool_specs(root_path)
+        except Exception:  # noqa: BLE001
+            pass
+        return rebuilt
 
     def record_subagent_run(self, data: dict) -> None:
         """子代理跑完后由 subagent.py 回调：把归属记录排队进事件流。
