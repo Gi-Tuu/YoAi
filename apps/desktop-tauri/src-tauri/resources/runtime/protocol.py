@@ -141,7 +141,7 @@ def archive_state(*, nodes: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def permission_state(*, level: str, description: str) -> dict[str, Any]:
-    """当前权限档位（三档：full/smart/manual）。"""
+    """当前权限档位（四档：full/smart/manual/readonly，readonly 为追加值）。"""
     return {
         "v": PROTOCOL_VERSION, "type": "permission.state",
         "level": level, "description": description,

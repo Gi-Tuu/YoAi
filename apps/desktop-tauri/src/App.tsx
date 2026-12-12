@@ -734,6 +734,7 @@ export default function App() {
                               const level = e.target.value as PermissionLevel;
                               void ipc.setPermission(level).catch((err) => setErr(String(err)));
                             }}>
+                      <option value="readonly">只读访问</option>
                       <option value="full">允许完全访问</option>
                       <option value="smart">智能访问</option>
                       <option value="manual">手批访问</option>

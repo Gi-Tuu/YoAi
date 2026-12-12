@@ -136,7 +136,7 @@ export class IpcClient {
   async getPermission(): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "permission.get" });
   }
-  async setPermission(level: "full" | "smart" | "manual"): Promise<void> {
+  async setPermission(level: "full" | "smart" | "manual" | "readonly"): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "permission.set", level });
   }
 

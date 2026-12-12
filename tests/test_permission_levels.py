@@ -1,4 +1,4 @@
-"""权限三档守护测试：UI 档位 → Core policy → 持久化 → 跨会话生效。"""
+"""权限四档守护测试：UI 档位 → Core policy → 持久化 → 跨会话生效。"""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def test_three_levels_map_to_core_policy():
     assert permission_level_of(policy) == "manual"
 
     assert apply_permission_level(policy, "bogus") != ""
-    assert set(PERMISSION_LEVELS) == {"full", "smart", "manual"}
+    assert set(PERMISSION_LEVELS) == {"full", "smart", "manual", "readonly"}
 
 
 def test_permission_decisions_match_levels():
@@ -46,6 +46,54 @@ def test_permission_decisions_match_levels():
     assert asyncio.run(decide("smart", "file_create")) == PD.ASK
     assert asyncio.run(decide("manual", "file_read")) == PD.ASK
     assert asyncio.run(decide("manual", "remember_fact")) == PD.ASK
+
+
+def test_readonly_level_denies_writes():
+    """readonly 档：只读工具放行、一切写操作直接拒绝（不询问、不可批准绕过）。"""
+    import asyncio
+    policy = AllowlistPolicy()
+    apply_permission_level(policy, "readonly")
+    assert policy.mode == "deny_all"
+    assert permission_level_of(policy) == "readonly"
+
+    async def decide(tool: str):
+        return await policy.check(tool, {})
+
+    from yai_core.spi.policy import PermissionDecision as PD
+    assert asyncio.run(decide("file_read")) == PD.ALLOW
+    assert asyncio.run(decide("list_facts")) == PD.ALLOW
+    assert asyncio.run(decide("file_create")) == PD.DENY
+    assert asyncio.run(decide("remember_fact")) == PD.DENY
+    assert asyncio.run(decide("shell_run")) == PD.DENY
+    assert asyncio.run(decide("forget_fact")) == PD.DENY
+    assert asyncio.run(decide("schedule_create")) == PD.DENY
+
+
+def test_readonly_whitelist_excludes_mutating_tools():
+    """readonly 白名单只含纯只读工具：已知写/删/执行类工具一个都不能在里面。"""
+    from yoai.bootstrap import _READONLY_ALLOWED
+    mutating = {
+        "remember_event", "remember_fact", "forget_fact", "forget_event",
+        "create_goal", "complete_goal", "set_goal_status", "update_goal_steps",
+        "file_create", "file_patch", "proj_write", "proj_patch",
+        "shell_run", "open_url",
+        "schedule_create", "schedule_cancel", "schedule_toggle", "schedule_run_now",
+    }
+    assert _READONLY_ALLOWED.isdisjoint(mutating)
+
+
+def test_readonly_user_config_and_agent_kwargs(tmp_path):
+    """readonly 可按会话/全局持久化，新会话构造 agent 时直接是 deny_all。"""
+    cfg = UserConfig(tmp_path)
+    assert cfg.set_permission("s1", "readonly")
+    assert cfg.permission_level("s1") == "readonly"
+    assert cfg.permission_level("s2") == ""
+
+    cfg.set_permission("", "readonly")   # 全局默认
+    policy = agent_kwargs(tmp_path)["policy"]
+    assert policy.mode == "deny_all"
+    assert permission_level_of(policy) == "readonly"
+    assert "file_read" in policy.allowed and "remember_fact" not in policy.allowed
 
 
 def test_user_config_per_session_isolation(tmp_path):

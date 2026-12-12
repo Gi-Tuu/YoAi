@@ -616,6 +616,7 @@ class Runtime:
             "full": "允许完全访问：所有工具自动执行，不弹窗",
             "smart": "智能访问：只读/记忆类自动放行，写操作弹窗确认",
             "manual": "手批访问：每个工具调用都弹窗确认",
+            "readonly": "只读访问：只放行只读工具，写操作直接拒绝（不弹窗）",
         }
         if self.scheduler is not None and self.scheduler.is_session(self._session_id()):
             await self.send(permission_state(

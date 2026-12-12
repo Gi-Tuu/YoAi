@@ -190,7 +190,7 @@ export interface ArchiveStateMsg extends BaseMsg {
   nodes: ArchiveNode[];
 }
 
-export type PermissionLevel = "full" | "smart" | "manual";
+export type PermissionLevel = "full" | "smart" | "manual" | "readonly";
 
 export interface PermissionStateMsg extends BaseMsg {
   type: "permission.state";

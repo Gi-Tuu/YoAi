@@ -288,4 +288,15 @@
 1. `task` 事件序列规则不变；`snapshot` 与 run 事件流相互独立。
 2. `done` 后 runtime 自动追加一份 `snapshot`（记忆/事实/目标侧栏即时刷新）。
 3. final 文本由 runtime 清理 `<tool_output>` 后发出；final 为空时用本轮流式文本兜底。
-4. 错误可见性：`error/permission_denied/budget_exceeded` 事件照常透传，前端在正文渲染警示并把完成态标为"部分失败"。
+4. 错误可见性：`error/permission_denied/budget_exceeded` 事件照常透传，前端在正文渲染警示并把完成态标为“部分失败”。
+
+### v1 追加（2026-12-12：只读权限档位 `readonly`）
+
+权限档位由三档（`full`/`smart`/`manual`）追加第四档 `readonly`（追加枚举值，旧客户端忽略即可）：
+
+| 命令 / 消息 | 参数 | 说明 |
+|---|---|---|
+| `permission.set` | `level="readonly"` | 切到只读访问：白名单外工具一律直接拒绝（`deny_all`），不弹窗、不可批准绕过 |
+| `permission.state` | `level="readonly"` | 回推当前档位与说明「只读访问：只放行只读工具，写操作直接拒绝（不弹窗）」 |
+
+语义：`readonly` 白名单只含纯只读工具（查记忆/目标/文件/项目/定时任务、联网检索、只读挂载）；记忆与目标写入、文件与项目写、删除、执行命令、定时变更、`open_url` 均不在内。档位仍按会话独立持久化（`config.json`）；定时任务会话的权限仍由调度器锁定，不跟随档位（既有行为不变）。

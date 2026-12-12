@@ -17,7 +17,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-_VALID_LEVELS = {"full", "smart", "manual"}
+_VALID_LEVELS = {"full", "smart", "manual", "readonly"}
 _LOCK = threading.RLock()   # save() 内调用 load() 会重入，必须用可重入锁
 
 

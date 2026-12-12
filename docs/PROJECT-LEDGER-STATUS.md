@@ -27,6 +27,7 @@
   口径是照着**真实回复样本**调的（采样里模型说"好的，目标已创建 ✅""已帮你建好第二个目标 ✅""已把 X 拆成 6 个步骤"——"已"和动词之间常有客套话），不是凭空想正则。
 - **模型后端（12-09 PR #10 `4f59ca4`）**：新增**原生** Responses API 适配器（自写 HTTP，不经 Codex CLI、不读 `~/.codex/`、不碰 Codex 账号）；`YOAI_MODEL_BACKEND=responses` 才启用，默认仍算里可回退。key/base_url/model 全走环境变量，不落盘。默认读超时 240s + 重试 2 次（仅 transport 与 524/502/503/504/408，401/403/402/429 不重试），结果带 `attempts` 可审计。实测 endpoint 可达、纯文本与工具调用均正确，WebSocket 服务端不支持（426）。**Codex 配置兼容层按你的要求整个 revert**，并有守护测试锁死"零读取 ~/.codex"。配置说明 `docs/RESPONSES-PROVIDER-SETUP.md`。
 - **后端供应商（12-09 PR #11 `20fce32`）**：算里免费活动结束，实际后端换成 Core `.env` 的通用 OpenAI 兼容网关（当前**讯飞 MaaS** `maas-api.cn-huabei-1.xf-yun.com/v2` / `spark-x2.6`，10 亿词元 / 9 天）。`SuanliAdapter` 改名 **`OpenAICompatAdapter`**（去掉算里品牌），旧名与旧导入路径通过 `sys.modules` 别名兼容、零改动可用；主链路改用新名。顺带修 `YAI_CORE_SRC` 口径（兼容 Core 根目录与 Core/src 两种，本机是后者，之前读不到 `.env`）。真机回"收到"验证通过。PR #10 的 responses 适配器（默认关、环境变量、不碰 Codex）仍在。
+- **只读权限档位（12-12）**：新增第四档 `readonly`（UI「只读访问」）——Core `deny_all` + 纯只读白名单，写/删/执行/定时变更/`open_url` 直接拒绝（不弹窗、不可批准绕过），只读调研从「靠任务文本约束模型」升级为系统级保证（回应 `USAGE-FEEDBACK-20261209` #7）；按会话独立持久化，定时任务会话仍锁定不受影响，IPC 为追加枚举值。守护测试在 `tests/test_permission_levels.py`（3 项新增），全量 **586 passed**（另有 15 项既有环境依赖失败：缺 `anthropic`/`pytest-asyncio`，与本次改动无关）。
 - **下一步**：见 `PROJECT-LEDGER-PLAN.md`；PR #1–#12 全部 squash 合并进 master（另有 2 个构建/样式修复提交 `0a868a3` / `dc20ca7`）。23:55 你拍板 **R6 开发暂收**：R6.1–R6.3 先跑一段真实数据再评估，R6.4 暂不开工、不作为待办反复提；当前只做 RSI 真实数据观察。
 
 ## A. 成绩与评测

@@ -10,13 +10,15 @@ import os
 from pathlib import Path
 
 
-"""权限档位：UI 三档 → Core AllowlistPolicy（内核零改动、热切换只改属性）。
+"""权限档位：UI 四档 → Core AllowlistPolicy（内核零改动、热切换只改属性）。
 
-- full  允许完全访问：mode=allow_all，所有工具自动执行
-- smart 智能访问（默认）：mode=auto + 白名单，只读/记忆类自动、写类弹窗
-- manual 手批访问：mode=auto + 空白名单，每个工具都弹窗确认
+- full     允许完全访问：mode=allow_all，所有工具自动执行
+- smart    智能访问（默认）：mode=auto + 白名单，只读/记忆类自动、写类弹窗
+- manual   手批访问：mode=auto + 空白名单，每个工具都弹窗确认
+- readonly 只读访问：mode=deny_all + 只读白名单，写类工具直接拒绝（不弹窗）；
+           给「只读调研」类任务系统的保证，而不是靠任务文本约束模型
 """
-PERMISSION_LEVELS = ("full", "smart", "manual")
+PERMISSION_LEVELS = ("full", "smart", "manual", "readonly")
 
 
 def apply_permission_level(policy: Any, level: str) -> str:
@@ -33,6 +35,9 @@ def apply_permission_level(policy: Any, level: str) -> str:
     elif level == "smart":
         policy.mode = "auto"
         policy.allowed = set(_SMART_ALLOWED)
+    elif level == "readonly":
+        policy.mode = "deny_all"
+        policy.allowed = set(_READONLY_ALLOWED)
     else:  # manual
         policy.mode = "auto"
         policy.allowed = set()
@@ -51,6 +56,19 @@ _SMART_ALLOWED = {
     "schedule_list", "schedule_runs",   # 只读；schedule_create/cancel/toggle/run_now 弹窗
 }
 
+# readonly 档白名单：纯只读（查记忆/目标/文件/项目/定时、联网检索、读挂载目录）。
+# 刻意不含：记忆与目标写入（remember_*/create_goal/...）、文件与项目写、删除、
+# shell、定时任务变更、open_url（会拉起外部程序，有系统侧副作用）。
+_READONLY_ALLOWED = {
+    "all_topics", "events_between", "facts_by_tag", "list_facts", "list_goals",
+    "recall_fact", "related_events", "summarize_theme",
+    "file_list", "file_read", "web_search", "web_fetch",
+    "now", "recent_events", "list_tools",
+    "file_ro_list", "file_ro_read",
+    "proj_list", "proj_read",
+    "schedule_list", "schedule_runs",
+}
+
 
 def permission_level_of(policy: Any) -> str:
     """从当前 policy 反推档位（用于 UI 显示）。"""
@@ -59,6 +77,8 @@ def permission_level_of(policy: Any) -> str:
         return "smart"
     if policy.mode == "allow_all":
         return "full"
+    if policy.mode == "deny_all":
+        return "readonly"
     if policy.mode == "auto" and policy.allowed:
         return "smart"
     return "manual"
@@ -88,6 +108,12 @@ def agent_kwargs(data_dir=None, *, channel=None, auto_approve: bool = False) -> 
     from yai_core.policy import AllowlistPolicy
     level = UserConfig(data_dir).permission_level() if data_dir is not None else ""
     env_mode = os.environ.get("YOAI_PERMISSION_MODE", "").strip().lower()
+    if level == "readonly":
+        # 用户显式选的只读档优先于环境变量（UI 设置 > 环境变量）：白名单外一律拒绝
+        kwargs["policy"] = AllowlistPolicy(mode="deny_all", allowed=set(_READONLY_ALLOWED))
+        if channel is not None:
+            kwargs["channel"] = channel
+        return kwargs
     if level == "full" or auto_approve or env_mode == "allow_all":
         kwargs["policy"] = AllowlistPolicy(mode="allow_all")
         if channel is not None:
