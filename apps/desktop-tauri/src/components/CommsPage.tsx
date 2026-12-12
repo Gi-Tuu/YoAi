@@ -113,6 +113,7 @@ export function CommsPage() {
 
       <div className="comms-right">
         <div className="comms-target">{current ? current.name : "选择一个会话"}</div>
+        <div className="comms-note">通讯消息不落证据、不进能力评估；要计入证据的任务请去「对话」页发送。</div>
         <div className="comms-scroll" ref={scrollRef}>
           {entries.length === 0 && (
             <EmptyState text={target ? "还没有消息，发一条吧。" : "选择会话后开始聊天…"} />

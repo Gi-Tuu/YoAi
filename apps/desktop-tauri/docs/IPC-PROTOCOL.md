@@ -313,3 +313,37 @@
 | `error` | 失败原因（`recorded=true` 时为空） |
 
 前端据此在该轮回复头显示「证据✓」（悬停看 evidence_id）；收到 `recorded=false` 不显示标记。仅主对话链路（`task.start` 且证据存储可用）发此消息；无 collector 的路径不发。
+
+## 命令与推送对照总表（2026-12-12 补，反馈 #4/#5）
+
+**双通道分工**（反馈 #4）：`task.start` 是主对话任务链——走完整 agent 循环，产证据、
+验收、审批、RSI 计分；`chat.send` 是通讯页的群聊 peer 通道（`channel.send`）——
+只有消息回显与 peer 回复，**不落证据、不验收、不进 RSI**，这是设计如此。
+需要被计入的任务请用 `task.start`（前端「对话」页）。
+
+**前端可发命令**（不在此列的 type 发出会回 `error(stage=runtime)` 的 unknown command）：
+
+| 分组 | 命令 |
+|---|---|
+| 握手/任务 | `hello`、`task.start`、`task.cancel`、`task.regenerate`、`task.interrupted_list`、`task.interrupted_dismiss` |
+| 会话 | `session.list`、`session.switch`、`session.state`、`session.create`、`session.rename`、`session.delete` |
+| 配置/模型/权限 | `config.get`、`config.set`、`model.select`、`model.config_get`、`model.config_test`、`permission.get`、`permission.set` |
+| 审批答复 | `approval.reply`、`clarify.reply` |
+| 通讯 | `chat.state`、`chat.history`、`chat.send`、`chat.new_group`、`chat.add_member`、`chat.add_external` |
+| 文件/浏览器/消息 | `archive.get`、`boundary.get`、`feedback.record`、`browser.open`、`fs.list`、`fs.read`、`message.retract`、`message.edit` |
+| 定时任务 | `schedule.list`、`schedule.state`、`schedule.save`、`schedule.delete`、`schedule.toggle`、`schedule.run_now`、`schedule.cancel`、`schedule.runs` |
+| RSI/进化 | `rsi.trigger`、`rsi.validate`、`rsi.promote_active`、`rsi.reject`、`rsi.rollback`、`rsi.trial_start`、`rsi.trial_stop`、`rsi.trial_report` |
+| 技能市场 | `skill.market_list`、`skill.market_add`、`skill.market_add_remote`、`skill.market_refresh_remote`、`skill.market_install`、`skill.market_publish`、`skill.market_remove` |
+| 收尾 | `shutdown` |
+
+**服务端主动推送**（runtime 推、前端不可作命令发送；误发 `snapshot` 即源于此）：
+
+`ready`、`snapshot`（`ready` 后及任务 done 后自动推，无需请求）、`status`、`event`、
+`final`、`evidence.recorded`、`approval.request`、`error`、`task.interrupted`、
+`chat.state`、`chat.msg`、`archive.state`、`permission.state`、`browser.opened`、
+`file.tree`、`file.content`、`file.changed`、`attachment.ready`、`message.updated`、
+`share.exported`、`evolution.report`、`boundary.state`、`feedback.recorded`、
+`trial.state`、`trial.report`、`approval.recorded`、`rsi.rolled_back`、`rsi.meta.state`、
+`rsi.meta.ack`、`rsi.promoted`、`rsi.validated`、`rsi.triggered`、`skill.market.state`、
+`skill.state`、`schedule.state`、`schedule.ack`、`schedule.run_started`、
+`schedule.run_finished`、`schedule.run_interrupted`、`schedule.job_disabled`、`schedule.runs`。

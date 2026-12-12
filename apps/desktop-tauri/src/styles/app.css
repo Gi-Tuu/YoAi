@@ -953,6 +953,7 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   font-family: var(--font-title); font-size: var(--fs-h3); font-weight: 600; color: var(--ink);
   margin-bottom: var(--sp-2); padding-bottom: 4px; border-bottom: 1px solid var(--rule);
 }
+.comms-note { font-size: var(--fs-cap); color: var(--weak); margin-bottom: var(--sp-1); }
 .comms-scroll { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-2) 0; }
 .comms-msg { max-width: 78%; }
 .comms-msg.own { align-self: flex-end; text-align: right; }
