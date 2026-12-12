@@ -205,6 +205,10 @@ class YoAiAgent:
         if memory is not None:
             core_kwargs["memory"] = memory
         # 审批通道与权限策略在构造时绑定（Core 的 loop 持有引用，事后换无效）。
+        # 同时留一份引用给子代理（subagent.py）：子代理继承同一策略与审批通道，
+        # 无权提权（只读档下同样只能调白名单内工具）。
+        self._channel = channel
+        self._policy = policy
         if channel is not None:
             core_kwargs["channel"] = channel
         if policy is not None:
@@ -212,9 +216,11 @@ class YoAiAgent:
         # YoAi 侧路由：有工具就注入完整 schema（REACT），让模型自己决定调不调。
         # 根治 DIRECT"不给 schema 却给工具目录"的矛盾——不再靠词表打地鼠。
         # 继承 Core 公开类，不改内核、升级兼容；False 关闭恢复纯 Core 行为。
+        self._router = None
         if memory_intent_routing:
             from yoai.routing import YoAiRouter
-            core_kwargs["router"] = YoAiRouter()
+            self._router = YoAiRouter()
+            core_kwargs["router"] = self._router
         self.core = AgentCore(model, **core_kwargs)
         # Core 内省公开方法 → ToolSpec，注册进统一 ToolRegistry。
         self.file_change_store = file_change_store
@@ -329,6 +335,15 @@ class YoAiAgent:
             except Exception as exc:  # noqa: BLE001
                 import sys as _sys
                 print(f"[yoai] extra tools failed: {exc}", file=_sys.stderr, flush=True)
+        # 子代理工具：委派独立子任务（handler 惰性取宿主，构造次序无关）。
+        # YOAI_SUBAGENT=0 可关；坏导入不影响其余工具表。
+        try:
+            from yoai.subagent import build_spawn_agent_spec, subagent_enabled
+            if subagent_enabled():
+                specs.append(build_spawn_agent_spec(lambda: self))
+        except Exception as exc:  # noqa: BLE001
+            import sys as _sys
+            print(f"[yoai] subagent spec failed: {exc}", file=_sys.stderr, flush=True)
         # list_tools：模型自省能力边界（列全部工具名+描述），不再靠猜；
         # request_capability 由 Core 的 discovery 机制注册为 meta_tool 并拦截处理。
         specs.append(self._build_list_tools_spec())
