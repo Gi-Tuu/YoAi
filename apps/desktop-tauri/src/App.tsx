@@ -164,21 +164,21 @@ function useTheme() {
 type PageId = "chat" | "comms" | "galaxy" | "boundary" | "mcp" | "skill" | "meta" | "schedule" | "model";
 
 /** 目录页：功能按「卷」归档，新功能进卷内，不再往侧栏加一条。 */
-const VOLUMES: { id: string; name: string; items: { id: PageId; label: string; folio: string; hint: string }[] }[] = [
-  { id: "gao", name: "卷一 · 稿", items: [
+const VOLUMES: { id: string; name: string; sub: string; items: { id: PageId; label: string; folio: string; hint: string }[] }[] = [
+  { id: "gao", name: "卷一 · 稿", sub: "会话与任务", items: [
     { id: "chat", label: "对话", folio: "01", hint: "我的对话" },
   ] },
-  { id: "ji", name: "卷二 · 记", items: [
+  { id: "ji", name: "卷二 · 记", sub: "记忆与进化", items: [
     { id: "galaxy", label: "星球", folio: "02", hint: "进化谱系" },
     { id: "meta", label: "元策略", folio: "03", hint: "元策略" },
     { id: "boundary", label: "边界", folio: "04", hint: "能力边界看板" },
   ] },
-  { id: "qi", name: "卷三 · 器", items: [
+  { id: "qi", name: "卷三 · 器", sub: "工具与模型", items: [
     { id: "mcp", label: "MCP", folio: "05", hint: "MCP 扩展" },
     { id: "skill", label: "技能", folio: "06", hint: "技能包" },
     { id: "model", label: "模型", folio: "07", hint: "模型配置" },
   ] },
-  { id: "xu", name: "卷四 · 序", items: [
+  { id: "xu", name: "卷四 · 序", sub: "自动化与通讯", items: [
     { id: "schedule", label: "定时", folio: "08", hint: "定时任务" },
     { id: "comms", label: "通讯", folio: "09", hint: "通讯" },
   ] },
@@ -436,7 +436,9 @@ export default function App() {
   const usage = snap?.context_usage;
   const used = usage ? Math.min(usage.limit, usage.used + Array.from(input).length) : 0;
   const percent = usage ? Math.round(100 * used / usage.limit) : 0;
-  const contextLabel = usage ? `历史与草稿约 ${used.toLocaleString()} / ${usage.limit.toLocaleString()} 字符（${percent}%）` : "正在读取上下文";
+  const contextLabel = usage ? `历史与草稿约 ${used.toLocaleString()} / ${usage.limit.toLocaleString()} 字符（${percent}%）` : (ready ? "正在读取上下文" : "未连接，暂无上下文数据");
+  const errIsRaw = /TypeError|transformCallback|__TAURI|Cannot read/i.test(err);
+  const friendlyErr = errIsRaw ? "本地服务未连接，应用可能尚未完全启动，请稍候或重启应用。" : err;
   const modelOptions = snap?.model_options ?? [];
   // 没配真实网关时 runtime 会静默降级到 DemoModel —— 必须让用户看见，别误以为是真 AI。
   // model_id 缺失时（旧版本 runtime）若只有 demo 选项，同样提示。
@@ -516,7 +518,7 @@ export default function App() {
                         onClick={() => toggleFold(vol.id)}>
                   <span className="vol-mark" aria-hidden="true">{isFolded ? "▸" : "▾"}</span>
                   <span className="vol-name">{vol.name}</span>
-                  <span className="vol-count" aria-hidden="true">{vol.items.length}</span>
+                  <span className="vol-sub" aria-hidden="true">{vol.sub}</span>
                 </button>
                 <div className="toc-items">
                   {vol.items.map((item) => {
@@ -615,11 +617,11 @@ export default function App() {
         </div>
 
         <div className="toc-colophon">
-          <button type="button" title="切换纸墨主题" onClick={toggleTheme}>
-            {theme === "light" ? "墨" : "纸"}
+          <button type="button" title={theme === "light" ? "切换到深色（墨纸档）" : "切换到浅色（纸档）"} onClick={toggleTheme}>
+            {theme === "light" ? "切到深色" : "切到浅色"}
           </button>
-          <button type="button" title="切换悬浮模式" disabled={awaitingApproval}
-                  onClick={() => void setCapsuleMode(true)}>◱ 悬浮</button>
+          <button type="button" title="切换悬浮模式：把窗口缩成悬浮小窗" disabled={awaitingApproval}
+                  onClick={() => void setCapsuleMode(true)}>悬浮窗</button>
           <span className="spacer" />
           <span aria-hidden="true">{ready ? "在线" : "连接中"}</span>
         </div>
@@ -629,8 +631,20 @@ export default function App() {
         <div className="window-drag-strip" data-tauri-drag-region aria-hidden="true" />
         <WindowControls onError={setErr} />
 
-        {err && <div className="error-bar">⚠ {err}</div>}
-        {!ready && <div className="boot-bar">正在连接 Python Runtime…</div>}
+        {err ? (
+          <div className="error-bar" role="alert">
+            <span className="err-text">⚠ {friendlyErr}</span>
+            {errIsRaw && (
+              <details>
+                <summary>详情</summary>
+                <span className="err-raw">{err}</span>
+              </details>
+            )}
+            <button type="button" className="err-dismiss" aria-label="关闭提示" onClick={() => setErr("")}>×</button>
+          </div>
+        ) : !ready ? (
+          <div className="boot-bar">正在连接本地运行时…</div>
+        ) : null}
 
         {page === "chat" && (
           <main className="chat-layout">
@@ -650,7 +664,29 @@ export default function App() {
                     onFeedback={recordFeedback} />;
                 })}
                 {runList.length === 0 && (snap?.history ?? []).length === 0 && (
-                  <div className="empty">输入一个任务，开始与 YoAi 对话。</div>
+                  <div className="empty">
+                    <p className="empty-title">开始与 YoAi 对话</p>
+                    <p className="empty-sub">输入一个任务，或从下面的例子开始 —— 点击只填入输入框，不会自动发送。</p>
+                    <div className="empty-examples">
+                      {["查看你记住的关于我的事", "列出已有的定时任务", "帮我搜索一下今天值得关注的新闻"].map((example) => (
+                        <button key={example} type="button" disabled={!ready}
+                                onClick={() => { setInput(example); document.getElementById("composer-input")?.focus(); }}>
+                          {example}
+                        </button>
+                      ))}
+                    </div>
+                    {sessions.filter((s) => s.id !== snap?.current_id).length > 0 && (
+                      <div className="empty-recent">
+                        <span className="empty-recent-hint">最近会话</span>
+                        {sessions.filter((s) => s.id !== snap?.current_id).slice(0, 3).map((session) => (
+                          <button key={session.id} type="button" disabled={!ready || busy || page !== "chat"}
+                                  onClick={() => { void ipc.switchSession(session.id).catch((error) => setErr(String(error))); }}>
+                            {sessionLabel(session)}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
                 {runList.map((run) => (
                   <div key={run.runId}>
@@ -703,11 +739,22 @@ export default function App() {
                       <option value="manual">手批访问</option>
                     </select>
                   </label>
-                  {snap?.model && (
-                    <span className="model-name" title={`当前模型：${snap.model} · 点左侧竖条切换`}>
-                      {snap.model}
-                    </span>
+                  {modelOptions.length > 0 ? (
+                    <select className="model-select" aria-label="切换模型" title="切换模型" value={snap?.model_id ?? ""}
+                            disabled={!ready || busy}
+                            onChange={(e) => {
+                              setErr("");
+                              void ipc.send({ v: 1, type: "model.select", model_id: e.target.value })
+                                .catch((error) => setErr(String(error)));
+                            }}>
+                      {modelOptions.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
+                    </select>
+                  ) : snap?.model ? (
+                    <span className="model-name" title={`当前模型：${snap.model}`}>{snap.model}</span>
+                  ) : (
+                    <span className="model-name">{ready ? "未配置模型" : "未连接"}</span>
                   )}
+                  {usage && <span className="context-pct" title={contextLabel}>{percent}%</span>}
                 </div>
                 {attachments.length > 0 && (
                   <div className="attachment-chips">
@@ -726,17 +773,8 @@ export default function App() {
                          aria-valuenow={percent} aria-label={contextLabel}>
                       <span style={{ height: percent + "%" }} />
                     </div>
-                    <select aria-label="切换模型" value={snap?.model_id ?? ""}
-                            disabled={!ready || busy || modelOptions.length === 0}
-                            onChange={(e) => {
-                              setErr("");
-                              void ipc.send({ v: 1, type: "model.select", model_id: e.target.value })
-                                .catch((error) => setErr(String(error)));
-                            }}>
-                      {modelOptions.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
-                    </select>
                   </div>
-                  <textarea value={input} onChange={(e) => setInput(e.target.value)}
+                  <textarea id="composer-input" value={input} onChange={(e) => setInput(e.target.value)}
                             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }}
                             aria-label="输入任务" placeholder="输入任务…（Enter 发送，Shift+Enter 换行）" rows={2} />
                   {busy

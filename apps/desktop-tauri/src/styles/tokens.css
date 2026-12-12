@@ -17,7 +17,7 @@
   --surface-2: #e4e0d5;     /* 三级底：色块、代码版 */
   --ink: #17150f;           /* 墨（正文） */
   --dim: #5d584c;           /* 次墨（说明） */
-  --weak: #8b8576;          /* 弱墨（标记、页码、引导点） */
+  --weak: #676254;          /* 弱墨（标记、页码、引导点）：纸底 5.38:1 / 目录底 4.97:1，达小字 4.5:1 */
   --rule: #cfcabb;          /* 1px 铅线 */
   --rule-ink: #17150f;      /* 重线：裁切线、当前行 */
 
@@ -59,8 +59,8 @@
   --font-mono: var(--mono);
 
   /* ── 字号阶梯 ────────────────────────────────── */
-  --fs-cap: 10px; --fs-note: 11px; --fs-body: 13px;
-  --fs-lead: 14px; --fs-h3: 16px; --fs-h2: 19px; --fs-h1: 24px;
+  --fs-cap: 11px; --fs-note: 12px; --fs-body: 14px;
+  --fs-lead: 15px; --fs-h3: 16px; --fs-h2: 19px; --fs-h1: 24px;
   --fs-code: 13px; --fs-num: 26px; --fs-date: 40px;
 
   /* ── 间距 / 圆角（恒零） / 缓动 ───────────────── */
@@ -86,7 +86,7 @@
   --surface-2: #201e15;
   --ink: #ece8dc;
   --dim: #a7a08d;
-  --weak: #756f5e;
+  --weak: #8f8876;          /* 墨纸档弱墨：底 5.35:1 / 次底 5.05:1 */
   --rule: #2f2c21;
   --rule-ink: #ece8dc;
 

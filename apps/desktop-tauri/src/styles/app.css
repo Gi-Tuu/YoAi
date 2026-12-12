@@ -113,12 +113,12 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 .toc-vol-head:hover { background: transparent; color: var(--accent); }
 .toc-vol-head .vol-mark { font-family: var(--mono); color: var(--weak); width: 14px; flex: none; }
 .toc-vol-head .vol-name { font-weight: 600; }
-.toc-vol-head .vol-count { margin-left: auto; font-family: var(--mono); color: var(--weak); }
+.toc-vol-head .vol-sub { font-family: var(--mono); font-size: var(--fs-cap); color: var(--weak); letter-spacing: 0.06em; }
 
 /* 目录条目：名称 + 引导点 + 页码 */
 .toc-entry {
-  display: flex; align-items: baseline; gap: 6px; width: 100%;
-  padding: 5px var(--sp-4) 5px calc(var(--sp-4) + 14px);
+  display: flex; align-items: baseline; gap: 6px; width: 100%; min-height: 32px;
+  padding: 7px var(--sp-4) 7px calc(var(--sp-4) + 14px);
   border: none; background: transparent; color: var(--ink);
   font-family: var(--font); font-size: var(--fs-body); cursor: pointer; text-align: left;
   position: relative;
@@ -141,11 +141,13 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
    与卷标题（等宽大写）拉开层级——折叠卷不该看起来像展开卷。
    不用分隔符：换行时符号会落到行首把字打碎，只靠间距区分。 */
 .toc-vol.is-folded .toc-items {
-  display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 12px;
-  padding: 0 var(--sp-4) 4px calc(var(--sp-4) + 14px);
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 0 0 4px 0;
 }
 .toc-vol.is-folded .toc-entry {
-  width: auto; padding: 0; font-size: var(--fs-cap); color: var(--weak);
+  width: 100%; min-height: 30px; align-items: center;
+  padding: 6px var(--sp-4) 6px calc(var(--sp-4) + 14px);
+  font-size: var(--fs-note); color: var(--dim);
   font-family: var(--font); letter-spacing: 0.02em;
 }
 .toc-vol.is-folded .toc-entry:hover { background: transparent; color: var(--accent); }
@@ -166,8 +168,9 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   padding: var(--sp-2) var(--sp-4) 0; border-top: 1px solid var(--rule);
   font-family: var(--mono); font-size: var(--fs-cap); color: var(--weak);
 }
+.toc-colophon button, .toc-colophon > span { flex: none; white-space: nowrap; }
 .toc-colophon button {
-  padding: 2px 7px; font-family: var(--mono); font-size: var(--fs-cap);
+  padding: 4px 8px; font-family: var(--font); font-size: var(--fs-note);
   border-color: var(--rule); color: var(--dim);
 }
 .toc-colophon .spacer { flex: 1; }
@@ -228,7 +231,12 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   padding: 6px var(--sp-5); font-size: var(--fs-note);
   border-bottom: 1px solid var(--rule); font-family: var(--mono);
 }
-.error-bar { color: var(--bad); background: var(--accent-soft); }
+.error-bar { color: var(--bad); background: var(--accent-soft); display: flex; align-items: baseline; gap: var(--sp-2); }
+.error-bar .err-text { overflow-wrap: anywhere; }
+.error-bar details { font-size: var(--fs-cap); color: var(--dim); }
+.error-bar details summary { cursor: pointer; }
+.error-bar details .err-raw { overflow-wrap: anywhere; color: var(--dim); }
+.error-bar .err-dismiss { margin-left: auto; flex: none; padding: 0 4px; border: none; background: transparent; color: var(--dim); font-size: var(--fs-note); line-height: 1; }
 .boot-bar { color: var(--dim); }
 
 /* ══ 对话页：校样正文 ═══════════════════════════════════ */
@@ -250,10 +258,25 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   mask-position: left top, right top;
   -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
 }
-.empty {
-  color: var(--weak); text-align: center; margin-top: 26vh;
-  font-family: var(--font-title); font-size: var(--fs-lead); letter-spacing: 0.06em;
+.empty { text-align: center; margin-top: 18vh; color: var(--dim); }
+.empty-title {
+  font-family: var(--font-title); font-size: var(--fs-h2); font-weight: 600;
+  color: var(--ink); letter-spacing: 0.04em; margin: 0 0 var(--sp-2);
 }
+.empty-sub { font-size: var(--fs-body); margin: 0 0 var(--sp-5); }
+.empty-examples { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--sp-2); margin-bottom: var(--sp-5); }
+.empty-examples button {
+  padding: 6px 12px; font-family: var(--font); font-size: var(--fs-body);
+  color: var(--ink); background: var(--bg); border: 1px solid var(--rule); cursor: pointer;
+}
+.empty-examples button:hover { border-color: var(--ink); background: var(--surface); }
+.empty-recent { display: flex; flex-direction: column; align-items: center; gap: var(--sp-1); }
+.empty-recent-hint { font-family: var(--mono); font-size: var(--fs-cap); letter-spacing: 0.12em; color: var(--weak); }
+.empty-recent button {
+  padding: 2px 6px; border: none; background: transparent; cursor: pointer;
+  font-family: var(--font); font-size: var(--fs-body); color: var(--dim);
+}
+.empty-recent button:hover { color: var(--accent); }
 
 /* 用户提问：朱红标记块 + 提问正文（不是气泡，是校样上的批注） */
 .user-turn {
@@ -396,25 +419,28 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 .composer textarea {
   flex: 1; min-width: 0; resize: none; background: transparent; color: var(--ink);
   border: 0; padding: 0; outline: none;
-  font-family: var(--font-title); font-size: var(--fs-lead); line-height: 1.7;
+  font-family: var(--font); font-size: var(--fs-lead); line-height: 1.55;
 }
-.composer textarea::placeholder { color: var(--weak); }
+.composer textarea::placeholder { color: var(--dim); }
 .composer-field button { flex-shrink: 0; align-self: flex-end; }
 .send { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 600; }
 .send:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .stop { background: var(--bad); color: var(--on-accent); border-color: var(--bad); }
 
-.context-model { position: relative; flex: 0 0 18px; align-self: stretch; }
+.context-model { position: relative; flex: 0 0 8px; align-self: stretch; }
 .context-track {
   position: absolute; inset: 0; overflow: hidden;
   background: var(--surface-2); border: 1px solid var(--rule);
 }
 .context-track span { position: absolute; inset: auto 0 0; background: var(--accent); }
-.context-model select {
-  position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer;
+.model-select {
+  margin-left: auto; max-width: 240px; background: var(--bg); color: var(--ink);
+  border: 1px solid var(--rule); padding: 3px 8px; font-size: var(--fs-note);
+  font-family: var(--mono); cursor: pointer;
 }
-.context-model:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.model-select:focus { border-color: var(--accent); outline: none; }
 .model-name { margin-left: auto; font-family: var(--mono); font-size: var(--fs-cap); color: var(--dim); }
+.context-pct { font-family: var(--mono); font-size: var(--fs-cap); color: var(--dim); }
 
 .perm-control {
   display: inline-flex; align-items: center; gap: 6px;
@@ -462,13 +488,13 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   position: absolute; translate: -50% -50%; z-index: 4;
   width: 58px; aspect-ratio: 1; padding: 0; display: flex;
   flex-direction: column; align-items: center; justify-content: center; gap: 3px;
-  color: var(--ink); font-size: var(--fs-cap); line-height: 1.15; font-weight: 400;
+  color: var(--ink); font-size: var(--fs-note); line-height: 1.15; font-weight: 400;
   background: transparent; border: 1px solid var(--rule); font-family: var(--font);
 }
 .side-tile:hover { border-color: var(--ink); background: var(--surface); }
 .side-tile[aria-expanded="true"] { border-color: var(--accent); background: var(--accent-soft); }
 .side-tile .count { color: var(--weak); font-family: var(--mono); font-size: var(--fs-cap); }
-.dock-icon { font-size: 14px; line-height: 1; color: var(--accent); font-family: var(--mono); }
+.dock-icon { font-size: 14px; line-height: 1; color: var(--dim); font-family: var(--mono); }
 
 .side-card { position: absolute; translate: -50% -50%; }
 .side-card-surface {

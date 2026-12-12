@@ -141,7 +141,8 @@ export function SideCards({ snap, extraCards = [], onFilesOpen, toolNotice }: {
   const items = cards.map(({ id, title, panelTitle = title, count, body, icon }, index) => {
     const layer = open.findIndex((panel) => panel.id === id);
     const panel = open[layer];
-    const targetY = space.height / 2 + (index - (cards.length - 1) / 2) * (tileSize + TILE_GAP);
+    // 方块从顶部排下、与对话区顶部对齐，不再在右栏里垂直居中漂浮。
+    const targetY = tileSize / 2 + EDGE + 16 + index * (tileSize + TILE_GAP);
     const idForPanel = panelId + id;
     const geometry = panels[layer];
     if (panel && geometry) {
@@ -204,7 +205,7 @@ export function SideCards({ snap, extraCards = [], onFilesOpen, toolNotice }: {
               onClick={() => expand(id, anchor, left / space.width, true)}>
         {icon && <span className="dock-icon" aria-hidden="true">{icon}</span>}
         <span>{title}</span>
-        {count !== undefined && <span className="count">{count}</span>}
+        {!!count && <span className="count">{count}</span>}
       </button>
     );
   });
