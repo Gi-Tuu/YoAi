@@ -161,6 +161,45 @@ function useTheme() {
   return [theme, () => setTheme((t) => (t === "light" ? "dark" : "light"))] as const;
 }
 
+type PageId = "chat" | "comms" | "galaxy" | "boundary" | "mcp" | "skill" | "meta" | "schedule" | "model";
+
+/** 目录页：功能按「卷」归档，新功能进卷内，不再往侧栏加一条。 */
+const VOLUMES: { id: string; name: string; items: { id: PageId; label: string; folio: string; hint: string }[] }[] = [
+  { id: "gao", name: "卷一 · 稿", items: [
+    { id: "chat", label: "对话", folio: "01", hint: "我的对话" },
+  ] },
+  { id: "ji", name: "卷二 · 记", items: [
+    { id: "galaxy", label: "星球", folio: "02", hint: "进化谱系" },
+    { id: "meta", label: "元策略", folio: "03", hint: "元策略" },
+    { id: "boundary", label: "边界", folio: "04", hint: "能力边界看板" },
+  ] },
+  { id: "qi", name: "卷三 · 器", items: [
+    { id: "mcp", label: "MCP", folio: "05", hint: "MCP 扩展" },
+    { id: "skill", label: "技能", folio: "06", hint: "技能包" },
+    { id: "model", label: "模型", folio: "07", hint: "模型配置" },
+  ] },
+  { id: "xu", name: "卷四 · 序", items: [
+    { id: "schedule", label: "定时", folio: "08", hint: "定时任务" },
+    { id: "comms", label: "通讯", folio: "09", hint: "通讯" },
+  ] },
+];
+
+/** 默认只展开「卷一」，其余折叠成一行索引（条目仍在、仍可点）。 */
+const DEFAULT_FOLD: Record<string, boolean> = { ji: true, qi: true, xu: true };
+
+function useFold() {
+  const [folded, setFolded] = useState<Record<string, boolean>>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("yoai-toc-fold") ?? "null");
+      if (saved && typeof saved === "object") return saved as Record<string, boolean>;
+    } catch { /* 坏值回落默认 */ }
+    return DEFAULT_FOLD;
+  });
+  useEffect(() => { localStorage.setItem("yoai-toc-fold", JSON.stringify(folded)); }, [folded]);
+  const toggle = useCallback((id: string) => setFolded((prev) => ({ ...prev, [id]: !prev[id] })), []);
+  return [folded, toggle] as const;
+}
+
 export default function App() {
   const [msgs, setMsgs] = useState<RuntimeMsg[]>([]);
   const [input, setInput] = useState("");
@@ -172,7 +211,8 @@ export default function App() {
   const [floating, setFloating] = useState(false);
   const savedWindow = useRef<Awaited<ReturnType<typeof shrinkWindow>> | null>(null);
   const changingWindow = useRef(false);
-  const [page, setPage] = useState<"chat" | "comms" | "galaxy" | "boundary" | "mcp" | "skill" | "meta" | "schedule" | "model">("chat");
+  const [page, setPage] = useState<PageId>("chat");
+  const [folded, toggleFold] = useFold();
   const [snap, setSnap] = useState<SnapshotMsg | null>(null);
   const [interrupted, setInterrupted] = useState<InterruptedTurn[]>([]);   // S5-2 上次被打断的轮次
   const [permission, setPermission] = useState<{
@@ -460,97 +500,129 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <nav className="nav-rail">
-        <div className="session-nav"
-             onPointerEnter={(event) => { if (event.pointerType !== "touch") setSessionsOpen(true); }}
-             onPointerLeave={(event) => { if (event.pointerType !== "touch") setSessionsOpen(false); }}
-             onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setSessionsOpen(false); }}
-             onKeyDown={(event) => {
-               if (event.key === "Escape" && sessionsOpen) {
-                 event.currentTarget.querySelector("button")?.focus();
-                 setSessionsOpen(false);
-               }
-             }}>
-          <button className={`nav-item ${page === "chat" ? "active" : ""}`} title="我的对话" aria-current={page === "chat" ? "page" : undefined}
-                  aria-expanded={sessionsOpen} aria-controls="session-list-panel"
-                  onClick={() => { setPage("chat"); setSessionsOpen(true); }}>对话</button>
-          {sessionsOpen && (
-            <section id="session-list-panel" className="session-flyout" aria-label="会话">
-              <header>
-                <strong>会话</strong>
-                <button disabled={!ready || busy} onClick={() => {
-                  void ipc.createSession("新会话").catch((error) => setErr(String(error)));
-                  setPage("chat"); setSessionsOpen(false);
-                }}>＋ 新建</button>
-              </header>
-              <ul className="session-list">
-                {sessions.length === 0 && <li className="session-empty">暂无会话</li>}
-                {sessions.map((session) => (
-                  <li key={session.id}>
-                    <button className="session-pick" title={sessionLabel(session)}
-                            aria-current={session.id === snap?.current_id ? "true" : undefined}
-                            disabled={busy} onClick={() => {
-                              void ipc.switchSession(session.id).catch((error) => setErr(String(error)));
-                              setPage("chat"); setSessionsOpen(false);
-                            }}>{sessionLabel(session)}</button>
-                    <button className="session-icon ghost" title="重命名"
-                            aria-label={`重命名 ${session.name}`} disabled={busy} onClick={() => {
-                              setSessionsOpen(false);
-                              setDialog({ kind: "rename", sessionId: session.id, initial: session.name });
-                            }}>✎</button>
-                    <button className="session-icon ghost" title="删除"
-                            aria-label={`删除 ${session.name}`} disabled={busy} onClick={() => {
-                              setSessionsOpen(false);
-                              setDialog({ kind: "delete", sessionId: session.id, name: session.name });
-                            }}>🗑︎</button>
-                  </li>
-                ))}
-              </ul>
-              <ProjectPanel
-                projects={snap?.projects ?? []}
-                sessions={sessions}
-                currentSessionId={snap?.current_id ?? ""}
-                ready={ready} busy={busy}
-                onError={(message) => setErr(message)} />
-            </section>
-          )}
+      <nav className="toc" aria-label="目录">
+        <div className="toc-masthead">
+          <div className="name">YoAi</div>
+          <div className="issue">校样 · 个人智能体</div>
         </div>
-        <button className={`nav-item ${page === "comms" ? "active" : ""}`} title="通讯" aria-current={page === "comms" ? "page" : undefined}
-                onClick={() => setPage("comms")}>通讯</button>
-        <button className={`nav-item ${page === "galaxy" ? "active" : ""}`} title="星球系" aria-current={page === "galaxy" ? "page" : undefined}
-                onClick={() => setPage("galaxy")}>星球</button>
-        <button className={`nav-item ${page === "schedule" ? "active" : ""}`}
-                title={navFlags.schedulerOff ? "定时任务 · 已被 YOAI_SCHEDULER=0 关闭" : "定时任务"}
-                aria-current={page === "schedule" ? "page" : undefined}
-                onClick={() => setPage("schedule")}>
-          定时
-          {navFlags.schedulerOff && <span className="nav-dot warn" aria-hidden="true" />}
-        </button>
-        <button className={`nav-item ${page === "boundary" ? "active" : ""}`}
-                title={navFlags.weak > 0 ? `能力边界看板 · ${navFlags.weak} 项薄弱` : "能力边界看板"}
-                aria-current={page === "boundary" ? "page" : undefined}
-                onClick={() => setPage("boundary")}>
-          边界
-          {navFlags.weak > 0 && <span className="nav-dot" aria-hidden="true" />}
-        </button>
-        <button className={`nav-item ${page === "mcp" ? "active" : ""}`} title="MCP 扩展" aria-current={page === "mcp" ? "page" : undefined}
-                onClick={() => setPage("mcp")}>MCP</button>
-        <button className={`nav-item ${page === "skill" ? "active" : ""}`} title="技能包" aria-current={page === "skill" ? "page" : undefined}
-                onClick={() => setPage("skill")}>技能</button>
-        <button className={`nav-item ${page === "meta" ? "active" : ""}`} title="元策略" aria-current={page === "meta" ? "page" : undefined}
-                onClick={() => setPage("meta")}>元策略</button>
-        <button className={`nav-item ${page === "model" ? "active" : ""}`}
-                title={offlineDemo ? "模型配置 · 当前是离线演示模式" : "模型配置"}
-                aria-current={page === "model" ? "page" : undefined}
-                onClick={() => setPage("model")}>
-          模型
-          {offlineDemo && <span className="nav-dot warn" aria-hidden="true" />}
-        </button>
-        <div className="nav-spacer" />
-        <button className="nav-item ghost" title="切换纸墨主题" onClick={toggleTheme}>
-          {theme === "light" ? "墨" : "纸"}
-        </button>
-        <button className="nav-item ghost" title="切换悬浮模式" disabled={awaitingApproval} onClick={() => void setCapsuleMode(true)}>◱</button>
+        <div className="colorbar" aria-hidden="true"><i /><i /><i /><i /><i /></div>
+
+        <div className="toc-body">
+          {VOLUMES.map((vol) => {
+            const isFolded = !!folded[vol.id];
+            return (
+              <section key={vol.id} className={`toc-vol ${isFolded ? "is-folded" : ""}`}>
+                <button type="button" className="toc-vol-head" aria-expanded={!isFolded}
+                        onClick={() => toggleFold(vol.id)}>
+                  <span className="vol-mark" aria-hidden="true">{isFolded ? "▸" : "▾"}</span>
+                  <span className="vol-name">{vol.name}</span>
+                  <span className="vol-count" aria-hidden="true">{vol.items.length}</span>
+                </button>
+                <div className="toc-items">
+                  {vol.items.map((item) => {
+                    const active = page === item.id;
+                    const dot = item.id === "boundary" && navFlags.weak > 0
+                      ? <span className="dot" aria-hidden="true" />
+                      : item.id === "schedule" && navFlags.schedulerOff
+                        ? <span className="dot warn" aria-hidden="true" />
+                        : item.id === "model" && offlineDemo
+                          ? <span className="dot warn" aria-hidden="true" />
+                          : null;
+                    const tip = item.id === "boundary" && navFlags.weak > 0
+                      ? `${item.hint} · ${navFlags.weak} 项薄弱`
+                      : item.id === "schedule" && navFlags.schedulerOff
+                        ? `${item.hint} · 已被 YOAI_SCHEDULER=0 关闭`
+                        : item.id === "model" && offlineDemo
+                          ? `${item.hint} · 当前是离线演示模式`
+                          : item.hint;
+                    const entry = (
+                      <button type="button" className="toc-entry" title={tip}
+                              aria-current={active ? "page" : undefined}
+                              onClick={() => setPage(item.id)}>
+                        <span className="entry-name">{item.label}</span>
+                        <span className="leader" aria-hidden="true" />
+                        <span className="folio" aria-hidden="true">{item.folio}</span>
+                        {dot}
+                      </button>
+                    );
+                    if (item.id !== "chat") return <div key={item.id}>{entry}</div>;
+                    return (
+                      <div key={item.id} className="session-nav"
+                           onPointerEnter={(event) => { if (event.pointerType !== "touch") setSessionsOpen(true); }}
+                           onPointerLeave={(event) => { if (event.pointerType !== "touch") setSessionsOpen(false); }}
+                           onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setSessionsOpen(false); }}
+                           onKeyDown={(event) => {
+                             if (event.key === "Escape" && sessionsOpen) {
+                               event.currentTarget.querySelector("button")?.focus();
+                               setSessionsOpen(false);
+                             }
+                           }}>
+                        <button type="button" className="toc-entry" title="我的对话"
+                                aria-current={active ? "page" : undefined}
+                                aria-expanded={sessionsOpen} aria-controls="session-list-panel"
+                                onClick={() => { setPage("chat"); setSessionsOpen(true); }}>
+                          <span className="entry-name">对话</span>
+                          <span className="leader" aria-hidden="true" />
+                          <span className="folio" aria-hidden="true">{item.folio}</span>
+                        </button>
+                        {sessionsOpen && (
+                          <section id="session-list-panel" className="session-flyout" aria-label="会话">
+                            <header>
+                              <strong>会话</strong>
+                              <button disabled={!ready || busy} onClick={() => {
+                                void ipc.createSession("新会话").catch((error) => setErr(String(error)));
+                                setPage("chat"); setSessionsOpen(false);
+                              }}>＋ 新建</button>
+                            </header>
+                            <ul className="session-list">
+                              {sessions.length === 0 && <li className="session-empty">暂无会话</li>}
+                              {sessions.map((session) => (
+                                <li key={session.id}>
+                                  <button className="session-pick" title={sessionLabel(session)}
+                                          aria-current={session.id === snap?.current_id ? "true" : undefined}
+                                          disabled={busy} onClick={() => {
+                                            void ipc.switchSession(session.id).catch((error) => setErr(String(error)));
+                                            setPage("chat"); setSessionsOpen(false);
+                                          }}>{sessionLabel(session)}</button>
+                                  <button className="session-icon ghost" title="重命名"
+                                          aria-label={`重命名 ${session.name}`} disabled={busy} onClick={() => {
+                                            setSessionsOpen(false);
+                                            setDialog({ kind: "rename", sessionId: session.id, initial: session.name });
+                                          }}>✎</button>
+                                  <button className="session-icon ghost" title="删除"
+                                          aria-label={`删除 ${session.name}`} disabled={busy} onClick={() => {
+                                            setSessionsOpen(false);
+                                            setDialog({ kind: "delete", sessionId: session.id, name: session.name });
+                                          }}>🗑︎</button>
+                                </li>
+                              ))}
+                            </ul>
+                            <ProjectPanel
+                              projects={snap?.projects ?? []}
+                              sessions={sessions}
+                              currentSessionId={snap?.current_id ?? ""}
+                              ready={ready} busy={busy}
+                              onError={(message) => setErr(message)} />
+                          </section>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+
+        <div className="toc-colophon">
+          <button type="button" title="切换纸墨主题" onClick={toggleTheme}>
+            {theme === "light" ? "墨" : "纸"}
+          </button>
+          <button type="button" title="切换悬浮模式" disabled={awaitingApproval}
+                  onClick={() => void setCapsuleMode(true)}>◱ 悬浮</button>
+          <span className="spacer" />
+          <span aria-hidden="true">{ready ? "在线" : "连接中"}</span>
+        </div>
       </nav>
 
       <div className="main-col">

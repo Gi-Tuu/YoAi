@@ -1,86 +1,120 @@
-/* 设计令牌：宇宙星球系主题（项目所有者 2026-11-22 原设计，对齐 AMBRACE d2.css）。
- * 硬约束：零圆角 / 无阴影 / 无装饰性渐变 / 装饰性强调色每页 ≤6 处 / 星空只进墨纸档。
- * 双主题：light 纸墨 #f4f0e6 底 · #1b1815 墨；dark 墨纸 #131110 底 · #e9e1d4 墨。
- * 强调色：砖红 #8c3f2b / 朱红 #d8452a / 绿 #4f6b4a / 琥珀 #a8642c。
- * 环图六档：同一支砖红谱由深到浅 + 一档灰。
- * 字体角色：界面雅黑 / 标题宋体 / 数字 Georgia / 代码 Consolas。
- * 字号阶梯：cap10.5 note11.5 body12.5 lead13 h3=15 h2=16 h1=19 code22 num26 date40。
- * 缓动：cubic-bezier(.2,.7,.3,1)。
- * 有意例外（2026-12-09 记录，别当违规改掉）：对话页的输入区（圆角 + 阴影）、会话抽屉与侧卡阴影、
- * 右侧方块漂移动画、消息动作条半透明常驻，都是项目所有者设计的对话页语言，只在对话页内使用。
+/* 设计令牌 · 「活字校样」（2026-12-12 全新，替换原纸墨/星球系主题）
+ *
+ * 语言：界面是一张正在付印的校样。裁切线、套准十字、色标条、目录引导点、
+ * 边注、页码、印章——都是真实印刷流程里的标记，不是装饰花纹。
+ *
+ * 硬约束：
+ *  - 零圆角（--radius 恒为 0）、零阴影、零装饰性渐变
+ *  - 单强调色：朱红只用于「当前 / 需注意」，其余全是墨色层级
+ *  - CMYK 四色只出现在色标条与套准标记里（印刷语义），不做界面主色
+ *  - 字体三角色：正文宋体（印刷感）· 标记等宽（仪器感）· 界面雅黑（操作感）
  */
+
 :root {
-  /* 色板（纸墨档，原值） */
-  --bg: #f4f0e6;          /* paper 页底 */
-  --surface: #efe9db;     /* paper2 次底（卡片/侧栏） */
-  --surface-2: #efe9db;
-  --ink: #1b1815;         /* 主文字 */
-  --dim: #6f665a;         /* 次文字 */
-  --weak: #756a5c;        /* 弱文字 */
-  --accent: #8c3f2b;      /* brick 砖红 */
-  --brick: #8c3f2b;
-  --vermilion: #d8452a;   /* 朱红 */
-  --ok: #4f6b4a;
-  --warn: #a8642c;
-  --bad: #d8452a;
-  --rule: #d8cfbd;        /* 1px 实线描边 */
-  --accent-soft: #efe9db; /* 强调柔化：与原设计一致，不用半透明 */
-  --on-accent: #f4f0e6;
-  --star: #c2871d;        /* 纸色档星点=金（落叶感） */
-  --meteor-head: #c2871d;
-  --meteor-tail: #e3ae3c;
-  --retired: #6f4a0f;     /* 深赭熄灭 */
-  /* 环图六档 */
-  --ring1: #8c3f2b; --ring2: #a8563c; --ring3: #c1714f;
-  --ring4: #d69b76; --ring5: #e3bb9c; --ring6: #c3bdb1;
-  /* 生命周期 */
-  --lc-active: #d8452a; --lc-probation: #a8642c;
-  --lc-candidate: #756a5c; --lc-retired: #6f4a0f;
+  /* ── 校样纸与墨 ───────────────────────────────── */
+  --bg: #f3f1ea;            /* 校样纸底（未漂白，略偏冷） */
+  --surface: #ebe8df;       /* 次底：凹版压痕区 / 目录栏纸 */
+  --surface-2: #e4e0d5;     /* 三级底：色块、代码版 */
+  --ink: #17150f;           /* 墨（正文） */
+  --dim: #5d584c;           /* 次墨（说明） */
+  --weak: #8b8576;          /* 弱墨（标记、页码、引导点） */
+  --rule: #cfcabb;          /* 1px 铅线 */
+  --rule-ink: #17150f;      /* 重线：裁切线、当前行 */
 
-  /* 字体角色 */
-  --font: "Microsoft YaHei", "DengXian", system-ui, sans-serif;   /* 界面雅黑 */
-  --font-title: "SimSun", "Songti SC", "STSong", serif;           /* 标题宋体 */
-  --font-num: Georgia, "Times New Roman", serif;                  /* 数字 */
-  --mono: Consolas, "Cascadia Code", monospace;                   /* 代码 */
-  --font-mono: var(--mono);                                      /* 历史别名：diff / 路径 / JSON 文本框用 */
+  /* ── 唯一强调色：朱红（校样批注色） ───────────── */
+  --accent: #e03a12;
+  --brick: #e03a12;         /* 历史别名：主按钮底 */
+  --vermilion: #e03a12;
+  --accent-soft: #f6e4dc;   /* 朱红淡底 */
+  --on-accent: #fbfaf6;
 
-  /* 字号阶梯 */
-  --fs-cap: 10.5px; --fs-note: 11.5px; --fs-body: 12.5px;
-  --fs-lead: 13px; --fs-h3: 15px; --fs-h2: 16px; --fs-h1: 19px;
-  --fs-code: 22px; --fs-num: 26px; --fs-date: 40px;
+  /* ── 语义色（低饱和，靠近印刷专色） ───────────── */
+  --ok: #3f6b46;
+  --warn: #9a6412;
+  --bad: #c22d0a;
 
-  /* 间距 / 圆角（零圆角）/ 缓动 */
-  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px;
-  --sp-6: 32px;          /* 页面外边距用（原先只有 CSS 引用、没有定义，导致整条 padding 失效） */
+  /* ── CMYK 色标条（仅用于印刷标记，不做界面色） ── */
+  --cmyk-c: #00a0c6;
+  --cmyk-m: #d4006a;
+  --cmyk-y: #f2c200;
+  --cmyk-k: #17150f;
+
+  /* ── 环图 / 生命周期（进化页）────────────────── */
+  --ring1: #17150f; --ring2: #4a453a; --ring3: #6f6959;
+  --ring4: #9a9483; --ring5: #c4beae; --ring6: #ded9cb;
+  --lc-active: #e03a12;
+  --lc-probation: #9a6412;
+  --lc-candidate: #8b8576;
+  --lc-retired: #4a453a;
+  --star: #9a6412;
+  --meteor-head: #e03a12;
+  --meteor-tail: #f0a987;
+  --retired: #4a453a;
+
+  /* ── 字体三角色 ──────────────────────────────── */
+  --font: "Microsoft YaHei", "DengXian", system-ui, sans-serif;              /* 界面：操作 */
+  --font-title: "SimSun", "Songti SC", "STSong", "Noto Serif CJK SC", serif; /* 正文/标题：印刷 */
+  --font-num: Georgia, "Times New Roman", serif;                             /* 数字：铅字 */
+  --mono: Consolas, "Cascadia Mono", monospace;                              /* 标记：仪器 */
+  --font-mono: var(--mono);
+
+  /* ── 字号阶梯 ────────────────────────────────── */
+  --fs-cap: 10px; --fs-note: 11px; --fs-body: 13px;
+  --fs-lead: 14px; --fs-h3: 16px; --fs-h2: 19px; --fs-h1: 24px;
+  --fs-code: 13px; --fs-num: 26px; --fs-date: 40px;
+
+  /* ── 间距 / 圆角（恒零） / 缓动 ───────────────── */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px;
+  --sp-5: 24px; --sp-6: 32px;
   --radius: 0; --radius-sm: 0;
   --ease: cubic-bezier(.2, .7, .3, 1);
   --fast: 120ms; --normal: 220ms;
+
+  /* ── 校样专用度量 ────────────────────────────── */
+  --crop: 9px;              /* 裁切线长度 */
+  --crop-off: 5px;          /* 裁切线离边距离 */
+  --rail-w: 208px;          /* 目录栏宽 */
+  --gutter: 36px;           /* 边注栏宽 */
+
   color-scheme: light;
 }
 
 :root[data-theme="dark"] {
-  --bg: #131110;          /* 墨纸档 */
-  --surface: #1a1714;
-  --surface-2: #1a1714;
-  --ink: #e9e1d4;
-  --dim: #a99d8d;
-  --weak: #8d8172;
-  --accent: #c9785f;
-  --brick: #c9785f;
-  --vermilion: #f0552f;
-  --ok: #8dbf95;
-  --warn: #d3924f;
-  --bad: #f0552f;
-  --rule: #302b24;
-  --accent-soft: #1a1714;
-  --on-accent: #131110;
-  --star: #e9e1d4;
-  --meteor-head: #fff6e0;
-  --meteor-tail: #ffbe96;
-  --retired: #6f4a0f;
-  --ring1: #c9785f; --ring2: #d98f6d; --ring3: #e5a882;
-  --ring4: #eec39f; --ring5: #f4d8bd; --ring6: #4f463d;
-  --lc-active: #f0552f; --lc-probation: #d3924f;
-  --lc-candidate: #8d8172; --lc-retired: #6f4a0f;
+  /* 墨纸档：纸变黑版，墨变白墨 */
+  --bg: #12110d;
+  --surface: #19180f;
+  --surface-2: #201e15;
+  --ink: #ece8dc;
+  --dim: #a7a08d;
+  --weak: #756f5e;
+  --rule: #2f2c21;
+  --rule-ink: #ece8dc;
+
+  --accent: #ff5a2c;
+  --brick: #ff5a2c;
+  --vermilion: #ff5a2c;
+  --accent-soft: #2a1810;
+  --on-accent: #12110d;
+
+  --ok: #7fb487;
+  --warn: #d49a3a;
+  --bad: #ff5a2c;
+
+  --cmyk-c: #2bb8dc;
+  --cmyk-m: #f0408f;
+  --cmyk-y: #f7d23e;
+  --cmyk-k: #ece8dc;
+
+  --ring1: #ece8dc; --ring2: #b5ae9b; --ring3: #8f8876;
+  --ring4: #6b6555; --ring5: #474338; --ring6: #2f2c21;
+  --lc-active: #ff5a2c;
+  --lc-probation: #d49a3a;
+  --lc-candidate: #756f5e;
+  --lc-retired: #57523f;
+  --star: #d49a3a;
+  --meteor-head: #ff5a2c;
+  --meteor-tail: #8a3a1e;
+  --retired: #57523f;
+
   color-scheme: dark;
 }
