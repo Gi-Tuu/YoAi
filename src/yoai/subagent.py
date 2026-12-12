@@ -21,9 +21,10 @@
   ``subagent_completed`` 事件进事件流（前端过程面板可见），collector 采集进
   证据的 ``subagent_runs``（内部任务/工具清单/终稿预览）；仍不单独生成一条
   执行证据，结果未经主流程验收。
-- **开关/超时**：``YOAI_SUBAGENT=0`` 关闭（注册表根本不出现该工具）；
-  ``YOAI_SUBAGENT_TIMEOUT`` 秒（默认 600）。失败以结果文本说明、不抛异常，
-  主模型可据此改派或自己处理。
+- **开关/超时/上限**：``YOAI_SUBAGENT=0`` 关闭（注册表根本不出现该工具）；
+  ``YOAI_SUBAGENT_TIMEOUT`` 秒（默认 600）；单轮派发上限
+  ``YOAI_SUBAGENT_MAX_PER_TURN``（默认 16，防一轮里无限派发烧钱）。
+  失败以结果文本说明、不抛异常，主模型可据此改派或自己处理。
 """
 
 from __future__ import annotations
@@ -41,11 +42,32 @@ SUBAGENT_EXCLUDED_TOOLS = frozenset({
 MAX_PARALLEL_TASKS = 8
 DEFAULT_CONCURRENCY = 3
 
+#: 单轮（单次 astream）子代理派发次数上限（spawn_agent 与
+#: spawn_agents 的每项都计一次），防一轮内无限派发。
+DEFAULT_MAX_PER_TURN = 16
+
 DEFAULT_TIMEOUT_SECONDS = 600.0
 
 
 def subagent_enabled() -> bool:
     return os.environ.get("YOAI_SUBAGENT", "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def subagent_max_per_turn() -> int:
+    try:
+        value = int(os.environ.get("YOAI_SUBAGENT_MAX_PER_TURN", "").strip())
+        return max(0, value)
+    except ValueError:
+        return DEFAULT_MAX_PER_TURN
+
+
+def _claim_slots(agent, count: int) -> str:
+    """占用本轮派发额度；超限返回说明文本（不抛异常），未超限返回空串。"""
+    claim = getattr(agent, "claim_subagent_slots", None)
+    if callable(claim) and not claim(count):
+        return (f"本轮子代理派发已达上限（{subagent_max_per_turn()} 次），"
+                "请直接处理剩余工作，或把未完事项留到下一轮再派。")
+    return ""
 
 
 def subagent_timeout() -> float:
@@ -134,6 +156,9 @@ def build_spawn_agent_spec(get_agent) -> Any:
         agent = get_agent()
         if agent is None:
             return "子代理不可用：宿主智能体未就绪。"
+        refusal = _claim_slots(agent, 1)
+        if refusal:
+            return refusal
         full_task = f"{str(context).strip()}\n\n{task}" if str(context or "").strip() else task
         timeout = subagent_timeout()
         try:
@@ -233,6 +258,9 @@ def build_spawn_agents_spec(get_agent) -> Any:
         agent = get_agent()
         if agent is None:
             return "子代理不可用：宿主智能体未就绪。"
+        refusal = _claim_slots(agent, len(items))
+        if refusal:
+            return refusal
         timeout = subagent_timeout()
         concurrency = subagent_concurrency()
         semaphore = asyncio.Semaphore(concurrency)

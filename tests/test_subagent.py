@@ -142,6 +142,27 @@ def test_collector_records_subagent_runs_into_evidence():
     assert ExecutionEvidence.from_dict({"id": "old"}).subagent_runs == ()
 
 
+def test_per_turn_spawn_cap_refuses_beyond_limit(tmp_path, monkeypatch):
+    """单轮上限：超限的派发被文本拒绝（不真的跑子代理），计数按轮清零。"""
+    monkeypatch.delenv("YOAI_SUBAGENT", raising=False)
+    monkeypatch.setenv("YOAI_SUBAGENT_MAX_PER_TURN", "1")
+    model = ScriptedModel([
+        ModelResponse(content="", tool_calls=[ToolCallRequest(
+            id="c1", name="spawn_agent", arguments={"task": "第一个子任务"})]),
+        ModelResponse(content="子结果一"),
+        ModelResponse(content="", tool_calls=[ToolCallRequest(
+            id="c2", name="spawn_agent", arguments={"task": "第二个子任务"})]),
+        ModelResponse(content="已收尾。"),
+    ])
+    agent = YoAiAgent(model=model, data_dir=tmp_path)
+    events = _run_agent(agent, "派两个子代理")
+    done = next(e for e in events if e.type == EventType.DONE)
+    assert done.data["final_text"] == "已收尾。"
+    sub_events = [e for e in events if getattr(e.type, "value", None) == "subagent_completed"]
+    assert len(sub_events) == 1               # 第二次派发被上限拒绝，没跑子代理
+    assert agent._subagent_turn_count == 1
+
+
 def test_spawn_agent_returns_failure_text_not_exception(tmp_path, monkeypatch):
     """空 task：以结果文本说明，不炸执行器（收据不判失败）。"""
     monkeypatch.delenv("YOAI_SUBAGENT", raising=False)
