@@ -1,0 +1,201 @@
+"""代码工具测试（2026-12-13）：grep/glob/patch_text/git/run_tests。
+
+对齐第一梯队编码体验的四件套：找代码不用逐个文件读、改代码用精确 patch
+看 diff、看改动用固定子命令 git、跑测试回退出码。仍受生效根边界约束。
+"""
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from yoai.code_tools import (  # noqa: E402
+    CODE_READONLY_TOOL_NAMES,
+    CODE_TOOL_NAMES,
+    code_tool_specs,
+)
+
+
+def _specs_by_name(root: Path, **kw):
+    return {s.name: s for s in code_tool_specs(root, **kw)}
+
+
+def _call(spec, **kw):
+    result = spec.handler(**kw)
+    if inspect.isawaitable(result):
+        return asyncio.run(result)
+    return result
+
+
+def _seed(root: Path) -> None:
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "a.py").write_text(
+        "def alpha():\n    return 1\n\n\ndef beta():\n    return alpha()\n",
+        encoding="utf-8")
+    (root / "src" / "b.py").write_text("# alpha 说明\nprint('hi')\n", encoding="utf-8")
+    (root / "notes.txt").write_text("alpha notes\n", encoding="utf-8")
+    (root / "secret.py").write_text("alpha secret\n", encoding="utf-8")
+    (root / ".gitignore").write_text("secret.py\n", encoding="utf-8")
+    (root / "node_modules").mkdir()
+    (root / "node_modules" / "x.js").write_text("alpha();\n", encoding="utf-8")
+    (root / "bin.dat").write_bytes(b"\x00\x01alpha\x00")
+
+
+def test_grep_search_finds_and_skips_ignored(tmp_path):
+    _seed(tmp_path)
+    spec = _specs_by_name(tmp_path)["grep_search"]
+    out = json.loads(_call(spec, pattern="alpha"))
+    paths = {(m["path"], m["line"]) for m in out["matches"]}
+    assert "error" not in out
+    assert ("src/a.py", 1) in paths and ("src/a.py", 6) in paths
+    assert ("src/b.py", 1) in paths and ("notes.txt", 1) in paths
+    # 忽略：node_modules、二进制、.gitignore 命中的 secret.py
+    assert all("node_modules" not in p and "secret" not in p and "bin.dat" not in p
+               for p, _ in paths)
+    assert out["truncated"] is False
+
+
+def test_grep_search_glob_limit_and_errors(tmp_path):
+    _seed(tmp_path)
+    spec = _specs_by_name(tmp_path)["grep_search"]
+    out = json.loads(_call(spec, pattern="alpha", glob="*.py"))
+    assert {m["path"] for m in out["matches"]} == {"src/a.py", "src/b.py"}
+    out = json.loads(_call(spec, pattern="alpha", max_results=1))
+    assert len(out["matches"]) == 1 and out["truncated"] is True
+    out = json.loads(_call(spec, pattern="(["))          # 非法正则，不抛异常
+    assert "error" in out
+    out = json.loads(_call(spec, pattern="alpha", path="../outside"))
+    assert "error" in out                                # 越界路径拒绝
+
+
+def test_glob_files(tmp_path):
+    _seed(tmp_path)
+    spec = _specs_by_name(tmp_path)["glob_files"]
+    out = json.loads(_call(spec, pattern="**/*.py"))
+    assert out["files"] == ["src/a.py", "src/b.py"]      # secret.py 被忽略
+    out = json.loads(_call(spec, pattern="src/*.py", path="src"))
+    assert out["files"] == ["src/a.py", "src/b.py"]
+
+
+def test_patch_text_unique_diff_and_guards(tmp_path):
+    _seed(tmp_path)
+    changes = []
+    specs = _specs_by_name(
+        tmp_path, on_change=lambda a, p, b, af: changes.append((a, p, b, af)))
+    spec = specs["patch_text"]
+    target = tmp_path / "src" / "a.py"
+    out = json.loads(_call(spec, path="src/a.py",
+                           old_text="return 1", new_text="return 2"))
+    assert out["patched"] is True and out["sha256"]
+    assert "-    return 1" in out["diff"] and "+    return 2" in out["diff"]
+    assert "return 2" in target.read_text(encoding="utf-8")
+    assert changes and changes[0][0] == "patch_text" and "return 2" in changes[0][3]
+
+    # sha 不符 → 拒绝（乐观并发）
+    out = json.loads(_call(spec, path="src/a.py", old_text="return 2",
+                           new_text="return 3", expected_sha256="0" * 64))
+    assert "error" in out and "return 2" in target.read_text(encoding="utf-8")
+    # 非唯一 → 拒绝并说明次数
+    out = json.loads(_call(spec, path="src/a.py", old_text="return",
+                           new_text="yield"))
+    assert "出现 2 次" in out["error"]
+    # 越界 → 拒绝
+    out = json.loads(_call(spec, path="../evil.py", old_text="a", new_text="b"))
+    assert "error" in out
+
+
+def _git_init(root: Path) -> bool:
+    git = shutil.which("git")
+    if git is None:
+        return False
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "f.txt").write_text("one\n", encoding="utf-8")
+
+    def run(*args):
+        subprocess.run([git, "-C", str(root), *args], check=True,
+                       capture_output=True, text=True)
+    run("init", "-q")
+    run("-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+    run("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+    return True
+
+
+def test_git_status_and_diff(tmp_path):
+    root = tmp_path / "repo"
+    if not _git_init(root):
+        return
+    (root / "f.txt").write_text("one\ntwo\n", encoding="utf-8")
+    (root / "new.txt").write_text("new\n", encoding="utf-8")
+    specs = _specs_by_name(root)
+    status = json.loads(_call(specs["git_status"]))
+    changed = " ".join(status["changed"])
+    assert "f.txt" in changed and "new.txt" in changed
+    diff = json.loads(_call(specs["git_diff"], path="f.txt"))
+    assert "+two" in diff["diff"]
+
+
+def test_git_tools_not_a_repo(tmp_path):
+    specs = _specs_by_name(tmp_path)
+    out = json.loads(_call(specs["git_status"]))
+    assert "error" in out
+
+
+def test_run_tests_pytest_loop(tmp_path):
+    root = tmp_path / "proj"
+    (root / "tests").mkdir(parents=True)
+    (root / "tests" / "test_ok.py").write_text(
+        "def test_ok():\n    assert 1 + 1 == 2\n", encoding="utf-8")
+    (root / "tests" / "test_bad.py").write_text(
+        "def test_bad():\n    assert 1 + 1 == 3\n", encoding="utf-8")
+    spec = _specs_by_name(root)["run_tests"]
+    out = json.loads(_call(spec, target="tests/test_ok.py"))
+    assert out["kind"] == "pytest" and out["ok"] is True and out["exit_code"] == 0
+    out = json.loads(_call(spec, target="tests/test_bad.py"))
+    assert out["ok"] is False and out["exit_code"] != 0 and "assert" in out["output_tail"]
+    out = json.loads(_call(spec, target="../evil"))
+    assert "error" in out
+
+
+def test_readonly_whitelists_cover_code_readonly_tools():
+    """守护：只读档/智能档白名单必须含 CODE_READONLY_TOOL_NAMES，
+    且 patch_text/run_tests 绝不进只读档（一个写、一个执行代码）。"""
+    from yoai.bootstrap import _READONLY_ALLOWED, _SMART_ALLOWED
+    assert CODE_READONLY_TOOL_NAMES <= _READONLY_ALLOWED
+    assert CODE_READONLY_TOOL_NAMES <= _SMART_ALLOWED
+    assert "patch_text" not in _READONLY_ALLOWED
+    assert "run_tests" not in _READONLY_ALLOWED
+    assert CODE_TOOL_NAMES == CODE_READONLY_TOOL_NAMES | {"patch_text", "run_tests"}
+
+
+def test_agent_wiring_builtin_on_off(tmp_path):
+    from yoai.agent import YoAiAgent
+    from yoai.demo_model import DemoModel
+    on = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "on",
+                   temporal_memory=False, builtin_tools=True,
+                   workspace_root=tmp_path / "ws")
+    assert CODE_TOOL_NAMES <= set(on.list_tools())
+    off = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "off",
+                    temporal_memory=False, builtin_tools=False)
+    assert not (CODE_TOOL_NAMES & set(off.list_tools()))
+
+
+def test_agent_wiring_project_mode_root(tmp_path):
+    """项目模式：代码工具生效根应是项目根（grep 在项目文件里命中）。"""
+    from yoai.agent import YoAiAgent
+    from yoai.demo_model import DemoModel
+    proj = tmp_path / "proj"
+    _seed(proj)
+    agent = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "data",
+                      temporal_memory=False, builtin_tools=True,
+                      workspace_root=tmp_path / "ws", project_root=proj)
+    assert agent._code_root == proj.resolve()
+    spec = next(s for s in agent._all_tool_specs if s.name == "grep_search")
+    out = json.loads(_call(spec, pattern="alpha"))
+    assert any(m["path"] == "src/a.py" for m in out["matches"])

@@ -187,6 +187,7 @@ READONLY_TOOLS = frozenset({
     "recall_fact", "related_events", "summarize_theme",
     "file_list", "file_read", "web_search", "web_fetch", "now", "recent_events",
     "list_tools", "file_ro_list", "file_ro_read", "proj_list", "proj_read",
+    "grep_search", "glob_files", "git_status", "git_diff",
     "schedule_list", "schedule_runs",
 })
 RULE_READONLY_UNKNOWN = "readonly_unknown_is_failure"

@@ -34,6 +34,9 @@ TOOL_TAGS_EXACT: dict[str, str] = {
     # （agent._with_memory_gate），漏了它，被门控拦下的事件写入就仍然丢标签。
     "remember_event": "memory",
     "web_search": "research", "web_fetch": "research",
+    # 代码工具（2026-12-13）：用了就说明在做编码任务，进 coding 桶（与 classify 固定表同口径）
+    "grep_search": "coding", "glob_files": "coding", "patch_text": "coding",
+    "git_status": "coding", "git_diff": "coding", "run_tests": "coding",
 }
 TOOL_TAG_PREFIXES: tuple[tuple[str, str], ...] = (
     ("file_", "files"),      # file_list / file_read / file_create / file_patch / file_ro_*

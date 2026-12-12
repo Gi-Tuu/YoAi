@@ -307,29 +307,46 @@ class YoAiAgent:
                 for s in specs:
                     if s.name in ("file_list", "file_read", "shell_run"):
                         s.description = (s.description or "") + _hint
+        # 文件改动记录回调：项目工具与代码工具（patch_text）共用——把写操作
+        # 落进 FileChangeStore（产物/改动 UI 的数据源）。失败不影响主流程。
+        def _on_change(action: str, path: str, before: str, after: str) -> None:
+            store = getattr(self, "file_change_store", None)
+            if store is None:
+                return
+            try:
+                store.append(
+                    session_id=self.change_context.get("session_id", ""),
+                    project_id=self.change_context.get("project_id", ""),
+                    run_id=self.change_context.get("run_id", ""),
+                    path=path, action=action, before=before, after=after,
+                )
+            except Exception as exc:  # noqa: BLE001
+                import sys as _sys
+                print(f"[yoai] file change record failed: {exc}", file=_sys.stderr, flush=True)
+
         # 项目模式：挂载项目文件夹的读写工具（严格限制在项目根内）。
         # 权限：proj_list/proj_read 进 smart 自动白名单；proj_write/patch 不在白名单
         # → smart/manual 档下走 Core 审批通道；full(allow_all) 档直接放行。
         if project_root is not None:
             from yoai.project_tools import project_tool_specs
 
-            def _on_change(action: str, path: str, before: str, after: str) -> None:
-                """项目写操作落记录（产物/改动 UI 的数据源）。失败不影响主流程。"""
-                store = getattr(self, "file_change_store", None)
-                if store is None:
-                    return
-                try:
-                    store.append(
-                        session_id=self.change_context.get("session_id", ""),
-                        project_id=self.change_context.get("project_id", ""),
-                        run_id=self.change_context.get("run_id", ""),
-                        path=path, action=action, before=before, after=after,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    import sys as _sys
-                    print(f"[yoai] file change record failed: {exc}", file=_sys.stderr, flush=True)
-
             specs = specs + project_tool_specs(project_root, project_name, on_change=_on_change)
+        # 代码工具（2026-12-13）：grep/glob/精确 patch/git/测试回路，生效根 =
+        # 项目根优先、否则工作区根。与 file/proj 工具并存但分工不同：找代码用
+        # grep_search（不要逐个文件读），小改用 patch_text（不要整文件重写）。
+        # 根路径同时记在 self 上，供子代理 worktree 隔离重建工具用。
+        self._project_root_path = Path(project_root).resolve() if project_root else None
+        self._workspace_root_path = Path(workspace_root).resolve() if workspace_root else None
+        if builtin_tools or project_root is not None:
+            try:
+                from yoai.code_tools import code_tool_specs
+                from yoai.tools_builtin import DEFAULT_WORKSPACE
+                _code_root = project_root or workspace_root or DEFAULT_WORKSPACE
+                self._code_root = Path(_code_root).resolve()
+                specs = specs + code_tool_specs(_code_root, on_change=_on_change)
+            except Exception as exc:  # noqa: BLE001
+                import sys as _sys
+                print(f"[yoai] code tools failed: {exc}", file=_sys.stderr, flush=True)
         # MCP：标准协议外部 server 暴露的工具，经 Core ToolSpec(source=mcp) 同构注册。
         # 配置无 server 时零开销；坏 server 不影响其它工具。
         manager = getattr(self, "mcp_manager", None)

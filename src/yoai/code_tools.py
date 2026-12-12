@@ -1,0 +1,429 @@
+"""代码工具：搜索 / 补丁 / git / 测试回路（2026-12-13，对齐第一梯队编码体验）。
+
+此前 YoAi 只有整文件读写（file_*/proj_*）+ 受限 shell：大仓库里找代码要逐个
+文件读，改代码只能整文件重写（大文件既费上下文又易错），看改动要靠 shell
+手拼 git 命令。本模块补第一梯队编程 agent 的标配四件套，全部限定在生效根
+（项目根或工作区根）内，内核零改动、走 Core 权限审批通道：
+
+- ``grep_search``：按正则在根内文本文件里搜行（跳过忽略目录/.gitignore 雏形/
+  二进制/超大文件，结果截断），返回 path:line:文本；
+- ``glob_files``：按 glob 模式列文件（同上忽略规则）；
+- ``patch_text``：精确文本替换——old_text 必须在文件中恰好出现一次（可选
+  expected_sha256 乐观并发校验），返回统一 diff 预览；不是整文件改写；
+- ``git_status`` / ``git_diff``：固定子命令只读 git（无用户可控参数注入面），
+  输出截断；非 git 仓库如实说明；
+- ``run_tests``：按仓库类型识别跑测试（pytest / npm test / go test / cargo
+  test），只回尾部输出与退出码；它执行仓库代码，**不在只读白名单**，与
+  shell_run 同级走审批。target 只接受路径/nodeid 形态，禁 shell 拼接。
+
+读写边界与既有文件工具一致：一切路径必须落在根内（符号链接解析后校验）。
+"""
+from __future__ import annotations
+
+import difflib
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from yai_core import build_spec
+
+#: 遍历时跳过的目录（与主流工具体验一致；显式传 path 命中这些目录内文件时，
+#: grep/glob 仍跳过——需要时用户可把目录改名或用只读挂载）。
+IGNORED_DIRS = frozenset({
+    ".git", ".hg", ".svn", "__pycache__", ".venv", "venv", "node_modules",
+    "dist", "build", "target", ".tox", ".pytest_cache", ".mypy_cache",
+    ".ruff_cache", ".idea",
+})
+
+_MAX_FILE_BYTES = 1_000_000     # grep 跳过超大文件（生成物/数据文件）
+_MAX_PATCH_FILE_BYTES = 2_000_000
+_MAX_RESULTS_HARD = 200
+_MAX_GLOB_HARD = 500
+_MAX_LINE_CHARS = 300
+_OUTPUT_CAP = 16_000
+
+
+def _within(root: Path, target: Path) -> bool:
+    try:
+        target.resolve().relative_to(root.resolve())
+        return True
+    except (ValueError, RuntimeError):
+        return False
+
+
+def _resolve_in_root(root: Path, path: str = "") -> Path | None:
+    """把相对路径解析进根内；越界/绝对盘符路径返回 None。"""
+    p = Path(str(path or ""))
+    candidate = (root / p) if not p.is_absolute() else p
+    if not _within(root, candidate):
+        return None
+    return candidate.resolve()
+
+
+def _gitignore_patterns(root: Path) -> list[str]:
+    patterns: list[str] = []
+    gi = root / ".gitignore"
+    try:
+        lines = gi.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return patterns
+    for line in lines:
+        s = line.strip()
+        if not s or s.startswith("#") or s.startswith("!"):
+            continue
+        patterns.append(s)
+    return patterns
+
+
+def _ignored(rel_posix: str, is_dir: bool, patterns: list[str]) -> bool:
+    parts = rel_posix.split("/")
+    if any(part in IGNORED_DIRS for part in parts):
+        return True
+    for pat in patterns:
+        p = pat.rstrip("/")
+        if not p:
+            continue
+        anchored = p.startswith("/")
+        p = p.lstrip("/")
+        if "/" not in p:
+            # 无斜杠模式匹配任意一层名称（含目录）
+            if any(fnmatch.fnmatchcase(part, p) for part in parts):
+                return True
+        else:
+            if fnmatch.fnmatchcase(rel_posix, p) or fnmatch.fnmatchcase(
+                    rel_posix, p + "/*"):
+                return True
+            if anchored and fnmatch.fnmatchcase(rel_posix, p):
+                return True
+    return False
+
+
+def _walk_files(root: Path, start: Path, patterns: list[str]):
+    """产出 (绝对路径, 相对根 posix) —— start 须在根内_sorted 确定性顺序。"""
+    if start.is_file():
+        rel = start.relative_to(root.resolve()).as_posix()
+        if not _ignored(rel, False, patterns):
+            yield start, rel
+        return
+    for dirpath, dirnames, filenames in os.walk(start):
+        dirnames.sort()
+        filenames.sort()
+        kept = []
+        for d in dirnames:
+            full = Path(dirpath) / d
+            rel = full.relative_to(root.resolve()).as_posix()
+            if not _ignored(rel, True, patterns):
+                kept.append(d)
+        dirnames[:] = kept
+        for name in filenames:
+            full = Path(dirpath) / name
+            rel = full.relative_to(root.resolve()).as_posix()
+            if _ignored(rel, False, patterns):
+                continue
+            yield full, rel
+
+
+def _read_text_file(p: Path, max_bytes: int) -> str | None:
+    try:
+        if p.stat().st_size > max_bytes:
+            return None
+        raw = p.read_bytes()
+    except OSError:
+        return None
+    if b"\x00" in raw[:4096]:
+        return None                      # 二进制
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _cap_text(text: str, cap: int = _OUTPUT_CAP) -> tuple[str, bool]:
+    if len(text) <= cap:
+        return text, False
+    return text[:cap], True
+
+
+def _run_git(root: Path, args: list[str], timeout: float = 20.0):
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True, text=True, timeout=timeout,
+            encoding="utf-8", errors="replace",
+        )
+        return proc.returncode, proc.stdout or "", proc.stderr or ""
+    except FileNotFoundError:
+        return None, "", "git 未安装或不在 PATH"
+    except subprocess.TimeoutExpired:
+        return None, "", f"git 超时（{timeout:g}s）"
+
+
+OnChange = Callable[[str, str, str, str], None]
+
+
+def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> list[Any]:
+    """为生效根构造代码工具规格（grep/glob/patch_text/git_*/run_tests）。"""
+    base = Path(root).resolve()
+
+    def _err(message: str) -> str:
+        return json.dumps({"error": message}, ensure_ascii=False)
+
+    def grep_search(pattern: str, path: str = "", glob: str = "",
+                    max_results: int = 100) -> str:
+        """在生效根内按正则搜索文本行（如 pattern="class.*Agent"）。
+
+        跳过二进制、超过 1MB 的文件与常见忽略目录；path 可限定子目录/文件，
+        glob 可限定文件名模式（如 "*.py"）。找符号定义/引用点先用它，不要逐个文件读。
+        """
+        pattern = str(pattern or "")
+        if not pattern:
+            return _err("pattern 为空：请给出要搜索的正则。")
+        try:
+            regex = re.compile(pattern)
+        except re.error as exc:
+            return _err(f"正则不合法：{exc}")
+        start = _resolve_in_root(base, path)
+        if start is None or not start.exists():
+            return _err(f"path 不在生效根内或不存在：{path}")
+        patterns = _gitignore_patterns(base)
+        limit = max(1, min(int(max_results or 100), _MAX_RESULTS_HARD))
+        matches: list[dict[str, Any]] = []
+        scanned = 0
+        truncated = False
+        for full, rel in _walk_files(base, start, patterns):
+            if glob and not fnmatch.fnmatchcase(Path(rel).name, str(glob)):
+                continue
+            text = _read_text_file(full, _MAX_FILE_BYTES)
+            if text is None:
+                continue
+            scanned += 1
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if regex.search(line):
+                    if len(matches) >= limit:
+                        truncated = True
+                        break
+                    matches.append({
+                        "path": rel, "line": lineno,
+                        "text": line.strip()[:_MAX_LINE_CHARS],
+                    })
+            if truncated:
+                break
+        return json.dumps({
+            "pattern": pattern, "scanned_files": scanned,
+            "matches": matches, "truncated": truncated,
+        }, ensure_ascii=False)
+
+    def glob_files(pattern: str = "**/*.py", path: str = "") -> str:
+        """按 glob 模式列文件（如 "**/*.py"、"src/**/*.tsx"），相对路径返回。
+
+        跳过常见忽略目录；结果上限 500 条，超出时 truncated 为真，请缩小模式。
+        """
+        pattern = str(pattern or "**/*").strip()
+        start = _resolve_in_root(base, path)
+        if start is None or not start.exists():
+            return _err(f"path 不在生效根内或不存在：{path}")
+        if start.is_file():
+            start = start.parent
+        patterns = _gitignore_patterns(base)
+        out: list[str] = []
+        truncated = False
+        for _full, rel in _walk_files(base, start, patterns):
+            rel_from_start = rel
+            if start != base:
+                try:
+                    rel_from_start = _full.relative_to(start).as_posix()
+                except ValueError:
+                    rel_from_start = rel
+            if fnmatch.fnmatchcase(rel_from_start, pattern) or \
+                    fnmatch.fnmatchcase(rel, pattern):
+                if len(out) >= _MAX_GLOB_HARD:
+                    truncated = True
+                    break
+                out.append(rel)
+        return json.dumps({"pattern": pattern, "files": out,
+                           "truncated": truncated}, ensure_ascii=False)
+
+    def patch_text(path: str, old_text: str, new_text: str,
+                   expected_sha256: str = "") -> str:
+        """精确替换文件中的一段文本：old_text 必须恰好出现一次，然后返回 diff 预览。
+
+        改代码优先用它而不是整文件重写；改不到/出现多次会如实报错并说明次数。
+        expected_sha256 可选：填**上次读取时看到的 sha256**，文件被改过就拒绝。
+        """
+        target = _resolve_in_root(base, path)
+        if target is None or not target.is_file():
+            return _err(f"文件不存在或不在生效根内：{path}")
+        if target.stat().st_size > _MAX_PATCH_FILE_BYTES:
+            return _err("文件超过 2MB，patch_text 不处理，请用文件工具或分段处理。")
+        raw = target.read_bytes()
+        want = str(expected_sha256 or "").strip().lower()
+        if want and hashlib.sha256(raw).hexdigest() != want:
+            return _err("冲突：文件已被修改（sha256 不符），请重新读取后再改。")
+        try:
+            before = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return _err("文件不是 UTF-8 文本，patch_text 不处理。")
+        old = str(old_text or "")
+        if not old:
+            return _err("old_text 为空：请给出要替换的原文片段。")
+        count = before.count(old)
+        if count != 1:
+            return _err(
+                f"old_text 在文件中出现 {count} 次（需要恰好 1 次），"
+                "请扩大片段让它唯一，或先读文件确认定位。")
+        after = before.replace(old, str(new_text or ""), 1)
+        try:
+            target.write_text(after, encoding="utf-8")
+        except OSError as exc:
+            return _err(f"写入失败：{type(exc).__name__}: {exc}")
+        if on_change is not None:
+            try:
+                on_change("patch_text", path, before, after)
+            except Exception:  # noqa: BLE001 - 记录失败不影響已成功的写入
+                pass
+        diff = "".join(difflib.unified_diff(
+            before.splitlines(keepends=True), after.splitlines(keepends=True),
+            fromfile=path, tofile=path))
+        diff_capped, diff_truncated = _cap_text(diff, 8000)
+        rel = target.relative_to(base).as_posix()
+        return json.dumps({
+            "path": rel, "patched": True,
+            "sha256": hashlib.sha256(after.encode("utf-8")).hexdigest(),
+            "size": len(after.encode("utf-8")),
+            "diff": diff_capped, "diff_truncated": diff_truncated,
+        }, ensure_ascii=False)
+
+    def git_status(path: str = "") -> str:
+        """查看 git 工作区状态（已改/未跟踪文件列表）。只读。
+
+        path 可填子目录限定范围。不是 git 仓库时如实说明。
+        """
+        args = ["status", "--porcelain=v1", "-uall"]
+        if str(path or "").strip():
+            if _resolve_in_root(base, str(path)) is None:
+                return _err(f"path 不在生效根内：{path}")
+            args += ["--", str(path)]
+        code, out, err = _run_git(base, args)
+        if code is None:
+            return _err(err or "git 不可用")
+        if code != 0:
+            return _err(f"不是 git 仓库或状态读取失败：{err.strip()[:300]}")
+        capped, truncated = _cap_text(out, 8000)
+        return json.dumps({"changed": capped.splitlines(),
+                           "truncated": truncated,
+                           "count": len(out.splitlines()) if out else 0},
+                          ensure_ascii=False)
+
+    def git_diff(path: str = "", staged: bool = False) -> str:
+        """查看 git 改动内容（相对 HEAD 的 diff；staged=true 只看已暂存部分）。
+
+        输出截断到 16000 字符（截断时 truncated 为真）；path 可限定文件/目录。
+        """
+        if str(path or "").strip() and _resolve_in_root(base, str(path)) is None:
+            return _err(f"path 不在生效根内：{path}")
+        base_args = ["diff", "--cached"] if staged else ["diff", "HEAD"]
+        code_s, stat, err_s = _run_git(base, [*base_args, "--stat"] +
+                                       (["--", str(path)] if str(path or "").strip() else []))
+        if code_s is None:
+            return _err(err_s or "git 不可用")
+        if code_s != 0:
+            return _err(f"不是 git 仓库或 diff 读取失败：{err_s.strip()[:300]}")
+        _code, body, _err2 = _run_git(
+            base, [*base_args] + (["--", str(path)] if str(path or "").strip() else []))
+        combined = (stat or "") + body
+        capped, truncated = _cap_text(combined)
+        return json.dumps({"diff": capped, "truncated": truncated},
+                          ensure_ascii=False)
+
+    def run_tests(target: str = "") -> str:
+        """运行仓库测试并回退出码与尾部输出（pytest/npm/go/cargo 按文件识别）。
+
+        target 可选：仅 pytest 支持，填测试路径或 nodeid（如 "tests/test_x.py::test_y"）。
+        这会执行仓库代码，走审批确认；失败时先看这里的输出定位，不要盲目重跑。
+        """
+        target = str(target or "").strip()
+        cmd: list[str] | None = None
+        kind = ""
+        if ((base / "pyproject.toml").exists() or (base / "pytest.ini").exists()
+                or (base / "setup.cfg").exists() or (base / "tests").is_dir()):
+            if target and not re.fullmatch(
+                    r"[A-Za-z0-9_./-]+(?:::[A-Za-z0-9_.\[\]/-]+)?", target):
+                return _err(f"target 形态不合法（只接受路径/nodeid）：{target[:80]}")
+            if ".." in Path(target.split("::")[0]).parts:
+                return _err("target 不能包含 ..")
+            cmd = [sys.executable, "-m", "pytest", "-q"] + ([target] if target else [])
+            kind = "pytest"
+        elif (base / "package.json").exists():
+            npm = shutil.which("npm") or shutil.which("npm.cmd")
+            if npm is None:
+                return _err("package.json 存在但找不到 npm，无法跑 npm test。")
+            cmd = [npm, "test"]
+            kind = "npm test"
+        elif (base / "go.mod").exists():
+            go = shutil.which("go")
+            if go is None:
+                return _err("go.mod 存在但找不到 go，无法跑 go test。")
+            cmd = [go, "test", "./..."]
+            kind = "go test"
+        elif (base / "Cargo.toml").exists():
+            cargo = shutil.which("cargo")
+            if cargo is None:
+                return _err("Cargo.toml 存在但找不到 cargo，无法跑 cargo test。")
+            cmd = [cargo, "test"]
+            kind = "cargo test"
+        if not cmd:
+            return _err("未识别测试入口（无 pytest 配置/tests 目录、package.json、"
+                        "go.mod、Cargo.toml）。")
+        try:
+            timeout = float(os.environ.get("YOAI_TEST_TIMEOUT", "300").strip())
+            timeout = max(5.0, min(timeout, 1800.0))
+        except ValueError:
+            timeout = 300.0
+        started = time.monotonic()
+        try:
+            proc = subprocess.run(
+                cmd, cwd=str(base), capture_output=True, text=True,
+                timeout=timeout, encoding="utf-8", errors="replace",
+            )
+            out = (proc.stdout or "") + (proc.stderr or "")
+            code: int | None = proc.returncode
+        except subprocess.TimeoutExpired as exc:
+            out = ((exc.stdout or b"").decode("utf-8", "replace") if isinstance(
+                exc.stdout, bytes) else (exc.stdout or ""))
+            code = None
+            out += f"\n[run_tests 超时（{timeout:g}s），已终止]"
+        except FileNotFoundError as exc:
+            return _err(f"测试命令启动失败：{exc}")
+        tail = out[-12000:]
+        return json.dumps({
+            "kind": kind, "command": " ".join(cmd),
+            "exit_code": code, "seconds": round(time.monotonic() - started, 1),
+            "output_tail": tail, "ok": code == 0,
+        }, ensure_ascii=False)
+
+    return [
+        build_spec(grep_search),
+        build_spec(glob_files),
+        build_spec(patch_text),
+        build_spec(git_status),
+        build_spec(git_diff),
+        build_spec(run_tests),
+    ]
+
+
+#: 代码工具名集合（权限白名单/证据标签/文档共用，避免两处维护漂移）。
+CODE_TOOL_NAMES = frozenset({
+    "grep_search", "glob_files", "patch_text", "git_status", "git_diff", "run_tests",
+})
+#: 其中纯只读的（run_tests 执行仓库代码、patch_text 写文件，均不在只读档）。
+CODE_READONLY_TOOL_NAMES = frozenset({
+    "grep_search", "glob_files", "git_status", "git_diff",
+})
