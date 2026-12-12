@@ -389,6 +389,9 @@ class YoAiAgent:
         # list_tools：模型自省能力边界（列全部工具名+描述），不再靠猜；
         # request_capability 由 Core 的 discovery 机制注册为 meta_tool 并拦截处理。
         specs.append(self._build_list_tools_spec())
+        _revert_spec = self._build_revert_file_change_spec()
+        if _revert_spec is not None:
+            specs.append(_revert_spec)
         return specs
 
     def _with_memory_gate(self, spec: Any) -> Any:
@@ -413,6 +416,81 @@ class YoAiAgent:
                     return decision
                 return _mine(arguments, subject)
         return _replace(spec, governance=_replace(spec.governance, gate=combined))
+
+    def _build_revert_file_change_spec(self) -> Any:
+        """撤销文件改动（代码级 checkpoint 的轻量版）：按 FileChangeStore 的记录
+        把文件恢复到改之前；新建文件则删除。文件在之后被改过（当前内容与记录
+        的 after 不一致）就拒绝执行，防撤销覆盖更新的改动。无存储时不注册。"""
+        store = getattr(self, "file_change_store", None)
+        root = getattr(self, "_code_root", None)
+        if store is None or root is None:
+            return None
+        import json as _json
+
+        from yai_core import build_spec
+
+        def revert_file_change(path: str, change_id: str = "") -> str:
+            """撤销对某个文件的最近一次修改，恢复到修改前的内容（新建文件会被删除）。
+            path 传相对路径；change_id 可选（改动记录 id，不填则按该路径最近一条）。
+            文件在那次修改之后被改过时拒绝执行——先重新读取确认，不要硬撤销。"""
+            from pathlib import Path as _Path
+            root_p = _Path(root).resolve()
+            raw = _Path(str(path or ""))
+            target = (root_p / raw) if not raw.is_absolute() else raw
+            try:
+                target.resolve().relative_to(root_p)
+            except (ValueError, RuntimeError):
+                return _json.dumps({"error": f"path 不在生效根内：{path}"}, ensure_ascii=False)
+            target = target.resolve()
+            ctx = getattr(self, "change_context", {}) or {}
+            session_id = str(ctx.get("session_id", ""))
+            records = store.load(session_id=session_id) if session_id else store.load()
+            cand = None
+            for rec in records:   # load 返回 newest-first
+                if change_id and rec.get("id") != str(change_id):
+                    continue
+                rec_path = str(rec.get("path", ""))
+                try:
+                    rec_abs = (root_p / rec_path).resolve()
+                except Exception:  # noqa: BLE001
+                    continue
+                if rec_path == str(path) or rec_abs == target:
+                    cand = rec
+                    break
+            if cand is None:
+                return _json.dumps({"error": "未找到该文件的改动记录（不在本会话的记录里）。"}, ensure_ascii=False)
+            action = str(cand.get("action", ""))
+            before = str(cand.get("before", ""))
+            after = str(cand.get("after", ""))
+            if action not in ("create", "patch", "patch_text"):
+                return _json.dumps({"error": f"该条记录是 {action} 类型，不可撤销。"}, ensure_ascii=False)
+            if not target.is_file():
+                return _json.dumps({"error": "文件已不存在，无法撤销核对。"}, ensure_ascii=False)
+            try:
+                current = target.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                return _json.dumps({"error": "文件当前不可按文本读取，拒绝撤销。"}, ensure_ascii=False)
+            if current != after:
+                return _json.dumps({"error": "文件在那次修改之后已被改过（当前内容与记录不一致），拒绝撤销以免覆盖新改动；请先重新读取该文件。"}, ensure_ascii=False)
+            restored = ""
+            if action == "create":
+                target.unlink()
+            else:
+                target.write_text(before, encoding="utf-8")
+                restored = before
+            try:
+                store.append(session_id=session_id,
+                             project_id=str(ctx.get("project_id", "")),
+                             run_id=str(ctx.get("run_id", "")),
+                             path=str(path), action="revert",
+                             before=after, after=restored)
+            except Exception:  # noqa: BLE001 - 记录失败不影响已完成的恢复
+                pass
+            return _json.dumps({"reverted": True, "path": str(path),
+                                  "from_change_id": cand.get("id"),
+                                  "from_action": action}, ensure_ascii=False)
+
+        return build_spec(revert_file_change)
 
     def _build_list_tools_spec(self) -> Any:
         """构造 list_tools 工具：运行时读 Core registry（真实全量工具表）。"""

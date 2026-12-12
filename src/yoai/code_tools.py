@@ -268,10 +268,14 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
         if want and hashlib.sha256(raw).hexdigest() != want:
             return _err("冲突：文件已被修改（sha256 不符），请重新读取后再改。")
         try:
-            before = raw.decode("utf-8")
+            raw_text = raw.decode("utf-8")
         except UnicodeDecodeError:
             return _err("文件不是 UTF-8 文本，patch_text 不处理。")
-        old = str(old_text or "")
+        # 行尾归一：内部统一 \n 处理（diff 干净、计数准确），写回时按原主导行尾
+        # 还原并用 write_bytes 落盘——避免文本模式在 Windows 上把 \r\n 双写成 \r\r\n。
+        newline = "\r\n" if "\r\n" in raw_text else "\n"
+        before = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+        old = str(old_text or "").replace("\r\n", "\n").replace("\r", "\n")
         if not old:
             return _err("old_text 为空：请给出要替换的原文片段。")
         count = before.count(old)
@@ -279,9 +283,9 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
             return _err(
                 f"old_text 在文件中出现 {count} 次（需要恰好 1 次），"
                 "请扩大片段让它唯一，或先读文件确认定位。")
-        after = before.replace(old, str(new_text or ""), 1)
+        after = before.replace(old, str(new_text or "").replace("\r\n", "\n").replace("\r", "\n"), 1)
         try:
-            target.write_text(after, encoding="utf-8")
+            target.write_bytes(after.replace("\n", newline).encode("utf-8"))
         except OSError as exc:
             return _err(f"写入失败：{type(exc).__name__}: {exc}")
         if on_change is not None:

@@ -186,6 +186,41 @@ def test_agent_wiring_builtin_on_off(tmp_path):
     assert not (CODE_TOOL_NAMES & set(off.list_tools()))
 
 
+def test_revert_file_change_restores_and_guards(tmp_path):
+    """撤销：按改动记录恢复文件；文件之后被改过则拒绝（防覆盖）；新建撤销即删除。"""
+    from yoai.agent import YoAiAgent
+    from yoai.demo_model import DemoModel
+    from yoai.file_changes import FileChangeStore
+    proj = tmp_path / "proj"
+    _seed(proj)
+    store = FileChangeStore(tmp_path / "data")
+    agent = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "data",
+                      temporal_memory=False, builtin_tools=True,
+                      workspace_root=proj, file_change_store=store)
+    specs = {s.name: s for s in agent._all_tool_specs}
+    assert "revert_file_change" in specs
+    # patch_text 写入并落记录（agent 侧 on_change）
+    out = json.loads(_call(specs["patch_text"], path="src/a.py",
+                           old_text="return 1", new_text="return 2"))
+    assert out["patched"] is True
+    out = json.loads(_call(specs["revert_file_change"], path="src/a.py"))
+    assert out["reverted"] is True and out["from_action"] == "patch_text"
+    assert "return 1" in (proj / "src" / "a.py").read_text(encoding="utf-8")
+    # 冲突：记录之后文件被改 → 拒绝撤销
+    json.loads(_call(specs["patch_text"], path="src/a.py",
+                     old_text="return 1", new_text="return 9"))
+    (proj / "src" / "a.py").write_text("外部改动\n", encoding="utf-8")
+    out = json.loads(_call(specs["revert_file_change"], path="src/a.py"))
+    assert "error" in out and "拒绝撤销" in out["error"]
+    assert (proj / "src" / "a.py").read_text(encoding="utf-8") == "外部改动\n"
+    # create 记录撤销 = 删除文件
+    (proj / "made.txt").write_text("新建内容\n", encoding="utf-8")
+    store.append(session_id="", project_id="", path="made.txt",
+                 action="create", before="", after="新建内容\n")
+    out = json.loads(_call(specs["revert_file_change"], path="made.txt"))
+    assert out["reverted"] is True and not (proj / "made.txt").exists()
+
+
 def test_agent_wiring_project_mode_root(tmp_path):
     """项目模式：代码工具生效根应是项目根（grep 在项目文件里命中）。"""
     from yoai.agent import YoAiAgent

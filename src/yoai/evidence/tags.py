@@ -37,6 +37,7 @@ TOOL_TAGS_EXACT: dict[str, str] = {
     # 代码工具（2026-12-13）：用了就说明在做编码任务，进 coding 桶（与 classify 固定表同口径）
     "grep_search": "coding", "glob_files": "coding", "patch_text": "coding",
     "git_status": "coding", "git_diff": "coding", "run_tests": "coding",
+    "revert_file_change": "files",     # 按改动记录恢复文件（files 桶看待）
 }
 TOOL_TAG_PREFIXES: tuple[tuple[str, str], ...] = (
     ("file_", "files"),      # file_list / file_read / file_create / file_patch / file_ro_*
