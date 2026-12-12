@@ -1,7 +1,7 @@
 """按 2026-11-27 的新口径重新整理历史证据（默认只预览，加 --apply 才写入）。
 
 新代码只影响以后的证据；历史证据还是旧结果，看板要等很久才恢复。这个脚本把能用**同一套规则**
-确定的部分补过来，三条规则，各自独立、可重复运行（已处理的不会重复改）：
+确定的部分补过来，多条规则各自独立、可重复运行（已处理的不会重复改）：
 
 1. **验收**：旧组合验收器把"工具收据全部成功 + 记忆断言不适用"记成 ``partial``。
    只改同时满足以下条件的：status=partial、reason 是旧组合器原话、至少一条收据且每条都 ok=True。
@@ -12,6 +12,10 @@
 3. **能力标签**：按新词典重算原话标签（只增不删），再按真实工具调用补标签，接话短句继承同会话
    上一条的标签。规则与 ``evidence/tags.py::enrich_tags`` 相同，来源写进 ``tag_sources``。
    ``task_fingerprint`` 不变。
+6. **只读工具 unknown 收据**（2026-12-12）：与 ``verification/verifiers.py`` 的
+   ``ReceiptVerifier`` 同口径——只读工具没有副作用，handler 抛错/超时记 unknown 时
+   结果可确定地当失败。只认 status=unknown/partial 且收据 detail 里 tool 在只读名单、
+   status=unknown、ok 为 None 的；写工具 unknown 保持无法判定。改动记在 ``rederived``。
 
 写入前自动备份 evidence.json。
 
@@ -174,6 +178,46 @@ def rederive_question_failures(data: dict, now: str) -> list[str]:
     return changed
 
 
+# ---- 规则 6：只读工具 unknown 收据改判失败 ----
+# 与 src/yoai/verification/verifiers.py::ReceiptVerifier 同口径（2026-12-12）。
+# 只读名单照抄 src/yoai/bootstrap.py 的 READONLY_ALLOWED（test_rederive_evidence 里有
+# 名单一致性守护测试，两边对不齐会红）。
+READONLY_TOOLS = frozenset({
+    "all_topics", "events_between", "facts_by_tag", "list_facts", "list_goals",
+    "recall_fact", "related_events", "summarize_theme",
+    "file_list", "file_read", "web_search", "web_fetch", "now", "recent_events",
+    "list_tools", "file_ro_list", "file_ro_read", "proj_list", "proj_read",
+    "schedule_list", "schedule_runs",
+})
+RULE_READONLY_UNKNOWN = "readonly_unknown_is_failure"
+
+
+def rederive_readonly_unknown(data: dict, now: str) -> list[str]:
+    changed = []
+    for ev_id, ev in (data.get("evidence") or {}).items():
+        v = ev.get("verification")
+        if not isinstance(v, dict) or v.get("status") not in ("unknown", "partial"):
+            continue
+        receipts = [e for e in v.get("evidence") or []
+                    if isinstance(e, dict) and e.get("kind") == "receipt"]
+        n_read_unknown = sum(
+            1 for r in receipts
+            if r.get("ok") is None
+            and (r.get("detail") or {}).get("tool") in READONLY_TOOLS
+            and (r.get("detail") or {}).get("status") == "unknown")
+        if not n_read_unknown:
+            continue
+        summaries = "；".join(str(r.get("summary") or "") for r in receipts[:5])
+        v["rederived"] = {"from_status": v["status"], "from_reason": v.get("reason", ""),
+                           "rule": RULE_READONLY_UNKNOWN, "at": now}
+        v["status"] = "verified_failure"
+        v["confidence"] = 0.9
+        v["reason"] = (f"存在失败的工具收据：{summaries}"
+                        f"（其中只读工具 unknown 按失败计：{n_read_unknown} 次）")
+        changed.append(ev_id)
+    return changed
+
+
 # ---- 规则 3：能力标签 ----
 def rederive_tags(data: dict, tags_mod, fp_mod) -> list[str]:
     evidence = data.get("evidence") or {}
@@ -258,10 +302,12 @@ def main(argv: list[str] | None = None) -> int:
     c2 = rederive_gateway(data, tags_mod)
     c3 = rederive_tags(data, tags_mod, fp_mod)
     c4 = rederive_question_failures(data, now)
+    c5 = rederive_readonly_unknown(data, now)
     after = list((data.get("evidence") or {}).values())
 
     print(f"证据 {len(before)} 条。将修改：门控补标签 {len(c0)} 条 · 验收 {len(c1)} 条 · "
-          f"网关错误 {len(c2)} 条 · 标签 {len(c3)} 条 · 疑问句假失败 {len(c4)} 条\n")
+          f"网关错误 {len(c2)} 条 · 标签 {len(c3)} 条 · 疑问句假失败 {len(c4)} 条 · "
+          f"只读unknown失败 {len(c5)} 条\n")
     _print_table("修改前（已按新统计口径算，无法判定不进分母）：", summarize(before, outcome_mod))
     print()
     _print_table("修改后：", summarize(after, outcome_mod))
@@ -271,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.apply:
         print("\n只是预览，没有写入。确认后先关掉 YoAi，再加 --apply 运行。")
         return 0
-    if not (c0 or c1 or c2 or c3 or c4):
+    if not (c0 or c1 or c2 or c3 or c4 or c5):
         print("\n没有需要改的记录。")
         return 0
     backup = path.with_name(f"{path.name}.bak-rederive-{datetime.now():%Y%m%d%H%M%S}")

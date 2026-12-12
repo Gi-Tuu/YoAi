@@ -72,6 +72,56 @@ def test_rules_change_only_what_they_can_prove():
     assert tool.rederive_tags(data, tags_mod, fp_mod) == []
 
 
+def _receipt_unknown(tool):
+    return {"kind": "receipt", "ok": None, "summary": f"{tool}: unknown",
+            "detail": {"tool": tool, "status": "unknown"}}
+
+
+def test_readonly_unknown_rederived_as_failure():
+    tool = _tool()
+    data = {"evidence": {
+        # 只读工具 unknown：改判失败（与 ReceiptVerifier 新口径一致）
+        "h": _ev("看看这个文件夹", "2026-12-12T01",
+                 verification={"status": "unknown", "reason": "验收器无法确认结果",
+                               "evidence": [_receipt_unknown("file_list")]}),
+        # partial 且混着成功收据：同样改判，reason 带上只读计数
+        "i": _ev("看看里面有什么", "2026-12-12T02",
+                 verification={"status": "partial", "reason": "部分验收器确认达成、部分未确认",
+                               "evidence": [_receipt(True), _receipt_unknown("file_read")]}),
+        # 写工具 unknown：副作用未知，保持无法判定
+        "j": _ev("写一下", "2026-12-12T03",
+                 verification={"status": "unknown", "reason": "验收器无法确认结果",
+                               "evidence": [_receipt_unknown("file_write")]}),
+        # 已经是明确失败：不重复处理
+        "k": _ev("看看", "2026-12-12T04",
+                 verification={"status": "verified_failure", "reason": "存在失败的工具收据：x",
+                               "evidence": [_receipt_unknown("file_list")]}),
+        # 没有 detail 的收据（旧数据）：不误伤
+        "l": _ev("看看", "2026-12-12T05",
+                 verification={"status": "unknown", "reason": "验收器无法确认结果",
+                               "evidence": [_receipt(None)]}),
+    }}
+    assert tool.rederive_readonly_unknown(data, "now") == ["h", "i"]
+    ev = data["evidence"]
+    for eid, frm in (("h", "unknown"), ("i", "partial")):
+        v = ev[eid]["verification"]
+        assert v["status"] == "verified_failure" and v["confidence"] == 0.9
+        assert "只读工具 unknown 按失败计：1 次" in v["reason"]
+        assert v["rederived"]["rule"] == "readonly_unknown_is_failure"
+        assert v["rederived"]["from_status"] == frm
+    assert ev["j"]["verification"]["status"] == "unknown"
+    assert ev["k"]["verification"]["status"] == "verified_failure" and "rederived" not in ev["k"]["verification"]
+    assert ev["l"]["verification"]["status"] == "unknown"
+    # 可重复运行
+    assert tool.rederive_readonly_unknown(data, "later") == []
+
+
+def test_readonly_tools_match_bootstrap():
+    """照抄名单与单一事实来源对齐（漂移守护）。"""
+    from yoai.bootstrap import READONLY_ALLOWED
+    assert _tool().READONLY_TOOLS == READONLY_ALLOWED
+
+
 def test_dry_run_does_not_write_and_apply_backs_up(tmp_path, capsys):
     tool = _tool()
     path = tmp_path / "evidence" / "evidence.json"
