@@ -19,6 +19,10 @@ function describe(e: ProcEvent): { label: string; text: string; kind: string } {
   const label = EVENT_LABELS[e.name] ?? e.name;
   const d = e.data;
   if (e.name === "strategy_selected") return { label, text: String(d.strategy ?? ""), kind: "" };
+  if (e.name === "context_compacted") {
+    return { label, kind: "step", text:
+      `${d.compacted_messages ?? "?"} 条早期消息 → 摘要 ${d.summary_chars ?? "?"} 字，保留最近 ${d.kept_recent_rounds ?? "?"} 轮` };
+  }
   if (e.name === "tool_call") return { label, text: `${d.tool ?? ""} ${formatValue(d.arguments)}`, kind: "step" };
   if (e.name === "tool_result") return { label, text: `${d.tool ?? ""} ${formatValue(d.result ?? "")}`, kind: "result" };
   if (e.name === "error" || e.name === "permission_denied" || e.name === "budget_exceeded") {

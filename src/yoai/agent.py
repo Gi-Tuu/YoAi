@@ -80,6 +80,7 @@ class YoAiAgent:
         mcp_manager: Any = None,
         skill_store: Any = None,
         model_timeout: float | None = "env",  # type: ignore[assignment]
+        context_compaction: Any = "env",
         extra_tool_specs: Any = None,   # 宿主额外工具：ToolSpec 列表，或返回列表的 callable
     ) -> None:
         """tool_filter: 可选 callable(task)->set[str]|None，在每次 astream 开始时按任务
@@ -158,11 +159,43 @@ class YoAiAgent:
             focus_budget = int(os.environ.get("YOAI_SCHEMA_BUDGET", "64").strip())
         except ValueError:
             focus_budget = 64
+        # 上下文摘要压缩（2026-12-12）：Core 的 CompactionPolicy 把旧轮压成一条摘要、
+        # 最近完整轮原样保留，失败回退硬裁剪——此前 YoAi 从不开启，长会话到
+        # Context 硬上限（24000 字符）就静默丢弃最旧轮，模型会「忘掉」早期目标。
+        # 默认开启（对齐第一梯队的 auto-compact），环境变量可调/关：
+        #   YOAI_CONTEXT_COMPACT=0      关闭
+        #   YOAI_CONTEXT_MAX_CHARS=<n>  会话工作区字符预算（默认 24000，与 Core 硬上限对齐）
+        # 内核零改动——Core 公开构造参数 context_compaction/compaction_model；
+        # compaction_model 不传 = 摘要走主模型（仅触发时多一次调用，后续可注入小模型）。
+        from yai_core.kernel.compaction import CompactionPolicy
+        if context_compaction == "env":
+            _compact_raw = os.environ.get("YOAI_CONTEXT_COMPACT", "1").strip().lower()
+            if _compact_raw in ("0", "off", "false", "no"):
+                compaction_value: Any = False
+            else:
+                try:
+                    _compact_chars = int(
+                        os.environ.get("YOAI_CONTEXT_MAX_CHARS", "24000").strip())
+                except ValueError:
+                    _compact_chars = 24000
+                try:
+                    compaction_value = CompactionPolicy.from_context_window(
+                        _compact_chars, keep_recent_rounds=3,
+                        hard_ratio=0.85, target_ratio=0.5)
+                except ValueError:   # 环境变量填了过小的值：按默认策略，不让构造崩掉
+                    compaction_value = CompactionPolicy.from_context_window(
+                        24000, keep_recent_rounds=3, hard_ratio=0.85, target_ratio=0.5)
+        elif context_compaction is True:
+            compaction_value = CompactionPolicy.from_context_window(
+                24000, keep_recent_rounds=3, hard_ratio=0.85, target_ratio=0.5)
+        else:   # False 或调用方给的 CompactionPolicy 实例，原样透传
+            compaction_value = context_compaction
         core_kwargs: dict[str, Any] = {
             "outcome_verifier": verifier,
             "discovery": StaticCatalog([]),   # 空目录：允许声明缺口，不动态加工具
             "model_timeout": resolved,
             "full_schema_budget": focus_budget,
+            "context_compaction": compaction_value,
         }
         # 实操工具（文件/联网）：Core 公开 API 注册，内核零改动、升级兼容。
         if memory is not None:

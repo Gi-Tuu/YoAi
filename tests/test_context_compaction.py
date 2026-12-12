@@ -1,0 +1,118 @@
+"""上下文摘要压缩接线测试（2026-12-12）：YoAiAgent 默认开启 Core CompactionPolicy。
+
+背景：此前从不开启压缩，长会话到 Context 硬上限（24000 字符）就静默丢弃
+最旧轮。现在默认开：超高水位时旧轮压成一条摘要、最近 3 轮原样保留，
+失败回退硬裁剪。全离线：ScriptedModel 子类捕获每次调用的消息断言替换结果。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from yai_core import EventType, ModelResponse, ScriptedModel  # noqa: E402
+from yai_core.memory.inmemory import InMemoryStore  # noqa: E402
+from yai_core.types import ChatMessage  # noqa: E402
+
+from yoai.agent import YoAiAgent  # noqa: E402
+
+
+class CapturingModel(ScriptedModel):
+    def __init__(self, responses):
+        super().__init__(responses)
+        self.seen: list[list[dict]] = []
+
+    async def achat(self, messages, tools=None, *, tier="standard"):
+        self.seen.append([dict(m) for m in messages])
+        return await super().achat(messages, tools, tier=tier)
+
+
+def _agent_with_long_history(tmp_path, model, **kwargs):
+    """6 个完整历史轮、每轮约 4800 字符，总量远超压缩高水位（20400）。"""
+    store = InMemoryStore()
+
+    async def seed():
+        for i in range(1, 7):
+            await store.append_history(
+                ChatMessage(role="user", content=f"第{i}轮标记{i}-" + "问" * 2400))
+            await store.append_history(
+                ChatMessage(role="assistant", content=f"回答{i}-" + "答" * 2400))
+
+    asyncio.run(seed())
+    return YoAiAgent(model=model, data_dir=tmp_path, memory=store, **kwargs)
+
+
+def _run(agent, task="继续推进"):
+    async def run():
+        events = []
+        async for event in agent.astream(task):
+            events.append(event)
+        return events
+    return asyncio.run(run())
+
+
+def test_default_wiring_enables_compaction(tmp_path, monkeypatch):
+    monkeypatch.delenv("YOAI_CONTEXT_COMPACT", raising=False)
+    monkeypatch.delenv("YOAI_CONTEXT_MAX_CHARS", raising=False)
+    agent = YoAiAgent(model=ScriptedModel([ModelResponse(content="ok")]),
+                      data_dir=tmp_path)
+    policy = agent.core._loop.compaction_policy
+    assert policy is not None
+    assert policy.hard_max_chars == int(24000 * 0.85)
+    assert policy.keep_recent_rounds == 3
+
+
+def test_env_can_disable_and_resize(tmp_path, monkeypatch):
+    monkeypatch.setenv("YOAI_CONTEXT_COMPACT", "0")
+    agent = YoAiAgent(model=ScriptedModel([ModelResponse(content="ok")]),
+                      data_dir=tmp_path / "off")
+    assert agent.core._loop.compaction_policy is None
+
+    monkeypatch.setenv("YOAI_CONTEXT_COMPACT", "1")
+    monkeypatch.setenv("YOAI_CONTEXT_MAX_CHARS", "40000")
+    agent2 = YoAiAgent(model=ScriptedModel([ModelResponse(content="ok")]),
+                       data_dir=tmp_path / "big")
+    assert agent2.core._loop.compaction_policy.hard_max_chars == int(40000 * 0.85)
+
+
+def test_explicit_false_disables(tmp_path):
+    agent = YoAiAgent(model=ScriptedModel([ModelResponse(content="ok")]),
+                      data_dir=tmp_path, context_compaction=False)
+    assert agent.core._loop.compaction_policy is None
+
+
+def test_long_history_is_compacted_before_model_call(tmp_path):
+    model = CapturingModel([
+        ModelResponse(content="早期对话摘要：用户在讨论第1轮的标记1目标。"),
+        ModelResponse(content="已继续推进。"),
+    ])
+    agent = _agent_with_long_history(tmp_path, model)
+    events = _run(agent)
+
+    types = [e.type for e in events]
+    assert EventType.CONTEXT_COMPACTED in types
+    compacted = next(e for e in events if e.type == EventType.CONTEXT_COMPACTED)
+    assert compacted.data["compacted_messages"] > 0
+    assert compacted.data["kept_recent_rounds"] == 3
+    done = next(e for e in events if e.type == EventType.DONE)
+    assert done.data["final_text"] == "已继续推进。"
+
+    # 第二次调用（主回答）看到的是摘要 system + 最近轮，早期轮原文已被替换
+    assert model.calls == 2
+    main_messages = model.seen[1]
+    texts = [str(m.get("content", "")) for m in main_messages]
+    assert any("早期对话摘要" in t for t in texts)
+    assert not any("第1轮标记1" in t for t in texts)
+    assert any("第6轮标记6" in t for t in texts)   # 最近轮原样保留
+
+
+def test_compaction_disabled_no_event_and_no_summary_call(tmp_path):
+    model = CapturingModel([ModelResponse(content="已继续推进。")])
+    agent = _agent_with_long_history(tmp_path, model, context_compaction=False)
+    events = _run(agent)
+    assert EventType.CONTEXT_COMPACTED not in [e.type for e in events]
+    assert model.calls == 1   # 没有为摘要多花一次调用；超限由硬裁剪兜底

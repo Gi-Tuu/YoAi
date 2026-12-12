@@ -45,4 +45,19 @@ describe("ProcessPanel", () => {
     fireEvent.click(toggle);
     expect(container.querySelectorAll(".proc-row")).toHaveLength(0);
   });
+
+  it("context_compacted 显示压缩明细而非原始 JSON", () => {
+    const events: ProcEvent[] = [{
+      seq: 0, name: "context_compacted", at: 0,
+      data: { compacted_messages: 12, compacted_chars: 18000, summary_chars: 900,
+              kept_recent_rounds: 3 },
+    }];
+    const { container } = render(<ProcessPanel events={events} thinking="" />);
+    fireEvent.click(screen.getByRole("button", { name: /执行过程/ }));
+    const row = container.querySelector(".proc-row");
+    expect(row?.textContent).toContain("[压缩上下文]");
+    expect(row?.textContent).toContain("12 条早期消息");
+    expect(row?.textContent).toContain("摘要 900 字");
+    expect(row?.textContent).not.toContain("compacted_messages");
+  });
 });
