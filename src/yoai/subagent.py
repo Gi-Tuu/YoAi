@@ -108,7 +108,7 @@ def _record_run(agent, *, task: str, status: str, tool_calls=(), final_text: str
 
 
 async def run_subagent_task(model, specs, task: str, *, policy=None, channel=None,
-                            router=None) -> dict[str, Any]:
+                            router=None, context_max_chars=None) -> dict[str, Any]:
     """在隔离上下文里跑完子任务，收集终稿/内部工具调用/错误（无嵌套证据）。"""
     from yai_core import AgentCore, EventType
     from yai_core.discovery import StaticCatalog
@@ -119,6 +119,15 @@ async def run_subagent_task(model, specs, task: str, *, policy=None, channel=Non
         "discovery": StaticCatalog([]),
         "context_compaction": False,   # 全新短上下文，不需要压缩背包
     }
+    # 子任务可能要读大文件/多轮工具往返：继承宿主的上下文预算（新 Core 才有
+    # 此参数，旧 Core 跳过、回退其默认）。
+    if context_max_chars:
+        try:
+            import inspect as _inspect
+            if "context_max_chars" in _inspect.signature(AgentCore.__init__).parameters:
+                kwargs["context_max_chars"] = int(context_max_chars)
+        except (TypeError, ValueError):
+            pass
     if policy is not None:
         kwargs["policy"] = policy
     if channel is not None:
@@ -170,6 +179,7 @@ def build_spawn_agent_spec(get_agent) -> Any:
                     policy=getattr(agent, "_policy", None),
                     channel=getattr(agent, "_channel", None),
                     router=getattr(agent, "_router", None),
+                    context_max_chars=getattr(agent, "_context_max_chars", None),
                 ),
                 timeout=timeout,
             )
@@ -221,6 +231,7 @@ async def _delegate(agent, full_task: str, timeout: float) -> dict[str, Any]:
             policy=getattr(agent, "_policy", None),
             channel=getattr(agent, "_channel", None),
             router=getattr(agent, "_router", None),
+            context_max_chars=getattr(agent, "_context_max_chars", None),
         ),
         timeout=timeout,
     )

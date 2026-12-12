@@ -161,33 +161,43 @@ class YoAiAgent:
             focus_budget = 64
         # 上下文摘要压缩（2026-12-12）：Core 的 CompactionPolicy 把旧轮压成一条摘要、
         # 最近完整轮原样保留，失败回退硬裁剪——此前 YoAi 从不开启，长会话到
-        # Context 硬上限（24000 字符）就静默丢弃最旧轮，模型会「忘掉」早期目标。
+        # Context 硬上限就静默丢弃最旧轮，模型会「忘掉」早期目标。
         # 默认开启（对齐第一梯队的 auto-compact），环境变量可调/关：
         #   YOAI_CONTEXT_COMPACT=0      关闭
-        #   YOAI_CONTEXT_MAX_CHARS=<n>  会话工作区字符预算（默认 24000，与 Core 硬上限对齐）
-        # 内核零改动——Core 公开构造参数 context_compaction/compaction_model；
-        # compaction_model 不传 = 摘要走主模型（仅触发时多一次调用，后续可注入小模型）。
+        #   YOAI_CONTEXT_MAX_CHARS=<n>  会话工作区字符预算
+        # 默认预算 120000 字符（2026-12-13 起）：Core 新增 context_max_chars
+        # 配置链后，预算不再被 24000 写死上限卡住——字符只是 token 的代理量，
+        # 120000 约合中文 8-12 万 token、英文 3 万 token，落在主流 128K+ 窗口
+        # 模型内；小窗口模型/网关请用该环境变量调回。压缩水位与 Context 预算
+        # 同源（hard 0.85 / target 0.5），子代理继承同一预算（见 subagent.py）。
         from yai_core.kernel.compaction import CompactionPolicy
+        _default_ctx_chars = 120000
+        try:
+            _ctx_budget = int(os.environ.get(
+                "YOAI_CONTEXT_MAX_CHARS", str(_default_ctx_chars)).strip())
+            if _ctx_budget <= 0:
+                _ctx_budget = _default_ctx_chars
+        except ValueError:
+            _ctx_budget = _default_ctx_chars
+        self._context_max_chars = _ctx_budget
         if context_compaction == "env":
             _compact_raw = os.environ.get("YOAI_CONTEXT_COMPACT", "1").strip().lower()
             if _compact_raw in ("0", "off", "false", "no"):
                 compaction_value: Any = False
             else:
                 try:
-                    _compact_chars = int(
-                        os.environ.get("YOAI_CONTEXT_MAX_CHARS", "24000").strip())
-                except ValueError:
-                    _compact_chars = 24000
-                try:
                     compaction_value = CompactionPolicy.from_context_window(
-                        _compact_chars, keep_recent_rounds=3,
+                        _ctx_budget, keep_recent_rounds=3,
                         hard_ratio=0.85, target_ratio=0.5)
                 except ValueError:   # 环境变量填了过小的值：按默认策略，不让构造崩掉
                     compaction_value = CompactionPolicy.from_context_window(
-                        24000, keep_recent_rounds=3, hard_ratio=0.85, target_ratio=0.5)
+                        _default_ctx_chars, keep_recent_rounds=3,
+                        hard_ratio=0.85, target_ratio=0.5)
+                    self._context_max_chars = _default_ctx_chars
+                    _ctx_budget = _default_ctx_chars
         elif context_compaction is True:
             compaction_value = CompactionPolicy.from_context_window(
-                24000, keep_recent_rounds=3, hard_ratio=0.85, target_ratio=0.5)
+                _ctx_budget, keep_recent_rounds=3, hard_ratio=0.85, target_ratio=0.5)
         else:   # False 或调用方给的 CompactionPolicy 实例，原样透传
             compaction_value = context_compaction
         # 增量压缩前置（2026-12-12）：运行前先把旧轮摘要写回记忆覆盖层，
@@ -204,6 +214,14 @@ class YoAiAgent:
             "full_schema_budget": focus_budget,
             "context_compaction": compaction_value,
         }
+        # 上下文预算透传（Core 新配置链）：旧 Core 无此参数时跳过（兼容），
+        # 预算仍记在 self._context_max_chars 上供子代理/诊断读取。
+        try:
+            import inspect as _inspect
+            if "context_max_chars" in _inspect.signature(AgentCore.__init__).parameters:
+                core_kwargs["context_max_chars"] = self._context_max_chars
+        except (TypeError, ValueError):
+            pass
         # 实操工具（文件/联网）：Core 公开 API 注册，内核零改动、升级兼容。
         if memory is not None:
             core_kwargs["memory"] = memory

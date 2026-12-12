@@ -32,7 +32,8 @@ class CapturingModel(ScriptedModel):
 
 
 def _agent_with_long_history(tmp_path, model, **kwargs):
-    """6 个完整历史轮、每轮约 4800 字符，总量远超压缩高水位（20400）。"""
+    """6 个完整历史轮、每轮约 4800 字符；构造时临时把预算压到旧默认
+    24000（含高水位 20400），好用小数据量复现触发；构造后恢复环境。"""
     store = InMemoryStore()
 
     async def seed():
@@ -43,7 +44,16 @@ def _agent_with_long_history(tmp_path, model, **kwargs):
                 ChatMessage(role="assistant", content=f"回答{i}-" + "答" * 2400))
 
     asyncio.run(seed())
-    return YoAiAgent(model=model, data_dir=tmp_path, memory=store, **kwargs)
+    import os
+    _old = os.environ.get("YOAI_CONTEXT_MAX_CHARS")
+    os.environ["YOAI_CONTEXT_MAX_CHARS"] = "24000"
+    try:
+        return YoAiAgent(model=model, data_dir=tmp_path, memory=store, **kwargs)
+    finally:
+        if _old is None:
+            os.environ.pop("YOAI_CONTEXT_MAX_CHARS", None)
+        else:
+            os.environ["YOAI_CONTEXT_MAX_CHARS"] = _old
 
 
 def _run(agent, task="继续推进"):
@@ -62,8 +72,11 @@ def test_default_wiring_enables_compaction(tmp_path, monkeypatch):
                       data_dir=tmp_path)
     policy = agent.core._loop.compaction_policy
     assert policy is not None
-    assert policy.hard_max_chars == int(24000 * 0.85)
+    # 2026-12-13 大窗口默认：预算 120000 字符，Core Context 同步透传（不再卡 24000）。
+    assert policy.hard_max_chars == int(120000 * 0.85)
     assert policy.keep_recent_rounds == 3
+    assert agent._context_max_chars == 120000
+    assert agent.core._loop.context_max_chars == 120000
 
 
 def test_env_can_disable_and_resize(tmp_path, monkeypatch):
@@ -77,6 +90,8 @@ def test_env_can_disable_and_resize(tmp_path, monkeypatch):
     agent2 = YoAiAgent(model=ScriptedModel([ModelResponse(content="ok")]),
                        data_dir=tmp_path / "big")
     assert agent2.core._loop.compaction_policy.hard_max_chars == int(40000 * 0.85)
+    assert agent2._context_max_chars == 40000
+    assert agent2.core._loop.context_max_chars == 40000
 
 
 def test_explicit_false_disables(tmp_path):
@@ -118,7 +133,7 @@ def test_compaction_disabled_no_event_and_no_summary_call(tmp_path):
     assert model.calls == 1   # 没有为摘要多花一次调用；超限由硬裁剪兜底
 
 
-def test_preemptive_compaction_writes_back_and_skips_resummarize(tmp_path):
+def test_preemptive_compaction_writes_back_and_skips_resummarize(tmp_path, monkeypatch):
     """增量压缩（2026-12-12）：memory 为 ConversationMemory 时，运行前先把旧轮
     摘要写回持久读视图；下一轮直接命中摘要，不再重复花一次摘要调用。
     普通 InMemoryStore（上方用例）则仍走循环内单轮压缩。"""
@@ -137,6 +152,7 @@ def test_preemptive_compaction_writes_back_and_skips_resummarize(tmp_path):
         ModelResponse(content="已继续推进。"),                 # 第 1 轮主回答
         ModelResponse(content="已再次推进。"),                 # 第 2 轮主回答（无摘要调用）
     ])
+    monkeypatch.setenv("YOAI_CONTEXT_MAX_CHARS", "24000")  # 小数据量复现触发（见 helper）
     agent = YoAiAgent(model=model, data_dir=tmp_path, memory=store)
     events = _run(agent, "继续推进")
     compacted = [e for e in events if e.type == EventType.CONTEXT_COMPACTED]
