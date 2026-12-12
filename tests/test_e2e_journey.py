@@ -770,3 +770,33 @@ def test_gate_blocked_memory_write_still_tagged_memory(tmp_path, monkeypatch):
     assert ev.blocked_tools == ("remember_fact",)
     # 协议层照常收尾，没有因为取门控记录而炸掉
     assert any(m["type"] == "final" for m in out)
+
+
+def test_untagged_evidence_gets_model_tags_in_background(tmp_path, monkeypatch):
+    """旁路模型分类：词典空标签的证据落盘后异步补标签（来源 model），不挡 final。"""
+    from yoai.evidence import EvidenceStore
+    from yoai.evolution.fingerprint import fingerprint as lexicon_fingerprint
+
+    monkeypatch.setattr(yoai_runtime, "_data_dir", lambda: tmp_path)
+    monkeypatch.delenv("YOAI_EVIDENCE_CLASSIFY", raising=False)
+    task = "嗯，这个情况我知道了，谢谢你的说明，之后再慢慢研究看看。"
+    assert lexicon_fingerprint(task).tags == ()        # 前提：词典确实判不出
+    rt = make_runtime(store_dir=tmp_path)
+    rt.evidence_store = EvidenceStore(tmp_path / "evidence" / "evidence.json")
+
+    class FakeClassifierModel:
+        async def achat(self, messages, tools=None, *, tier="standard"):
+            return SimpleNamespace(content="planning, memory")
+
+    rt.agent.model = FakeClassifierModel()
+    out = collect(rt)
+
+    async def main():
+        await rt.handle({"type": "task.start", "task_id": "t1", "run_id": "r1", "input": task})
+        await asyncio.gather(*rt.tasks.values(), return_exceptions=True)
+    asyncio.run(main())
+
+    assert any(m["type"] == "final" for m in out)
+    ev = rt.evidence_store.get(rt.run_evidence["r1"])
+    assert ev is not None and set(ev.fingerprint_tags) == {"planning", "memory"}, ev
+    assert ev.tag_sources == {"planning": "model", "memory": "model"}

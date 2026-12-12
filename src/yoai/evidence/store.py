@@ -75,6 +75,27 @@ class EvidenceStore:
         d = self._evidence.get(evidence_id)
         return ExecutionEvidence.from_dict(d) if d else None
 
+    def update_tags(self, evidence_id: str, tags, source: str = "model") -> bool:
+        """旁路补标签（模型分类等落盘后增补）：只增不删，来源记进 tag_sources。
+
+        证据主体（原文/收据/验收结论）不动，只合并标签字段并整库落盘。"""
+        d = self._evidence.get(evidence_id)
+        if d is None:
+            return False
+        merged = list(d.get("fingerprint_tags") or [])
+        sources = dict(d.get("tag_sources") or {})
+        changed = False
+        for tag in tags:
+            if tag not in merged:
+                merged.append(tag)
+                sources[tag] = source
+                changed = True
+        if changed:
+            d["fingerprint_tags"] = merged
+            d["tag_sources"] = sources
+            self._save()
+        return True
+
     def query(
         self,
         *,

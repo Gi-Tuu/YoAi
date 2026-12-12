@@ -760,6 +760,40 @@ class Runtime:
                 return record
         return None
 
+    def _schedule_evidence_classify(self, evidence) -> None:
+        """落盘后异步补标签：空标签证据问一次主模型，成功才写回 store。
+
+        开关 YOAI_EVIDENCE_CLASSIFY=0；只判 should_classify 的证据（进化样本 +
+        空标签），验证集与已有标签不花钱。任务登记进 self.tasks 保活并防泄漏；
+        任何失败只记日志，证据原样保留（与旁路捕获的既有语义一致）。"""
+        try:
+            if os.environ.get("YOAI_EVIDENCE_CLASSIFY", "1").strip().lower() in ("0", "off", "false", "no"):
+                return
+            from yoai.evidence.classify import should_classify
+            if not should_classify(evidence):
+                return
+            model = getattr(getattr(self, "agent", None), "model", None)
+            if model is None or self.evidence_store is None:
+                return
+            store = self.evidence_store
+            ev_id, task_text = evidence.id, evidence.task
+
+            async def job() -> None:
+                try:
+                    from yoai.evidence.classify import classify_tags
+                    tags = await classify_tags(model, task_text)
+                    if tags:
+                        store.update_tags(ev_id, tags)
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"evidence classify failed for {ev_id}: {exc}")
+
+            key = f"{ev_id}:classify"
+            task = asyncio.create_task(job())
+            self.tasks[key] = task
+            task.add_done_callback(lambda _t: self.tasks.pop(key, None))
+        except Exception as exc:  # noqa: BLE001
+            _log(f"evidence classify schedule failed: {exc}")
+
     async def _run_shadow_parent(self, task: str, trial) -> None:
         """R3.3：同题后台跑 parent，只落 trial 证据，不推 UI、不污染记忆。"""
         if self.evidence_store is None:
@@ -1061,6 +1095,9 @@ class Runtime:
                             evidence_id=evidence.id))
                     except Exception as exc:  # noqa: BLE001
                         _log(f"evidence.recorded push failed: {exc}")
+                    # 未打标签证据的旁路模型分类（异步补标签，不挡本轮回复）：
+                    # 词典判不出的长句落盘后问一次主模型补进标签表，来源可审计。
+                    self._schedule_evidence_classify(evidence)
                     if trial_for_task and trial_for_task.id == meta.get("trial_id", ""):
                         await self._run_shadow_parent(user_input, trial_for_task)
 
