@@ -16,6 +16,7 @@ const doneRun: RunState = {
   taskId: "t1", runId: "r1", input: "test", state: "done", detail: "",
   events: [{ seq: 0, name: "tool_result", data: { tool: "shell_run", result: "命令输出 ok" }, at: 0 }],
   streamText: new Map(), thinking: "", finalText: "", approval: null,
+  evidenceId: "", evidenceRecorded: false,
   fileChanges: [], startedAt: 0,
 };
 

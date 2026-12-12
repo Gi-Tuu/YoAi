@@ -25,6 +25,8 @@ export interface RunState {
   thinking: string;                  // 累积思考（默认折叠）
   finalText: string;
   approval: { tool: string; question: string; detail: string } | null;
+  evidenceId: string;          // 证据落盘确认后回填（""=未确认）
+  evidenceRecorded: boolean;   // 收到 evidence.recorded 且 recorded=true
   fileChanges: import("../types/ipc").FileChangeRecord[];  // 本轮产物/文件改动
   startedAt: number;
   endedAt?: number;
@@ -32,7 +34,8 @@ export interface RunState {
 
 const emptyRun = (taskId: string, runId: string, input: string): RunState => ({
   taskId, runId, input, state: "queued", detail: "", events: [],
-  streamText: new Map(), thinking: "", finalText: "", approval: null, fileChanges: [],
+  streamText: new Map(), thinking: "", finalText: "", approval: null,
+  evidenceId: "", evidenceRecorded: false, fileChanges: [],
   startedAt: Date.now(),
 });
 
@@ -81,6 +84,10 @@ export function useTaskStream(messages: RuntimeMsg[]) {
         } else if (msg.type === "final") {
           const run = next.get(msg.run_id) ?? emptyRun(msg.task_id, msg.run_id, "");
           next.set(msg.run_id, { ...run, finalText: msg.text });
+        } else if (msg.type === "evidence.recorded") {
+          const run = next.get(msg.run_id) ?? emptyRun(msg.task_id, msg.run_id, "");
+          next.set(msg.run_id, { ...run, evidenceId: msg.evidence_id,
+                                 evidenceRecorded: msg.recorded });
         } else if (msg.type === "approval.request") {
           const run = next.get(msg.run_id) ?? emptyRun(msg.task_id, msg.run_id, "");
           next.set(msg.run_id, { ...run, approval: {

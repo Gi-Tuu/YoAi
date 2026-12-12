@@ -300,3 +300,16 @@
 | `permission.state` | `level="readonly"` | 回推当前档位与说明「只读访问：只放行只读工具，写操作直接拒绝（不弹窗）」 |
 
 语义：`readonly` 白名单只含纯只读工具（查记忆/目标/文件/项目/定时任务、联网检索、只读挂载）；记忆与目标写入、文件与项目写、删除、执行命令、定时变更、`open_url` 均不在内。档位仍按会话独立持久化（`config.json`）；定时任务会话的权限仍由调度器锁定，不跟随档位（既有行为不变）。
+
+### v1 追加（2026-12-12：证据落盘确认 `evidence.recorded`）
+
+`final` 先发出、证据随后在旁路落盘（约晚 1s），前端无从知道本轮是否计入证据；runtime 在证据真正写完/写失败后追加推送本消息（追加消息类型，旧前端忽略即可）。
+
+| 字段 | 说明 |
+|---|---|
+| `task_id` / `run_id` / `seq` | 与 `final` 同一套标识 |
+| `evidence_id` | 落盘成功的证据 id（`recorded=false` 时为空） |
+| `recorded` | `true`=已落盘；`false`=落盘失败 |
+| `error` | 失败原因（`recorded=true` 时为空） |
+
+前端据此在该轮回复头显示「证据✓」（悬停看 evidence_id）；收到 `recorded=false` 不显示标记。仅主对话链路（`task.start` 且证据存储可用）发此消息；无 collector 的路径不发。

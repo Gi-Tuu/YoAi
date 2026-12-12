@@ -309,6 +309,7 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 .chat-run:hover .run-time, .user-turn:hover .run-time,
 .run-head:focus-within .run-time { opacity: 1; }
 .state[data-state="done"], .state[data-state="ready"] { color: var(--ok); }
+.evidence-mark { font-family: var(--mono); font-size: var(--fs-cap); color: var(--ok); }
 .state[data-state="failed"], .state[data-state="cancelled"] { color: var(--bad); }
 .history-run .run-head { margin-bottom: 0; }
 

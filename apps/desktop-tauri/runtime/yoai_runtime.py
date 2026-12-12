@@ -63,7 +63,7 @@ for _p in _candidates:
 from protocol import (  # noqa: E402  (自举后导入)
     PROTOCOL_VERSION, Seq, approval_recorded, approval_request, archive_state,
     attachment_ready, boundary_state, browser_opened, chat_msg, chat_state,
-    encode, error, event, file_changed, file_content, file_tree, final,
+    encode, error, event, evidence_recorded, file_changed, file_content, file_tree, final,
     evolution_report, feedback_recorded, mcp_ack, mcp_config, mcp_state,
     message_updated, model_config, model_config_ack,
     permission_state, ready, rsi_meta_ack, rsi_meta_state,
@@ -1042,8 +1042,25 @@ class Runtime:
                         previous_tags=prev_tags,
                         blocked_tools=_gate_blocked_tools(agent),
                     )
-                    self.evidence_store.add(evidence)
+                    try:
+                        self.evidence_store.add(evidence)
+                    except Exception as exc:  # noqa: BLE001
+                        # 落盘失败也要让前端知道（本轮未计入证据），再按原样记日志走旁路捕获。
+                        try:
+                            await self.send(evidence_recorded(
+                                task_id, run_id, self.seq.for_run(task_id, run_id),
+                                recorded=False, error=str(exc)))
+                        except Exception:  # noqa: BLE001
+                            pass
+                        raise
                     self.run_evidence[run_id] = evidence.id
+                    # 确认事件在落盘之后推（final 已先发）：前端据此标「已计入证据」。
+                    try:
+                        await self.send(evidence_recorded(
+                            task_id, run_id, self.seq.for_run(task_id, run_id),
+                            evidence_id=evidence.id))
+                    except Exception as exc:  # noqa: BLE001
+                        _log(f"evidence.recorded push failed: {exc}")
                     if trial_for_task and trial_for_task.id == meta.get("trial_id", ""):
                         await self._run_shadow_parent(user_input, trial_for_task)
 

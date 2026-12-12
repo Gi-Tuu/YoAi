@@ -64,6 +64,21 @@ def final(task_id: str, run_id: str, seq: int, text: str) -> dict[str, Any]:
     }
 
 
+def evidence_recorded(task_id: str, run_id: str, seq: int, *, evidence_id: str = "",
+                      recorded: bool = True, error: str = "") -> dict[str, Any]:
+    """证据落盘确认（v1 追加，`final` 之后、证据写完才推）。
+
+    `final` 先发、证据随后旁路落盘，前端无从知道本轮是否计入证据；
+    本消息在 `evidence_store.add` 成功后推 `recorded=true`（带 evidence_id），
+    落盘失败推 `recorded=false`（带 error）。旧前端忽略即可（追加消息类型）。
+    """
+    return {
+        "v": PROTOCOL_VERSION, "type": "evidence.recorded", "task_id": task_id,
+        "run_id": run_id, "seq": seq, "evidence_id": evidence_id,
+        "recorded": recorded, "error": error,
+    }
+
+
 def error(stage: str, message: str, *, task_id: str = "",
           run_id: str = "", seq: int = -1) -> dict[str, Any]:
     return {

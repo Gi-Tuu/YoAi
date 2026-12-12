@@ -155,4 +155,26 @@ describe("项目模式 UI", () => {
     expect(screen.queryByText(/当前：/)).toBeNull();
     expect(screen.getByText(/暂无项目/)).toBeTruthy();
   });
+
+  it("final 后收到 evidence.recorded 才显示已计入证据", async () => {
+    render(<App />);
+    await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
+    await act(async () => {
+      emit({ v: 1, type: "ready", protocol: 1, python: "3.13", tools: [], sessions: [], config: {} });
+      emit(snap);
+      emit({ v: 1, type: "status", task_id: "t1", run_id: "r1", seq: 0, state: "running", detail: "" });
+      emit({ v: 1, type: "final", task_id: "t1", run_id: "r1", seq: 1, text: "完成" });
+      emit({ v: 1, type: "status", task_id: "t1", run_id: "r1", seq: 2, state: "done", detail: "" });
+      await new Promise((r) => setTimeout(r, 80));
+    });
+    expect(await screen.findByText("完成")).toBeTruthy();
+    expect(screen.queryByText("证据✓")).toBeNull();
+    await act(async () => {
+      emit({ v: 1, type: "evidence.recorded", task_id: "t1", run_id: "r1", seq: 3,
+             evidence_id: "ev-1", recorded: true, error: "" });
+      await new Promise((r) => setTimeout(r, 80));
+    });
+    await waitFor(() => expect(screen.getByText("证据✓")).toBeTruthy());
+    expect(screen.getByText("证据✓").getAttribute("title")).toContain("ev-1");
+  });
 });

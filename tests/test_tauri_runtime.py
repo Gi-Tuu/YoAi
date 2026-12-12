@@ -17,8 +17,8 @@ sys.path.insert(0, str(_TAURI))
 
 from protocol import (  # noqa: E402
     PROTOCOL_VERSION, Seq, approval_request, archive_state, chat_msg,
-    chat_state, encode, error, event, final, model_config, model_config_ack,
-    ready, snapshot, status,
+    chat_state, encode, error, event, evidence_recorded, final, model_config,
+    model_config_ack, ready, snapshot, status,
 )
 from yoai.bootstrap import agent_kwargs, clean_final_text, resolve_model_name  # noqa: E402
 
@@ -69,6 +69,14 @@ def test_archive_state_fields():
          "created_at": "", "prompt_suffix": ""}
     ar = archive_state(nodes=[n])
     assert ar["type"] == "archive.state" and ar["nodes"][0]["depth"] == 0
+
+
+def test_evidence_recorded_fields():
+    m = evidence_recorded("t", "r", 7, evidence_id="ev-1")
+    assert m["type"] == "evidence.recorded" and m["seq"] == 7
+    assert m["evidence_id"] == "ev-1" and m["recorded"] is True and m["error"] == ""
+    bad = evidence_recorded("t", "r", 8, recorded=False, error="disk full")
+    assert bad["recorded"] is False and bad["error"] == "disk full" and bad["evidence_id"] == ""
 
 
 def test_v1_messages_unchanged():

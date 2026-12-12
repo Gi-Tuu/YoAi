@@ -467,6 +467,57 @@ def test_feedback_record_binds_evidence(tmp_path, monkeypatch):
     assert not any(m["type"] == "evolution.report" for m in out)
 
 
+def test_evidence_recorded_event_after_final(tmp_path, monkeypatch):
+    """落盘确认事件：final 之后、证据真写完才推 recorded=true 并带 evidence_id。"""
+    from yoai.evidence import EvidenceStore, FeedbackStore
+
+    monkeypatch.setattr(yoai_runtime, "_data_dir", lambda: tmp_path)
+    rt = make_runtime(store_dir=tmp_path)
+    rt.evidence_store = EvidenceStore(tmp_path / "evidence" / "evidence.json")
+    rt.feedback_store = FeedbackStore(tmp_path)
+    out = collect(rt)
+
+    async def main():
+        await rt.handle({"type": "task.start", "task_id": "t1", "run_id": "r1", "input": "你好"})
+        await asyncio.gather(*rt.tasks.values(), return_exceptions=True)
+    asyncio.run(main())
+
+    types = [m["type"] for m in out]
+    assert "final" in types and "evidence.recorded" in types
+    assert types.index("evidence.recorded") > types.index("final")
+    msg = next(m for m in out if m["type"] == "evidence.recorded")
+    assert msg["recorded"] is True and msg["error"] == ""
+    assert msg["evidence_id"] == rt.run_evidence["r1"]
+    assert any(e.id == msg["evidence_id"] for e in rt.evidence_store.query())
+
+
+def test_evidence_recorded_false_when_store_add_fails(tmp_path, monkeypatch):
+    """落盘失败：推 recorded=false（前端不标已计入），final 照常发、任务不崩。"""
+    monkeypatch.setattr(yoai_runtime, "_data_dir", lambda: tmp_path)
+    rt = make_runtime(store_dir=tmp_path)
+
+    class BrokenStore:
+        def query(self, *args, **kwargs):
+            return []
+
+        def add(self, evidence):
+            raise RuntimeError("disk full")
+
+    rt.evidence_store = BrokenStore()
+    out = collect(rt)
+
+    async def main():
+        await rt.handle({"type": "task.start", "task_id": "t1", "run_id": "r2", "input": "你好"})
+        await asyncio.gather(*rt.tasks.values(), return_exceptions=True)
+    asyncio.run(main())
+
+    types = [m["type"] for m in out]
+    assert "final" in types
+    msg = next(m for m in out if m["type"] == "evidence.recorded")
+    assert msg["recorded"] is False and "disk full" in msg["error"]
+    assert "r2" not in rt.run_evidence
+
+
 def test_boundary_get_pushes_state(tmp_path, monkeypatch):
     """R1：看板请求必须回 boundary.state，缺存储也要给空报告而不是崩溃。"""
     monkeypatch.setattr(yoai_runtime, "_data_dir", lambda: tmp_path)

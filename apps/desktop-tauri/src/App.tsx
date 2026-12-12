@@ -108,6 +108,9 @@ function ChatRun({ run, streaming, onApproval, onCopy, onShare, onRegenerate, on
           {stateText}
         </span>
         <MessageTime at={run.endedAt ?? run.startedAt} />
+        {run.evidenceRecorded && (
+          <span className="evidence-mark" title={`本轮已计入证据（${run.evidenceId}）`}>证据✓</span>
+        )}
       </header>
 
       <ProcessPanel events={run.events} thinking={run.thinking} />

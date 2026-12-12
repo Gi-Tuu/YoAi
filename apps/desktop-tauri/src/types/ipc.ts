@@ -234,6 +234,17 @@ export interface FinalMsg extends BaseMsg {
   text: string;
 }
 
+/** 证据落盘确认（v1 追加）：`final` 之后、证据写完 runtime 才推。 */
+export interface EvidenceRecordedMsg extends BaseMsg {
+  type: "evidence.recorded";
+  task_id: string;
+  run_id: string;
+  seq: number;
+  evidence_id: string;
+  recorded: boolean;
+  error: string;
+}
+
 export interface ApprovalRequestMsg extends BaseMsg {
   type: "approval.request";
   task_id: string;
@@ -643,7 +654,7 @@ export interface ModelConfigAckMsg extends BaseMsg {
 }
 
 export type RuntimeMsg =
-  | ReadyMsg | StatusMsg | EventMsg | FinalMsg | ApprovalRequestMsg | ErrorMsg
+  | ReadyMsg | StatusMsg | EventMsg | FinalMsg | EvidenceRecordedMsg | ApprovalRequestMsg | ErrorMsg
   | SnapshotMsg | ChatStateMsg | ChatMsgMsg | ArchiveStateMsg | PermissionStateMsg
   | FileChangedMsg | BrowserOpenedMsg | FileTreeMsg | FileContentMsg
   | AttachmentReadyMsg | MessageUpdatedMsg | ShareExportedMsg | FeedbackRecordedMsg
