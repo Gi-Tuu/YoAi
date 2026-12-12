@@ -190,6 +190,10 @@ class YoAiAgent:
                 24000, keep_recent_rounds=3, hard_ratio=0.85, target_ratio=0.5)
         else:   # False 或调用方给的 CompactionPolicy 实例，原样透传
             compaction_value = context_compaction
+        # 增量压缩前置（2026-12-12）：运行前先把旧轮摘要写回记忆覆盖层，
+        # 避免 Core 循环内压缩只改单轮 ctx、每轮重复摘要。前提是 memory 带
+        # plan/commit_compaction（ConversationMemory）；普通 store 由循环兜底。
+        self._compaction_policy = compaction_value
         core_kwargs: dict[str, Any] = {
             "outcome_verifier": verifier,
             "discovery": StaticCatalog([]),   # 空目录：允许声明缺口，不动态加工具
@@ -516,6 +520,52 @@ class YoAiAgent:
         # 有明确事实信号时，短中文句（"我叫小明"）也算；无信号的长句仍需18字符防寒暄误记
         return len(s) >= 4
 
+    async def _compact_memory_if_needed(self):
+        """运行前把超水位的旧轮摘要写回记忆覆盖层（增量压缩，见 __init__ 注）。
+
+        与循环内压缩完全等价（同一区间选择与渲染），但摘要进入持久历史的读
+        视图后，下轮不再重复摘要；任何失败吞掉返回 None（主任务不受影响，
+        循环内压缩仍会按原路径触发）。成功时返回同形态的 CONTEXT_COMPACTED
+        事件（附加 written_back=true 供前端/遥测区分写回与单轮压缩）。"""
+        policy = getattr(self, "_compaction_policy", None)
+        try:
+            from yai_core.kernel.compaction import CompactionPolicy
+            if not isinstance(policy, CompactionPolicy):
+                return None
+            memory = getattr(getattr(self, "core", None), "memory", None)
+            plan_fn = getattr(memory, "plan_compaction", None)
+            commit_fn = getattr(memory, "commit_compaction", None)
+            if not callable(plan_fn) or not callable(commit_fn):
+                return None
+            plan = plan_fn(policy)
+            if not plan:
+                return None
+            try:
+                from yai_core.kernel.compaction import _SUMMARY_SYSTEM as summary_system
+            except Exception:  # noqa: BLE001 - 与 Core 系统指令保持一致的镜像
+                summary_system = (
+                    "你是对话摘要器。把给定的对话历史压缩成简洁的中文摘要，务必保留："
+                    "用户目标与关键约束、已确认的事实与数据、已完成的工具调用及其关键结果、"
+                    "尚未解决的问题；去掉寒暄与重复。只输出摘要本身，不要分点标题。")
+            resp = await self.model.achat(
+                [{"role": "system", "content": summary_system},
+                 {"role": "user", "content": plan["text"]}],
+                tools=None, tier="standard")
+            summary = (getattr(resp, "content", "") or "").strip()
+            if not summary:
+                return None
+            commit_fn(summary, plan["hide_from"], plan["hide_until"])
+            total_after = sum(len(str(getattr(m, "content", "") or ""))
+                              for m in memory.history())
+        except Exception:  # noqa: BLE001 - 增强失败不拖垮主任务
+            return None
+        from yai_core.types import AgentEvent
+        meta = plan.get("meta") or {}
+        return AgentEvent(EventType.CONTEXT_COMPACTED, {
+            **meta, "summary_chars": len(summary), "parallel_segments": 1,
+            "total_chars_after": total_after, "written_back": True,
+        })
+
     async def astream(self, task: str):
         """驱动 Core 执行任务，逐条透出内核事件（不改动事件语义）。"""
         self.reset_write_stats()   # 旁路：本轮写入统计清零
@@ -525,6 +575,9 @@ class YoAiAgent:
         except Exception:  # noqa: BLE001
             pass                   # 热加载失败不反噬主任务
         self._apply_tool_filter(task)
+        compacted = await self._compact_memory_if_needed()
+        if compacted is not None:
+            yield compacted
         final_text = ""
 
         # 流式增量（thinking / 文本 delta）由 provider 包装层暂存。Core 的 achat

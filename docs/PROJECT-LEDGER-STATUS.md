@@ -34,6 +34,7 @@
 - **历史证据只读 unknown 改判（12-12）**：rederive 工具新增规则 6（`readonly_unknown_is_failure`，名单照抄 `bootstrap.READONLY_ALLOWED` 并有守护测试），与验收器新口径一致。已对真实证据 --apply：195 条中 8 条改判 `verified_failure`（7×partial+1×unknown，全是 file_list/file_read 的目录读取失败），自带备份 `evidence.json.bak-rederive-20261212225949`，`rederived` 留痕可审计。新代码侧第 3 笔提交已让以后的证据直接按此口径判定。
 - **反馈 #4/#5 收尾（12-12）**：IPC 协议文档补「命令与推送对照总表」——写清 `task.start`（主对话任务链，落证据/验收/RSI）与 `chat.send`（通讯 peer 通道，不落证据、不进 RSI）的分工，及全部可发命令 vs 主动推送清单（`snapshot` 是推送不是命令，误发回 unknown command）；通讯页头部常驻「通讯消息不落证据、不进能力评估」说明（`CommsPage` + `.comms-note`，带渲染测试）。反馈文档 #4/#5 已标注落地。
 - **废弃打包脚本清理（12-12）**：根目录 `build_exe.py` 已删除。它是旧 PySide6 端的 PyInstaller 打包脚本（调用已不存在的 `yoai.spec`，运行必失败），且其清理逻辑会删 `dist/` 下除 output/图标外的全部文件——当前 Tauri 产物（dist/YoAi.exe）若误跑此脚本会被清掉。现行构建走 Tauri（`apps/desktop-tauri` 的 `tauri build`，见其 README/脚本）。交接单「可能已废弃」就此确认关闭。
+- **上下文压缩增量化（12-12）**：摘要写回记忆覆盖层（`ConversationMemory` 新增 compact 隐藏区间 + 摘要原文记录，`history()` 读视图合成摘要消息），`YoAiAgent` 每轮在循环前用同口径区间选择先行摘要（复用 Core 的 `select_compaction_range`/`render_for_summary` 纯函数，失败吞掉由循环内压缩兜底）。超水位时才多一次摘要调用，下轮直接命中、不再每轮重摘要；原始历史仍在底层 store 可审计，UI 下标视图不变，撤回/编辑区间不受影响。多次压缩与 Core 一致地保留多条摘要（旧摘要不进新区间）。仅当 memory 是 `ConversationMemory` 时生效（桌面 runtime 路径）；普通 InMemoryStore 仍走循环内单轮压缩。事件形态不变，附加 `written_back=true`。新增 3 项测试，全量 **604 passed**。
 - **下一步**：见 `PROJECT-LEDGER-PLAN.md`；PR #1–#12 全部 squash 合并进 master（另有 2 个构建/样式修复提交 `0a868a3` / `dc20ca7`）。23:55 你拍板 **R6 开发暂收**：R6.1–R6.3 先跑一段真实数据再评估，R6.4 暂不开工、不作为待办反复提；当前只做 RSI 真实数据观察。
 
 ## A. 成绩与评测

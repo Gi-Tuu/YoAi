@@ -116,3 +116,38 @@ def test_compaction_disabled_no_event_and_no_summary_call(tmp_path):
     events = _run(agent)
     assert EventType.CONTEXT_COMPACTED not in [e.type for e in events]
     assert model.calls == 1   # 没有为摘要多花一次调用；超限由硬裁剪兜底
+
+
+def test_preemptive_compaction_writes_back_and_skips_resummarize(tmp_path):
+    """增量压缩（2026-12-12）：memory 为 ConversationMemory 时，运行前先把旧轮
+    摘要写回持久读视图；下一轮直接命中摘要，不再重复花一次摘要调用。
+    普通 InMemoryStore（上方用例）则仍走循环内单轮压缩。"""
+    from yoai.conversation_actions import ConversationActions, ConversationMemory
+    store = ConversationMemory(InMemoryStore(), ConversationActions(tmp_path), "s1")
+
+    async def seed():
+        for i in range(1, 7):
+            await store.append_history(
+                ChatMessage(role="user", content=f"第{i}轮标记{i}-" + "问" * 2400))
+            await store.append_history(
+                ChatMessage(role="assistant", content=f"回答{i}-" + "答" * 2400))
+    asyncio.run(seed())
+    model = CapturingModel([
+        ModelResponse(content="第一轮摘要：早期讨论要点。"),   # 运行前摘要调用
+        ModelResponse(content="已继续推进。"),                 # 第 1 轮主回答
+        ModelResponse(content="已再次推进。"),                 # 第 2 轮主回答（无摘要调用）
+    ])
+    agent = YoAiAgent(model=model, data_dir=tmp_path, memory=store)
+    events = _run(agent, "继续推进")
+    compacted = [e for e in events if e.type == EventType.CONTEXT_COMPACTED]
+    assert len(compacted) == 1 and compacted[0].data.get("written_back") is True
+    assert model.calls == 2                      # 摘要 + 主回答，与循环内压缩同量
+    hist = store.history()
+    assert hist[0].role == "system" and "第一轮摘要" in hist[0].content
+    main_texts = [str(m.get("content", "")) for m in model.seen[1]]
+    assert any("第一轮摘要" in t for t in main_texts)
+    assert not any("第1轮标记1" in t for t in main_texts)
+
+    events2 = _run(agent, "再继续")
+    assert model.calls == 3                      # 第二轮只多一次主调用，没有再摘要
+    assert not [e for e in events2 if e.type == EventType.CONTEXT_COMPACTED]
