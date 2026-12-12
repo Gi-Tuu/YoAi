@@ -42,6 +42,46 @@ def test_receipt_unknown():
     assert r.status == "unknown"
 
 
+# --- 只读工具 unknown 收据（2026-12-12）：handler 已跑且报错、只读无副作用 → 按失败计 ---
+def test_read_tool_unknown_receipt_is_failure():
+    r = asyncio.run(ReceiptVerifier().verify("t", evidence=[
+        _receipt("file_read", "unknown", None),
+    ]))
+    assert r.status == "verified_failure" and "只读" in r.reason
+
+
+def test_write_tool_unknown_stays_unknown():
+    """写工具 unknown 仍保守：副作用可能已发生，不能判确定失败（Core 原口径）。"""
+    r = asyncio.run(ReceiptVerifier().verify("t", evidence=[
+        _receipt("file_create", "unknown", None),
+    ]))
+    assert r.status == "unknown"
+
+
+def test_read_unknown_plus_success_is_failure_not_partial():
+    r = asyncio.run(ReceiptVerifier().verify("t", evidence=[
+        _receipt("list_facts", "succeeded", True),
+        _receipt("file_read", "unknown", None),
+    ]))
+    assert r.status == "verified_failure"
+
+
+def test_write_unknown_plus_success_stays_partial():
+    r = asyncio.run(ReceiptVerifier().verify("t", evidence=[
+        _receipt("list_facts", "succeeded", True),
+        _receipt("remember_fact", "unknown", None),
+    ]))
+    assert r.status == "partial"
+
+
+def test_read_tool_not_started_stays_unknown():
+    """not_started 是 handler 没跑起来（权限/参数拒绝），不是已确认失败，不重分类。"""
+    r = asyncio.run(ReceiptVerifier().verify("t", evidence=[
+        _receipt("file_read", "not_started", None),
+    ]))
+    assert r.status == "unknown"
+
+
 def test_receipt_no_evidence():
     r = asyncio.run(ReceiptVerifier().verify("t", evidence=[]))
     assert r.status == "not_verifiable"  # 无证据不假装成功

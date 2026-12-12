@@ -69,6 +69,10 @@ _READONLY_ALLOWED = {
     "schedule_list", "schedule_runs",
 }
 
+# 公开只读集合：验收器判「只读工具收据 unknown」时共用同一份名单（只读无副作用，
+# handler 抛错即确定失败），避免权限与验收两处各维护一张表、迟早对不齐。
+READONLY_ALLOWED = frozenset(_READONLY_ALLOWED)
+
 
 def permission_level_of(policy: Any) -> str:
     """从当前 policy 反推档位（用于 UI 显示）。"""

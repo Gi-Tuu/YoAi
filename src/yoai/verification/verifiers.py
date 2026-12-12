@@ -22,6 +22,8 @@ from typing import Any
 
 from yai_core.types import Evidence, VerificationResult
 
+from yoai.bootstrap import READONLY_ALLOWED
+
 # 目标语义 → 断言提取：从中文目标里识别"记住/记下 X 是 Y"这类可硬验证的目标
 _REMEMBER_WORDS = ("记住", "记下", "记录", "保存", "牢记")
 
@@ -30,6 +32,11 @@ class ReceiptVerifier:
     """基于执行收据的验收器（工具层面）。
 
     - 任一 receipt.status=failed → verified_failure；
+    - 只读工具的 unknown 收据 → verified_failure（2026-12-12）：Core 对 handler
+      抛错一律记 unknown（防「副作用可能已发生、不可盲目重试」），但只读工具
+      没有副作用可发生，抛错即确定失败。写工具的 unknown 仍保守按 partial/unknown；
+      只读表与 readonly 权限档位共用 `READONLY_ALLOWED` 一份名单。MCP/技能等表外工具
+      不在此列，仍保守处理；
     - 全部 receipt succeeded → verified_success；
     - 有 unknown → partial；
     - 无 receipt 证据 → not_verifiable（不假装验收过）。
@@ -82,10 +89,18 @@ class ReceiptVerifier:
         oks = [bool(getattr(e, "ok", False)) for e in receipts if getattr(e, "ok", None) is not None]
         unknowns = [e for e in receipts if getattr(e, "ok", None) is None]
         reasons = "; ".join(str(getattr(e, "summary", "")) for e in receipts[:5])
-        if oks and not all(oks):
+        # 只读工具的 unknown = handler 已跑且报错；只读无副作用，按确定失败计，
+        # 不再被当成「无法判定」稀释掉（not_started 是没跑起来，不在此列）。
+        read_failures = [
+            e for e in unknowns
+            if str((getattr(e, "detail", None) or {}).get("status", "")) == "unknown"
+            and str((getattr(e, "detail", None) or {}).get("tool", "")) in READONLY_ALLOWED
+        ]
+        if read_failures or (oks and not all(oks)):
             return VerificationResult(
                 status="verified_failure", goal=goal, confidence=0.9,
-                reason=f"存在失败的工具收据：{reasons}",
+                reason=f"存在失败的工具收据：{reasons}" + (
+                    f"（其中只读工具 unknown 按失败计：{len(read_failures)} 次）" if read_failures else ""),
                 evidence=tuple(receipts),
             )
         if unknowns and oks:
