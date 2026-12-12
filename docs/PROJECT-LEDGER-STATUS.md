@@ -42,6 +42,7 @@
 - **Anthropic 400 复核关闭（12-12）**：复核 `docs/ANTHROPIC-TOOL-RESULT-400.md` 两坑现状——多 tool_result 合并（Core `8ce7174`）与 thinking 块回传链路（Core `raw_content_blocks` 全链路 + 测试覆盖，OpenAI 路径发请求前剔除）均已在 Core 落地，YoAi 已切 Core 官方 Anthropic provider；遗留 DeepSeek adapter 仅剩 peer 同步路径（不启用 thinking）。文档已补复核结论，本机缺 `anthropic` 包、provider 测试以 CI 为准。
 - **子代理证据归属与过程可见（12-12）**：每次子代理运行以 `subagent_completed` 事件进主事件流（复用流式 poller 的 drain 通道），前端过程面板显示「[子代理] ✓ 任务（工具：…）」；collector 采集进证据新增字段 `subagent_runs`（task/status/tool_calls/final_preview/errors，老记录缺键兼容为空）。主证据仍只记 spawn 收据、结果未经主流程验收的口径不变，只是内部运行从「只在返回文本里」升级为结构化归属。新增 2 项测试（事件进流、证据往返），全量 **624 passed** / 前端 51 passed。本轮另已 push 此前 14 笔到 origin（6906900..4168f94）。
 - **子代理单轮上限（12-12）**：`YOAI_SUBAGENT_MAX_PER_TURN`（默认 16）限制单轮派发次数（spawn_agent 与 spawn_agents 每项各计 1，按轮清零），超限以文本拒绝、不抛异常、不跑子代理。另：push 的远端 CI 已确认 success（run 48993882788，含 anthropic 环境全量）。新增 1 项测试，全量 **625 passed**。
+- **新版 exe 已构建部署（12-13）**：Today 所有改动此前只在源码/测试里，dist/YoAi.exe 还停在 12-11 版。已用 `tauri build` 重新构建并部署新 `dist/YoAi.exe`（12-13 00:00，含最新前端与 runtime 资源：只读档/证据确认/模型分类/子代理齐全），旧 exe 备份为 `dist/YoAi.exe.bak-20261212-235928`。未代为启动 GUI（助手另起进程的路径与用户实际使用不同，按交接单约定）。远端 CI 对 520e21a 亦 success。
 - **下一步**：见 `PROJECT-LEDGER-PLAN.md`；PR #1–#12 全部 squash 合并进 master（另有 2 个构建/样式修复提交 `0a868a3` / `dc20ca7`）。23:55 你拍板 **R6 开发暂收**：R6.1–R6.3 先跑一段真实数据再评估，R6.4 暂不开工、不作为待办反复提；当前只做 RSI 真实数据观察。
 
 ## A. 成绩与评测
