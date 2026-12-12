@@ -33,6 +33,7 @@
 - **上下文摘要压缩（12-12）**：Core 的 `CompactionPolicy`（旧轮压成一条摘要、最近轮完整保留、失败回退硬裁剪）此前宿主侧从未开启，长会话到 Context 硬上限（24000 字符）就静默丢弃最旧轮。现 `YoAiAgent` 默认开启（`YOAI_CONTEXT_COMPACT=0` 关、`YOAI_CONTEXT_MAX_CHARS` 调预算，默认 24000 对齐硬上限，高水位 0.85 / 目标 0.5，保留最近 3 轮），`compaction_model` 不注入即摘要走主模型（仅触发时多一次调用），前端过程面板已有「压缩上下文」标签并补明细行。已知边界：压缩只作用于单轮运行的 ctx，持久化历史仍是原文——超水位后每轮会重新摘要一次（正确但费一次调用）；后续可考虑把摘要写回记忆实现增量压缩。新增 5 项 Python 测试（接线/环境开关/真链路摘要替换断言）+ 1 项前端测试，全量 **599 passed** / 前端 49 passed（15 项既有环境失败同前）。
 - **历史证据只读 unknown 改判（12-12）**：rederive 工具新增规则 6（`readonly_unknown_is_failure`，名单照抄 `bootstrap.READONLY_ALLOWED` 并有守护测试），与验收器新口径一致。已对真实证据 --apply：195 条中 8 条改判 `verified_failure`（7×partial+1×unknown，全是 file_list/file_read 的目录读取失败），自带备份 `evidence.json.bak-rederive-20261212225949`，`rederived` 留痕可审计。新代码侧第 3 笔提交已让以后的证据直接按此口径判定。
 - **反馈 #4/#5 收尾（12-12）**：IPC 协议文档补「命令与推送对照总表」——写清 `task.start`（主对话任务链，落证据/验收/RSI）与 `chat.send`（通讯 peer 通道，不落证据、不进 RSI）的分工，及全部可发命令 vs 主动推送清单（`snapshot` 是推送不是命令，误发回 unknown command）；通讯页头部常驻「通讯消息不落证据、不进能力评估」说明（`CommsPage` + `.comms-note`，带渲染测试）。反馈文档 #4/#5 已标注落地。
+- **废弃打包脚本清理（12-12）**：根目录 `build_exe.py` 已删除。它是旧 PySide6 端的 PyInstaller 打包脚本（调用已不存在的 `yoai.spec`，运行必失败），且其清理逻辑会删 `dist/` 下除 output/图标外的全部文件——当前 Tauri 产物（dist/YoAi.exe）若误跑此脚本会被清掉。现行构建走 Tauri（`apps/desktop-tauri` 的 `tauri build`，见其 README/脚本）。交接单「可能已废弃」就此确认关闭。
 - **下一步**：见 `PROJECT-LEDGER-PLAN.md`；PR #1–#12 全部 squash 合并进 master（另有 2 个构建/样式修复提交 `0a868a3` / `dc20ca7`）。23:55 你拍板 **R6 开发暂收**：R6.1–R6.3 先跑一段真实数据再评估，R6.4 暂不开工、不作为待办反复提；当前只做 RSI 真实数据观察。
 
 ## A. 成绩与评测
