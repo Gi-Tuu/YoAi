@@ -65,3 +65,20 @@ DeepSeek thinking 模式要求 assistant 的 thinking 块原样回传，但
 正常不会走 Anthropic。用户环境若讯飞配置失效（key/网络/环境变量覆盖），
 才会 fallback 到 DeepSeek Anthropic 并踩到这个 bug。
 两条路径都应正确，本次修的是 Anthropic 路径。
+
+## 状况更新（2026-12-12 复核：两个坑均已修复）
+
+- **tool_result 合并**：`8ce7174` 已修（见上），真实端点验证过。
+- **thinking 块回传**：Core 已落地完整链路——`parse_response` 把 thinking/
+  redacted_thinking 块收进 `ModelResponse.raw_content_blocks`（Core
+  `llm/anthropic.py`），kernel loop 在 `_append_assistant_tool_calls` 时把它
+  拷进 `ChatMessage.raw_content_blocks`，下一轮 `_tool_use_blocks` 把原生块
+  排在最前原样发出；OpenAI 兼容路径发请求前剔除该键（`openai_compat.py`
+  的 `_PROVIDER_ONLY_MESSAGE_KEYS`）。Core 测试 `test_anthropic_provider.py`
+  覆盖「thinking/signature 逐字保留、无 thinking 时通道为空」，
+  `test_openai_compat.py` 覆盖剔除。
+- YoAi 侧 `CoreAnthropicModelProvider` 已走 Core 官方 provider（
+  `yoai/models/core_anthropic_provider.py`）；遗留的 DeepSeekAnthropicAdapter
+  只剩 peer 聊天同步路径使用（不启用 thinking 请求，无回传要求）。
+- 本机缺 `anthropic` 包跑不了 provider 测试，以 CI（显式安装 anthropic）为准；
+  本文档至此关闭，后续若生产再现 400 以本文档根因分析重新定位。
