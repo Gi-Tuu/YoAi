@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ipc } from "../lib/ipc";
+import { Notice } from "./Notice";
 import type { ModelConfigInfo, ModelConfigAckMsg, ModelConfigMsg } from "../types/ipc";
 
 const EMPTY: ModelConfigInfo = {
@@ -65,7 +66,9 @@ export function ModelConfigPage() {
         </div>
         <button type="button" onClick={refresh}>↻ 刷新</button>
       </header>
-      {notice && <div className="boundary-notice" role="status" aria-label="配置提示">{notice}</div>}
+      {notice && (
+        <Notice role="status" label="配置提示" onClose={() => setNotice("")}>{notice}</Notice>
+      )}
 
       {cfg.configured && (
         <div className="model-config-state" role="status">

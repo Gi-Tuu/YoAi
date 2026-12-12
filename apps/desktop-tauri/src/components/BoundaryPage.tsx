@@ -1,7 +1,11 @@
-/** RSI R1 看板 + R2.1 shadow 触发：候选不进路由、不自动生效。 */
+/** RSI R1 看板 + R2.1 shadow 触发：候选不进路由、不自动生效。
+ *  2026-12-09 拆解：主表收敛为 5 列，返工率 / token / 正向 / Wilson 区间 / 生成候选收进点击展开的详情行。 */
 
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { ipc } from "../lib/ipc";
+import { Collapse } from "./Collapse";
+import { EmptyState } from "./EmptyState";
+import { Notice } from "./Notice";
 import type { BoundaryRow, BoundaryStateMsg, NodeProfile } from "../types/ipc";
 
 const STATUS_LABEL: Record<BoundaryRow["status"], string> = {
@@ -22,16 +26,24 @@ function ProfileSection({ profiles, pct }: { profiles: NodeProfile[]; pct: (v: n
         按真实执行节点统计；后验 Beta(1+成功, 1+失败)。无法判定、修复前的样本不计入。
         R6.1 只做展示，路由仍按原规则选节点。
       </p>
-      {profiles.map((node) => (
-        <div className="profile-node" key={node.node_id}>
-          <div className="profile-node-head">
-            <b>{node.name || node.node_id}</b>
-            <code>{node.node_id}</code>
-            {node.lifecycle && <span className="profile-life">{LIFECYCLE_LABEL[node.lifecycle] ?? node.lifecycle}</span>}
-            <small>{node.samples} 条证据{node.declared_tags.length ? ` · 声明标签：${node.declared_tags.join("、")}` : ""}</small>
-          </div>
+      {profiles.map((node, index) => (
+        <Collapse key={node.node_id} className="profile-node"
+                  defaultOpen={profiles.length === 1 || index === 0}
+                  title={
+                    <span className="profile-node-head">
+                      <b>{node.name || node.node_id}</b>
+                      <code>{node.node_id}</code>
+                      {node.lifecycle && (
+                        <span className="profile-life">{LIFECYCLE_LABEL[node.lifecycle] ?? node.lifecycle}</span>
+                      )}
+                      <small>
+                        {node.samples} 条证据
+                        {node.declared_tags.length ? ` · 声明标签：${node.declared_tags.join("、")}` : ""}
+                      </small>
+                    </span>
+                  }>
           {node.tags.length === 0 ? (
-            <div className="boundary-empty">这个节点还没有执行过任务。</div>
+            <EmptyState text="这个节点还没有执行过任务。" />
           ) : (
             <table className="boundary-table">
               <thead>
@@ -54,7 +66,7 @@ function ProfileSection({ profiles, pct }: { profiles: NodeProfile[]; pct: (v: n
               </tbody>
             </table>
           )}
-        </div>
+        </Collapse>
       ))}
     </section>
   );
@@ -64,6 +76,7 @@ export function BoundaryPage() {
   const [report, setReport] = useState<BoundaryStateMsg["report"] | null>(null);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState("");
+  const [openTags, setOpenTags] = useState<string[]>([]);
 
   const refresh = useCallback(() => {
     setLoading(true);
@@ -91,6 +104,8 @@ export function BoundaryPage() {
   const rows = report?.rows ?? [];
   const weak = rows.filter((r) => r.status === "weak").length;
   const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
+  const toggle = (tag: string) =>
+    setOpenTags((prev) => (prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]));
 
   return (
     <div className="boundary-page">
@@ -102,7 +117,7 @@ export function BoundaryPage() {
         <button type="button" onClick={refresh}>{loading ? "载入中…" : "↻ 刷新"}</button>
       </header>
 
-      {notice && <div className="boundary-notice">{notice}</div>}
+      {notice && <Notice onClose={() => setNotice("")}>{notice}</Notice>}
       <div className="boundary-summary">
         <div className="boundary-stat"><span>样本数</span><b>{report?.total ?? 0}</b></div>
         <div className="boundary-stat" title="纯聊天等没有可核对结果的任务，不算成功也不算失败，不进成功率分母"><span>无法判定</span><b>{report?.undecided ?? 0}</b></div>
@@ -112,60 +127,90 @@ export function BoundaryPage() {
       </div>
 
       {rows.length === 0 ? (
-        <div className="boundary-empty">
-          还没有能力边界数据。完成任务并产生用户反馈后，这里会按能力标签点亮。
-        </div>
+        <EmptyState text="还没有能力边界数据。"
+                    hint="完成任务并产生用户反馈后，这里会按能力标签点亮。" />
       ) : (
         <div className="boundary-table-wrap">
           <table className="boundary-table">
             <thead>
               <tr>
-                <th>能力标签</th><th>样本</th><th>成功率 / Wilson 区间</th>
-                <th>返工率</th><th>平均 token</th><th>正向</th><th>相对基线</th><th>状态</th>
+                <th>能力标签</th><th>样本</th><th>成功率</th><th>相对基线</th><th>状态</th>
               </tr>
             </thead>
             <tbody>
               {rows.map((row) => {
                 const ciLow = row.success_ci[0] ?? 0;
                 const ciHigh = row.success_ci[1] ?? 0;
+                const decided = row.decided ?? (row.total - (row.undecided ?? 0));
+                const open = openTags.includes(row.tag);
                 return (
-                  <tr key={row.tag}>
-                    <td className="boundary-tag">{row.tag}</td>
-                    <td title={[
-                      row.undecided ? `其中 ${row.undecided} 条无法判定，不进成功率分母` : "",
-                      row.excluded ? `另有 ${row.excluded} 条早于修复基线，不计入` : "",
-                    ].filter(Boolean).join("；") || undefined}>
-                      {row.total}
-                      {row.undecided ? <small> · 可判定 {row.decided ?? row.total - row.undecided}</small> : null}
-                      {row.excluded ? <small> · 修复前排除 {row.excluded}</small> : null}
-                    </td>
-                    <td>
-                      <div className="boundary-bar" title={`${pct(ciLow)}–${pct(ciHigh)}`}>
-                        <span style={{ width: `${row.success_rate * 100}%` }} />
-                        <i style={{ left: `${ciLow * 100}%` }} />
-                        <i style={{ left: `${ciHigh * 100}%` }} />
-                      </div>
-                      <small>{pct(row.success_rate)} · [{pct(ciLow)}, {pct(ciHigh)}]</small>
-                    </td>
-                    <td>{pct(row.rework_rate)}</td>
-                    <td>{row.avg_tokens.toLocaleString("zh-CN")}</td>
-                    <td>{row.positive}</td>
-                    <td className={row.baseline_gap < 0 ? "boundary-neg" : "boundary-pos"}>
-                      {row.baseline_gap >= 0 ? "+" : ""}{(row.baseline_gap * 100).toFixed(1)}pp
-                    </td>
-                    <td>
-                      <span className={`boundary-status st-${row.status}`}>
-                        {STATUS_LABEL[row.status]}
-                      </span>
-                      {row.status === "weak" && (
-                        <button type="button" className="boundary-trigger"
-                                title="生成 shadow 候选；不进路由、不自动生效"
-                                onClick={() => void ipc.triggerRsi([row.tag])}>
-                          生成候选
+                  <Fragment key={row.tag}>
+                    <tr className={open ? "boundary-row-open" : undefined}>
+                      <td>
+                        <button type="button" className="boundary-row-toggle" aria-expanded={open}
+                                onClick={() => toggle(row.tag)}>
+                          {open ? "▾" : "▸"}<span>{row.tag}</span>
                         </button>
-                      )}
-                    </td>
-                  </tr>
+                      </td>
+                      <td title={[
+                        row.undecided ? `其中 ${row.undecided} 条无法判定，不进成功率分母` : "",
+                        row.excluded ? `另有 ${row.excluded} 条早于修复基线，不计入` : "",
+                      ].filter(Boolean).join("；") || undefined}>
+                        {row.total}
+                        {row.undecided ? <small> · 可判定 {decided}</small> : null}
+                        {row.excluded ? <small> · 修复前排除 {row.excluded}</small> : null}
+                      </td>
+                      <td>
+                        <div className="boundary-bar" title={`${pct(ciLow)}–${pct(ciHigh)}`}>
+                          <span style={{ width: `${row.success_rate * 100}%` }} />
+                          <i style={{ left: `${ciLow * 100}%` }} />
+                          <i style={{ left: `${ciHigh * 100}%` }} />
+                        </div>
+                        <small>{pct(row.success_rate)}</small>
+                      </td>
+                      <td className={row.baseline_gap < 0 ? "boundary-neg" : "boundary-pos"}>
+                        {row.baseline_gap >= 0 ? "+" : ""}{(row.baseline_gap * 100).toFixed(1)}pp
+                      </td>
+                      <td>
+                        <span className={`boundary-status st-${row.status}`}>
+                          {STATUS_LABEL[row.status]}
+                        </span>
+                      </td>
+                    </tr>
+                    {open && (
+                      <tr className="boundary-detail-row">
+                        <td colSpan={5}>
+                          <div className="boundary-detail-grid">
+                            <div className="boundary-detail-item">
+                              <span>Wilson 区间</span><b>[{pct(ciLow)}, {pct(ciHigh)}]</b>
+                            </div>
+                            <div className="boundary-detail-item">
+                              <span>返工率</span><b>{pct(row.rework_rate)}</b>
+                            </div>
+                            <div className="boundary-detail-item">
+                              <span>平均 token</span><b>{row.avg_tokens.toLocaleString("zh-CN")}</b>
+                            </div>
+                            <div className="boundary-detail-item">
+                              <span>正向反馈</span><b>{row.positive}</b>
+                            </div>
+                            <div className="boundary-detail-item">
+                              <span>可判定 / 无法判定 / 修复前</span>
+                              <b>{decided} / {row.undecided ?? 0} / {row.excluded ?? 0}</b>
+                            </div>
+                          </div>
+                          {row.status === "weak" && (
+                            <div className="boundary-detail-actions">
+                              <button type="button" className="boundary-trigger"
+                                      title="生成 shadow 候选；不进路由、不自动生效"
+                                      onClick={() => void ipc.triggerRsi([row.tag])}>
+                                生成候选
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
                 );
               })}
             </tbody>

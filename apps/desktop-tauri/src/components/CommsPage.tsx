@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ipc } from "../lib/ipc";
+import { EmptyState } from "./EmptyState";
 import type { ChatEntry, ChatStateMsg, ConversationInfo } from "../types/ipc";
 import { ModalInput, ModalSelect } from "./Dialog";
 
@@ -76,7 +77,7 @@ export function CommsPage() {
             </button>
           ))}
           {(state?.conversations ?? []).length === 0 && (
-            <div className="side-empty">（还没有会话）</div>
+            <EmptyState text="还没有会话。" hint="点「建群」开一个。" />
           )}
         </div>
         <div className="comms-btns">
@@ -105,7 +106,7 @@ export function CommsPage() {
             </button>
           ))}
           {(state?.external ?? []).length === 0 && (
-            <div className="side-empty">（没有外部智能体）</div>
+            <EmptyState text="没有外部智能体。" />
           )}
         </div>
       </div>
@@ -114,7 +115,7 @@ export function CommsPage() {
         <div className="comms-target">{current ? current.name : "选择一个会话"}</div>
         <div className="comms-scroll" ref={scrollRef}>
           {entries.length === 0 && (
-            <div className="side-empty">{target ? "还没有消息，发一条吧。" : "选择会话后开始聊天…"}</div>
+            <EmptyState text={target ? "还没有消息，发一条吧。" : "选择会话后开始聊天…"} />
           )}
           {entries.map((e, i) => (
             <div key={i} className={`comms-msg ${e.own ? "own" : ""}`}>

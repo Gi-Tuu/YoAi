@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ipc } from "../lib/ipc";
+import { Notice } from "./Notice";
 import type { RsiMetaStateMsg } from "../types/ipc";
 
 export function MetaPage() {
@@ -31,9 +32,9 @@ export function MetaPage() {
         </div>
         <button type="button" onClick={refresh}>↻ 刷新</button>
       </header>
-      {notice && <div className="boundary-notice">{notice}</div>}
+      {notice && <Notice onClose={() => setNotice("")}>{notice}</Notice>}
 
-      <section className="mcp-card" style={{ marginBottom: "var(--sp-3)" }}>
+      <section className="mcp-card card-gap">
         <h3>当前生效：v{active?.version ?? "—"}</h3>
         {active && (
           <div className="meta-grid">

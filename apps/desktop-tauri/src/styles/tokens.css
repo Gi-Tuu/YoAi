@@ -6,6 +6,8 @@
  * 字体角色：界面雅黑 / 标题宋体 / 数字 Georgia / 代码 Consolas。
  * 字号阶梯：cap10.5 note11.5 body12.5 lead13 h3=15 h2=16 h1=19 code22 num26 date40。
  * 缓动：cubic-bezier(.2,.7,.3,1)。
+ * 有意例外（2026-12-09 记录，别当违规改掉）：对话页的输入区（圆角 + 阴影）、会话抽屉与侧卡阴影、
+ * 右侧方块漂移动画、消息动作条半透明常驻，都是项目所有者设计的对话页语言，只在对话页内使用。
  */
 :root {
   /* 色板（纸墨档，原值） */
@@ -40,6 +42,7 @@
   --font-title: "SimSun", "Songti SC", "STSong", serif;           /* 标题宋体 */
   --font-num: Georgia, "Times New Roman", serif;                  /* 数字 */
   --mono: Consolas, "Cascadia Code", monospace;                   /* 代码 */
+  --font-mono: var(--mono);                                      /* 历史别名：diff / 路径 / JSON 文本框用 */
 
   /* 字号阶梯 */
   --fs-cap: 10.5px; --fs-note: 11.5px; --fs-body: 12.5px;
@@ -48,6 +51,7 @@
 
   /* 间距 / 圆角（零圆角）/ 缓动 */
   --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px;
+  --sp-6: 32px;          /* 页面外边距用（原先只有 CSS 引用、没有定义，导致整条 padding 失效） */
   --radius: 0; --radius-sm: 0;
   --ease: cubic-bezier(.2, .7, .3, 1);
   --fast: 120ms; --normal: 220ms;

@@ -133,80 +133,97 @@ export function SideCards({ snap, extraCards = [], onFilesOpen, toolNotice }: {
     return { x, y, width, height };
   });
   const occupied = [...panels];
+  const baseCount = cards.length - extraCards.length;
+  // 资料组（事实 / 目标 / 本轮记忆）与工具组（浏览器 / 终端 / 查看文件）之间的分隔线：
+  // 取两组相邻方块实际落点的中点；任一侧正展开成卡片时不画，避免压住卡片。
+  const placed: { tile: boolean; y: number; height: number }[] = [];
+
+  const items = cards.map(({ id, title, panelTitle = title, count, body, icon }, index) => {
+    const layer = open.findIndex((panel) => panel.id === id);
+    const panel = open[layer];
+    const targetY = space.height / 2 + (index - (cards.length - 1) / 2) * (tileSize + TILE_GAP);
+    const idForPanel = panelId + id;
+    const geometry = panels[layer];
+    if (panel && geometry) {
+      const { x, y, width, height } = geometry;
+      placed.push({ tile: false, y, height });
+      return (
+        <section key={id} id={idForPanel} className="side-card" aria-label={panelTitle}
+                 data-pinned={panel.pinned}
+                 style={{ width, height, top: y, left: x,
+                   zIndex: layer + 1,
+                   transformOrigin: `${panel.x * space.width - x + width / 2}px ${panel.anchor * space.height - y + height / 2}px` }}
+                 onPointerEnter={() => cancelTimer(id)}
+                 onPointerLeave={() => { if (!panel.pinned) afterHover(id, () => dismiss(id)); }}
+                 onClick={() => expand(id, panel.anchor, panel.x, true)}
+                 onFocus={() => cancelTimer(id)}
+                 onBlur={(event) => {
+                   if (!panel.pinned && !event.currentTarget.contains(event.relatedTarget)) dismiss(id);
+                 }}>
+          <div className="side-card-surface">
+            <header>{panelTitle}
+              {panel.pinned && (
+                <button type="button" className="side-card-close" aria-label={`收起${title}`}
+                        onClick={(event) => { event.stopPropagation(); dismiss(id, true); }}>×</button>
+              )}
+            </header>
+            {icon ? <>
+              {toolNotice && <div className="tool-notice">{toolNotice}</div>}
+              {body}
+            </> : (
+              <div className="side-card-body" tabIndex={0}
+                   onKeyDown={(event) => { if (event.key === "Enter") expand(id, panel.anchor, panel.x, true); }}>{body}</div>
+            )}
+          </div>
+        </section>
+      );
+    }
+    const half = tileSize / 2;
+    const center = space.width / 2;
+    const valid = (x: number, y: number) =>
+      occupied.every((item) => Math.abs(y - item.y) >= item.height / 2 + half + EDGE ||
+        Math.abs(x - item.x) >= item.width / 2 + half + EDGE);
+    const candidates = [clampY(targetY, half), ...occupied.flatMap((item) =>
+      [item.y - item.height / 2 - half - EDGE, item.y + item.height / 2 + half + EDGE])]
+      .filter((y) => y === clampY(y, half))
+      .sort((a, b) => Math.abs(a - targetY) - Math.abs(b - targetY));
+    const aligned = candidates.find((y) => valid(center, y));
+    const fallback = Math.min(center, ...panels.map((item) => item.x - item.width / 2 - half - EDGE));
+    const left = aligned === undefined ? fallback : center;
+    const y = aligned ?? candidates.find((candidate) => valid(left, candidate)) ?? clampY(targetY, half);
+    occupied.push({ x: left, y, width: tileSize, height: tileSize });
+    placed.push({ tile: true, y, height: tileSize });
+    const anchor = y / space.height;
+    return (
+      <button key={id} className="side-tile" type="button" style={{ top: y, left, width: tileSize }}
+              aria-expanded={false} aria-controls={idForPanel}
+              onPointerEnter={(event) => {
+                if (event.pointerType !== "touch") afterHover(id, () => expand(id, anchor, left / space.width));
+              }}
+              onPointerLeave={() => cancelTimer(id)}
+              onClick={() => expand(id, anchor, left / space.width, true)}>
+        {icon && <span className="dock-icon" aria-hidden="true">{icon}</span>}
+        <span>{title}</span>
+        {count !== undefined && <span className="count">{count}</span>}
+      </button>
+    );
+  });
+
+  const above = placed[baseCount - 1];
+  const below = placed[baseCount];
+  const separatorTop = above && below && above.tile && below.tile
+    ? (above.y + above.height / 2 + (below.y - below.height / 2)) / 2
+    : null;
 
   return (
     <aside className="side-cards" aria-label="会话资料与工具" ref={rail}
            onKeyDown={(event) => {
              if (event.key === "Escape") setOpen((previous) => previous.filter((panel) => panel.pinned));
            }}>
-      {cards.map(({ id, title, panelTitle = title, count, body, icon }, index) => {
-        const layer = open.findIndex((panel) => panel.id === id);
-        const panel = open[layer];
-        const targetY = space.height / 2 + (index - (cards.length - 1) / 2) * (tileSize + TILE_GAP);
-        const idForPanel = panelId + id;
-        const geometry = panels[layer];
-        if (panel && geometry) {
-          const { x, y, width, height } = geometry;
-          return (
-            <section key={id} id={idForPanel} className="side-card" aria-label={panelTitle}
-                     data-pinned={panel.pinned}
-                     style={{ width, height, top: y, left: x,
-                       zIndex: layer + 1,
-                       transformOrigin: `${panel.x * space.width - x + width / 2}px ${panel.anchor * space.height - y + height / 2}px` }}
-                     onPointerEnter={() => cancelTimer(id)}
-                     onPointerLeave={() => { if (!panel.pinned) afterHover(id, () => dismiss(id)); }}
-                     onClick={() => expand(id, panel.anchor, panel.x, true)}
-                     onFocus={() => cancelTimer(id)}
-                     onBlur={(event) => {
-                       if (!panel.pinned && !event.currentTarget.contains(event.relatedTarget)) dismiss(id);
-                     }}>
-              <div className="side-card-surface">
-                <header>{panelTitle}
-                  {panel.pinned && (
-                    <button type="button" className="side-card-close" aria-label={`收起${title}`}
-                            onClick={(event) => { event.stopPropagation(); dismiss(id, true); }}>×</button>
-                  )}
-                </header>
-                {icon ? <>
-                  {toolNotice && <div className="tool-notice">{toolNotice}</div>}
-                  {body}
-                </> : (
-                  <div className="side-card-body" tabIndex={0}
-                       onKeyDown={(event) => { if (event.key === "Enter") expand(id, panel.anchor, panel.x, true); }}>{body}</div>
-                )}
-              </div>
-            </section>
-          );
-        }
-        const half = tileSize / 2;
-        const center = space.width / 2;
-        const valid = (x: number, y: number) =>
-          occupied.every((item) => Math.abs(y - item.y) >= item.height / 2 + half + EDGE ||
-            Math.abs(x - item.x) >= item.width / 2 + half + EDGE);
-        const candidates = [clampY(targetY, half), ...occupied.flatMap((item) =>
-          [item.y - item.height / 2 - half - EDGE, item.y + item.height / 2 + half + EDGE])]
-          .filter((y) => y === clampY(y, half))
-          .sort((a, b) => Math.abs(a - targetY) - Math.abs(b - targetY));
-        const aligned = candidates.find((y) => valid(center, y));
-        const fallback = Math.min(center, ...panels.map((item) => item.x - item.width / 2 - half - EDGE));
-        const left = aligned === undefined ? fallback : center;
-        const y = aligned ?? candidates.find((candidate) => valid(left, candidate)) ?? clampY(targetY, half);
-        occupied.push({ x: left, y, width: tileSize, height: tileSize });
-        const anchor = y / space.height;
-        return (
-          <button key={id} className="side-tile" type="button" style={{ top: y, left, width: tileSize }}
-                  aria-expanded={false} aria-controls={idForPanel}
-                  onPointerEnter={(event) => {
-                    if (event.pointerType !== "touch") afterHover(id, () => expand(id, anchor, left / space.width));
-                  }}
-                  onPointerLeave={() => cancelTimer(id)}
-                  onClick={() => expand(id, anchor, left / space.width, true)}>
-            {icon && <span className="dock-icon" aria-hidden="true">{icon}</span>}
-            <span>{title}</span>
-            {count !== undefined && <span className="count">{count}</span>}
-          </button>
-        );
-      })}
+      {items}
+      {separatorTop !== null && (
+        <span className="side-sep" aria-hidden="true" style={{ top: separatorTop }} />
+      )}
     </aside>
   );
 }

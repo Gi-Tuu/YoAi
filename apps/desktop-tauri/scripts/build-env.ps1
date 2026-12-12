@@ -1,10 +1,13 @@
-# Tauri 构建环境准备（Windows PowerShell）
+﻿# Tauri 构建环境准备（Windows PowerShell）
 # 作用：把 MSVC 的 link.exe 放到 PATH 最前，压过 Git Bash 的 GNU link.exe，
-#       并注入 VC 的 include/lib 环境变量（vcvars64）。
+#       并注入 VC 的 include/lib 环境变量（优先 DevShell，回退 vcvars64）。
 #
 # 用法（在 PowerShell 里）：
 #   .\scripts\build-env.ps1        # 只设置当前会话环境
 #   .\scripts\build-env.ps1 -Build # 设置环境并直接构建
+#
+# 编码要求：本文件含中文注释，必须存成 UTF-8 with BOM。
+# Windows PowerShell 5.1 会把无 BOM 的 UTF-8 当 ANSI 解析，注释里的中文会变成乱码并连带解析错位。
 
 param([switch]$Build)
 
@@ -28,23 +31,30 @@ if (-not $vsPath) {
 }
 if (-not $vsPath) { throw "VS install not found - install VS Build Tools first" }
 
-# 3. 找 vcvars64.bat
-$vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
-if (-not (Test-Path $vcvars)) { throw "vcvars64.bat not found: $vcvars" }
-
-# 4. 用 cmd 执行 vcvars64 并把环境导入当前 PowerShell
-$envLines = cmd /c "`"$vcvars`" `"&&`" set"
-foreach ($line in $envLines) {
-  if ($line -match "^([^=]+)=(.*)$") {
-    $name = $Matches[1]
-    $value = $Matches[2]
-    if ($name -eq "PATH" -or $name -eq "INCLUDE" -or $name -eq "LIB" -or $name -eq "LIBPATH") {
-      [Environment]::SetEnvironmentVariable($name, $value, "Process")
+# 3. 注入 VC 环境：优先用 VS 自带的 DevShell 模块（PowerShell 原生，不经过 cmd）；
+#    找不到模块时回退到 vcvars64.bat。
+#    注意：回退分支必须用 `call "<vcvars64>" && set` 这种单字符串写法——cmd /c 会剥掉最外层
+#    引号；早期版本把 `&&` 也用引号包起来，cmd 会把它当成参数，报 `'" set"' is not recognized`。
+$devShell = Join-Path $vsPath "Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+if (Test-Path $devShell) {
+  Import-Module $devShell
+  Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64"
+} else {
+  $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+  if (-not (Test-Path $vcvars)) { throw "vcvars64.bat not found: $vcvars" }
+  $envLines = cmd /c ('call "' + $vcvars + '" && set')
+  foreach ($line in $envLines) {
+    if ($line -match "^([^=]+)=(.*)$") {
+      $name = $Matches[1]
+      $value = $Matches[2]
+      if ($name -eq "PATH" -or $name -eq "INCLUDE" -or $name -eq "LIB" -or $name -eq "LIBPATH") {
+        [Environment]::SetEnvironmentVariable($name, $value, "Process")
+      }
     }
   }
 }
 
-# 5. 验证：link.exe 必须是 MSVC 版（不是 Git Bash 的 GNU link）
+# 4. 验证：link.exe 必须是 MSVC 版（不是 Git Bash 的 GNU link）
 $linkPath = (Get-Command link.exe -ErrorAction SilentlyContinue).Source
 if (-not $linkPath -or $linkPath -notmatch "Visual Studio") {
   throw "link.exe is not MSVC (current: $linkPath). Check PATH vs Git Bash."

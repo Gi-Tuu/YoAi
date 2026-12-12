@@ -8,6 +8,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ipc } from "../lib/ipc";
+import { Collapse } from "./Collapse";
+import { Notice } from "./Notice";
 import type {
   ScheduleJob, ScheduleJobDraft, ScheduleRun, ScheduleRunState, ScheduleTrigger,
   ScheduleTriggerKind,
@@ -263,6 +265,24 @@ function JobForm({ initial, readOnly, onSave, onCancel }: {
 
 // ---------------- 运行记录 ----------------
 
+const RUNS_PREVIEW = 5;
+
+/** 运行记录收纳：默认只展开最近 5 条，更多点一次再看。 */
+function RunsSection({ title, runs, showJob }: { title: string; runs: ScheduleRun[]; showJob: boolean }) {
+  const [showAll, setShowAll] = useState(false);
+  const visible = showAll ? runs : runs.slice(0, RUNS_PREVIEW);
+  return (
+    <Collapse title={`${title}（${runs.length}）`} defaultOpen>
+      <RunList runs={visible} showJob={showJob} />
+      {runs.length > RUNS_PREVIEW && (
+        <button type="button" className="boundary-trigger" onClick={() => setShowAll((v) => !v)}>
+          {showAll ? `只看最近 ${RUNS_PREVIEW} 条` : `展开全部 ${runs.length} 条`}
+        </button>
+      )}
+    </Collapse>
+  );
+}
+
 function RunList({ runs, showJob }: { runs: ScheduleRun[]; showJob: boolean }) {
   if (runs.length === 0) return <div className="side-empty">还没有运行记录。</div>;
   return (
@@ -379,7 +399,9 @@ export function SchedulerPage({ onOpenSession }: { onOpenSession?: (sessionId: s
           定时任务已关闭：移除环境变量 <code>YOAI_SCHEDULER=0</code> 后重启 YoAi。现在只能查看，不能修改。
         </div>
       )}
-      {notice && <div className={`boundary-notice ${notice.ok ? "" : "sched-notice-bad"}`}>{notice.text}</div>}
+      {notice && (
+        <Notice kind={notice.ok ? "ok" : "error"} onClose={() => setNotice(null)}>{notice.text}</Notice>
+      )}
 
       <div className="sched-layout">
         <section className="sched-list">
@@ -446,15 +468,11 @@ export function SchedulerPage({ onOpenSession }: { onOpenSession?: (sessionId: s
               </div>
               {current.disabled_reason && <div className="sched-denied">{current.disabled_reason}</div>}
               <JobForm initial={formInitial} readOnly={readOnly} onSave={save} onCancel={() => setSelected(null)} />
-              <h3>运行记录</h3>
-              <RunList runs={runs} showJob={false} />
+              <RunsSection title="运行记录" runs={runs} showJob={false} />
             </>
           )}
           {selected === null && (
-            <>
-              <h3>最近运行</h3>
-              <RunList runs={runs} showJob />
-            </>
+            <RunsSection title="最近运行" runs={runs} showJob />
           )}
           {selected && selected !== "new" && !current && (
             <div className="side-empty">这个任务已经不存在了。</div>

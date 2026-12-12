@@ -167,6 +167,8 @@ export default function App() {
   const [attachments, setAttachments] = useState<AttachmentInfo[]>([]);
   const [ready, setReady] = useState(false);
   const [err, setErr] = useState("");
+  const [toast, setToast] = useState("");   // 成功类提示：输入区上方 2.5s 自动消失，不占 error-bar
+  const [navFlags, setNavFlags] = useState({ weak: 0, schedulerOff: false });   // 导航徽标：薄弱边界数 / 定时是否被关闭
   const [floating, setFloating] = useState(false);
   const savedWindow = useRef<Awaited<ReturnType<typeof shrinkWindow>> | null>(null);
   const changingWindow = useRef(false);
@@ -207,17 +209,28 @@ export default function App() {
   useEffect(() => {
     const off = ipc.onMessage((m) => {
       setMsgs((prev) => [...prev, m]);   // 所有 runtime 消息进入消费队列
-      if (m.type === "ready") setReady(true);
+      if (m.type === "ready") {
+        setReady(true);
+        // 导航徽标：握手后拉一次边界与定时状态，之后随 runtime 推送更新
+        void ipc.getBoundary().catch(() => {});
+        void ipc.getScheduleState().catch(() => {});
+      }
+      if (m.type === "boundary.state") {
+        setNavFlags((prev) => ({ ...prev, weak: m.report.rows.filter((r) => r.status === "weak").length }));
+      }
+      if (m.type === "schedule.state") {
+        setNavFlags((prev) => ({ ...prev, schedulerOff: m.enabled === false }));
+      }
       if (m.type === "error" && (m.stage === "startup" || (m.stage === "protocol" && !m.run_id))) setErr(m.message);
       if (m.type === "attachment.ready") {
         setAttachments((prev) => [...prev, m.attachment]);
       }
       if (m.type === "message.updated") {
-        setErr(m.kind === "retract" ? "已撤回该提问及其回答" :
+        setToast(m.kind === "retract" ? "已撤回该提问及其回答" :
           m.kind === "edit" ? "已按编辑内容重新生成" : "已重新生成回答");
       }
       if (m.type === "share.exported") {
-        setErr(`已导出到 ${m.path}`);
+        setToast(`已导出到 ${m.path}`);
       }
       if (m.type === "error" && ["file", "message", "share", "browser"].includes(m.stage)) {
         setErr(m.message);
@@ -230,6 +243,13 @@ export default function App() {
     void ipc.connect().catch((e) => setErr(String(e)));
     return () => { off(); void ipc.shutdown().catch(() => {}); };
   }, []);
+
+  // 成功类提示 2.5s 自动消失（已复制 / 已导出 / 已撤回 / 已重新生成）
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(""), 2500);
+    return () => clearTimeout(timer);
+  }, [toast]);
 
   // snapshot：更新会话/侧栏数据；current_id 变化时清空 run 视图
   useEffect(() => {
@@ -313,7 +333,7 @@ export default function App() {
         area.value = text; document.body.appendChild(area); area.select();
         document.execCommand("copy"); area.remove();
       }
-      setErr("已复制到剪贴板");
+      setToast("已复制到剪贴板");
     } catch (e) { setErr(`复制失败：${String(e)}`); }
   }, []);
 
@@ -499,18 +519,33 @@ export default function App() {
                 onClick={() => setPage("comms")}>通讯</button>
         <button className={`nav-item ${page === "galaxy" ? "active" : ""}`} title="星球系" aria-current={page === "galaxy" ? "page" : undefined}
                 onClick={() => setPage("galaxy")}>星球</button>
-        <button className={`nav-item ${page === "schedule" ? "active" : ""}`} title="定时任务" aria-current={page === "schedule" ? "page" : undefined}
-                onClick={() => setPage("schedule")}>定时</button>
-        <button className={`nav-item ${page === "boundary" ? "active" : ""}`} title="能力边界看板" aria-current={page === "boundary" ? "page" : undefined}
-                onClick={() => setPage("boundary")}>边界</button>
+        <button className={`nav-item ${page === "schedule" ? "active" : ""}`}
+                title={navFlags.schedulerOff ? "定时任务 · 已被 YOAI_SCHEDULER=0 关闭" : "定时任务"}
+                aria-current={page === "schedule" ? "page" : undefined}
+                onClick={() => setPage("schedule")}>
+          定时
+          {navFlags.schedulerOff && <span className="nav-dot warn" aria-hidden="true" />}
+        </button>
+        <button className={`nav-item ${page === "boundary" ? "active" : ""}`}
+                title={navFlags.weak > 0 ? `能力边界看板 · ${navFlags.weak} 项薄弱` : "能力边界看板"}
+                aria-current={page === "boundary" ? "page" : undefined}
+                onClick={() => setPage("boundary")}>
+          边界
+          {navFlags.weak > 0 && <span className="nav-dot" aria-hidden="true" />}
+        </button>
         <button className={`nav-item ${page === "mcp" ? "active" : ""}`} title="MCP 扩展" aria-current={page === "mcp" ? "page" : undefined}
                 onClick={() => setPage("mcp")}>MCP</button>
         <button className={`nav-item ${page === "skill" ? "active" : ""}`} title="技能包" aria-current={page === "skill" ? "page" : undefined}
                 onClick={() => setPage("skill")}>技能</button>
         <button className={`nav-item ${page === "meta" ? "active" : ""}`} title="元策略" aria-current={page === "meta" ? "page" : undefined}
                 onClick={() => setPage("meta")}>元策略</button>
-        <button className={`nav-item ${page === "model" ? "active" : ""}`} title="模型配置" aria-current={page === "model" ? "page" : undefined}
-                onClick={() => setPage("model")}>模型</button>
+        <button className={`nav-item ${page === "model" ? "active" : ""}`}
+                title={offlineDemo ? "模型配置 · 当前是离线演示模式" : "模型配置"}
+                aria-current={page === "model" ? "page" : undefined}
+                onClick={() => setPage("model")}>
+          模型
+          {offlineDemo && <span className="nav-dot warn" aria-hidden="true" />}
+        </button>
         <div className="nav-spacer" />
         <button className="nav-item ghost" title="切换纸墨主题" onClick={toggleTheme}>
           {theme === "light" ? "墨" : "纸"}
@@ -576,6 +611,7 @@ export default function App() {
                   <span>当前未配置真实模型网关，回复由本地演示模型生成，不代表真实 AI 能力。请参照 .env.example 配置你自己的网关。</span>
                 </div>
               )}
+              {toast && <div className="toast" role="status" aria-label="操作提示">{toast}</div>}
               <div className="composer">
                 <div className="composer-toolbar">
                   <button type="button" className="attach-btn" title="添加附件"
@@ -595,6 +631,11 @@ export default function App() {
                       <option value="manual">手批访问</option>
                     </select>
                   </label>
+                  {snap?.model && (
+                    <span className="model-name" title={`当前模型：${snap.model} · 点左侧竖条切换`}>
+                      {snap.model}
+                    </span>
+                  )}
                 </div>
                 {attachments.length > 0 && (
                   <div className="attachment-chips">

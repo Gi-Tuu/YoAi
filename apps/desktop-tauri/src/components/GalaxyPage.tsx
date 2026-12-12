@@ -4,6 +4,9 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ipc } from "../lib/ipc";
+import { Collapse } from "./Collapse";
+import { EmptyState } from "./EmptyState";
+import { Notice } from "./Notice";
 import type { ArchiveNode, TrialRecordMsgData, TrialReportMsgData } from "../types/ipc";
 
 const W = 760;
@@ -154,69 +157,89 @@ export function GalaxyPage() {
         <button className="ghost galaxy-refresh" onClick={refresh}>
           {loading ? "载入中…" : "↻ 刷新星图"}
         </button>
+        <div className="galaxy-legend">
+          生命周期：● <span className="lc lc-active">active 运行中</span> ·
+          ● <span className="lc lc-probation">probation 试用</span> ·
+          ● <span className="lc lc-candidate">candidate 候选</span> ·
+          ● <span className="lc lc-retired">retired 已退役</span>
+          <div className="galaxy-sub">恒星=根节点 · 行星=专家 · 轨道=血统 · 光晕=生命周期</div>
+        </div>
       </div>
 
       <aside className="galaxy-detail">
-        {notice && <div className="boundary-notice">{notice}</div>}
+        {notice && <Notice onClose={() => setNotice("")}>{notice}</Notice>}
         <div className="comms-label">节点详情</div>
-        {!sel && <div className="side-empty">点击一颗星球查看专家节点详情…</div>}
+        {!sel && <EmptyState text="点击一颗星球查看专家节点详情…" />}
         {sel && (
           <div className="node-detail">
-            <div className="node-line"><b>{sel.name}</b></div>
-            <div className="node-line">ID：{sel.id}　版本：v{sel.version}</div>
-            <div className="node-line">生命周期：<span className={`lc lc-${sel.lifecycle}`}>{sel.lifecycle}</span></div>
-            {sel.lifecycle === "candidate" && (
-              <button type="button" className="boundary-trigger"
-                      title="用 held-out validation 证据做 child/parent 成对验证；不晋升"
-                      onClick={() => void ipc.validateCandidate(sel.id)}>
-                验证候选
-              </button>
-            )}
-            {sel.lifecycle === "probation" && (
-              <div className="evo-trial-actions">
+            <Collapse title="身份" defaultOpen>
+              <div className="node-line"><b>{sel.name}</b></div>
+              <div className="node-line">ID：{sel.id}　版本：v{sel.version}</div>
+              <div className="node-line">生命周期：<span className={`lc lc-${sel.lifecycle}`}>{sel.lifecycle}</span></div>
+              {sel.lifecycle === "candidate" && (
                 <button type="button" className="boundary-trigger"
-                        title="在当前能力标签上开启受控试用"
-                        onClick={() => void ipc.startTrial(sel.id, `tag:${primaryTag(sel)}`, 20)}>
-                  开始试用
+                        title="用 held-out validation 证据做 child/parent 成对验证；不晋升"
+                        onClick={() => void ipc.validateCandidate(sel.id)}>
+                  验证候选
                 </button>
-                {trial?.node_id === sel.id && (
-                  <>
-                    <button type="button" className="boundary-trigger"
-                            onClick={() => void ipc.trialReport(trial.id)}>
-                      查看试用报告
-                    </button>
-                    <button type="button" className="boundary-trigger"
-                            disabled={!trialReport?.passed}
-                            onClick={() => void ipc.approveActive(trial.id, "本机所有者", "人工批准")}>
-                      批准晋升 active
-                    </button>
-                    <button type="button" className="boundary-trigger"
-                            onClick={() => void ipc.rejectTrial(trial.id, "人工拒绝")}>
-                      拒绝退役
-                    </button>
-                  </>
-                )}
-              </div>
-            )}
-            {trialReport?.node_id === sel.id && (
-              <div className="evo-report">
-                <div>试用样本：子 {trialReport.child_samples} / 父 {trialReport.parent_samples}</div>
-                <div>成功率：{(trialReport.child_rate * 100).toFixed(1)}% / 父 {(trialReport.parent_rate * 100).toFixed(1)}%</div>
-                <div>返工率：{(trialReport.child_rework * 100).toFixed(1)}% / 父 {(trialReport.parent_rework * 100).toFixed(1)}%</div>
-                <div>成本：{trialReport.child_tokens} / 父 {trialReport.parent_tokens} token</div>
-                <div>{trialReport.reason}</div>
-              </div>
-            )}
-            <div className="node-line">父节点：{sel.parent_id || "（根节点）"}</div>
-            <div className="node-line">能力标签：{sel.capability_tags.join("、") || "（无）"}</div>
-            <div className="node-line">工具白名单：{sel.tools.join("、") || "（无）"}</div>
-            <div className="node-line">策略偏好：{sel.strategy_bias || "（默认）"}</div>
-            <div className="node-line">模型档位：{sel.model_tier || "（默认）"}</div>
-            <div className="node-line">修改差异：{sel.diff || "（无）"}</div>
-            <div className="node-line">证据条数：{sel.evidence_count}</div>
+              )}
+              {sel.lifecycle === "probation" && (
+                <div className="evo-trial-actions">
+                  <button type="button" className="boundary-trigger"
+                          title="在当前能力标签上开启受控试用"
+                          onClick={() => void ipc.startTrial(sel.id, `tag:${primaryTag(sel)}`, 20)}>
+                    开始试用
+                  </button>
+                  {trial?.node_id === sel.id && (
+                    <>
+                      <button type="button" className="boundary-trigger"
+                              onClick={() => void ipc.trialReport(trial.id)}>
+                        查看试用报告
+                      </button>
+                      <button type="button" className="boundary-trigger"
+                              disabled={!trialReport?.passed}
+                              onClick={() => void ipc.approveActive(trial.id, "本机所有者", "人工批准")}>
+                        批准晋升 active
+                      </button>
+                      <button type="button" className="boundary-trigger"
+                              onClick={() => void ipc.rejectTrial(trial.id, "人工拒绝")}>
+                        拒绝退役
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+              {sel.lifecycle === "active" && (
+                <button type="button" className="boundary-trigger"
+                        title="检查近 30 天是否退化；命中则自动退役并回退父节点"
+                        onClick={() => void ipc.checkRollback(sel.id)}>
+                  检查回滚
+                </button>
+              )}
+              {trialReport?.node_id === sel.id && (
+                <div className="evo-report">
+                  <div>试用样本：子 {trialReport.child_samples} / 父 {trialReport.parent_samples}</div>
+                  <div>成功率：{(trialReport.child_rate * 100).toFixed(1)}% / 父 {(trialReport.parent_rate * 100).toFixed(1)}%</div>
+                  <div>返工率：{(trialReport.child_rework * 100).toFixed(1)}% / 父 {(trialReport.parent_rework * 100).toFixed(1)}%</div>
+                  <div>成本：{trialReport.child_tokens} / 父 {trialReport.parent_tokens} token</div>
+                  <div>{trialReport.reason}</div>
+                </div>
+              )}
+            </Collapse>
+
+            <Collapse title="能力" defaultOpen>
+              <div className="node-line">父节点：{sel.parent_id || "（根节点）"}</div>
+              <div className="node-line">能力标签：{sel.capability_tags.join("、") || "（无）"}</div>
+              <div className="node-line">工具白名单：{sel.tools.join("、") || "（无）"}</div>
+              <div className="node-line">策略偏好：{sel.strategy_bias || "（默认）"}</div>
+              <div className="node-line">模型档位：{sel.model_tier || "（默认）"}</div>
+              <div className="node-line">修改差异：{sel.diff || "（无）"}</div>
+              <div className="node-line">证据条数：{sel.evidence_count}</div>
+              {sel.prompt_suffix && <div className="node-line">能力提示：{sel.prompt_suffix}</div>}
+            </Collapse>
+
             {(sel.reports?.length ?? 0) > 0 && (
-              <div className="evo-reports">
-                <div className="comms-label">进化审计</div>
+              <Collapse title={<>进化审计 <small>（{sel.reports!.length}）</small></>}>
                 {sel.reports!.map((report) => (
                   <div key={report.id} className="evo-report">
                     <div>{report.created_at} · {report.cause} · {report.triggered ? "已尝试" : "未触发"}</div>
@@ -239,36 +262,23 @@ export function GalaxyPage() {
                     )}
                   </div>
                 ))}
-              </div>
+              </Collapse>
             )}
-            {sel.lifecycle === "active" && (
-              <button type="button" className="boundary-trigger"
-                      title="检查近 30 天是否退化；命中则自动退役并回退父节点"
-                      onClick={() => void ipc.checkRollback(sel.id)}>
-                检查回滚
-              </button>
-            )}
-            {(sel.evidence?.length ?? 0) > 0 && (
-              <div className="evo-evidence">
-                <div className="comms-label">证据索引</div>
-                {sel.evidence!.slice(-8).map((e) => (
+
+            <Collapse title={<>证据索引 <small>（{sel.evidence?.length ?? 0}）</small></>}>
+              {(sel.evidence?.length ?? 0) === 0 ? (
+                <div className="side-empty">还没有关联证据。</div>
+              ) : (
+                sel.evidence!.slice(-8).map((e) => (
                   <div key={e.id} className="evo-evidence-row">
                     {e.kind} · {e.outcome} · {e.task_fingerprint || "无指纹"}
                   </div>
-                ))}
-              </div>
-            )}
-            <div className="node-line">创建时间：{sel.created_at || "—"}</div>
-            {sel.prompt_suffix && <div className="node-line">能力提示：{sel.prompt_suffix}</div>}
+                ))
+              )}
+              <div className="node-line">创建时间：{sel.created_at || "—"}</div>
+            </Collapse>
           </div>
         )}
-        <div className="galaxy-legend">
-          生命周期：● <span className="lc lc-active">active 运行中</span> ·
-          ● <span className="lc lc-probation">probation 试用</span> ·
-          ● <span className="lc lc-candidate">candidate 候选</span> ·
-          ● <span className="lc lc-retired">retired 已退役</span>
-        </div>
-        <div className="galaxy-sub">恒星=根节点 · 行星=专家 · 轨道=血统 · 光晕=生命周期</div>
       </aside>
     </div>
   );

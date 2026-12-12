@@ -1,7 +1,11 @@
-/** MCP 管理页：查看 server/tool 状态并编辑 servers.json。 */
+/** MCP 管理页：查看 server/tool 状态并编辑 servers.json。
+ *  2026-12-09：JSON 配置收进「高级」折叠区，默认收起。 */
 
 import { useCallback, useEffect, useState } from "react";
 import { ipc } from "../lib/ipc";
+import { Collapse } from "./Collapse";
+import { EmptyState } from "./EmptyState";
+import { Notice } from "./Notice";
 import type { McpStateMsg } from "../types/ipc";
 
 export function McpPage() {
@@ -37,12 +41,14 @@ export function McpPage() {
         </div>
         <button type="button" onClick={refresh}>↻ 刷新</button>
       </header>
-      {notice && <div className="boundary-notice">{notice}</div>}
+      {notice && <Notice onClose={() => setNotice("")}>{notice}</Notice>}
 
       <div className="mcp-grid">
         <section className="mcp-card">
           <h3>Server 状态</h3>
-          {servers.length === 0 && <div className="side-empty">还没有配置 MCP server。</div>}
+          {servers.length === 0 && (
+            <EmptyState text="还没有配置 MCP server。" hint="在下方「高级」里登记 servers.json 后保存并重载。" />
+          )}
           {servers.map(([name, info]) => (
             <div key={name} className="mcp-server">
               <div>
@@ -61,25 +67,26 @@ export function McpPage() {
 
         <section className="mcp-card">
           <h3>已注册工具（{tools.length}）</h3>
-          {tools.length === 0 && <div className="side-empty">暂无 MCP 工具。</div>}
+          {tools.length === 0 && <EmptyState text="暂无 MCP 工具。" />}
           <div className="mcp-tools">
             {tools.map((tool) => <code key={tool}>{tool}</code>)}
           </div>
         </section>
       </div>
 
-      <section className="mcp-card mcp-config">
-        <h3>servers.json</h3>
-        <textarea value={text} onChange={(e) => setText(e.target.value)}
-                  aria-label="MCP 配置" spellCheck={false} />
-        <div className="mcp-actions">
-          <button type="button" onClick={() => void ipc.setMcpConfig(text)}>保存并重载</button>
-          <button type="button" onClick={() => void ipc.reloadMcp()}>仅重载</button>
-        </div>
-        <p className="boundary-note">
-          配置不会上传。headers 里可放本地 token，但日志不会回显配置内容。
-        </p>
-      </section>
+      <Collapse title="高级：servers.json（保存后立即重载）">
+        <section className="mcp-card mcp-config">
+          <textarea value={text} onChange={(e) => setText(e.target.value)}
+                    aria-label="MCP 配置" spellCheck={false} />
+          <div className="mcp-actions">
+            <button type="button" onClick={() => void ipc.setMcpConfig(text)}>保存并重载</button>
+            <button type="button" onClick={() => void ipc.reloadMcp()}>仅重载</button>
+          </div>
+          <p className="boundary-note">
+            配置不会上传。headers 里可放本地 token，但日志不会回显配置内容。
+          </p>
+        </section>
+      </Collapse>
     </div>
   );
 }

@@ -171,15 +171,22 @@ code, pre { font-family: var(--mono); }
   z-index: 3; background: transparent;
 }
 .nav-item {
+  position: relative;
   width: 100%; aspect-ratio: 1; border: 1px solid var(--rule); background: var(--surface-2); color: var(--dim);
   padding: 0; border-radius: var(--radius-sm); font-size: 12px;
 }
 .nav-item:hover { background: var(--accent-soft); color: var(--accent); }
 .nav-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .nav-spacer { flex: 1; }
+/* 导航徽标：右上角 6px 方点（薄弱=朱红 / 提醒=琥珀）；aria-hidden，不改变按钮可访问名 */
+.nav-dot { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; background: var(--bad); }
+.nav-dot.warn { background: var(--warn); }
 
 .window-drag-strip { position: absolute; z-index: 2; inset: 4px var(--window-control-width) auto 0; height: 16px; }
-.main-col > :is(.comms-page, .galaxy-page, .boot-bar, .error-bar) { padding-right: var(--window-control-width); }
+/* 右上角原生窗口控件安全区：只在这一处统一声明，页面不再各自写 padding-right */
+:is(.boundary-head, .main-col > :is(.comms-page, .galaxy-page, .boot-bar, .error-bar)) {
+  padding-right: var(--window-control-width);
+}
 [data-tauri-drag-region] { user-select: none; }
 .window-controls { display: flex; position: absolute; right: var(--window-control-inset, 4px); top: 4px; z-index: 2; }
 .window-control {
@@ -236,6 +243,12 @@ button.ghost:hover { color: var(--accent); background: var(--accent-soft); }
 .side-cards {
   --tile-size: 58px;
   position: relative; z-index: 1; flex: 1 0 68px; min-height: 220px;
+}
+/* 资料组（事实/目标/本轮记忆）与工具组（浏览器/终端/查看文件）之间的分隔线：
+   位置由组件按两组方块实际落点算好，这里只负责画一条 1px 线；不移动方块、不改动画。 */
+.side-sep {
+  position: absolute; left: 10px; right: 10px; height: 1px;
+  background: var(--rule); pointer-events: none;
 }
 
 .dock-icon { font-size: 16px; line-height: 1; color: var(--accent); font-family: var(--mono); }
@@ -556,18 +569,17 @@ button.primary { background: var(--brick); color: var(--on-accent); border-color
 
 /* RSI R1 能力边界看板 */
 .boundary-page { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-5) var(--sp-6); }
-/* 页头按钮避开右上角原生窗口控件（最小化/最大化/关闭） */
-.boundary-head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--sp-3); padding-right: var(--window-control-width); }
-.boundary-head h2 { margin: 0; font-size: var(--fs-h2); font-weight: 500; }
+/* 页面标题行（不做固定页头）：五个页面共用同一套字号 / 字体 / 说明文字 */
+.boundary-head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--sp-3); }
+.boundary-head h2 { margin: 0; font-size: var(--fs-h2); font-weight: 500; font-family: var(--font-title); }
 .boundary-head p { margin: 4px 0 0; font-size: var(--fs-note); color: var(--dim); }
-.boundary-summary { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr));
+.boundary-summary { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: var(--sp-3); margin: var(--sp-4) 0; }
+@media (max-width: 900px) { .boundary-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .boundary-stat { background: var(--surface); border: 1px solid var(--rule);
   border-radius: var(--radius); padding: var(--sp-3); display: flex; flex-direction: column; gap: 4px; }
 .boundary-stat span { font-size: var(--fs-cap); color: var(--dim); }
 .boundary-stat b { font-size: 20px; font-weight: 500; font-family: var(--font-num); }
-.boundary-empty { padding: var(--sp-6); text-align: center; color: var(--weak);
-  border: 1px dashed var(--rule); border-radius: var(--radius); }
 .boundary-table-wrap { border: 1px solid var(--rule); border-radius: var(--radius); overflow: auto; }
 .boundary-table { width: 100%; border-collapse: collapse; font-size: var(--fs-note); }
 .boundary-table th, .boundary-table td { padding: 8px 10px; text-align: left;
@@ -582,15 +594,12 @@ button.primary { background: var(--brick); color: var(--on-accent); border-color
 .boundary-table small { display: block; margin-top: 4px; color: var(--weak); font-family: var(--font-num); }
 .boundary-neg { color: var(--bad); }
 .boundary-pos { color: var(--ok); }
-.boundary-status { padding: 2px 8px; border: 1px solid var(--rule); border-radius: 999px; font-size: var(--fs-cap); }
+.boundary-status { padding: 2px 8px; border: 1px solid var(--rule); border-radius: 0; font-size: var(--fs-cap); }
 .st-healthy { color: var(--ok); border-color: var(--ok); }
 .st-watch { color: var(--warn); border-color: var(--warn); }
 .st-weak { color: var(--bad); border-color: var(--bad); }
 .st-insufficient { color: var(--weak); }
 .boundary-note { font-size: var(--fs-cap); color: var(--weak); margin-top: var(--sp-3); }
-.boundary-notice { margin-top: var(--sp-2); padding: 6px 10px; font-size: var(--fs-note);
-  color: var(--accent); background: var(--accent-soft); border: 1px solid var(--accent);
-  border-radius: var(--radius-sm); }
 .boundary-trigger { display: block; margin-top: 4px; padding: 2px 7px; font-size: var(--fs-cap); }
 
 /* MCP 管理页 */
@@ -625,8 +634,7 @@ button.primary { background: var(--brick); color: var(--on-accent); border-color
 .evo-trial-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: var(--sp-1); }
 .evo-trial-actions .boundary-trigger { margin-top: 0; }
 
-/* 星图节点的进化审计与证据链 */
-.evo-reports, .evo-evidence { margin-top: var(--sp-2); border-top: 1px solid var(--rule); padding-top: var(--sp-1); }
+/* 星图节点的进化审计与证据链（分段标题由 Collapse 承担） */
 .evo-report { padding: var(--sp-1) 0; font-size: var(--fs-cap); color: var(--dim);
   border-bottom: 1px solid var(--rule); line-height: 1.5; }
 .evo-boundaries { font-family: var(--mono); color: var(--ink); }
@@ -639,7 +647,6 @@ button.primary { background: var(--brick); color: var(--on-accent); border-color
 .sched-banner { margin-top: var(--sp-2); padding: 6px 10px; font-size: var(--fs-note); color: var(--warn);
   border: 1px solid var(--warn); background: var(--surface); }
 .sched-banner code { font-family: var(--mono); }
-.sched-notice-bad { color: var(--bad); border-color: var(--bad); }
 .sched-layout { display: grid; grid-template-columns: minmax(240px, 340px) minmax(0, 1fr); gap: var(--sp-3); margin-top: var(--sp-3); }
 .sched-list, .sched-detail { background: var(--surface); border: 1px solid var(--rule); padding: var(--sp-3); min-width: 0; }
 .sched-detail h3 { margin: 0 0 var(--sp-2); font-size: var(--fs-h3); font-weight: 500; font-family: var(--font-title); }
@@ -719,3 +726,85 @@ button.primary { background: var(--brick); color: var(--on-accent); border-color
    之前这里写 color:var(--accent) 导致深红字压深红底，按钮变纯色块看不清。 */
 .model-config-hint { font-size: var(--fs-cap); color: var(--dim); margin-top: var(--sp-3); }
 @media (max-width: 860px) { .model-config-page { padding: var(--sp-3); } }
+
+/* ===== 通用小组件（非对话页共用）：提示条 / 空态 / 折叠区 ===== */
+.notice {
+  display: flex; align-items: baseline; gap: var(--sp-2);
+  margin-top: var(--sp-2); padding: 6px 10px;
+  font-size: var(--fs-note); color: var(--ink);
+  background: var(--surface); border: 1px solid var(--rule); border-left: 3px solid var(--dim);
+}
+.notice.warn { border-left-color: var(--warn); }
+.notice.error { border-left-color: var(--bad); color: var(--bad); }
+.notice.ok { border-left-color: var(--ok); }
+.notice-close { margin-left: auto; padding: 0 4px; border: none; background: transparent; color: var(--dim); }
+.empty-state {
+  padding: var(--sp-4); text-align: center; color: var(--weak);
+  border: 1px dashed var(--rule); font-size: var(--fs-note);
+}
+.empty-state small { display: block; margin-top: 4px; color: var(--dim); font-size: var(--fs-cap); }
+.collapse { border-top: 1px solid var(--rule); margin-top: var(--sp-2); }
+.collapse > summary {
+  cursor: pointer; padding: var(--sp-2) 0; font-size: var(--fs-note);
+  color: var(--dim); list-style: none;
+}
+.collapse > summary::before { content: "▸ "; color: var(--weak); }
+.collapse[open] > summary::before { content: "▾ "; }
+.collapse > summary::-webkit-details-marker { display: none; }
+.collapse-body { padding-bottom: var(--sp-2); }
+
+/* 行内「更多」：次要操作收进这里，主操作留在行内 */
+.more-actions { display: inline-block; }
+.more-actions > summary {
+  cursor: pointer; padding: 3px 9px; border: 1px solid var(--rule);
+  background: var(--surface-2); color: var(--dim); font-size: var(--fs-note); list-style: none;
+}
+.more-actions > summary::-webkit-details-marker { display: none; }
+.more-actions > div { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+
+/* 对话页：成功类提示（已复制 / 已导出 / 已撤回）不再占用顶部 error-bar */
+.toast {
+  margin: 0 var(--sp-3) var(--sp-2); padding: 5px 10px;
+  border: 1px solid var(--rule); border-left: 3px solid var(--ok);
+  background: var(--surface); font-size: var(--fs-note); color: var(--ink);
+}
+/* 当前模型名：竖条 context meter 保持原样，这里只补一行可读文字 */
+.model-name { margin-left: auto; font-size: var(--fs-cap); color: var(--dim); }
+
+/* 边界看板：主表 5 列 + 点击展开详情行 */
+.boundary-row-toggle {
+  display: inline-flex; align-items: center; gap: 6px; padding: 0;
+  border: none; background: transparent; color: var(--ink);
+  font-family: var(--font-mono); font-size: var(--fs-note); cursor: pointer;
+}
+.boundary-row-toggle:hover { color: var(--accent); }
+.boundary-row-open > td { background: var(--surface-2); }
+.boundary-detail-row > td { background: var(--surface); }
+.boundary-detail-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--sp-2) var(--sp-4);
+}
+.boundary-detail-item { display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-note); }
+.boundary-detail-item span { color: var(--dim); font-size: var(--fs-cap); }
+.boundary-detail-item b { font-family: var(--font-num); font-weight: 500; }
+.boundary-detail-actions { display: flex; gap: var(--sp-2); margin-top: var(--sp-2); }
+
+/* 技能市场：列表改表格 */
+.market-card { margin-bottom: var(--sp-3); }
+.market-head { display: flex; justify-content: space-between; align-items: center;
+  gap: var(--sp-2); margin-bottom: var(--sp-2); }
+.card-gap { margin-bottom: var(--sp-3); }
+.market-table { width: 100%; border-collapse: collapse; font-size: var(--fs-note); }
+.market-table th, .market-table td {
+  padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--rule); vertical-align: top;
+}
+.market-table th { background: var(--surface-2); color: var(--dim); font-weight: 500; }
+.market-table tr:last-child td { border-bottom: none; }
+.market-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+
+/* 星球页：图例固定在画布左下角，详情侧栏分段 */
+.galaxy-legend {
+  position: absolute; left: var(--sp-3); bottom: var(--sp-3);
+  padding: 4px 8px; background: var(--bg); border: 1px solid var(--rule);
+}
+.galaxy-detail .collapse:first-of-type { border-top: none; margin-top: 0; }
