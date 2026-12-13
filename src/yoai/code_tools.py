@@ -413,6 +413,58 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
             "output_tail": tail, "ok": code == 0,
         }, ensure_ascii=False)
 
+    def file_outline(path: str) -> str:
+        """列出一个源文件的符号大纲：函数/类名、种类与行号（Python 走 ast，其余语言行级正则）。
+        找定义时先用它定位行号，再精读局部，不要整文件读进来猜。"""
+        import ast as _ast
+        target = _resolve_in_root(base, path)
+        if target is None:
+            return _err(f"path 不在生效根内：{path}")
+        if not target.is_file():
+            return _err(f"不是文件：{path}")
+        try:
+            text = target.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return _err(f"读取文件失败：{exc}")
+        rel = target.relative_to(base.resolve()).as_posix()
+        suffix = target.suffix.lower()
+        symbols: list[dict[str, Any]] = []
+        if suffix == ".py":
+            try:
+                tree = _ast.parse(text)
+            except SyntaxError:
+                tree = None
+            if tree is not None:
+                for node in _ast.walk(tree):
+                    if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                        args = [a.arg for a in (getattr(node.args, "posonlyargs", []) + node.args.args)]
+                        sig = f"{node.name}({', '.join(args)})"
+                        symbols.append({"name": node.name, "kind": "function",
+                                        "line": node.lineno, "signature": sig[:160]})
+                    elif isinstance(node, _ast.ClassDef):
+                        symbols.append({"name": node.name, "kind": "class",
+                                        "line": node.lineno, "signature": f"class {node.name}"})
+                symbols.sort(key=lambda s: s["line"])
+        if not symbols:
+            patterns = [
+                (r"^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)", "function"),
+                (r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(", "function"),
+                (r"^\s*(?:export\s+)?class\s+([A-Za-z_$][\w$]*)", "class"),
+                (r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][\w]*)", "function"),
+                (r"^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_][\w]*)", "function"),
+                (r"^\s*(?:def|class)\s+([A-Za-z_][\w]*)", "function"),
+            ]
+            compiled = [(re.compile(p), kind) for p, kind in patterns]
+            for i, line in enumerate(text.splitlines(), start=1):
+                for rx, kind in compiled:
+                    m = rx.match(line)
+                    if m:
+                        symbols.append({"name": m.group(1), "kind": kind, "line": i,
+                                        "signature": line.strip()[:160]})
+                        break
+        return json.dumps({"path": rel, "symbols": symbols[:300],
+                           "truncated": len(symbols) > 300}, ensure_ascii=False)
+
     return [
         build_spec(grep_search),
         build_spec(glob_files),
@@ -420,14 +472,16 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
         build_spec(git_status),
         build_spec(git_diff),
         build_spec(run_tests),
+        build_spec(file_outline),
     ]
 
 
 #: 代码工具名集合（权限白名单/证据标签/文档共用，避免两处维护漂移）。
 CODE_TOOL_NAMES = frozenset({
     "grep_search", "glob_files", "patch_text", "git_status", "git_diff", "run_tests",
+    "file_outline",
 })
 #: 其中纯只读的（run_tests 执行仓库代码、patch_text 写文件，均不在只读档）。
 CODE_READONLY_TOOL_NAMES = frozenset({
-    "grep_search", "glob_files", "git_status", "git_diff",
+    "grep_search", "glob_files", "git_status", "git_diff", "file_outline",
 })

@@ -270,6 +270,29 @@ def test_agent_wiring_project_mode_root(tmp_path):
     assert any(m["path"] == "src/a.py" for m in out["matches"])
 
 
+def test_file_outline_python_ast_and_other_languages(tmp_path):
+    """file_outline：Python 走 ast 给函数/类+行号+签名；JS 走行级正则；越界拒绝。"""
+    from yoai.code_tools import code_tool_specs
+    proj = tmp_path / "proj"
+    _seed(proj)
+    (proj / "src" / "b.js").write_text(
+        "export function greet(name) {\n  return name;\n}\n"
+        "class Widget {\n}\nconst helper = (x) => x + 1;\n", encoding="utf-8")
+    specs = {s.name: s for s in code_tool_specs(proj)}
+    assert "file_outline" in specs
+    out = json.loads(_call(specs["file_outline"], path="src/a.py"))
+    by_name = {s["name"]: s for s in out["symbols"]}
+    assert by_name["alpha"]["kind"] == "function" and by_name["alpha"]["line"] == 1
+    assert by_name["alpha"]["signature"] == "alpha()"
+    assert by_name["beta"]["line"] == 5
+    out = json.loads(_call(specs["file_outline"], path="src/b.js"))
+    js = {s["name"]: s for s in out["symbols"]}
+    assert js["greet"]["kind"] == "function" and js["greet"]["line"] == 1
+    assert js["Widget"]["kind"] == "class" and js["helper"]["line"] == 6
+    out = json.loads(_call(specs["file_outline"], path="../outside.py"))
+    assert "error" in out
+
+
 def test_whole_file_patch_descriptions_steer_to_patch_text(tmp_path):
     """整文件重写工具的描述须引导小改动用 patch_text（真模型 bench 曾整文件重写小桩）。"""
     from yoai.agent import YoAiAgent
