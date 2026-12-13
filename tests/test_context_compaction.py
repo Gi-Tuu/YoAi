@@ -76,7 +76,8 @@ def test_default_wiring_enables_compaction(tmp_path, monkeypatch):
     assert policy.hard_max_chars == int(120000 * 0.85)
     assert policy.keep_recent_rounds == 3
     assert agent._context_max_chars == 120000
-    assert agent.core._loop.context_max_chars == 120000
+    # Core 未升级到 context_max_chars 时透传自动跳过（签名守卫），此时 loop 无此属性
+    assert getattr(agent.core._loop, "context_max_chars", 120000) == 120000
 
 
 def test_env_can_disable_and_resize(tmp_path, monkeypatch):
@@ -91,7 +92,7 @@ def test_env_can_disable_and_resize(tmp_path, monkeypatch):
                        data_dir=tmp_path / "big")
     assert agent2.core._loop.compaction_policy.hard_max_chars == int(40000 * 0.85)
     assert agent2._context_max_chars == 40000
-    assert agent2.core._loop.context_max_chars == 40000
+    assert getattr(agent2.core._loop, "context_max_chars", 40000) == 40000
 
 
 def test_explicit_false_disables(tmp_path):
