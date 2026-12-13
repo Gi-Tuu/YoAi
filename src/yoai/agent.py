@@ -459,36 +459,12 @@ class YoAiAgent:
                     break
             if cand is None:
                 return _json.dumps({"error": "未找到该文件的改动记录（不在本会话的记录里）。"}, ensure_ascii=False)
-            action = str(cand.get("action", ""))
-            before = str(cand.get("before", ""))
-            after = str(cand.get("after", ""))
-            if action not in ("create", "patch", "patch_text"):
-                return _json.dumps({"error": f"该条记录是 {action} 类型，不可撤销。"}, ensure_ascii=False)
-            if not target.is_file():
-                return _json.dumps({"error": "文件已不存在，无法撤销核对。"}, ensure_ascii=False)
-            try:
-                current = target.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                return _json.dumps({"error": "文件当前不可按文本读取，拒绝撤销。"}, ensure_ascii=False)
-            if current != after:
-                return _json.dumps({"error": "文件在那次修改之后已被改过（当前内容与记录不一致），拒绝撤销以免覆盖新改动；请先重新读取该文件。"}, ensure_ascii=False)
-            restored = ""
-            if action == "create":
-                target.unlink()
-            else:
-                target.write_text(before, encoding="utf-8")
-                restored = before
-            try:
-                store.append(session_id=session_id,
-                             project_id=str(ctx.get("project_id", "")),
-                             run_id=str(ctx.get("run_id", "")),
-                             path=str(path), action="revert",
-                             before=after, after=restored)
-            except Exception:  # noqa: BLE001 - 记录失败不影响已完成的恢复
-                pass
+            result = store.apply_revert(cand, root_p, run_id=str(ctx.get("run_id", "")))
+            if not result.get("ok"):
+                return _json.dumps({"error": result.get("error", "撤销失败")}, ensure_ascii=False)
             return _json.dumps({"reverted": True, "path": str(path),
                                   "from_change_id": cand.get("id"),
-                                  "from_action": action}, ensure_ascii=False)
+                                  "from_action": cand.get("action")}, ensure_ascii=False)
 
         return build_spec(revert_file_change)
 

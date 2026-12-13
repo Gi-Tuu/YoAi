@@ -70,9 +70,9 @@ class FileChangeStore:
 
     def append(
         self, *, session_id: str, project_id: str, path: str, action: str,
-        before: str = "", after: str = "", run_id: str = "",
+        before: str = "", after: str = "", run_id: str = "", reverts: str = "",
     ) -> dict[str, Any]:
-        """记录一次写操作。action: create | patch。"""
+        """记录一次写操作。action: create | patch | patch_text | revert(reverts=被撤销记录 id)。"""
         added, removed, ops = line_diff(before, after)
         rec: dict[str, Any] = {
             "id": uuid.uuid4().hex[:12],
@@ -87,6 +87,7 @@ class FileChangeStore:
             "before": before,
             "after": after,
             "diff": ops,
+            "reverts": str(reverts),
         }
         with _LOCK:
             records = self._load_unlocked()
@@ -134,11 +135,56 @@ class FileChangeStore:
             records = [r for r in records if r.get("project_id") == project_id]
         return list(reversed(records))
 
+    def apply_revert(self, record: dict[str, Any], root: str | Path,
+                     *, run_id: str = "") -> dict[str, Any]:
+        """按一条改动记录撤销：校验当前内容 == after，再恢复 before（create 则删除文件），
+        并追加 revert 记录（reverts=record.id）。root 为该记录路径的相对根。
+        返回 {ok, ...}：ok 时含 revert_id/path；失败含 error（不写盘）。"""
+        from yoai.project import ProjectError, resolve_in_project
+        change_id = str(record.get("id", ""))
+        rel = str(record.get("path", ""))
+        action = str(record.get("action", ""))
+        if action not in ("create", "patch", "patch_text"):
+            return {"ok": False, "error": f"记录不可撤销（action={action or '未知'}）：{rel}"}
+        try:
+            target = resolve_in_project(Path(root), rel)
+        except ProjectError as exc:
+            return {"ok": False, "error": str(exc)}
+        if not target.is_file():
+            return {"ok": False, "error": f"文件不存在，无法撤销：{rel}"}
+        try:
+            current = target.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return {"ok": False, "error": f"读取当前文件失败：{exc}"}
+        if current != str(record.get("after", "")):
+            return {"ok": False, "error": "文件在改动后已被修改，拒绝撤销以免覆盖新内容"}
+        try:
+            if action == "create":
+                target.unlink()
+            else:
+                target.write_text(str(record.get("before", "")), encoding="utf-8")
+        except OSError as exc:
+            return {"ok": False, "error": f"写入撤销结果失败：{exc}"}
+        rec = self.append(session_id=str(record.get("session_id", "")),
+                          project_id=str(record.get("project_id", "")),
+                          run_id=str(run_id or record.get("run_id", "")),
+                          path=rel, action="revert",
+                          before=str(record.get("after", "")),
+                          after=str(record.get("before", "")),
+                          reverts=change_id)
+        return {"ok": True, "change_id": change_id, "revert_id": rec["id"],
+                "path": rel, "record": rec}
+
     def summary(self, *, session_id: str = "", project_id: str = "") -> dict[str, Any]:
-        """汇总：产物（create）与改动（patch），供 snapshot 推送。"""
+        """汇总：产物（create）与改动（patch/patch_text），供 snapshot 推送。
+        已被 revert 记录撤销的改动不再展示（撤销事件本身也不展示）。"""
         records = self.load(session_id=session_id, project_id=project_id)
-        artifacts = [r for r in records if r.get("action") == "create"]
-        changes = [r for r in records if r.get("action") == "patch"]
+        reverted_ids = {str(r.get("reverts", "")) for r in records
+                        if r.get("action") == "revert" and r.get("reverts")}
+        artifacts = [r for r in records if r.get("action") == "create"
+                     and str(r.get("id", "")) not in reverted_ids]
+        changes = [r for r in records if r.get("action") in ("patch", "patch_text")
+                   and str(r.get("id", "")) not in reverted_ids]
         return {
             "artifacts": [self._public(r) for r in artifacts],
             "changes": [self._public(r) for r in changes],
@@ -151,7 +197,7 @@ class FileChangeStore:
         out = {
             k: rec.get(k) for k in
             ("id", "at", "path", "action", "added", "removed", "diff",
-             "session_id", "project_id", "run_id")
+             "session_id", "project_id", "run_id", "reverts")
         }
         if rec.get("action") == "create":
             out["after"] = rec.get("after", "")

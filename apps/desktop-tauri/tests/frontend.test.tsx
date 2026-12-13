@@ -2,6 +2,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { ProcessPanel } from "../src/components/ProcessPanel";
+import { Changes } from "../src/components/FileChanges";
 import type { ProcEvent } from "../src/hooks/useTaskStream";
 
 // Tauri API 在 jsdom 下不可用，ipc 模块在组件测试里不需要连接
@@ -72,5 +73,19 @@ describe("ProcessPanel", () => {
     const row = container.querySelector(".proc-row");
     expect(row?.textContent).toContain("[子代理]");
     expect(row?.textContent).toContain("✓ 数一下工作区文件（工具：file_list）［隔离·已合并 1 文件］");
+  });
+});
+
+describe("Changes 撤销按钮", () => {
+  it("展开改动行后点击撤销以记录 id 回调（patch_text 记录同样可见可撤）", () => {
+    const onRevert = vi.fn();
+    render(<Changes onRevert={onRevert} records={[{
+      id: "chg1", at: "2026-12-13T00:00:00Z", path: "src/a.py", action: "patch_text",
+      added: 1, removed: 1, diff: [], session_id: "s1", project_id: "", run_id: "r1",
+    }]} />);
+    fireEvent.click(screen.getByText(/个文件已修改/));
+    fireEvent.click(screen.getByText(/a\.py/));
+    fireEvent.click(screen.getByText("撤销此改动"));
+    expect(onRevert).toHaveBeenCalledWith("chg1");
   });
 });

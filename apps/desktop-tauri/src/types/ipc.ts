@@ -42,9 +42,10 @@ export interface ProjectInfo {
 
 export interface DiffOp { kind: "context" | "add" | "remove"; text: string; old_line?: number; new_line?: number; }
 export interface FileChangeRecord {
-  id: string; at: string; path: string; action: "create" | "patch";
+  id: string; at: string; path: string; action: "create" | "patch" | "patch_text" | "revert";
   added: number; removed: number; diff: DiffOp[];
   session_id: string; project_id: string; run_id: string;
+  reverts?: string;  // action="revert" 时指向被撤销的记录 id
   after?: string;  // 产物(create)带全文供下载；改动(patch)省略
 }
 
@@ -692,6 +693,7 @@ export type Command =
   | { v: 1; type: "project.delete"; project_id: string }
   | { v: 1; type: "session.new_in_project"; project_id: string; name?: string }
   | { v: 1; type: "browser.open"; url: string }
+  | { v: 1; type: "file.revert"; session_id: string; change_id: string }
   | { v: 1; type: "fs.list"; path: string }
   | { v: 1; type: "fs.read"; path: string }
   | { v: 1; type: "attachment.prepare"; path: string }

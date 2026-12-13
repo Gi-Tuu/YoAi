@@ -309,6 +309,12 @@ export class IpcClient {
     await this.send({ v: PROTOCOL_VERSION, type: "task.interrupted_dismiss", run_id: runId });
   }
 
+  // ---- 文件改动撤销（UI 按钮；runtime 按记录恢复/删除并推 file.changed(revert)) ----
+  async revertFile(sessionId: string, changeId: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "file.revert",
+                      session_id: sessionId, change_id: changeId });
+  }
+
   // ---- 定时任务（S4）----
   async getScheduleState(): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "schedule.list" });

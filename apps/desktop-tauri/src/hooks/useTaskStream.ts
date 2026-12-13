@@ -94,9 +94,19 @@ export function useTaskStream(messages: RuntimeMsg[]) {
             tool: msg.tool, question: msg.question, detail: msg.detail,
           } });
         } else if (msg.type === "file.changed") {
-          const run = next.get(msg.run_id) ?? emptyRun(msg.task_id, msg.run_id, "");
-          if (!run.fileChanges.some((c) => c.id === msg.change.id)) {
-            next.set(msg.run_id, { ...run, fileChanges: [...run.fileChanges, msg.change] });
+          if (msg.change.action === "revert" && msg.change.reverts) {
+            // 撤销事件：从产生它的那一轮里摘掉被撤销的记录（run_id 不是原轮，也可能找不到）
+            for (const [rid, r] of next) {
+              if (r.fileChanges.some((c) => c.id === msg.change.reverts)) {
+                next.set(rid, { ...r, fileChanges: r.fileChanges.filter(
+                  (c) => c.id !== msg.change.reverts) });
+              }
+            }
+          } else {
+            const run = next.get(msg.run_id) ?? emptyRun(msg.task_id, msg.run_id, "");
+            if (!run.fileChanges.some((c) => c.id === msg.change.id)) {
+              next.set(msg.run_id, { ...run, fileChanges: [...run.fileChanges, msg.change] });
+            }
           }
         }
       }

@@ -1354,6 +1354,38 @@ class Runtime:
                     await self.send(browser_opened(url=url))
                 except Exception as exc:  # noqa: BLE001
                     await self.send(error("browser", f"打开系统浏览器失败：{type(exc).__name__}: {exc}"))
+        elif typ == "file.revert":
+            # UI 撤销按钮：按 change_id 撤销一条文件改动（与模型工具 revert_file_change 同一
+            # store.apply_revert 逻辑：内容核对 → 恢复/删除 → revert 记录 → 推 file.changed）。
+            change_id = str(cmd.get("change_id", ""))
+            if self.file_changes is None or not change_id:
+                await self.send(error("file", "缺少改动记录或文件改动存储不可用。"))
+            else:
+                record = next((r for r in self.file_changes.load()
+                               if str(r.get("id", "")) == change_id), None)
+                if record is None:
+                    await self.send(error("file", "改动记录不存在（可能已被清理）。"))
+                else:
+                    roots: list[Any] = []
+                    try:
+                        roots.append(self._file_root()[0])
+                    except Exception:  # noqa: BLE001
+                        pass
+                    ws = (_data_dir() / "workspace").resolve()
+                    if ws not in roots:
+                        roots.append(ws)
+                    result: dict[str, Any] = {"ok": False, "error": "撤销失败"}
+                    for cand_root in roots:
+                        result = self.file_changes.apply_revert(record, cand_root)
+                        if result.get("ok"):
+                            break
+                    if result.get("ok"):
+                        await self.send(file_changed(
+                            "revert", "revert", self.seq.for_run("revert", "revert"),
+                            record=self.file_changes._public(result["record"])))
+                        await self._push_snapshot()
+                    else:
+                        await self.send(error("file", str(result.get("error", "撤销失败"))))
         elif typ in ("fs.list", "fs.read"):
             # 右侧「查看文件」面板：只读，路径限制在当前项目根 / 工作区内。
             from yoai.project import ProjectError, resolve_in_project

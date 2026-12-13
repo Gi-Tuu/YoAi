@@ -88,11 +88,12 @@ function HistoryRun({ text, thinking, at, idx, onCopy, onShare, onRegenerate, on
   );
 }
 
-function ChatRun({ run, streaming, onApproval, onCopy, onShare, onRegenerate, onFeedback }: {
+function ChatRun({ run, streaming, onApproval, onCopy, onShare, onRegenerate, onFeedback, onRevertChange }: {
   run: RunState; streaming: boolean; onApproval: (runId: string, allow: boolean) => void;
   onCopy: (text: string) => void; onShare: (text: string) => void;
   onRegenerate: (index: number, text: string) => void;
   onFeedback: (kind: string, text: string) => void;
+  onRevertChange?: (changeId: string) => void;
 }) {
   const rounds = useMemo(() => [...run.streamText.entries()].sort((a, b) => a[0] - b[0]), [run.streamText]);
   // 静默失败修复（对齐旧端 _task_had_error）：报错后的"完成"必须标出来
@@ -116,8 +117,10 @@ function ChatRun({ run, streaming, onApproval, onCopy, onShare, onRegenerate, on
       <ProcessPanel events={run.events} thinking={run.thinking} />
 
       {/* 产物（新建文件）与文件改动（+X/-Y，可开展行级 diff）*/}
-      <Artifacts records={run.fileChanges.filter((c) => c.action === "create")} />
-      <Changes records={run.fileChanges.filter((c) => c.action === "patch")} />
+      <Artifacts records={run.fileChanges.filter((c) => c.action === "create")}
+                 onRevert={onRevertChange} />
+      <Changes records={run.fileChanges.filter((c) => c.action === "patch" || c.action === "patch_text")}
+               onRevert={onRevertChange} />
 
       {/* 错误必须进正文（旧端静默失败修复语义） */}
       {run.events.filter((e) => e.name === "error" || e.name === "permission_denied" || e.name === "budget_exceeded")
@@ -699,6 +702,10 @@ export default function App() {
                     <ChatRun run={run} streaming={run.runId === activeRunId}
                              onCopy={copyText} onShare={shareSingle} onRegenerate={regenerate}
                              onFeedback={recordFeedback}
+                             onRevertChange={(changeId) => {
+                               void ipc.revertFile(snap?.current_id ?? "", changeId)
+                                 .catch((e) => setErr(String(e)));
+                             }}
                              onApproval={(runId, allow) => {
                                clearApproval(runId);   // 点了立即消失
                                void ipc.replyApproval(run.taskId, run.runId, allow)

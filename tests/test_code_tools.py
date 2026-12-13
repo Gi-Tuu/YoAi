@@ -221,6 +221,40 @@ def test_revert_file_change_restores_and_guards(tmp_path):
     assert out["reverted"] is True and not (proj / "made.txt").exists()
 
 
+def test_store_apply_revert_and_summary_reverted_exclusion(tmp_path):
+    """store.apply_revert（UI 撤销按钮的后端）：恢复 + 内容核对守卫 +
+    summary 含 patch_text 且排除已被撤销的记录（snapshot 不再展示已撤销改动）。"""
+    from yoai.file_changes import FileChangeStore
+    proj = tmp_path / "proj"
+    proj.mkdir(parents=True)
+    target = proj / "a.py"
+    target.write_text("v2\n", encoding="utf-8")
+    store = FileChangeStore(tmp_path / "data")
+    rec = store.append(session_id="s1", project_id="", path="a.py",
+                       action="patch_text", before="v1\n", after="v2\n", run_id="r1")
+    created = store.append(session_id="s1", project_id="", path="b.txt",
+                           action="create", before="", after="hi\n")
+    # summary 初始：patch_text 进 changes、create 进 artifacts
+    summ = store.summary(session_id="s1")
+    assert [c["id"] for c in summ["changes"]] == [rec["id"]]
+    assert [a["id"] for a in summ["artifacts"]] == [created["id"]]
+    # 内容被外部改过 → 拒绝且不写记录
+    target.write_text("v3\n", encoding="utf-8")
+    bad = store.apply_revert(rec, proj)
+    assert bad["ok"] is False and "拒绝撤销" in bad["error"]
+    # 恢复到记录时刻后撤销成功：文件还原、revert 记录带 reverts 指针
+    target.write_text("v2\n", encoding="utf-8")
+    ok = store.apply_revert(rec, proj)
+    assert ok["ok"] is True and ok["record"]["reverts"] == rec["id"]
+    assert target.read_text(encoding="utf-8") == "v1\n"
+    # summary 排除已撤销的 patch_text（create 未撤销仍展示）
+    summ2 = store.summary(session_id="s1")
+    assert summ2["changes"] == []
+    assert [a["id"] for a in summ2["artifacts"]] == [created["id"]]
+    # _public 带 reverts（前端 file.changed 摘卡用）
+    assert store._public(ok["record"])["reverts"] == rec["id"]
+
+
 def test_agent_wiring_project_mode_root(tmp_path):
     """项目模式：代码工具生效根应是项目根（grep 在项目文件里命中）。"""
     from yoai.agent import YoAiAgent

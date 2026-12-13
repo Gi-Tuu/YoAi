@@ -23,7 +23,7 @@ function DiffView({ ops }: { ops: DiffOp[] }) {
   );
 }
 
-function Row({ record }: { record: FileChangeRecord }) {
+function Row({ record, onRevert }: { record: FileChangeRecord; onRevert?: (id: string) => void }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="change-row">
@@ -40,6 +40,12 @@ function Row({ record }: { record: FileChangeRecord }) {
         <div className="change-detail">
           <div className="change-path">{record.path}</div>
           <DiffView ops={record.diff} />
+          {onRevert && (
+            <button className="change-revert-btn" onClick={() => onRevert(record.id)}
+                    title="恢复到这次修改前的内容（文件之后被改过时会拒绝撤销）">
+              撤销此改动
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -56,8 +62,8 @@ function download(record: FileChangeRecord) {
   URL.revokeObjectURL(url);
 }
 
-/** 产物列表：新建文件，可下载。 */
-export function Artifacts({ records }: { records: FileChangeRecord[] }) {
+/** 产物列表：新建文件，可下载/撤销。 */
+export function Artifacts({ records, onRevert }: { records: FileChangeRecord[]; onRevert?: (id: string) => void }) {
   if (!records.length) return null;
   return (
     <section className="artifacts-panel" aria-label="产物">
@@ -69,6 +75,10 @@ export function Artifacts({ records }: { records: FileChangeRecord[] }) {
             <strong>{nameOf(r.path)}</strong>
             <small>{(r.after ?? "").length.toLocaleString()} 字符</small>
           </span>
+          {onRevert && (
+            <button className="artifact-download" title="撤销（删除这个新建文件）"
+                    onClick={() => onRevert(r.id)}>↩</button>
+          )}
           <button className="artifact-download" title="下载产物" onClick={() => download(r)}>↓</button>
         </div>
       ))}
@@ -76,8 +86,8 @@ export function Artifacts({ records }: { records: FileChangeRecord[] }) {
   );
 }
 
-/** 改动摘要：N 个文件已修改，逐文件 +X/-Y，点击开展行级 diff。 */
-export function Changes({ records }: { records: FileChangeRecord[] }) {
+/** 改动摘要：N 个文件已修改，逐文件 +X/-Y，点击开展行级 diff，可撤销单条。 */
+export function Changes({ records, onRevert }: { records: FileChangeRecord[]; onRevert?: (id: string) => void }) {
   const [open, setOpen] = useState(false);
   if (!records.length) return null;
   const totalAdd = records.reduce((n, r) => n + (r.added || 0), 0);
@@ -94,7 +104,7 @@ export function Changes({ records }: { records: FileChangeRecord[] }) {
       </button>
       {open && (
         <div className="changes-list">
-          {records.map((r) => <Row key={r.id} record={r} />)}
+          {records.map((r) => <Row key={r.id} record={r} onRevert={onRevert} />)}
         </div>
       )}
     </section>

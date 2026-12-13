@@ -593,6 +593,11 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   cursor: pointer; padding: 2px 8px; font-family: var(--mono);
 }
 .artifact-download:hover { color: var(--accent); border-color: var(--accent); }
+.change-revert-btn {
+  margin-top: var(--sp-2); background: transparent; border: 1px solid var(--rule);
+  color: var(--ink); cursor: pointer; padding: 3px 10px; font-size: var(--fs-cap);
+}
+.change-revert-btn:hover { color: var(--accent); border-color: var(--accent); }
 
 .changes-head {
   width: 100%; display: flex; align-items: center; gap: var(--sp-2);
