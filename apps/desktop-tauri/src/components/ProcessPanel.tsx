@@ -27,8 +27,10 @@ function describe(e: ProcEvent): { label: string; text: string; kind: string } {
   if (e.name === "subagent_completed") {
     const tools = Array.isArray(d.tool_calls) ? d.tool_calls.join("、") : "";
     const mark = d.status === "ok" ? "✓" : "✗";
+    const merged = Array.isArray(d.merged_files) ? d.merged_files.length : 0;
+    const iso = d.isolated ? (merged ? `［隔离·已合并 ${merged} 文件］` : "［隔离］") : "";
     return { label, kind: "step", text:
-      `${mark} ${String(d.task ?? "")}（工具：${tools || "无"}）` };
+      `${mark} ${String(d.task ?? "")}（工具：${tools || "无"}）${iso}` };
   }
   if (e.name === "tool_call") return { label, text: `${d.tool ?? ""} ${formatValue(d.arguments)}`, kind: "step" };
   if (e.name === "tool_result") return { label, text: `${d.tool ?? ""} ${formatValue(d.result ?? "")}`, kind: "result" };
