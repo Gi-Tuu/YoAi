@@ -566,6 +566,90 @@ def test_lsp_ts_files_via_env_override(tmp_path, monkeypatch):
     assert ol2["available"] is False and "Python 与 TypeScript" in ol2["notes"][0]
 
 
+_CRASHY_LSP_SERVER = '''
+import json, os, sys
+def send(obj):
+    body = json.dumps(obj).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\\r\\n\\r\\n" % len(body) + body)
+    sys.stdout.buffer.flush()
+def read_msg():
+    length = 0
+    line = sys.stdin.buffer.readline()
+    if not line:
+        return None
+    while line not in (b"\\r\\n", b"\\n", b""):
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":", 1)[1])
+        line = sys.stdin.buffer.readline()
+    return json.loads(sys.stdin.buffer.read(length).decode())
+while True:
+    msg = read_msg()
+    if msg is None:
+        break
+    method, mid = msg.get("method"), msg.get("id")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"capabilities": {}}})
+    elif method == "textDocument/hover":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"contents": {"kind": "markdown", "value": "alive"}}})
+        os._exit(3)  # 回答一次后立刻暴毙，考验池化会话的死亡恢复
+    elif method == "shutdown":
+        send({"jsonrpc": "2.0", "id": mid, "result": None})
+    elif method == "exit":
+        break
+'''
+
+
+def test_lsp_pool_reuse_and_crash_recovery(tmp_path, monkeypatch):
+    """会话池：连续两次 hover 只起一个服务器进程（复用）；服务器回答后暴毙，
+    下一次调用自动换新会话成功；YOAI_LSP_REUSE=0 时每次新建。"""
+    import yoai.code_tools as ct
+    from yoai.code_tools import code_tool_specs
+    proj = tmp_path / "proj"
+    (proj / "src").mkdir(parents=True)
+    (proj / "src" / "pricing.py").write_text(
+        "def compute_total(items):\n    return 0\n", encoding="utf-8")
+    fake = tmp_path / "fake_lsp.py"
+    fake.write_text(_FAKE_LSP_SERVER, encoding="utf-8")
+    monkeypatch.setenv("YOAI_PYRIGHT_LS_BIN", str(fake))
+    ct._lsp_pool_close_all()
+    made = {"n": 0}
+    real_client = ct._LspClient
+
+    class CountingClient(real_client):
+        def __init__(self, *a, **kw):
+            made["n"] += 1
+            super().__init__(*a, **kw)
+
+    monkeypatch.setattr(ct, "_LspClient", CountingClient)
+    specs = {s.name: s for s in code_tool_specs(proj)}
+    for _ in range(2):
+        hov = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=1, character=10))
+        assert hov["available"] is True
+    assert made["n"] == 1, f"两次 hover 应复用同一会话，实际新建 {made['n']} 次"
+    # 文件改动后复用会话经 didChange 刷新（假服务器不敏感内容，只验不报错且仍复用）
+    (proj / "src" / "pricing.py").write_text(
+        "def compute_total(items: list) -> int:\n    return 0\n", encoding="utf-8")
+    hov3 = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=1, character=10))
+    assert hov3["available"] is True and made["n"] == 1
+    # 关池复用：REUSE=0 时每次新建
+    monkeypatch.setenv("YOAI_LSP_REUSE", "0")
+    for _ in range(2):
+        hov4 = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=1, character=10))
+        assert hov4["available"] is True
+    assert made["n"] == 3, f"REUSE=0 应每次新建，实际累计 {made['n']}"
+    monkeypatch.delenv("YOAI_LSP_REUSE")
+    ct._lsp_pool_close_all()
+    # 暴毙恢复：换崩溃替身，两次 hover 都应成功（第二次靠换新会话）
+    crashy = tmp_path / "crashy_lsp.py"
+    crashy.write_text(_CRASHY_LSP_SERVER, encoding="utf-8")
+    monkeypatch.setenv("YOAI_PYRIGHT_LS_BIN", str(crashy))
+    monkeypatch.setattr(ct, "_LspClient", real_client)
+    for _ in range(2):
+        hov5 = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=1, character=10))
+        assert hov5["available"] is True and hov5["hover"] == "alive", hov5
+    ct._lsp_pool_close_all()
+
+
 def test_whole_file_patch_descriptions_steer_to_patch_text(tmp_path):
     """整文件重写工具的描述须引导小改动用 patch_text（真模型 bench 曾整文件重写小桩）。"""
     from yoai.agent import YoAiAgent

@@ -20,6 +20,7 @@
 """
 from __future__ import annotations
 
+import atexit
 import difflib
 import fnmatch
 import hashlib
@@ -373,10 +374,11 @@ def _lsp_server_for(target: Path) -> list[str] | None:
 
 
 class _LspClient:
-    """一次性 stdio LSP 会话（Content-Length 帧）：initialize→didOpen→请求→shutdown。
+    """stdio LSP 连接（Content-Length 帧）：initialize→didOpen→请求→shutdown。
 
-    服务器反向请求一律回 result=null（不给工作区编辑/注册能力）；单次调用用完即关，
-    无长驻进程/脏状态。stderr 丢弃防管道阻塞。"""
+    服务器反向请求一律回 result=null（不给工作区编辑/注册能力）；进程退出时
+    读线程 EOF 立即唤醒所有待响请求并以异常失败（池化下触发换会话重试，
+    避免干等满超时）。stderr 丢弃防管道阻塞。会话生命周期由 _LspSession 池管理。"""
 
     def __init__(self, argv: list[str], root: Path) -> None:
         self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -385,8 +387,16 @@ class _LspClient:
         self._results: dict[int, dict[str, Any]] = {}
         self._events: dict[int, threading.Event] = {}
         self._lock = threading.Lock()
+        self._dead = False
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
         self._reader.start()
+
+    def _fail_pending(self) -> None:
+        with self._lock:
+            self._dead = True
+            events = list(self._events.values())
+        for ev in events:
+            ev.set()
 
     def _send(self, payload: dict[str, Any]) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -396,6 +406,12 @@ class _LspClient:
         self.proc.stdin.flush()
 
     def _read_loop(self) -> None:
+        try:
+            self._read_loop_inner()
+        finally:
+            self._fail_pending()
+
+    def _read_loop_inner(self) -> None:
         stream = self.proc.stdout
         if stream is None:
             return
@@ -444,7 +460,9 @@ class _LspClient:
         self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
         if not ev.wait(timeout):
             raise TimeoutError(f"LSP 请求超时：{method}")
-        msg = self._results.get(rid, {})
+        msg = self._results.get(rid)
+        if msg is None:      # 被 EOF 唤醒但无响应：进程已退出
+            raise RuntimeError(f"LSP 连接断开（进程退出）：{method}")
         if "error" in msg:
             raise RuntimeError(str(msg["error"])[:300])
         return msg.get("result")
@@ -468,6 +486,11 @@ class _LspClient:
                 self.proc.kill()
             except Exception:  # noqa: BLE001
                 pass
+        try:
+            if self.proc.stdin is not None:
+                self.proc.stdin.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _uri_to_path(uri: str) -> str:
@@ -487,9 +510,132 @@ def _rel_or_abs(path_str: str, base: Path) -> tuple[str, bool]:
         return path_str, False
 
 
+class _LspSession:
+    """长驻 LSP 会话：已初始化的 _LspClient + 打开文件版本表 + 串行锁。
+
+    文件复用时以 didChange 全文同步刷新（服务器增量同步亦接受无 range 的全文变更），
+    保证磁盘新内容总比缓存新。池化关闭见 _lsp_with_session。"""
+
+    def __init__(self, argv: list[str], root: Path) -> None:
+        self.client = _LspClient(argv, root)
+        self.root = root
+        self.opened: dict[str, int] = {}
+        self.lock = threading.Lock()
+        self.initialized = False
+        self.last_used = time.monotonic()
+
+    def alive(self) -> bool:
+        return self.client.proc.poll() is None
+
+    def ensure_initialized(self) -> None:
+        if self.initialized:
+            return
+        root_uri = self.root.resolve().as_uri()
+        self.client.request("initialize", {
+            "processId": None, "rootUri": root_uri, "capabilities": {},
+            "workspaceFolders": [{"uri": root_uri, "name": self.root.name}],
+        }, timeout=25.0)
+        self.client.notify("initialized", {})
+        self.initialized = True
+
+    def ensure_open(self, target: Path) -> str:
+        uri = target.resolve().as_uri()
+        text = target.read_text(encoding="utf-8")
+        if uri in self.opened:
+            self.opened[uri] += 1
+            self.client.notify("textDocument/didChange", {
+                "textDocument": {"uri": uri, "version": self.opened[uri]},
+                "contentChanges": [{"text": text}],
+            })
+        else:
+            self.opened[uri] = 1
+            self.client.notify("textDocument/didOpen", {"textDocument": {
+                "uri": uri,
+                "languageId": _LSP_LANGUAGE_IDS.get(target.suffix.lower(), "python"),
+                "version": 1, "text": text,
+            }})
+        return uri
+
+    def close_quiet(self) -> None:
+        try:
+            self.client.close()
+        except Exception:  # noqa: BLE001 - 关闭尽力而为
+            pass
+
+
+#: 会话池：键 (argv 元组, root) → 会话；上限与空闲回收防长驻泄漏。
+_LSP_POOL: dict[tuple[tuple[str, ...], str], _LspSession] = {}
+_LSP_POOL_LOCK = threading.Lock()
+_LSP_POOL_MAX = 4
+_LSP_IDLE_CLOSE_S = 120.0
+
+
+def _lsp_pool_close_all() -> None:
+    with _LSP_POOL_LOCK:
+        sessions = list(_LSP_POOL.values())
+        _LSP_POOL.clear()
+    for sess in sessions:
+        sess.close_quiet()
+
+
+atexit.register(_lsp_pool_close_all)
+
+
+def _lsp_acquire(argv: list[str], root: Path) -> _LspSession:
+    key = (tuple(argv), str(root.resolve()))
+    now = time.monotonic()
+    with _LSP_POOL_LOCK:
+        for k, sess in list(_LSP_POOL.items()):
+            if not sess.alive() or now - sess.last_used > _LSP_IDLE_CLOSE_S:
+                _LSP_POOL.pop(k, None)
+                sess.close_quiet()
+        sess = _LSP_POOL.get(key)
+        if sess is None:
+            if len(_LSP_POOL) >= _LSP_POOL_MAX:
+                oldest_key = min(_LSP_POOL, key=lambda k: _LSP_POOL[k].last_used)
+                _LSP_POOL.pop(oldest_key).close_quiet()
+            sess = _LspSession(argv, root)
+            _LSP_POOL[key] = sess
+        sess.last_used = now
+        return sess
+
+
+def _lsp_evict(sess: _LspSession) -> None:
+    with _LSP_POOL_LOCK:
+        for k, v in list(_LSP_POOL.items()):
+            if v is sess:
+                _LSP_POOL.pop(k, None)
+    sess.close_quiet()
+
+
+def _lsp_with_session(root: Path, argv: list[str], target: Path, work: Any) -> Any:
+    """在池化会话上执行 work(client, uri)：初始化→打开/刷新文件→work。
+
+    会话死亡/超时 → 踢出池并以新会话重试一次（全部 LSP 操作只读，可安全重试）。
+    YOAI_LSP_REUSE=0 时退回一次性会话（调试逃生门）。"""
+    pooled = os.environ.get("YOAI_LSP_REUSE", "1") != "0"
+    last_exc: Exception | None = None
+    for _attempt in range(2):
+        sess = _lsp_acquire(argv, root) if pooled else _LspSession(argv, root)
+        try:
+            with sess.lock:
+                sess.ensure_initialized()
+                uri = sess.ensure_open(target)
+                result = work(sess.client, uri)
+                sess.last_used = time.monotonic()
+                return result
+        except Exception as exc:  # noqa: BLE001 - 换新会话重试一次后如实抛出
+            last_exc = exc
+            _lsp_evict(sess)
+        finally:
+            if not pooled:
+                sess.close_quiet()
+    raise last_exc if last_exc is not None else RuntimeError("LSP 会话失败")
+
+
 def _lsp_query(root: Path, target: Path, steps: Any,
                line0: int, char0: int) -> list[Any]:
-    """对单个源文件做一次 LSP 会话并依次执行 steps，返回各步原始 result。
+    """对单个源文件做一次 LSP 查询并依次执行 steps，返回各步原始 result。
 
     steps 每项或为 (method, extra_params) 元组（extra 并入 {textDocument, position}，
     references 的 context、rename 的 newName 走这里），或为 callable(results)->list 元组，
@@ -497,21 +643,8 @@ def _lsp_query(root: Path, target: Path, steps: Any,
     argv = _lsp_server_for(target)
     if argv is None:
         raise RuntimeError(f"未找到 {_lsp_server_label(target.suffix)}")
-    client = _LspClient(argv, root)
-    try:
-        root_uri = root.resolve().as_uri()
-        client.request("initialize", {
-            "processId": None, "rootUri": root_uri, "capabilities": {},
-            "workspaceFolders": [{"uri": root_uri, "name": root.name}],
-        }, timeout=25.0)
-        client.notify("initialized", {})
-        uri = target.resolve().as_uri()
-        client.notify("textDocument/didOpen", {"textDocument": {
-            "uri": uri,
-            "languageId": _LSP_LANGUAGE_IDS.get(target.suffix.lower(), "python"),
-            "version": 1,
-            "text": target.read_text(encoding="utf-8"),
-        }})
+
+    def _run(client: _LspClient, uri: str) -> list[Any]:
         results: list[Any] = []
         for step in steps:
             batch = step(results) if callable(step) else [step]
@@ -523,31 +656,16 @@ def _lsp_query(root: Path, target: Path, steps: Any,
                 params.update(extra or {})
                 results.append(client.request(method, params, timeout=25.0))
         return results
-    finally:
-        client.close()
+
+    return _lsp_with_session(root, argv, target, _run)
 
 
 def _lsp_workspace_query(root: Path, argv: list[str], anchor: Path, query: str) -> Any:
-    """workspace/symbol 专用会话：initialize 后必须先 didOpen 一个锚点文件把项目
-    加载进服务器（pyright/tls 在零打开文件时返回空/报错，真机验证），再查符号。"""
-    client = _LspClient(argv, root)
-    try:
-        root_uri = root.resolve().as_uri()
-        client.request("initialize", {
-            "processId": None, "rootUri": root_uri, "capabilities": {},
-            "workspaceFolders": [{"uri": root_uri, "name": root.name}],
-        }, timeout=25.0)
-        client.notify("initialized", {})
-        uri = anchor.resolve().as_uri()
-        client.notify("textDocument/didOpen", {"textDocument": {
-            "uri": uri,
-            "languageId": _LSP_LANGUAGE_IDS.get(anchor.suffix.lower(), "python"),
-            "version": 1,
-            "text": anchor.read_text(encoding="utf-8"),
-        }})
-        return client.request("workspace/symbol", {"query": query}, timeout=25.0)
-    finally:
-        client.close()
+    """workspace/symbol 专用查询：池化会话先 didOpen 锚点文件把项目加载进服务器
+    （pyright/tls 在零打开文件时返回空/报错，真机验证），再查符号。"""
+    return _lsp_with_session(
+        root, argv, anchor,
+        lambda client, uri: client.request("workspace/symbol", {"query": query}, timeout=25.0))
 
 
 def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> list[Any]:
