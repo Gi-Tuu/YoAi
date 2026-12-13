@@ -367,6 +367,71 @@ def test_lsp_diagnostics_fake_pyright_and_unavailable(tmp_path, monkeypatch):
     assert _sys.version_info  # 测试替身脚本走 sys.executable（见 _lsp_argv）
 
 
+_FAKE_LSP_SERVER = '''
+import json, sys
+def send(obj):
+    body = json.dumps(obj).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\\r\\n\\r\\n" % len(body) + body)
+    sys.stdout.buffer.flush()
+def read_msg():
+    length = 0
+    line = sys.stdin.buffer.readline()
+    if not line:
+        return None
+    while line not in (b"\\r\\n", b"\\n", b""):
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":", 1)[1])
+        line = sys.stdin.buffer.readline()
+    return json.loads(sys.stdin.buffer.read(length).decode())
+while True:
+    msg = read_msg()
+    if msg is None:
+        break
+    method, mid = msg.get("method"), msg.get("id")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"capabilities": {"hoverProvider": True, "definitionProvider": True}}})
+    elif method == "textDocument/hover":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"contents": {"kind": "markdown", "value": "def compute_total(items: list[dict]) -> int"}}})
+    elif method == "textDocument/definition":
+        uri = msg["params"]["textDocument"]["uri"]
+        send({"jsonrpc": "2.0", "id": mid, "result": [{"uri": uri, "range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 17}}}]})
+    elif method == "shutdown":
+        send({"jsonrpc": "2.0", "id": mid, "result": None})
+    elif method == "exit":
+        break
+'''
+
+
+def test_lsp_hover_and_definition_fake_server(tmp_path, monkeypatch):
+    """lsp_hover/lsp_definition 走假 pyright-langserver：帧协议、坐标换算(1起→0起)、
+    结果归一化；服务器缺失/非 Python 文件如实 available=false。"""
+    from yoai.code_tools import code_tool_specs
+    proj = tmp_path / "proj"
+    (proj / "src").mkdir(parents=True)
+    (proj / "src" / "pricing.py").write_text(
+        "def compute_total(items: list[dict]) -> int:\n    return sum(i['price'] for i in items)\n\n"
+        "total = compute_total([])\n", encoding="utf-8")
+    fake = tmp_path / "fake_lsp.py"
+    fake.write_text(_FAKE_LSP_SERVER, encoding="utf-8")
+    monkeypatch.setenv("YOAI_PYRIGHT_LS_BIN", str(fake))
+    specs = {s.name: s for s in code_tool_specs(proj)}
+    hov = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=1, character=10))
+    assert hov["available"] is True and "list[dict]" in hov["hover"] and "-> int" in hov["hover"]
+    locs = json.loads(_call(specs["lsp_definition"], path="src/pricing.py", line=4, character=10))
+    assert locs["locations"] == [{"path": "src/pricing.py", "line": 1, "column": 5, "in_root": True}]
+    # 服务器缺失：不回退假装可用
+    monkeypatch.setenv("YOAI_PYRIGHT_LS_BIN", str(tmp_path / "nope.py"))
+    hov2 = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=1, character=10))
+    assert hov2["available"] is False and "pyright-langserver" in hov2["notes"][0]
+    # 非 Python 文件：仅支持 Python 的说明
+    (proj / "src" / "app.js").write_text("function f() {}\n", encoding="utf-8")
+    hov3 = json.loads(_call(specs["lsp_hover"], path="src/app.js", line=1, character=10))
+    assert hov3["available"] is False and "Python" in hov3["notes"][0]
+    # 坐标 0 起拒绝（工具面是 1 起）
+    bad = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=0, character=10))
+    assert "error" in bad
+
+
 def test_whole_file_patch_descriptions_steer_to_patch_text(tmp_path):
     """整文件重写工具的描述须引导小改动用 patch_text（真模型 bench 曾整文件重写小桩）。"""
     from yoai.agent import YoAiAgent

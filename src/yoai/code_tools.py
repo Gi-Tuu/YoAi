@@ -29,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -304,6 +305,155 @@ def _parse_tsc_output(stdout: str, root: Path) -> list[dict[str, Any]]:
             "rule": f"TS{code}", "source": "tsc",
         })
     return out
+
+
+def _pyright_ls_argv() -> list[str] | None:
+    """定位 pyright 语言服务器（stdio）argv：环境覆盖 YOAI_PYRIGHT_LS_BIN 优先
+    （.py 替身按 sys.executable 解释），否则 PATH 的 pyright-langserver
+    （basedpyright-langserver 兜底）；Windows .cmd shim 经 COMSPEC 启动。"""
+    env_bin = os.environ.get("YOAI_PYRIGHT_LS_BIN", "").strip()
+    candidates = [env_bin] if env_bin else [
+        shutil.which("pyright-langserver") or "",
+        shutil.which("basedpyright-langserver") or "",
+    ]
+    for cand in candidates:
+        if not cand:
+            continue
+        if cand.endswith(".py"):
+            if Path(cand).is_file():
+                return [sys.executable, cand]
+            continue
+        resolved = cand if Path(cand).is_file() else shutil.which(cand)
+        if not resolved:
+            continue
+        if resolved.lower().endswith((".cmd", ".bat")):
+            return [os.environ.get("COMSPEC", "cmd.exe"), "/c", resolved, "--stdio"]
+        return [resolved, "--stdio"]
+    return None
+
+
+class _LspClient:
+    """一次性 stdio LSP 会话（Content-Length 帧）：initialize→didOpen→请求→shutdown。
+
+    服务器反向请求一律回 result=null（不给工作区编辑/注册能力）；单次调用用完即关，
+    无长驻进程/脏状态。stderr 丢弃防管道阻塞。"""
+
+    def __init__(self, argv: list[str], root: Path) -> None:
+        self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, cwd=str(root))
+        self._next_id = 0
+        self._results: dict[int, dict[str, Any]] = {}
+        self._events: dict[int, threading.Event] = {}
+        self._lock = threading.Lock()
+        self._reader = threading.Thread(target=self._read_loop, daemon=True)
+        self._reader.start()
+
+    def _send(self, payload: dict[str, Any]) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        if self.proc.stdin is None:
+            raise RuntimeError("LSP 进程 stdin 不可用")
+        self.proc.stdin.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+        self.proc.stdin.flush()
+
+    def _read_loop(self) -> None:
+        stream = self.proc.stdout
+        if stream is None:
+            return
+        while True:
+            length = 0
+            line = stream.readline()
+            if not line:
+                return
+            while line not in (b"\r\n", b"\n", b""):
+                if line.lower().startswith(b"content-length:"):
+                    try:
+                        length = int(line.split(b":", 1)[1].strip())
+                    except ValueError:
+                        length = 0
+                line = stream.readline()
+                if not line:
+                    return
+            if length <= 0:
+                continue
+            body = stream.read(length)
+            try:
+                msg = json.loads(body.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            mid = msg.get("id")
+            if "method" in msg:      # 服务器→客户端请求：回 null 后继续
+                if mid is not None:
+                    try:
+                        self._send({"jsonrpc": "2.0", "id": mid, "result": None})
+                    except Exception:  # noqa: BLE001 - 进程退出时发送失败可忽略
+                        return
+                continue
+            if mid is not None:
+                with self._lock:
+                    self._results[int(mid)] = msg
+                    ev = self._events.get(int(mid))
+                if ev is not None:
+                    ev.set()
+
+    def request(self, method: str, params: Any, timeout: float = 25.0) -> Any:
+        with self._lock:
+            self._next_id += 1
+            rid = self._next_id
+            ev = threading.Event()
+            self._events[rid] = ev
+        self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+        if not ev.wait(timeout):
+            raise TimeoutError(f"LSP 请求超时：{method}")
+        msg = self._results.get(rid, {})
+        if "error" in msg:
+            raise RuntimeError(str(msg["error"])[:300])
+        return msg.get("result")
+
+    def notify(self, method: str, params: Any) -> None:
+        self._send({"jsonrpc": "2.0", "method": method, "params": params})
+
+    def close(self) -> None:
+        try:
+            self.request("shutdown", None, timeout=5.0)
+        except Exception:  # noqa: BLE001 - 关闭尽力而为
+            pass
+        try:
+            self.notify("exit", None)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.proc.wait(timeout=3)
+        except Exception:  # noqa: BLE001
+            try:
+                self.proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _lsp_query(root: Path, target: Path, method: str, line0: int, char0: int) -> Any:
+    """对单个 Python 文件做一次 LSP 查询（hover/definition），返回原始 result。"""
+    argv = _pyright_ls_argv()
+    if argv is None:
+        raise RuntimeError("未找到 pyright-langserver")
+    client = _LspClient(argv, root)
+    try:
+        root_uri = root.resolve().as_uri()
+        client.request("initialize", {
+            "processId": None, "rootUri": root_uri, "capabilities": {},
+            "workspaceFolders": [{"uri": root_uri, "name": root.name}],
+        }, timeout=25.0)
+        client.notify("initialized", {})
+        uri = target.resolve().as_uri()
+        client.notify("textDocument/didOpen", {"textDocument": {
+            "uri": uri, "languageId": "python", "version": 1,
+            "text": target.read_text(encoding="utf-8"),
+        }})
+        return client.request(method, {
+            "textDocument": {"uri": uri},
+            "position": {"line": line0, "character": char0},
+        }, timeout=25.0)
+    finally:
+        client.close()
 
 
 def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> list[Any]:
@@ -746,6 +896,100 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
             "notes": notes,
         }, ensure_ascii=False)
 
+    def _lsp_position(path: str, line: int, character: int):
+        """校验 LSP 查询入参：返回 (target, line0, char0, error_json|None)。"""
+        try:
+            line_i, char_i = int(line), int(character)
+        except (TypeError, ValueError):
+            return None, 0, 0, _err("line/character 必须是整数（1 起）")
+        if line_i < 1 or char_i < 1:
+            return None, 0, 0, _err("line/character 为 1 起")
+        target = _resolve_in_root(base, path)
+        if target is None or not target.is_file():
+            return None, 0, 0, _err(f"path 不在生效根内或不是文件：{path}")
+        return target, line_i - 1, char_i - 1, None
+
+    def _lsp_unavailable(notes: list[str]) -> str:
+        return json.dumps({"available": False, "servers_checked": [], "notes": notes},
+                          ensure_ascii=False)
+
+    def lsp_hover(path: str, line: int, character: int) -> str:
+        """对 Python 文件指定位置（行/列均 1 起）查 hover：类型签名与文档。
+
+        走本机 pyright-langserver（一次性会话）；服务器不可用时如实
+        available=false 并说明，可用 search_symbols 看签名作退路。"""
+        target, line0, char0, err = _lsp_position(path, line, character)
+        if err:
+            return err
+        assert target is not None
+        if target.suffix.lower() != ".py":
+            return _lsp_unavailable(["当前 LSP 查询仅支持 Python（pyright-langserver），"
+                                     f"目标是 {target.suffix or '未知'} 文件"])
+        if _pyright_ls_argv() is None:
+            return _lsp_unavailable(["未找到 pyright-langserver（可安装 pyright 或用 YOAI_PYRIGHT_LS_BIN 指定）"])
+        try:
+            result = _lsp_query(base, target, "textDocument/hover", line0, char0)
+        except Exception as exc:  # noqa: BLE001 - 会话失败如实回报不假装
+            return _lsp_unavailable([f"LSP 会话失败：{exc}"])
+        text = ""
+        if isinstance(result, dict):
+            contents = result.get("contents")
+            if isinstance(contents, dict):
+                text = str(contents.get("value", ""))
+            elif isinstance(contents, str):
+                text = contents
+            elif isinstance(contents, list):
+                parts = []
+                for c in contents:
+                    if isinstance(c, dict):
+                        parts.append(str(c.get("value", "")))
+                    elif isinstance(c, str):
+                        parts.append(c)
+                text = "\n".join(parts)
+        rel = target.relative_to(base.resolve()).as_posix()
+        return json.dumps({"available": True, "servers_checked": ["pyright-langserver"],
+                           "path": rel, "line": int(line), "character": int(character),
+                           "hover": text}, ensure_ascii=False)
+
+    def lsp_definition(path: str, line: int, character: int) -> str:
+        """对 Python 文件指定位置（行/列均 1 起）查定义位置（走 pyright-langserver）。
+
+        返回 locations：path（根内给相对路径、根外给原路径并标 in_root=false）、
+        line/column（1 起）。服务器不可用时如实 available=false。"""
+        from urllib.parse import unquote, urlparse
+        target, line0, char0, err = _lsp_position(path, line, character)
+        if err:
+            return err
+        assert target is not None
+        if target.suffix.lower() != ".py":
+            return _lsp_unavailable(["当前 LSP 查询仅支持 Python（pyright-langserver），"
+                                     f"目标是 {target.suffix or '未知'} 文件"])
+        if _pyright_ls_argv() is None:
+            return _lsp_unavailable(["未找到 pyright-langserver（可安装 pyright 或用 YOAI_PYRIGHT_LS_BIN 指定）"])
+        try:
+            result = _lsp_query(base, target, "textDocument/definition", line0, char0)
+        except Exception as exc:  # noqa: BLE001
+            return _lsp_unavailable([f"LSP 会话失败：{exc}"])
+        items = result if isinstance(result, list) else ([result] if isinstance(result, dict) else [])
+        locations: list[dict[str, Any]] = []
+        for item in items:
+            uri = str(item.get("uri") or item.get("targetUri") or "")
+            rng = item.get("targetRange") or item.get("range") or {}
+            start = rng.get("start") or {}
+            fpath = unquote(urlparse(uri).path) if uri else ""
+            # Windows URI 路径形如 /C:/...，去掉多余前导斜杠
+            if len(fpath) >= 3 and fpath[0] == "/" and fpath[2] == ":":
+                fpath = fpath[1:]
+            try:
+                rel = Path(fpath).resolve().relative_to(base.resolve()).as_posix()
+                in_root = True
+            except (ValueError, OSError):
+                rel, in_root = fpath, False
+            locations.append({"path": rel, "line": int(start.get("line", 0)) + 1,
+                              "column": int(start.get("character", 0)) + 1, "in_root": in_root})
+        return json.dumps({"available": True, "servers_checked": ["pyright-langserver"],
+                           "locations": locations}, ensure_ascii=False)
+
     return [
         build_spec(grep_search),
         build_spec(glob_files),
@@ -757,6 +1001,8 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
         build_spec(search_symbols),
         build_spec(find_references),
         build_spec(lsp_diagnostics),
+        build_spec(lsp_hover),
+        build_spec(lsp_definition),
     ]
 
 
@@ -764,9 +1010,11 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
 CODE_TOOL_NAMES = frozenset({
     "grep_search", "glob_files", "patch_text", "git_status", "git_diff", "run_tests",
     "file_outline", "search_symbols", "find_references", "lsp_diagnostics",
+    "lsp_hover", "lsp_definition",
 })
 #: 其中纯只读的（run_tests 执行仓库代码、patch_text 写文件，均不在只读档）。
 CODE_READONLY_TOOL_NAMES = frozenset({
     "grep_search", "glob_files", "git_status", "git_diff", "file_outline",
     "search_symbols", "find_references", "lsp_diagnostics",
+    "lsp_hover", "lsp_definition",
 })
