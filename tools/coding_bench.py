@@ -112,6 +112,7 @@ TASKS = {
     "symbol_locate": "仓库里 compute_total 函数定义在哪个文件？它被哪些文件调用？请实际查找（优先用符号搜索与引用查找工具）后回答定义位置与调用文件列表。",
     "diagnose_fix": "src/broken.py 里藏着一个运行时才会爆的错误。请用诊断工具定位问题行并修好，修完再用诊断确认已干净。",
     "hover_query": "src/pricing.py 第 1 行第 10 列（compute_total 函数名上）是什么符号？请用 hover 工具查询它的签名，然后把当前签名原文（函数名、参数类型与返回类型）完整回答出来。",
+    "references_query": "compute_total 函数在整个仓库里被哪些文件引用？请先定位它的定义，再优先用 LSP 引用查询工具（lsp_references）列出全部引用所在的文件与行号（它报不全时再用文本引用查找复核），定义处也一并说明。",
 }
 
 
@@ -178,6 +179,9 @@ def run_one(name: str, prompt: str, data_dir: Path, model_id: str, keep: bool) -
                 cwd=repo, capture_output=True, text=True, timeout=60)
             ok = probe.returncode == 0
             detail = "total_price([1,2 价] 条目) == 3" if ok else f"运行校验失败: {(probe.stderr or probe.stdout)[-160:]}"
+        elif name == "references_query":
+            ok = "report.py" in final_text and "pricing.py" in final_text
+            detail = "want 回答同时含 report.py 与 pricing.py"
         elif name == "hover_query":
             ok = "compute_total" in final_text and "list[dict" in final_text and "-> int" in final_text
             detail = "want 签名含 compute_total、list[dict…] 参数类型与 -> int 返回"

@@ -392,6 +392,23 @@ while True:
         send({"jsonrpc": "2.0", "id": mid, "result": {"capabilities": {"hoverProvider": True, "definitionProvider": True}}})
     elif method == "textDocument/hover":
         send({"jsonrpc": "2.0", "id": mid, "result": {"contents": {"kind": "markdown", "value": "def compute_total(items: list[dict]) -> int"}}})
+    elif method == "textDocument/references":
+        uri = msg["params"]["textDocument"]["uri"]
+        report_uri = uri.replace("pricing.py", "report.py")
+        send({"jsonrpc": "2.0", "id": mid, "result": [
+            {"uri": uri, "range": {"start": {"line": 3, "character": 8}, "end": {"line": 3, "character": 21}}},
+            {"uri": report_uri, "range": {"start": {"line": 0, "character": 20}, "end": {"line": 0, "character": 33}}},
+        ]})
+    elif method == "textDocument/prepareRename":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 17}}, "placeholder": "compute_total"}})
+    elif method == "textDocument/rename":
+        uri = msg["params"]["textDocument"]["uri"]
+        report_uri = uri.replace("pricing.py", "report.py")
+        new = msg["params"].get("newName", "")
+        send({"jsonrpc": "2.0", "id": mid, "result": {"changes": {
+            uri: [{"range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 17}}, "newText": new}],
+            report_uri: [{"range": {"start": {"line": 0, "character": 20}, "end": {"line": 0, "character": 33}}, "newText": new}],
+        }}})
     elif method == "textDocument/definition":
         uri = msg["params"]["textDocument"]["uri"]
         send({"jsonrpc": "2.0", "id": mid, "result": [{"uri": uri, "range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 17}}}]})
@@ -419,6 +436,22 @@ def test_lsp_hover_and_definition_fake_server(tmp_path, monkeypatch):
     assert hov["available"] is True and "list[dict]" in hov["hover"] and "-> int" in hov["hover"]
     locs = json.loads(_call(specs["lsp_definition"], path="src/pricing.py", line=4, character=10))
     assert locs["locations"] == [{"path": "src/pricing.py", "line": 1, "column": 5, "in_root": True}]
+    # references：跨文件归一化（含 report.py 的引用行）
+    (proj / "src" / "report.py").write_text(
+        "from pricing import compute_total\n", encoding="utf-8")
+    refs = json.loads(_call(specs["lsp_references"], path="src/pricing.py", line=1, character=10))
+    assert refs["available"] is True and refs["include_declaration"] is True
+    ref_paths = {(r["path"], r["line"]) for r in refs["locations"]}
+    assert ("src/pricing.py", 4) in ref_paths and ("src/report.py", 1) in ref_paths
+    # rename 预览：逐处计划带 old_text/new_text，且不落盘
+    plan = json.loads(_call(specs["lsp_rename"], path="src/pricing.py", line=1, character=10, new_name="grand_total"))
+    assert plan["available"] is True and plan["renamable"] is True and plan["new_name"] == "grand_total"
+    assert {e["path"] for e in plan["edits"]} == {"src/pricing.py", "src/report.py"}
+    assert all(e["old_text"] == "compute_total" and e["new_text"] == "grand_total" for e in plan["edits"])
+    assert "compute_total" in (proj / "src" / "pricing.py").read_text(encoding="utf-8")
+    assert "grand_total" not in (proj / "src" / "pricing.py").read_text(encoding="utf-8")
+    bad_name = json.loads(_call(specs["lsp_rename"], path="src/pricing.py", line=1, character=10, new_name="2bad"))
+    assert "error" in bad_name and "标识符" in bad_name["error"]
     # 服务器缺失：不回退假装可用
     monkeypatch.setenv("YOAI_PYRIGHT_LS_BIN", str(tmp_path / "nope.py"))
     hov2 = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=1, character=10))

@@ -430,8 +430,29 @@ class _LspClient:
                 pass
 
 
-def _lsp_query(root: Path, target: Path, method: str, line0: int, char0: int) -> Any:
-    """对单个 Python 文件做一次 LSP 查询（hover/definition），返回原始 result。"""
+def _uri_to_path(uri: str) -> str:
+    """file:// URI → 本地路径字符串（Windows 去多余前导斜杠）。"""
+    from urllib.parse import unquote, urlparse
+    fpath = unquote(urlparse(uri).path) if uri else ""
+    if len(fpath) >= 3 and fpath[0] == "/" and fpath[2] == ":":
+        fpath = fpath[1:]
+    return fpath
+
+
+def _rel_or_abs(path_str: str, base: Path) -> tuple[str, bool]:
+    """根内返回相对路径与 True；根外返回原路径与 False。"""
+    try:
+        return Path(path_str).resolve().relative_to(base.resolve()).as_posix(), True
+    except (ValueError, OSError):
+        return path_str, False
+
+
+def _lsp_query(root: Path, target: Path, steps: list[tuple[str, dict[str, Any]]],
+               line0: int, char0: int) -> list[Any]:
+    """对单个 Python 文件做一次 LSP 会话并依次执行 steps，返回各步原始 result。
+
+    steps 每项 (method, extra_params)：extra 并入 {textDocument, position} 参数
+    （references 的 context、rename 的 newName 都走这里）。"""
     argv = _pyright_ls_argv()
     if argv is None:
         raise RuntimeError("未找到 pyright-langserver")
@@ -448,10 +469,15 @@ def _lsp_query(root: Path, target: Path, method: str, line0: int, char0: int) ->
             "uri": uri, "languageId": "python", "version": 1,
             "text": target.read_text(encoding="utf-8"),
         }})
-        return client.request(method, {
-            "textDocument": {"uri": uri},
-            "position": {"line": line0, "character": char0},
-        }, timeout=25.0)
+        results: list[Any] = []
+        for method, extra in steps:
+            params: dict[str, Any] = {
+                "textDocument": {"uri": uri},
+                "position": {"line": line0, "character": char0},
+            }
+            params.update(extra or {})
+            results.append(client.request(method, params, timeout=25.0))
+        return results
     finally:
         client.close()
 
@@ -913,22 +939,49 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
         return json.dumps({"available": False, "servers_checked": [], "notes": notes},
                           ensure_ascii=False)
 
+    def _lsp_ready(path: str, line: int, character: int):
+        """四工具共用前置校验：坐标/根内文件/Python 后缀/服务器存在。
+
+        返回 (target, line0, char0, error_json|None)，error 非空即刻原样回给调用方。"""
+        target, line0, char0, err = _lsp_position(path, line, character)
+        if err:
+            return None, 0, 0, err
+        assert target is not None
+        if target.suffix.lower() != ".py":
+            return None, 0, 0, _lsp_unavailable(
+                ["当前 LSP 查询仅支持 Python（pyright-langserver），"
+                 f"目标是 {target.suffix or '未知'} 文件"])
+        if _pyright_ls_argv() is None:
+            return None, 0, 0, _lsp_unavailable(
+                ["未找到 pyright-langserver（可安装 pyright 或用 YOAI_PYRIGHT_LS_BIN 指定）"])
+        return target, line0, char0, None
+
+    def _lsp_locations(result: Any) -> list[dict[str, Any]]:
+        """归一化 Location/LocationLink 结果为 [{path, line, column, in_root}]（1 起）。"""
+        items = result if isinstance(result, list) else ([result] if isinstance(result, dict) else [])
+        out: list[dict[str, Any]] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            uri = str(item.get("uri") or item.get("targetUri") or "")
+            rng = item.get("targetRange") or item.get("range") or {}
+            start = rng.get("start") or {}
+            rel, in_root = _rel_or_abs(_uri_to_path(uri), base)
+            out.append({"path": rel, "line": int(start.get("line", 0)) + 1,
+                        "column": int(start.get("character", 0)) + 1, "in_root": in_root})
+        return out
+
     def lsp_hover(path: str, line: int, character: int) -> str:
         """对 Python 文件指定位置（行/列均 1 起）查 hover：类型签名与文档。
 
         走本机 pyright-langserver（一次性会话）；服务器不可用时如实
         available=false 并说明，可用 search_symbols 看签名作退路。"""
-        target, line0, char0, err = _lsp_position(path, line, character)
+        target, line0, char0, err = _lsp_ready(path, line, character)
         if err:
             return err
         assert target is not None
-        if target.suffix.lower() != ".py":
-            return _lsp_unavailable(["当前 LSP 查询仅支持 Python（pyright-langserver），"
-                                     f"目标是 {target.suffix or '未知'} 文件"])
-        if _pyright_ls_argv() is None:
-            return _lsp_unavailable(["未找到 pyright-langserver（可安装 pyright 或用 YOAI_PYRIGHT_LS_BIN 指定）"])
         try:
-            result = _lsp_query(base, target, "textDocument/hover", line0, char0)
+            result = _lsp_query(base, target, [("textDocument/hover", {})], line0, char0)[0]
         except Exception as exc:  # noqa: BLE001 - 会话失败如实回报不假装
             return _lsp_unavailable([f"LSP 会话失败：{exc}"])
         text = ""
@@ -956,39 +1009,119 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
 
         返回 locations：path（根内给相对路径、根外给原路径并标 in_root=false）、
         line/column（1 起）。服务器不可用时如实 available=false。"""
-        from urllib.parse import unquote, urlparse
-        target, line0, char0, err = _lsp_position(path, line, character)
+        target, line0, char0, err = _lsp_ready(path, line, character)
         if err:
             return err
         assert target is not None
-        if target.suffix.lower() != ".py":
-            return _lsp_unavailable(["当前 LSP 查询仅支持 Python（pyright-langserver），"
-                                     f"目标是 {target.suffix or '未知'} 文件"])
-        if _pyright_ls_argv() is None:
-            return _lsp_unavailable(["未找到 pyright-langserver（可安装 pyright 或用 YOAI_PYRIGHT_LS_BIN 指定）"])
         try:
-            result = _lsp_query(base, target, "textDocument/definition", line0, char0)
+            result = _lsp_query(base, target, [("textDocument/definition", {})], line0, char0)[0]
         except Exception as exc:  # noqa: BLE001
             return _lsp_unavailable([f"LSP 会话失败：{exc}"])
-        items = result if isinstance(result, list) else ([result] if isinstance(result, dict) else [])
-        locations: list[dict[str, Any]] = []
-        for item in items:
-            uri = str(item.get("uri") or item.get("targetUri") or "")
-            rng = item.get("targetRange") or item.get("range") or {}
-            start = rng.get("start") or {}
-            fpath = unquote(urlparse(uri).path) if uri else ""
-            # Windows URI 路径形如 /C:/...，去掉多余前导斜杠
-            if len(fpath) >= 3 and fpath[0] == "/" and fpath[2] == ":":
-                fpath = fpath[1:]
-            try:
-                rel = Path(fpath).resolve().relative_to(base.resolve()).as_posix()
-                in_root = True
-            except (ValueError, OSError):
-                rel, in_root = fpath, False
-            locations.append({"path": rel, "line": int(start.get("line", 0)) + 1,
-                              "column": int(start.get("character", 0)) + 1, "in_root": in_root})
         return json.dumps({"available": True, "servers_checked": ["pyright-langserver"],
-                           "locations": locations}, ensure_ascii=False)
+                           "locations": _lsp_locations(result)}, ensure_ascii=False)
+
+    def _lsp_edit_plan(edit: Any) -> list[dict[str, Any]]:
+        """归一化 WorkspaceEdit 为逐处改名计划（带原文切片），不落盘。"""
+        if not isinstance(edit, dict):
+            return []
+        by_uri: dict[str, list[Any]] = {}
+        changes = edit.get("changes")
+        if isinstance(changes, dict):
+            for uri, edits in changes.items():
+                if isinstance(edits, list):
+                    by_uri[str(uri)] = edits
+        doc_changes = edit.get("documentChanges")
+        if isinstance(doc_changes, list):
+            for dc in doc_changes:
+                if isinstance(dc, dict):
+                    uri = str((dc.get("textDocument") or {}).get("uri") or "")
+                    edits = dc.get("edits")
+                    if uri and isinstance(edits, list):
+                        by_uri[uri] = edits
+        out: list[dict[str, Any]] = []
+        line_cache: dict[str, list[str]] = {}
+        for uri, edits in by_uri.items():
+            fpath = _uri_to_path(uri)
+            rel, in_root = _rel_or_abs(fpath, base)
+            if fpath not in line_cache:
+                try:
+                    line_cache[fpath] = Path(fpath).read_text(encoding="utf-8").splitlines()
+                except OSError:
+                    line_cache[fpath] = []
+            lines = line_cache[fpath]
+            for e in edits:
+                if not isinstance(e, dict):
+                    continue
+                rng = e.get("range") or {}
+                start = rng.get("start") or {}
+                end = rng.get("end") or {}
+                sl, sc = int(start.get("line", 0)), int(start.get("character", 0))
+                el, ec = int(end.get("line", sl)), int(end.get("character", sc))
+                old_text = ""
+                if sl == el and 0 <= sl < len(lines):
+                    old_text = lines[sl][sc:ec]
+                out.append({"path": rel, "in_root": in_root,
+                            "line": sl + 1, "column": sc + 1,
+                            "end_line": el + 1, "end_column": ec + 1,
+                            "old_text": old_text,
+                            "new_text": str(e.get("newText", ""))})
+        return out
+
+    def lsp_references(path: str, line: int, character: int,
+                       include_declaration: bool = True) -> str:
+        """对 Python 文件指定位置（行/列均 1 起）查全部引用（走 pyright-langserver）。
+
+        比文本找引用精确（区分同名/遮蔽）；跨文件结果取决于服务器的导入解析
+        （src 布局下可能漏个别文件，必要时用 find_references 复核）。
+        include_declaration 决定是否含定义处本身。
+        返回 locations（1 起；根外标 in_root=false）。服务器不可用如实 available=false。"""
+        target, line0, char0, err = _lsp_ready(path, line, character)
+        if err:
+            return err
+        assert target is not None
+        include = include_declaration if isinstance(include_declaration, bool) else str(include_declaration).lower() not in ("false", "0", "no")
+        try:
+            result = _lsp_query(base, target,
+                                [("textDocument/references", {"context": {"includeDeclaration": include}})],
+                                line0, char0)[0]
+        except Exception as exc:  # noqa: BLE001
+            return _lsp_unavailable([f"LSP 会话失败：{exc}"])
+        return json.dumps({"available": True, "servers_checked": ["pyright-langserver"],
+                           "include_declaration": include,
+                           "locations": _lsp_locations(result)}, ensure_ascii=False)
+
+    def lsp_rename(path: str, line: int, character: int, new_name: str) -> str:
+        """预览重命名：对指定位置的符号先 prepareRename 校验再生成逐文件改名计划。
+
+        只预览不落盘：返回 edits（path/行列/old_text→new_text，1 起）；确认无误后
+        用 patch_text 逐处替换，替换失败不得声称已改名。位置不可重命名时
+        renamable=false 并说明。"""
+        new_name = str(new_name or "").strip()
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", new_name):
+            return _err("new_name 必须是合法 Python 标识符")
+        target, line0, char0, err = _lsp_ready(path, line, character)
+        if err:
+            return err
+        assert target is not None
+        try:
+            results = _lsp_query(base, target,
+                                 [("textDocument/prepareRename", {}),
+                                  ("textDocument/rename", {"newName": new_name})],
+                                 line0, char0)
+        except Exception as exc:  # noqa: BLE001
+            return _lsp_unavailable([f"LSP 会话失败：{exc}"])
+        prepare = results[0] if results else None
+        if prepare is None:
+            return json.dumps({"available": True, "servers_checked": ["pyright-langserver"],
+                               "renamable": False, "new_name": new_name, "edits": [],
+                               "notes": ["该位置不可重命名（prepareRename 无结果）"]},
+                              ensure_ascii=False)
+        plan = _lsp_edit_plan(results[1] if len(results) > 1 else None)
+        return json.dumps({"available": True, "servers_checked": ["pyright-langserver"],
+                           "renamable": True, "new_name": new_name,
+                           "edits": plan[:100], "truncated": len(plan) > 100,
+                           "notes": ["仅预览，未修改任何文件；请逐处复核后用 patch_text 应用"]},
+                          ensure_ascii=False)
 
     return [
         build_spec(grep_search),
@@ -1003,6 +1136,8 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
         build_spec(lsp_diagnostics),
         build_spec(lsp_hover),
         build_spec(lsp_definition),
+        build_spec(lsp_references),
+        build_spec(lsp_rename),
     ]
 
 
@@ -1010,11 +1145,11 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
 CODE_TOOL_NAMES = frozenset({
     "grep_search", "glob_files", "patch_text", "git_status", "git_diff", "run_tests",
     "file_outline", "search_symbols", "find_references", "lsp_diagnostics",
-    "lsp_hover", "lsp_definition",
+    "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename",
 })
 #: 其中纯只读的（run_tests 执行仓库代码、patch_text 写文件，均不在只读档）。
 CODE_READONLY_TOOL_NAMES = frozenset({
     "grep_search", "glob_files", "git_status", "git_diff", "file_outline",
     "search_symbols", "find_references", "lsp_diagnostics",
-    "lsp_hover", "lsp_definition",
+    "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename",
 })
