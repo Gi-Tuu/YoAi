@@ -180,6 +180,27 @@ class YoAiAgent:
         except ValueError:
             _ctx_budget = _default_ctx_chars
         self._context_max_chars = _ctx_budget
+        # token 预算（2026-12-13，经 Core PR 新增 context_max_tokens 配置链）：
+        # 字符口径对中英混排误差大（120000 字符 ≈ 英文 3 万 token / 中文 10 万），
+        # token 口径启用时压缩触发与硬裁剪都按 estimate_tokens 估算计量。
+        # 默认 100000（主流 128K+ 窗口留输出与系统提示余量），YOAI_CONTEXT_MAX_TOKENS=0
+        # 关闭回字符口径；非法值回默认。子代理继承同一值（见 subagent.py）。
+        try:
+            _tok_budget = int(os.environ.get("YOAI_CONTEXT_MAX_TOKENS", "100000").strip())
+        except ValueError:
+            _tok_budget = 100000
+        self._context_max_tokens = _tok_budget if _tok_budget > 0 else 0
+
+        def _make_policy(_chars: int):
+            _p = CompactionPolicy.from_context_window(
+                _chars, keep_recent_rounds=3, hard_ratio=0.85, target_ratio=0.5)
+            if self._context_max_tokens > 0:
+                # 旧 Core 无 max_tokens 字段时跳过（签名守卫同 context_max_* 口径）
+                from dataclasses import fields as _dc_fields, replace as _dc_replace
+                if "max_tokens" in {f.name for f in _dc_fields(_p)}:
+                    _p = _dc_replace(_p, max_tokens=int(self._context_max_tokens * 0.85))
+            return _p
+
         self._full_schema_budget = focus_budget   # 子代理继承（见 subagent.py）
         if context_compaction == "env":
             _compact_raw = os.environ.get("YOAI_CONTEXT_COMPACT", "1").strip().lower()
@@ -187,18 +208,13 @@ class YoAiAgent:
                 compaction_value: Any = False
             else:
                 try:
-                    compaction_value = CompactionPolicy.from_context_window(
-                        _ctx_budget, keep_recent_rounds=3,
-                        hard_ratio=0.85, target_ratio=0.5)
+                    compaction_value = _make_policy(_ctx_budget)
                 except ValueError:   # 环境变量填了过小的值：按默认策略，不让构造崩掉
-                    compaction_value = CompactionPolicy.from_context_window(
-                        _default_ctx_chars, keep_recent_rounds=3,
-                        hard_ratio=0.85, target_ratio=0.5)
+                    compaction_value = _make_policy(_default_ctx_chars)
                     self._context_max_chars = _default_ctx_chars
                     _ctx_budget = _default_ctx_chars
         elif context_compaction is True:
-            compaction_value = CompactionPolicy.from_context_window(
-                _ctx_budget, keep_recent_rounds=3, hard_ratio=0.85, target_ratio=0.5)
+            compaction_value = _make_policy(_ctx_budget)
         else:   # False 或调用方给的 CompactionPolicy 实例，原样透传
             compaction_value = context_compaction
         # 增量压缩前置（2026-12-12）：运行前先把旧轮摘要写回记忆覆盖层，
@@ -221,6 +237,8 @@ class YoAiAgent:
             import inspect as _inspect
             if "context_max_chars" in _inspect.signature(AgentCore.__init__).parameters:
                 core_kwargs["context_max_chars"] = self._context_max_chars
+            if "context_max_tokens" in _inspect.signature(AgentCore.__init__).parameters:
+                core_kwargs["context_max_tokens"] = self._context_max_tokens
         except (TypeError, ValueError):
             pass
         # 实操工具（文件/联网）：Core 公开 API 注册，内核零改动、升级兼容。

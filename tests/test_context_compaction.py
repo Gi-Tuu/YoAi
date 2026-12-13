@@ -46,7 +46,9 @@ def _agent_with_long_history(tmp_path, model, **kwargs):
     asyncio.run(seed())
     import os
     _old = os.environ.get("YOAI_CONTEXT_MAX_CHARS")
+    _old_tok = os.environ.get("YOAI_CONTEXT_MAX_TOKENS")
     os.environ["YOAI_CONTEXT_MAX_CHARS"] = "24000"
+    os.environ["YOAI_CONTEXT_MAX_TOKENS"] = "0"   # 本组用例走字符口径复现触发
     try:
         return YoAiAgent(model=model, data_dir=tmp_path, memory=store, **kwargs)
     finally:
@@ -54,6 +56,10 @@ def _agent_with_long_history(tmp_path, model, **kwargs):
             os.environ.pop("YOAI_CONTEXT_MAX_CHARS", None)
         else:
             os.environ["YOAI_CONTEXT_MAX_CHARS"] = _old
+        if _old_tok is None:
+            os.environ.pop("YOAI_CONTEXT_MAX_TOKENS", None)
+        else:
+            os.environ["YOAI_CONTEXT_MAX_TOKENS"] = _old_tok
 
 
 def _run(agent, task="继续推进"):
@@ -68,6 +74,7 @@ def _run(agent, task="继续推进"):
 def test_default_wiring_enables_compaction(tmp_path, monkeypatch):
     monkeypatch.delenv("YOAI_CONTEXT_COMPACT", raising=False)
     monkeypatch.delenv("YOAI_CONTEXT_MAX_CHARS", raising=False)
+    monkeypatch.delenv("YOAI_CONTEXT_MAX_TOKENS", raising=False)
     agent = YoAiAgent(model=ScriptedModel([ModelResponse(content="ok")]),
                       data_dir=tmp_path)
     policy = agent.core._loop.compaction_policy
@@ -78,6 +85,10 @@ def test_default_wiring_enables_compaction(tmp_path, monkeypatch):
     assert agent._context_max_chars == 120000
     # Core 未升级到 context_max_chars 时透传自动跳过（签名守卫），此时 loop 无此属性
     assert getattr(agent.core._loop, "context_max_chars", 120000) == 120000
+    # token 预算默认 100000 并透传 loop；压缩策略高水位按 0.85 折算（85000）
+    assert agent._context_max_tokens == 100000
+    assert getattr(agent.core._loop, "context_max_tokens", 100000) == 100000
+    assert getattr(policy, "max_tokens", 0) in (0, 85000)   # 旧 Core 无字段时为 0
 
 
 def test_env_can_disable_and_resize(tmp_path, monkeypatch):
@@ -93,6 +104,23 @@ def test_env_can_disable_and_resize(tmp_path, monkeypatch):
     assert agent2.core._loop.compaction_policy.hard_max_chars == int(40000 * 0.85)
     assert agent2._context_max_chars == 40000
     assert getattr(agent2.core._loop, "context_max_chars", 40000) == 40000
+
+
+def test_context_max_tokens_env_resize_and_off(tmp_path, monkeypatch):
+    """YOAI_CONTEXT_MAX_TOKENS：可调到小窗口值；=0 关闭回纯字符口径（max_tokens=0）。"""
+    monkeypatch.setenv("YOAI_CONTEXT_COMPACT", "1")
+    monkeypatch.setenv("YOAI_CONTEXT_MAX_TOKENS", "20000")
+    agent = YoAiAgent(model=ScriptedModel([ModelResponse(content="ok")]),
+                      data_dir=tmp_path / "tok")
+    assert agent._context_max_tokens == 20000
+    assert getattr(agent.core._loop.compaction_policy, "max_tokens", 0) in (0, 17000)
+    assert getattr(agent.core._loop, "context_max_tokens", 20000) == 20000
+
+    monkeypatch.setenv("YOAI_CONTEXT_MAX_TOKENS", "0")
+    agent2 = YoAiAgent(model=ScriptedModel([ModelResponse(content="ok")]),
+                       data_dir=tmp_path / "tokoff")
+    assert agent2._context_max_tokens == 0
+    assert getattr(agent2.core._loop.compaction_policy, "max_tokens", 0) == 0
 
 
 def test_explicit_false_disables(tmp_path):
@@ -154,6 +182,7 @@ def test_preemptive_compaction_writes_back_and_skips_resummarize(tmp_path, monke
         ModelResponse(content="已再次推进。"),                 # 第 2 轮主回答（无摘要调用）
     ])
     monkeypatch.setenv("YOAI_CONTEXT_MAX_CHARS", "24000")  # 小数据量复现触发（见 helper）
+    monkeypatch.setenv("YOAI_CONTEXT_MAX_TOKENS", "0")     # 同上：字符口径
     agent = YoAiAgent(model=model, data_dir=tmp_path, memory=store)
     events = _run(agent, "继续推进")
     compacted = [e for e in events if e.type == EventType.CONTEXT_COMPACTED]

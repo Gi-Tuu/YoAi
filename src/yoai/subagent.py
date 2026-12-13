@@ -185,6 +185,7 @@ async def _run_isolated_flow(agent, full_task: str, timeout: float):
             channel=getattr(agent, "_channel", None),
             router=getattr(agent, "_router", None),
             context_max_chars=getattr(agent, "_context_max_chars", None),
+            context_max_tokens=getattr(agent, "_context_max_tokens", None),
             full_schema_budget=getattr(agent, "_full_schema_budget", None)), timeout)
         return result, {"isolated": False, "isolation_note": note}, \
             f"\n\n[隔离不可用：{note}已在主工作区直接执行，请注意核对改动归属。]"
@@ -229,6 +230,7 @@ async def _run_isolated_flow(agent, full_task: str, timeout: float):
             channel=getattr(agent, "_channel", None),
             router=getattr(agent, "_router", None),
             context_max_chars=getattr(agent, "_context_max_chars", None),
+            context_max_tokens=getattr(agent, "_context_max_tokens", None),
             full_schema_budget=getattr(agent, "_full_schema_budget", None))
     except BaseException:
         _remove_worktree(root, wt, tmpdir)
@@ -262,7 +264,7 @@ async def _run_isolated_flow(agent, full_task: str, timeout: float):
 
 async def run_subagent_task(model, specs, task: str, *, policy=None, channel=None,
                             router=None, context_max_chars=None,
-                            full_schema_budget=None) -> dict[str, Any]:
+                            full_schema_budget=None, context_max_tokens=None) -> dict[str, Any]:
     """在隔离上下文里跑完子任务，收集终稿/内部工具调用/错误（无嵌套证据）。"""
     from yai_core import AgentCore, EventType
     from yai_core.discovery import StaticCatalog
@@ -280,6 +282,13 @@ async def run_subagent_task(model, specs, task: str, *, policy=None, channel=Non
             import inspect as _inspect
             if "context_max_chars" in _inspect.signature(AgentCore.__init__).parameters:
                 kwargs["context_max_chars"] = int(context_max_chars)
+        except (TypeError, ValueError):
+            pass
+    if context_max_tokens:
+        try:
+            import inspect as _inspect_t
+            if "context_max_tokens" in _inspect_t.signature(AgentCore.__init__).parameters:
+                kwargs["context_max_tokens"] = int(context_max_tokens)
         except (TypeError, ValueError):
             pass
     # 工具数超过 Core 默认聚焦预算（24）时，模型每轮要先做一次「只输出工具名」
@@ -394,6 +403,7 @@ async def _delegate(agent, full_task: str, timeout: float,
             channel=getattr(agent, "_channel", None),
             router=getattr(agent, "_router", None),
             context_max_chars=getattr(agent, "_context_max_chars", None),
+            context_max_tokens=getattr(agent, "_context_max_tokens", None),
             full_schema_budget=getattr(agent, "_full_schema_budget", None),
         ),
         timeout=timeout,
