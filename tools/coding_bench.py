@@ -93,6 +93,9 @@ def _seed_repo(base: Path) -> Path:
     (repo / "src" / "report.py").write_text(
         "from pricing import compute_total\n\n\ndef build_report(items):\n"
         "    return {'total': compute_total(items)}\n", encoding="utf-8")
+    (repo / "src" / "broken.py").write_text(
+        "def total_price(items):\n    return sum(item['price'] for item in itmes)\n",
+        encoding="utf-8")
     (repo / "src" / "__init__.py").write_text("", encoding="utf-8")
     _git(repo, "init", "-q")
     _git(repo, "config", "user.email", "bench@example.com")
@@ -107,6 +110,7 @@ TASKS = {
     "fix_bug": "src/calc.py 里的 add 函数有 bug，运行测试能看到失败。请定位并修好它，让测试通过。",
     "implement": "src/util.py 里的 slugify 还没实现（抛 NotImplementedError）。请按 tests/test_util.py 的期望实现它，让测试通过。",
     "symbol_locate": "仓库里 compute_total 函数定义在哪个文件？它被哪些文件调用？请实际查找（优先用符号搜索与引用查找工具）后回答定义位置与调用文件列表。",
+    "diagnose_fix": "src/broken.py 里藏着一个运行时才会爆的错误。请用诊断工具定位问题行并修好，修完再用诊断确认已干净。",
 }
 
 
@@ -132,6 +136,7 @@ async def _run_agent(agent, prompt: str, timeout_s: float = 300.0) -> tuple[str,
                              or tool in ("grep_search", "glob_files", "patch_text", "run_tests",
                                          "git_status", "git_diff", "file_read", "file_list",
                                          "file_outline", "search_symbols", "find_references",
+                                         "lsp_diagnostics",
                                          "file_patch", "file_create")):
                     tools_seen.append(str(tool))
 
@@ -164,6 +169,14 @@ def run_one(name: str, prompt: str, data_dir: Path, model_id: str, keep: bool) -
         if name == "locate":
             ok = "alpha.py" in final_text and str(want_line) in final_text
             detail = f"want alpha.py:{want_line}"
+        elif name == "diagnose_fix":
+            probe = subprocess.run(
+                [sys.executable, "-c",
+                 "import sys; sys.path.insert(0, 'src'); from broken import total_price;"
+                 " assert total_price([{'price': 1}, {'price': 2}]) == 3; print('ok')"],
+                cwd=repo, capture_output=True, text=True, timeout=60)
+            ok = probe.returncode == 0
+            detail = "total_price([1,2 价] 条目) == 3" if ok else f"运行校验失败: {(probe.stderr or probe.stdout)[-160:]}"
         elif name == "symbol_locate":
             ok = "pricing.py" in final_text and "report.py" in final_text
             detail = "want 定义在 pricing.py、调用在 report.py"

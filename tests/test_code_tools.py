@@ -332,6 +332,41 @@ def test_symbol_index_search_and_references(tmp_path):
     assert "error" in bad
 
 
+def test_lsp_diagnostics_fake_pyright_and_unavailable(tmp_path, monkeypatch):
+    """lsp_diagnostics：环境覆盖的假 pyright 输出被正确解析映射；
+    覆盖指向不存在的脚本时如实 available=false；越界 path 拒绝。"""
+    import sys as _sys
+    from yoai.code_tools import code_tool_specs
+    proj = tmp_path / "proj"
+    (proj / "src").mkdir(parents=True)
+    (proj / "src" / "bad.py").write_text("def f():\n    return missing\n", encoding="utf-8")
+    fake = tmp_path / "fake_pyright.py"
+    fake.write_text(
+        "import json, sys\n"
+        "target = sys.argv[-1]\n"
+        "print(json.dumps({'generalDiagnostics': [{\n"
+        "  'file': target, 'severity': 'error',\n"
+        "  'message': '\"missing\" is not defined', 'rule': 'reportUndefinedVariable',\n"
+        "  'range': {'start': {'line': 1, 'character': 11}}}] }))\n",
+        encoding="utf-8")
+    monkeypatch.setenv("YOAI_PYRIGHT_BIN", str(fake))
+    specs = {s.name: s for s in code_tool_specs(proj)}
+    out = json.loads(_call(specs["lsp_diagnostics"], path="src/bad.py"))
+    assert out["available"] is True and out["servers_checked"] == ["pyright"]
+    d = out["diagnostics"][0]
+    assert d["path"] == "src/bad.py" and d["line"] == 2 and d["column"] == 12
+    assert d["severity"] == "error" and "not defined" in d["message"]
+    assert d["rule"] == "reportUndefinedVariable"
+    # 覆盖指向不存在脚本 → 不回退到真 pyright，available=false 且有说明
+    monkeypatch.setenv("YOAI_PYRIGHT_BIN", str(tmp_path / "nope.py"))
+    out2 = json.loads(_call(specs["lsp_diagnostics"], path="src/bad.py"))
+    assert out2["available"] is False and out2["servers_checked"] == []
+    assert any("pyright" in n for n in out2["notes"])
+    bad = json.loads(_call(specs["lsp_diagnostics"], path="../outside.py"))
+    assert "error" in bad
+    assert _sys.version_info  # 测试替身脚本走 sys.executable（见 _lsp_argv）
+
+
 def test_whole_file_patch_descriptions_steer_to_patch_text(tmp_path):
     """整文件重写工具的描述须引导小改动用 patch_text（真模型 bench 曾整文件重写小桩）。"""
     from yoai.agent import YoAiAgent

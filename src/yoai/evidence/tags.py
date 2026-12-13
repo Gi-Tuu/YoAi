@@ -38,6 +38,7 @@ TOOL_TAGS_EXACT: dict[str, str] = {
     "grep_search": "coding", "glob_files": "coding", "patch_text": "coding",
     "git_status": "coding", "git_diff": "coding", "run_tests": "coding",
     "file_outline": "coding", "search_symbols": "coding", "find_references": "coding",
+    "lsp_diagnostics": "coding",
     "revert_file_change": "files",     # 按改动记录恢复文件（files 桶看待）
 }
 TOOL_TAG_PREFIXES: tuple[tuple[str, str], ...] = (

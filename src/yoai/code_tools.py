@@ -229,6 +229,83 @@ def _run_git(root: Path, args: list[str], timeout: float = 20.0):
 OnChange = Callable[[str, str, str, str], None]
 
 
+def _lsp_argv(kind: str, root: Path) -> list[str] | None:
+    """定位语言服务器可执行 argv（固定二进制、无 shell）。
+
+    优先环境覆盖 YOAI_PYRIGHT_BIN / YOAI_TSC_BIN（设了只用它，.py 结尾按
+    sys.executable 解释，便于测试替身）；未设时 PATH 找 pyright、项目本地
+    node_modules/.bin/tsc 或 PATH 的 tsc。找不到返回 None。"""
+    env_bin = os.environ.get(f"YOAI_{kind.upper()}_BIN", "").strip()
+    candidates: list[str] = []
+    if env_bin:
+        candidates = [env_bin]
+    elif kind == "pyright":
+        candidates = [shutil.which("pyright") or "", shutil.which("basedpyright") or ""]
+    elif kind == "tsc":
+        local = root / "node_modules" / ".bin"
+        candidates = [str(local / "tsc.cmd"), str(local / "tsc"), shutil.which("tsc") or ""]
+    for cand in candidates:
+        if not cand:
+            continue
+        if cand.endswith(".py"):
+            if Path(cand).is_file():
+                return [sys.executable, cand]
+            continue
+        if Path(cand).is_file() or shutil.which(cand):
+            return [cand]
+    return None
+
+
+_TSC_LINE_RE = re.compile(r"^(.+?)\((\d+),(\d+)\): (error|warning) TS(\d+): (.*)$")
+
+
+def _parse_pyright_output(stdout: str, root: Path) -> list[dict[str, Any]]:
+    start = stdout.find("{")
+    if start < 0:
+        return []
+    try:
+        data = json.loads(stdout[start:])
+    except ValueError:
+        return []
+    out: list[dict[str, Any]] = []
+    for g in data.get("generalDiagnostics") or []:
+        f = str(g.get("file", ""))
+        try:
+            rel = Path(f).resolve().relative_to(root.resolve()).as_posix() if f else f
+        except ValueError:
+            rel = Path(f).name
+        rng = (g.get("range") or {}).get("start") or {}
+        out.append({
+            "path": rel,
+            "line": int(rng.get("line", 0)) + 1,
+            "column": int(rng.get("character", 0)) + 1,
+            "severity": str(g.get("severity", "error")),
+            "message": str(g.get("message", ""))[:300],
+            "rule": str(g.get("rule", "")),
+            "source": "pyright",
+        })
+    return out
+
+
+def _parse_tsc_output(stdout: str, root: Path) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for line in stdout.splitlines():
+        m = _TSC_LINE_RE.match(line.strip())
+        if not m:
+            continue
+        f, ln, col, sev, code, msg = m.groups()
+        try:
+            rel = Path(f).resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            rel = Path(f).name
+        out.append({
+            "path": rel, "line": int(ln), "column": int(col),
+            "severity": sev, "message": msg[:300],
+            "rule": f"TS{code}", "source": "tsc",
+        })
+    return out
+
+
 def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> list[Any]:
     """为生效根构造代码工具规格（grep/glob/patch_text/git_*/run_tests）。"""
     base = Path(root).resolve()
@@ -605,6 +682,70 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
         return json.dumps({"name": nm, "total_hits": total, "files": files,
                            "truncated": total >= 200}, ensure_ascii=False)
 
+    def lsp_diagnostics(path: str = "") -> str:
+        """对生效根（或指定文件/目录）跑本机语言服务器诊断，返回错误/警告列表。
+
+        Python 用 pyright，TS/JS 用项目本地 tsc（均固定二进制、无 shell、不执行
+        目标代码）。服务器不可用时如实返回 available=false，不假装检查过——
+        改完代码后用它先核对类型/语法错误，比整批跑测试更快定位。"""
+        target = _resolve_in_root(base, path)
+        if target is None or not target.exists():
+            return _err(f"path 不在生效根内或不存在：{path}")
+        suffix = target.suffix.lower() if target.is_file() else ""
+        if target.is_file():
+            want_py = suffix == ".py"
+            want_ts = suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+        else:
+            want_py = want_ts = True
+        diagnostics: list[dict[str, Any]] = []
+        checked: list[str] = []
+        notes: list[str] = []
+        jobs: list[tuple[str, list[str], float]] = []
+        if want_py:
+            argv = _lsp_argv("pyright", base)
+            if argv:
+                jobs.append(("pyright", [*argv, "--outputjson", str(target)], 120.0))
+            else:
+                notes.append("未找到 pyright（可用 YOAI_PYRIGHT_BIN 指定，或安装 pyright）")
+        if want_ts:
+            argv = _lsp_argv("tsc", base)
+            if argv:
+                tsconfig = (base / "tsconfig.json")
+                anchor = target if target.is_dir() else target.parent
+                if not tsconfig.is_file() and (anchor / "tsconfig.json").is_file():
+                    tsconfig = anchor / "tsconfig.json"
+                if tsconfig.is_file():
+                    args = ["--noEmit", "--pretty", "false", "-p", str(tsconfig)]
+                elif target.is_file():
+                    args = ["--noEmit", "--pretty", "false", str(target)]
+                else:
+                    notes.append("无 tsconfig.json 且未指定文件，跳过 tsc")
+                    args = []
+                if args:
+                    jobs.append(("tsc", [*argv, *args], 180.0))
+            else:
+                notes.append("未找到 tsc（项目 node_modules/.bin 或 PATH 均无）")
+        for kind, cmd, timeout in jobs:
+            try:
+                proc = subprocess.run(cmd, cwd=str(base), capture_output=True,
+                                      text=True, encoding="utf-8", errors="replace",
+                                      timeout=timeout)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                notes.append(f"{kind} 启动/运行失败：{exc}")
+                continue
+            checked.append(kind)
+            if kind == "pyright":
+                diagnostics.extend(_parse_pyright_output(proc.stdout or "", base))
+            else:
+                diagnostics.extend(_parse_tsc_output((proc.stdout or "") + (proc.stderr or ""), base))
+        rel = (target.relative_to(base.resolve()).as_posix()
+               if target != base.resolve() else "")
+        return json.dumps({
+            "path": rel, "available": bool(checked), "servers_checked": checked,
+            "diagnostics": diagnostics[:100], "truncated": len(diagnostics) > 100,
+            "notes": notes,
+        }, ensure_ascii=False)
+
     return [
         build_spec(grep_search),
         build_spec(glob_files),
@@ -615,16 +756,17 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
         build_spec(file_outline),
         build_spec(search_symbols),
         build_spec(find_references),
+        build_spec(lsp_diagnostics),
     ]
 
 
 #: 代码工具名集合（权限白名单/证据标签/文档共用，避免两处维护漂移）。
 CODE_TOOL_NAMES = frozenset({
     "grep_search", "glob_files", "patch_text", "git_status", "git_diff", "run_tests",
-    "file_outline", "search_symbols", "find_references",
+    "file_outline", "search_symbols", "find_references", "lsp_diagnostics",
 })
 #: 其中纯只读的（run_tests 执行仓库代码、patch_text 写文件，均不在只读档）。
 CODE_READONLY_TOOL_NAMES = frozenset({
     "grep_search", "glob_files", "git_status", "git_diff", "file_outline",
-    "search_symbols", "find_references",
+    "search_symbols", "find_references", "lsp_diagnostics",
 })
