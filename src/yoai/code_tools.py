@@ -527,6 +527,29 @@ def _lsp_query(root: Path, target: Path, steps: Any,
         client.close()
 
 
+def _lsp_workspace_query(root: Path, argv: list[str], anchor: Path, query: str) -> Any:
+    """workspace/symbol 专用会话：initialize 后必须先 didOpen 一个锚点文件把项目
+    加载进服务器（pyright/tls 在零打开文件时返回空/报错，真机验证），再查符号。"""
+    client = _LspClient(argv, root)
+    try:
+        root_uri = root.resolve().as_uri()
+        client.request("initialize", {
+            "processId": None, "rootUri": root_uri, "capabilities": {},
+            "workspaceFolders": [{"uri": root_uri, "name": root.name}],
+        }, timeout=25.0)
+        client.notify("initialized", {})
+        uri = anchor.resolve().as_uri()
+        client.notify("textDocument/didOpen", {"textDocument": {
+            "uri": uri,
+            "languageId": _LSP_LANGUAGE_IDS.get(anchor.suffix.lower(), "python"),
+            "version": 1,
+            "text": anchor.read_text(encoding="utf-8"),
+        }})
+        return client.request("workspace/symbol", {"query": query}, timeout=25.0)
+    finally:
+        client.close()
+
+
 def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> list[Any]:
     """为生效根构造代码工具规格（grep/glob/patch_text/git_*/run_tests）。"""
     base = Path(root).resolve()
@@ -1333,6 +1356,96 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
             payload["outgoing"] = outgoing[:50]
         return json.dumps(payload, ensure_ascii=False)
 
+    _LSP_ANCHOR_EXCLUDE = {".git", "node_modules", ".venv", "venv", "__pycache__",
+                           "dist", "target", ".workbuddy", ".mypy_cache", ".pytest_cache"}
+
+    def _lsp_anchor(suffixes: set[str]) -> Path | None:
+        """找一个该语言的源文件作 workspace/symbol 锚点（限量扫描，排除重目录）。"""
+        budget = 20000
+        for suf in sorted(suffixes):
+            for p in base.rglob(f"*{suf}"):
+                budget -= 1
+                if budget <= 0:
+                    return None
+                if any(part in _LSP_ANCHOR_EXCLUDE for part in p.parts):
+                    continue
+                if p.is_file():
+                    return p
+        return None
+
+    def _lsp_ws_flatten(items: Any, server: str, out: list[dict[str, Any]], cap: list[int]) -> None:
+        """拍平 workspace/symbol 结果（SymbolInformation 优先，兼容层级 DocumentSymbol）。"""
+        if cap[0] <= 0 or not isinstance(items, list):
+            return
+        for item in items:
+            if cap[0] <= 0:
+                return
+            if not isinstance(item, dict):
+                continue
+            loc = item.get("location") or {}
+            rng = item.get("range") or loc.get("range") or {}
+            sel = item.get("selectionRange") or rng
+            start = (sel.get("start") or rng.get("start") or {})
+            rel, in_root = _rel_or_abs(_uri_to_path(str(loc.get("uri") or "")), base)
+            out.append({"name": str(item.get("name") or ""),
+                        "kind": _SYMBOL_KINDS.get(int(item.get("kind") or 0), "Unknown"),
+                        "path": rel, "in_root": in_root,
+                        "line": int(start.get("line", 0)) + 1,
+                        "column": int(start.get("character", 0)) + 1,
+                        "server": server})
+            cap[0] -= 1
+            children = item.get("children")
+            if isinstance(children, list) and children:
+                _lsp_ws_flatten(children, server, out, cap)
+
+    def lsp_workspace_symbols(query: str, max_results: int = 50) -> str:
+        """跨仓库按名模糊搜符号（LSP workspace/symbol）：Python 与 TS/JS 两路合并。
+
+        与自研 search_symbols 互补：服务器理解真实符号表（别名/导入不算定义）。
+        每路需一个锚点源文件把项目加载进服务器；服务器缺失/无锚点的语言如实
+        在 notes 说明，不假装全量。返回 symbols（1 起行列，带 server 来源）。"""
+        q = str(query or "").strip()
+        if not q:
+            return _err("query 不能为空")
+        try:
+            cap_n = max(1, min(200, int(max_results)))
+        except (TypeError, ValueError):
+            return _err("max_results 必须是整数")
+        notes: list[str] = []
+        checked: list[str] = []
+        symbols: list[dict[str, Any]] = []
+        plans = [("Python", {".py"}, _pyright_ls_argv, "pyright-langserver", "YOAI_PYRIGHT_LS_BIN"),
+                 ("TypeScript", _LSP_TS_SUFFIXES, _ts_ls_argv, "typescript-language-server", "YOAI_TSLS_BIN")]
+        for lang_name, suffixes, argv_fn, label, env_name in plans:
+            argv = argv_fn()
+            if argv is None:
+                notes.append(f"{lang_name}：未找到 {label}（或用 {env_name} 指定）")
+                continue
+            anchor = _lsp_anchor(suffixes)
+            if anchor is None:
+                notes.append(f"{lang_name}：仓库内未找到锚点源文件，跳过该路")
+                continue
+            try:
+                result = _lsp_workspace_query(base, argv, anchor, q)
+            except Exception as exc:  # noqa: BLE001 - 单路失败不拖累另一路
+                notes.append(f"{lang_name}：查询失败：{exc}")
+                continue
+            checked.append(label)
+            _lsp_ws_flatten(result, label, symbols, [cap_n])
+        # 跨语言去重（同文件/行/列/名只留一条）
+        seen: set[tuple[str, int, int, str]] = set()
+        deduped: list[dict[str, Any]] = []
+        for sym in symbols:
+            key = (sym["path"], sym["line"], sym["column"], sym["name"])
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(sym)
+        return json.dumps({"available": bool(checked), "servers_checked": checked,
+                           "query": q, "symbols": deduped[:cap_n],
+                           "truncated": len(deduped) > cap_n, "notes": notes},
+                          ensure_ascii=False)
+
     return [
         build_spec(grep_search),
         build_spec(glob_files),
@@ -1350,6 +1463,7 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
         build_spec(lsp_rename),
         build_spec(lsp_outline),
         build_spec(lsp_call_hierarchy),
+        build_spec(lsp_workspace_symbols),
     ]
 
 
@@ -1357,11 +1471,11 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
 CODE_TOOL_NAMES = frozenset({
     "grep_search", "glob_files", "patch_text", "git_status", "git_diff", "run_tests",
     "file_outline", "search_symbols", "find_references", "lsp_diagnostics",
-    "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename", "lsp_outline", "lsp_call_hierarchy",
+    "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename", "lsp_outline", "lsp_call_hierarchy", "lsp_workspace_symbols",
 })
 #: 其中纯只读的（run_tests 执行仓库代码、patch_text 写文件，均不在只读档）。
 CODE_READONLY_TOOL_NAMES = frozenset({
     "grep_search", "glob_files", "git_status", "git_diff", "file_outline",
     "search_symbols", "find_references", "lsp_diagnostics",
-    "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename", "lsp_outline", "lsp_call_hierarchy",
+    "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename", "lsp_outline", "lsp_call_hierarchy", "lsp_workspace_symbols",
 })

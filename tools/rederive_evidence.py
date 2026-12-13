@@ -189,7 +189,7 @@ READONLY_TOOLS = frozenset({
     "list_tools", "file_ro_list", "file_ro_read", "proj_list", "proj_read",
     "grep_search", "glob_files", "git_status", "git_diff", "file_outline",
     "search_symbols", "find_references", "lsp_diagnostics", "lsp_hover", "lsp_definition",
-    "lsp_references", "lsp_rename", "lsp_outline", "lsp_call_hierarchy",
+    "lsp_references", "lsp_rename", "lsp_outline", "lsp_call_hierarchy", "lsp_workspace_symbols",
     "schedule_list", "schedule_runs",
 })
 RULE_READONLY_UNKNOWN = "readonly_unknown_is_failure"

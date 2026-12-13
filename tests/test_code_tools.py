@@ -383,12 +383,19 @@ def read_msg():
             length = int(line.split(b":", 1)[1])
         line = sys.stdin.buffer.readline()
     return json.loads(sys.stdin.buffer.read(length).decode())
+anchor_uri = ""
 while True:
     msg = read_msg()
     if msg is None:
         break
     method, mid = msg.get("method"), msg.get("id")
-    if method == "initialize":
+    if method == "textDocument/didOpen":
+        anchor_uri = msg["params"]["textDocument"]["uri"]
+    elif method == "workspace/symbol":
+        send({"jsonrpc": "2.0", "id": mid, "result": [
+            {"name": "compute_total", "kind": 12, "location": {"uri": anchor_uri, "range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 17}}}},
+            {"name": "build_report", "kind": 12, "location": {"uri": anchor_uri.replace("pricing.py", "report.py"), "range": {"start": {"line": 3, "character": 4}, "end": {"line": 3, "character": 16}}}}]})
+    elif method == "initialize":
         send({"jsonrpc": "2.0", "id": mid, "result": {"capabilities": {"hoverProvider": True, "definitionProvider": True}}})
     elif method == "textDocument/hover":
         send({"jsonrpc": "2.0", "id": mid, "result": {"contents": {"kind": "markdown", "value": "def compute_total(items: list[dict]) -> int"}}})
@@ -499,6 +506,13 @@ def test_lsp_hover_and_definition_fake_server(tmp_path, monkeypatch):
     assert ch["outgoing"][0]["callee"]["name"] == "sum" and ch["outgoing"][0]["callee"]["in_root"] is False
     ch_inc = json.loads(_call(specs["lsp_call_hierarchy"], path="src/pricing.py", line=1, character=10, direction="incoming"))
     assert "incoming" in ch_inc and "outgoing" not in ch_inc
+    # workspace symbols：锚点 didOpen 后工作区查询，双路合并中本例仅 Python 路有锚点
+    ws = json.loads(_call(specs["lsp_workspace_symbols"], query="compute"))
+    assert ws["available"] is True and ws["servers_checked"] == ["pyright-langserver"]
+    ws_by_name = {s["name"]: s for s in ws["symbols"]}
+    assert ws_by_name["compute_total"]["path"] == "src/pricing.py"
+    assert ws_by_name["build_report"]["path"] == "src/report.py"
+    assert ws_by_name["compute_total"]["server"] == "pyright-langserver"
     bad_dir = json.loads(_call(specs["lsp_call_hierarchy"], path="src/pricing.py", line=1, character=10, direction="sideways"))
     assert "error" in bad_dir
     bad_name = json.loads(_call(specs["lsp_rename"], path="src/pricing.py", line=1, character=10, new_name="2bad"))
@@ -511,6 +525,12 @@ def test_lsp_hover_and_definition_fake_server(tmp_path, monkeypatch):
     (proj / "src" / "note.md").write_text("# hi\n", encoding="utf-8")
     hov3 = json.loads(_call(specs["lsp_hover"], path="src/note.md", line=1, character=10))
     assert hov3["available"] is False and "Python 与 TypeScript" in hov3["notes"][0]
+    # 两路服务器都缺失：workspace symbols 如实 unavailable 且 notes 点名两边
+    monkeypatch.setenv("YOAI_TSLS_BIN", str(tmp_path / "nope3.py"))
+    ws2 = json.loads(_call(specs["lsp_workspace_symbols"], query="compute"))
+    assert ws2["available"] is False and ws2["symbols"] == []
+    joined = " ".join(ws2["notes"])
+    assert "pyright-langserver" in joined and "typescript-language-server" in joined
     # 坐标 0 起拒绝（工具面是 1 起）
     bad = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=0, character=10))
     assert "error" in bad
