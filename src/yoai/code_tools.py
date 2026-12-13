@@ -939,22 +939,39 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
         return json.dumps({"available": False, "servers_checked": [], "notes": notes},
                           ensure_ascii=False)
 
+    def _lsp_target_checks(target: Path):
+        """后缀（仅 Python）+ 服务器存在校验，返回 error_json|None。"""
+        if target.suffix.lower() != ".py":
+            return _lsp_unavailable(
+                ["当前 LSP 查询仅支持 Python（pyright-langserver），"
+                 f"目标是 {target.suffix or '未知'} 文件"])
+        if _pyright_ls_argv() is None:
+            return _lsp_unavailable(
+                ["未找到 pyright-langserver（可安装 pyright 或用 YOAI_PYRIGHT_LS_BIN 指定）"])
+        return None
+
     def _lsp_ready(path: str, line: int, character: int):
-        """四工具共用前置校验：坐标/根内文件/Python 后缀/服务器存在。
+        """带坐标的四工具共用前置校验：坐标/根内文件/Python 后缀/服务器存在。
 
         返回 (target, line0, char0, error_json|None)，error 非空即刻原样回给调用方。"""
         target, line0, char0, err = _lsp_position(path, line, character)
         if err:
             return None, 0, 0, err
         assert target is not None
-        if target.suffix.lower() != ".py":
-            return None, 0, 0, _lsp_unavailable(
-                ["当前 LSP 查询仅支持 Python（pyright-langserver），"
-                 f"目标是 {target.suffix or '未知'} 文件"])
-        if _pyright_ls_argv() is None:
-            return None, 0, 0, _lsp_unavailable(
-                ["未找到 pyright-langserver（可安装 pyright 或用 YOAI_PYRIGHT_LS_BIN 指定）"])
+        err = _lsp_target_checks(target)
+        if err:
+            return None, 0, 0, err
         return target, line0, char0, None
+
+    def _lsp_file_ready(path: str):
+        """无坐标版前置校验（lsp_outline 用）：文件存在/根内/Python/服务器。"""
+        target = _resolve_in_root(base, path)
+        if target is None or not target.is_file():
+            return None, _err(f"path 不在生效根内或不是文件：{path}")
+        err = _lsp_target_checks(target)
+        if err:
+            return None, err
+        return target, None
 
     def _lsp_locations(result: Any) -> list[dict[str, Any]]:
         """归一化 Location/LocationLink 结果为 [{path, line, column, in_root}]（1 起）。"""
@@ -1123,6 +1140,63 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
                            "notes": ["仅预览，未修改任何文件；请逐处复核后用 patch_text 应用"]},
                           ensure_ascii=False)
 
+    _SYMBOL_KINDS = {1: "File", 2: "Module", 3: "Namespace", 4: "Package", 5: "Class",
+                     6: "Method", 7: "Property", 8: "Field", 9: "Constructor", 10: "Enum",
+                     11: "Interface", 12: "Function", 13: "Variable", 14: "Constant",
+                     15: "String", 16: "Number", 17: "Boolean", 18: "Array", 19: "Object",
+                     20: "Key", 21: "Null", 22: "EnumMember", 23: "Struct", 24: "Event",
+                     25: "Operator", 26: "TypeParameter"}
+
+    def _lsp_symbol_tree(items: Any, budget: list[int]) -> list[dict[str, Any]]:
+        """归一化 documentSymbol 结果（递归）：优先 selectionRange 定位，兼容扁平 SymbolInformation。"""
+        if budget[0] <= 0 or not isinstance(items, list):
+            return []
+        out: list[dict[str, Any]] = []
+        for item in items:
+            if budget[0] <= 0:
+                break
+            if not isinstance(item, dict):
+                continue
+            budget[0] -= 1
+            rng = item.get("range") or (item.get("location") or {}).get("range") or {}
+            sel = item.get("selectionRange") or rng
+            start = (sel.get("start") or {})
+            rng_start = (rng.get("start") or {})
+            rng_end = (rng.get("end") or {})
+            node: dict[str, Any] = {
+                "name": str(item.get("name") or ""),
+                "kind": _SYMBOL_KINDS.get(int(item.get("kind") or 0), "Unknown"),
+                "line": int(start.get("line", rng_start.get("line", 0))) + 1,
+                "column": int(start.get("character", rng_start.get("character", 0))) + 1,
+                "end_line": int(rng_end.get("line", rng_start.get("line", 0))) + 1,
+            }
+            children = item.get("children")
+            if isinstance(children, list) and children:
+                node["children"] = _lsp_symbol_tree(children, budget)
+            out.append(node)
+        return out
+
+    def lsp_outline(path: str) -> str:
+        """用 LSP documentSymbol 给单个 Python 文件出结构化大纲（带 kind 与行区）。
+
+        比 file_outline 正则版精确；服务器给出层级时保留 children 树，pyright
+        实际返回扁平表。服务器不可用时 available=false，请用 file_outline 退路。
+        返回 symbols（1 起行列）。"""
+        target, err = _lsp_file_ready(path)
+        if err:
+            return err
+        assert target is not None
+        try:
+            result = _lsp_query(base, target, [("textDocument/documentSymbol", {})], 0, 0)[0]
+        except Exception as exc:  # noqa: BLE001
+            return _lsp_unavailable([f"LSP 会话失败：{exc}"])
+        budget = [500]
+        symbols = _lsp_symbol_tree(result, budget)
+        rel = target.relative_to(base.resolve()).as_posix()
+        return json.dumps({"available": True, "servers_checked": ["pyright-langserver"],
+                           "path": rel, "symbols": symbols,
+                           "truncated": budget[0] <= 0}, ensure_ascii=False)
+
     return [
         build_spec(grep_search),
         build_spec(glob_files),
@@ -1138,6 +1212,7 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
         build_spec(lsp_definition),
         build_spec(lsp_references),
         build_spec(lsp_rename),
+        build_spec(lsp_outline),
     ]
 
 
@@ -1145,11 +1220,11 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
 CODE_TOOL_NAMES = frozenset({
     "grep_search", "glob_files", "patch_text", "git_status", "git_diff", "run_tests",
     "file_outline", "search_symbols", "find_references", "lsp_diagnostics",
-    "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename",
+    "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename", "lsp_outline",
 })
 #: 其中纯只读的（run_tests 执行仓库代码、patch_text 写文件，均不在只读档）。
 CODE_READONLY_TOOL_NAMES = frozenset({
     "grep_search", "glob_files", "git_status", "git_diff", "file_outline",
     "search_symbols", "find_references", "lsp_diagnostics",
-    "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename",
+    "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename", "lsp_outline",
 })

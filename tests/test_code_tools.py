@@ -409,6 +409,18 @@ while True:
             uri: [{"range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 17}}, "newText": new}],
             report_uri: [{"range": {"start": {"line": 0, "character": 20}, "end": {"line": 0, "character": 33}}, "newText": new}],
         }}})
+    elif method == "textDocument/documentSymbol":
+        uri = msg["params"]["textDocument"]["uri"]
+        send({"jsonrpc": "2.0", "id": mid, "result": [
+            {"name": "compute_total", "kind": 12,
+             "range": {"start": {"line": 0, "character": 0}, "end": {"line": 1, "character": 44}},
+             "selectionRange": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 17}},
+             "children": [{"name": "_inner", "kind": 12,
+                            "range": {"start": {"line": 5, "character": 4}, "end": {"line": 6, "character": 12}},
+                            "selectionRange": {"start": {"line": 5, "character": 8}, "end": {"line": 5, "character": 14}},
+                            "children": []}]},
+            {"name": "pricing", "kind": 2,
+             "location": {"uri": uri, "range": {"start": {"line": 8, "character": 0}, "end": {"line": 8, "character": 7}}}}]})
     elif method == "textDocument/definition":
         uri = msg["params"]["textDocument"]["uri"]
         send({"jsonrpc": "2.0", "id": mid, "result": [{"uri": uri, "range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 17}}}]})
@@ -450,6 +462,14 @@ def test_lsp_hover_and_definition_fake_server(tmp_path, monkeypatch):
     assert all(e["old_text"] == "compute_total" and e["new_text"] == "grand_total" for e in plan["edits"])
     assert "compute_total" in (proj / "src" / "pricing.py").read_text(encoding="utf-8")
     assert "grand_total" not in (proj / "src" / "pricing.py").read_text(encoding="utf-8")
+    # outline：层级树 + kind 映射 + selectionRange 定位，扁平 SymbolInformation 兼容
+    ol = json.loads(_call(specs["lsp_outline"], path="src/pricing.py"))
+    assert ol["available"] is True and ol["path"] == "src/pricing.py"
+    syms = ol["symbols"]
+    assert syms[0]["name"] == "compute_total" and syms[0]["kind"] == "Function"
+    assert syms[0]["line"] == 1 and syms[0]["column"] == 5 and syms[0]["end_line"] == 2
+    assert syms[0]["children"][0]["name"] == "_inner" and syms[0]["children"][0]["line"] == 6
+    assert syms[1]["kind"] == "Module" and syms[1]["line"] == 9
     bad_name = json.loads(_call(specs["lsp_rename"], path="src/pricing.py", line=1, character=10, new_name="2bad"))
     assert "error" in bad_name and "标识符" in bad_name["error"]
     # 服务器缺失：不回退假装可用
