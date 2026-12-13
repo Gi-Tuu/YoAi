@@ -487,12 +487,13 @@ def _rel_or_abs(path_str: str, base: Path) -> tuple[str, bool]:
         return path_str, False
 
 
-def _lsp_query(root: Path, target: Path, steps: list[tuple[str, dict[str, Any]]],
+def _lsp_query(root: Path, target: Path, steps: Any,
                line0: int, char0: int) -> list[Any]:
     """对单个源文件做一次 LSP 会话并依次执行 steps，返回各步原始 result。
 
-    steps 每项 (method, extra_params)：extra 并入 {textDocument, position} 参数
-    （references 的 context、rename 的 newName 都走这里）。"""
+    steps 每项或为 (method, extra_params) 元组（extra 并入 {textDocument, position}，
+    references 的 context、rename 的 newName 走这里），或为 callable(results)->list 元组，
+    按前序结果动态生成后续请求（call hierarchy 的 prepare→follow 走这里）。"""
     argv = _lsp_server_for(target)
     if argv is None:
         raise RuntimeError(f"未找到 {_lsp_server_label(target.suffix)}")
@@ -512,13 +513,15 @@ def _lsp_query(root: Path, target: Path, steps: list[tuple[str, dict[str, Any]]]
             "text": target.read_text(encoding="utf-8"),
         }})
         results: list[Any] = []
-        for method, extra in steps:
-            params: dict[str, Any] = {
-                "textDocument": {"uri": uri},
-                "position": {"line": line0, "character": char0},
-            }
-            params.update(extra or {})
-            results.append(client.request(method, params, timeout=25.0))
+        for step in steps:
+            batch = step(results) if callable(step) else [step]
+            for method, extra in batch:
+                params: dict[str, Any] = {
+                    "textDocument": {"uri": uri},
+                    "position": {"line": line0, "character": char0},
+                }
+                params.update(extra or {})
+                results.append(client.request(method, params, timeout=25.0))
         return results
     finally:
         client.close()
@@ -1244,6 +1247,92 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
                            "path": rel, "symbols": symbols,
                            "truncated": budget[0] <= 0}, ensure_ascii=False)
 
+    def _lsp_ch_item(item: Any) -> dict[str, Any]:
+        """归一化 CallHierarchyItem：{name, kind, path, line, column, in_root}（1 起）。"""
+        if not isinstance(item, dict):
+            return {}
+        rel, in_root = _rel_or_abs(_uri_to_path(str(item.get("uri") or "")), base)
+        sel = item.get("selectionRange") or item.get("range") or {}
+        start = sel.get("start") or {}
+        return {"name": str(item.get("name") or ""),
+                "kind": _SYMBOL_KINDS.get(int(item.get("kind") or 0), "Unknown"),
+                "path": rel, "line": int(start.get("line", 0)) + 1,
+                "column": int(start.get("character", 0)) + 1, "in_root": in_root}
+
+    def _lsp_ch_calls(raw: Any, key: str) -> list[dict[str, Any]]:
+        """归一化 incoming/outgoing 结果：[{caller|callee, ranges:[{line,column}]}]。"""
+        out: list[dict[str, Any]] = []
+        if not isinstance(raw, list):
+            return out
+        for entry in raw[:50]:
+            if not isinstance(entry, dict):
+                continue
+            ranges = []
+            for r in (entry.get("fromRanges") or [])[:20]:
+                st = (r.get("start") or {}) if isinstance(r, dict) else {}
+                ranges.append({"line": int(st.get("line", 0)) + 1,
+                               "column": int(st.get("character", 0)) + 1})
+            out.append({key: _lsp_ch_item(entry.get("from") or entry.get("to")), "ranges": ranges})
+        return out
+
+    def lsp_call_hierarchy(path: str, line: int, character: int, direction: str = "both") -> str:
+        """调用层级：对函数/方法定义或引用处（行/列均 1 起）查谁调用它、它调用谁。
+
+        direction：incoming（调用方）/ outgoing（被调用方）/ both（默认）。
+        返回 items（层级项，最多 3 个）与按方向的调用列表（行列 1 起；根外
+        标 in_root=false，如标准库）。位置无层级项时如实说明。"""
+        direction = str(direction or "both").strip().lower()
+        if direction not in ("incoming", "outgoing", "both"):
+            return _err("direction 只能是 incoming / outgoing / both")
+        target, line0, char0, err = _lsp_ready(path, line, character)
+        if err:
+            return err
+        assert target is not None
+
+        def _follow(done: list[Any]) -> list[tuple[str, dict[str, Any]]]:
+            items = done[0] if done else None
+            batch: list[tuple[str, dict[str, Any]]] = []
+            if isinstance(items, list):
+                for it in items[:3]:
+                    if direction in ("incoming", "both"):
+                        batch.append(("callHierarchy/incomingCalls", {"item": it}))
+                    if direction in ("outgoing", "both"):
+                        batch.append(("callHierarchy/outgoingCalls", {"item": it}))
+            return batch
+
+        try:
+            results = _lsp_query(base, target,
+                                 [("textDocument/prepareCallHierarchy", {}), _follow],
+                                 line0, char0)
+        except Exception as exc:  # noqa: BLE001
+            return _lsp_unavailable([f"LSP 会话失败：{exc}"])
+        items_raw = results[0] if results else None
+        payload: dict[str, Any] = {
+            "available": True,
+            "servers_checked": [_lsp_server_label(target.suffix)],
+            "path": target.relative_to(base.resolve()).as_posix(),
+            "direction": direction,
+            "items": [_lsp_ch_item(it) for it in (items_raw[:3] if isinstance(items_raw, list) else [])],
+        }
+        if not isinstance(items_raw, list) or not items_raw:
+            payload["notes"] = ["该位置没有调用层级项（请把行列放到函数/方法名或其引用上）"]
+            return json.dumps(payload, ensure_ascii=False)
+        idx = 1
+        incoming: list[dict[str, Any]] = []
+        outgoing: list[dict[str, Any]] = []
+        for _ in items_raw[:3]:
+            if direction in ("incoming", "both"):
+                incoming.extend(_lsp_ch_calls(results[idx] if idx < len(results) else None, "caller"))
+                idx += 1
+            if direction in ("outgoing", "both"):
+                outgoing.extend(_lsp_ch_calls(results[idx] if idx < len(results) else None, "callee"))
+                idx += 1
+        if direction in ("incoming", "both"):
+            payload["incoming"] = incoming[:50]
+        if direction in ("outgoing", "both"):
+            payload["outgoing"] = outgoing[:50]
+        return json.dumps(payload, ensure_ascii=False)
+
     return [
         build_spec(grep_search),
         build_spec(glob_files),
@@ -1260,6 +1349,7 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
         build_spec(lsp_references),
         build_spec(lsp_rename),
         build_spec(lsp_outline),
+        build_spec(lsp_call_hierarchy),
     ]
 
 
@@ -1267,11 +1357,11 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
 CODE_TOOL_NAMES = frozenset({
     "grep_search", "glob_files", "patch_text", "git_status", "git_diff", "run_tests",
     "file_outline", "search_symbols", "find_references", "lsp_diagnostics",
-    "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename", "lsp_outline",
+    "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename", "lsp_outline", "lsp_call_hierarchy",
 })
 #: 其中纯只读的（run_tests 执行仓库代码、patch_text 写文件，均不在只读档）。
 CODE_READONLY_TOOL_NAMES = frozenset({
     "grep_search", "glob_files", "git_status", "git_diff", "file_outline",
     "search_symbols", "find_references", "lsp_diagnostics",
-    "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename", "lsp_outline",
+    "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename", "lsp_outline", "lsp_call_hierarchy",
 })

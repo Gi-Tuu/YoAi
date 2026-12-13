@@ -91,7 +91,7 @@ def _seed_repo(base: Path) -> Path:
     (repo / "src" / "pricing.py").write_text(
         "def compute_total(items: list[dict]) -> int:\n    return sum(i['price'] for i in items)\n", encoding="utf-8")
     (repo / "src" / "report.py").write_text(
-        "from pricing import compute_total\n\n\ndef build_report(items):\n"
+        "from src.pricing import compute_total\n\n\ndef build_report(items):\n"
         "    return {'total': compute_total(items)}\n", encoding="utf-8")
     (repo / "src" / "labels.ts").write_text(
         "export function formatLabel(name: string): string {\n  return name.trim().toUpperCase();\n}\n", encoding="utf-8")
@@ -113,6 +113,7 @@ TASKS = {
     "implement": "src/util.py 里的 slugify 还没实现（抛 NotImplementedError）。请按 tests/test_util.py 的期望实现它，让测试通过。",
     "symbol_locate": "仓库里 compute_total 函数定义在哪个文件？它被哪些文件调用？请实际查找（优先用符号搜索与引用查找工具）后回答定义位置与调用文件列表。",
     "diagnose_fix": "src/broken.py 里藏着一个运行时才会爆的错误。请用诊断工具定位问题行并修好，修完再用诊断确认已干净。",
+    "call_hierarchy_query": "谁调用了 compute_total 函数？请先定位它的定义，再优先用调用层级工具（lsp_call_hierarchy，direction=incoming）查调用方，回答调用方函数名、所在文件与调用行号。",
     "ts_hover": "src/labels.ts 第 1 行第 20 列（formatLabel 函数名上）是什么符号？请用 hover 工具查询它的签名，然后把签名原文（函数名、参数与返回类型）完整回答出来。",
     "hover_query": "src/pricing.py 第 1 行第 10 列（compute_total 函数名上）是什么符号？请用 hover 工具查询它的签名，然后把当前签名原文（函数名、参数类型与返回类型）完整回答出来。",
     "outline_query": "用 LSP 大纲工具（lsp_outline）列出 src/alpha.py 里的全部定义（函数/类）名称与所在行号，并回答其中目标函数 target_score 定义在哪一行。",
@@ -188,6 +189,9 @@ def run_one(name: str, prompt: str, data_dir: Path, model_id: str, keep: bool) -
         elif name == "references_query":
             ok = "report.py" in final_text and "pricing.py" in final_text
             detail = "want 回答同时含 report.py 与 pricing.py"
+        elif name == "call_hierarchy_query":
+            ok = "build_report" in final_text and "report.py" in final_text
+            detail = "want 调用方 build_report 位于 report.py"
         elif name == "ts_hover":
             ok = "formatLabel" in final_text and "name: string" in final_text and ": string" in final_text
             detail = "want 签名含 formatLabel、name: string 参数与 : string 返回"

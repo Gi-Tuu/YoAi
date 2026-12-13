@@ -421,6 +421,26 @@ while True:
                             "children": []}]},
             {"name": "pricing", "kind": 2,
              "location": {"uri": uri, "range": {"start": {"line": 8, "character": 0}, "end": {"line": 8, "character": 7}}}}]})
+    elif method == "textDocument/prepareCallHierarchy":
+        uri = msg["params"]["textDocument"]["uri"]
+        send({"jsonrpc": "2.0", "id": mid, "result": [
+            {"name": "compute_total", "kind": 12, "uri": uri,
+             "range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 17}},
+             "selectionRange": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 17}}}]})
+    elif method == "callHierarchy/incomingCalls":
+        uri = msg["params"]["textDocument"]["uri"]
+        report_uri = uri.replace("pricing.py", "report.py")
+        send({"jsonrpc": "2.0", "id": mid, "result": [
+            {"from": {"name": "build_report", "kind": 12, "uri": report_uri,
+                      "range": {"start": {"line": 3, "character": 4}, "end": {"line": 3, "character": 16}},
+                      "selectionRange": {"start": {"line": 3, "character": 4}, "end": {"line": 3, "character": 16}}},
+             "fromRanges": [{"start": {"line": 4, "character": 21}, "end": {"line": 4, "character": 34}}]}]})
+    elif method == "callHierarchy/outgoingCalls":
+        send({"jsonrpc": "2.0", "id": mid, "result": [
+            {"to": {"name": "sum", "kind": 12, "uri": "file:///C:/stdlib/builtins.pyi",
+                    "range": {"start": {"line": 2213, "character": 4}, "end": {"line": 2213, "character": 7}},
+                    "selectionRange": {"start": {"line": 2213, "character": 4}, "end": {"line": 2213, "character": 7}}},
+             "fromRanges": [{"start": {"line": 1, "character": 11}, "end": {"line": 1, "character": 14}}]}]})
     elif method == "textDocument/definition":
         uri = msg["params"]["textDocument"]["uri"]
         send({"jsonrpc": "2.0", "id": mid, "result": [{"uri": uri, "range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 17}}}]})
@@ -470,6 +490,17 @@ def test_lsp_hover_and_definition_fake_server(tmp_path, monkeypatch):
     assert syms[0]["line"] == 1 and syms[0]["column"] == 5 and syms[0]["end_line"] == 2
     assert syms[0]["children"][0]["name"] == "_inner" and syms[0]["children"][0]["line"] == 6
     assert syms[1]["kind"] == "Module" and syms[1]["line"] == 9
+    # call hierarchy：prepare→incoming/outgoing 两步动态会话，根外 calle 标 in_root=false
+    ch = json.loads(_call(specs["lsp_call_hierarchy"], path="src/pricing.py", line=1, character=10))
+    assert ch["available"] is True and ch["items"][0]["name"] == "compute_total" and ch["items"][0]["kind"] == "Function"
+    assert ch["incoming"][0]["caller"]["name"] == "build_report"
+    assert ch["incoming"][0]["caller"]["path"] == "src/report.py" and ch["incoming"][0]["caller"]["in_root"] is True
+    assert ch["incoming"][0]["ranges"] == [{"line": 5, "column": 22}]
+    assert ch["outgoing"][0]["callee"]["name"] == "sum" and ch["outgoing"][0]["callee"]["in_root"] is False
+    ch_inc = json.loads(_call(specs["lsp_call_hierarchy"], path="src/pricing.py", line=1, character=10, direction="incoming"))
+    assert "incoming" in ch_inc and "outgoing" not in ch_inc
+    bad_dir = json.loads(_call(specs["lsp_call_hierarchy"], path="src/pricing.py", line=1, character=10, direction="sideways"))
+    assert "error" in bad_dir
     bad_name = json.loads(_call(specs["lsp_rename"], path="src/pricing.py", line=1, character=10, new_name="2bad"))
     assert "error" in bad_name and "标识符" in bad_name["error"]
     # 服务器缺失：不回退假装可用
