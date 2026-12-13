@@ -146,6 +146,66 @@ def _read_text_file(p: Path, max_bytes: int) -> str | None:
         return None
 
 
+#: 符号索引覆盖的源码扩展名（大纲/符号搜索/引用查找共用）。
+_SYMBOL_EXTS = frozenset({
+    ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
+    ".go", ".rs", ".java", ".c", ".h", ".cpp", ".cc", ".hpp", ".cs",
+    ".rb", ".php", ".swift", ".kt", ".kts", ".scala", ".lua", ".sh",
+})
+_MAX_INDEX_FILE_BYTES = 512_000
+_MAX_INDEX_FILES = 5000
+
+#: 行级符号正则（非 Python 或 ast 无结果时的回退）：JS/TS 函数与类、Rust fn、
+#: Go func、裸 def/class 与类型声明。
+_SYMBOL_REGEXES = [
+    (r"^\s*(?:export\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)", "function"),
+    (r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(", "function"),
+    (r"^\s*(?:export\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)", "class"),
+    (r"^\s*(?:export\s+)?(?:interface|type|enum)\s+([A-Za-z_$][\w$]*)", "type"),
+    (r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][\w]*)", "function"),
+    (r"^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_][\w]*)", "function"),
+    (r"^\s*(?:def|class)\s+([A-Za-z_][\w]*)", "function"),
+    (r"^\s*(?:pub\s+)?(?:struct|enum|trait|type)\s+([A-Za-z_][\w]*)", "type"),
+    (r"^\s*(?:public|private|protected|static|\s)+[\w<>\[\]]+\s+([A-Za-z_][\w]*)\s*\(", "function"),
+]
+_COMPILED_SYMBOL_REGEXES = [(re.compile(p), kind) for p, kind in _SYMBOL_REGEXES]
+
+
+def _extract_symbols(suffix: str, text: str) -> list[dict[str, Any]]:
+    """从一段源文本提取符号（name/kind/line/signature）。
+
+    Python 走 ast（函数含签名参数名、类）；ast 解析失败或无符号时回退行级正则，
+    其余语言直接行级正则。file_outline 与仓库符号索引共用这一份提取逻辑。
+    """
+    symbols: list[dict[str, Any]] = []
+    if suffix == ".py":
+        import ast as _ast
+        try:
+            tree = _ast.parse(text)
+        except SyntaxError:
+            tree = None
+        if tree is not None:
+            for node in _ast.walk(tree):
+                if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                    args = [a.arg for a in (getattr(node.args, "posonlyargs", []) + node.args.args)]
+                    symbols.append({"name": node.name, "kind": "function",
+                                    "line": node.lineno,
+                                    "signature": f"{node.name}({', '.join(args)})"[:160]})
+                elif isinstance(node, _ast.ClassDef):
+                    symbols.append({"name": node.name, "kind": "class",
+                                    "line": node.lineno, "signature": f"class {node.name}"})
+            symbols.sort(key=lambda s: s["line"])
+    if not symbols:
+        for i, line in enumerate(text.splitlines(), start=1):
+            for rx, kind in _COMPILED_SYMBOL_REGEXES:
+                m = rx.match(line)
+                if m:
+                    symbols.append({"name": m.group(1), "kind": kind, "line": i,
+                                    "signature": line.strip()[:160]})
+                    break
+    return symbols
+
+
 def _cap_text(text: str, cap: int = _OUTPUT_CAP) -> tuple[str, bool]:
     if len(text) <= cap:
         return text, False
@@ -416,7 +476,6 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
     def file_outline(path: str) -> str:
         """列出一个源文件的符号大纲：函数/类名、种类与行号（Python 走 ast，其余语言行级正则）。
         找定义时先用它定位行号，再精读局部，不要整文件读进来猜。"""
-        import ast as _ast
         target = _resolve_in_root(base, path)
         if target is None:
             return _err(f"path 不在生效根内：{path}")
@@ -427,43 +486,124 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
         except (OSError, UnicodeDecodeError) as exc:
             return _err(f"读取文件失败：{exc}")
         rel = target.relative_to(base.resolve()).as_posix()
-        suffix = target.suffix.lower()
-        symbols: list[dict[str, Any]] = []
-        if suffix == ".py":
-            try:
-                tree = _ast.parse(text)
-            except SyntaxError:
-                tree = None
-            if tree is not None:
-                for node in _ast.walk(tree):
-                    if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
-                        args = [a.arg for a in (getattr(node.args, "posonlyargs", []) + node.args.args)]
-                        sig = f"{node.name}({', '.join(args)})"
-                        symbols.append({"name": node.name, "kind": "function",
-                                        "line": node.lineno, "signature": sig[:160]})
-                    elif isinstance(node, _ast.ClassDef):
-                        symbols.append({"name": node.name, "kind": "class",
-                                        "line": node.lineno, "signature": f"class {node.name}"})
-                symbols.sort(key=lambda s: s["line"])
-        if not symbols:
-            patterns = [
-                (r"^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)", "function"),
-                (r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(", "function"),
-                (r"^\s*(?:export\s+)?class\s+([A-Za-z_$][\w$]*)", "class"),
-                (r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][\w]*)", "function"),
-                (r"^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_][\w]*)", "function"),
-                (r"^\s*(?:def|class)\s+([A-Za-z_][\w]*)", "function"),
-            ]
-            compiled = [(re.compile(p), kind) for p, kind in patterns]
-            for i, line in enumerate(text.splitlines(), start=1):
-                for rx, kind in compiled:
-                    m = rx.match(line)
-                    if m:
-                        symbols.append({"name": m.group(1), "kind": kind, "line": i,
-                                        "signature": line.strip()[:160]})
-                        break
+        symbols = _extract_symbols(target.suffix.lower(), text)
         return json.dumps({"path": rel, "symbols": symbols[:300],
                            "truncated": len(symbols) > 300}, ensure_ascii=False)
+
+    # ---- 仓库符号索引（search_symbols / find_references 共用，mtime/size 增量缓存） ----
+    _index_cache: dict[str, tuple[int, int, list[dict[str, Any]]]] = {}
+
+    def _indexed_symbols() -> list[dict[str, Any]]:
+        """全仓符号索引：遍历生效根源码文件提取符号，按 (mtime_ns,size) 缓存复用。"""
+        patterns = _gitignore_patterns(base)
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        scanned = 0
+        for abs_path, rel in _walk_files(base, base, patterns):
+            p = Path(abs_path)
+            if p.suffix.lower() not in _SYMBOL_EXTS:
+                continue
+            scanned += 1
+            if scanned > _MAX_INDEX_FILES:
+                break
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            key = str(p)
+            seen.add(key)
+            cached = _index_cache.get(key)
+            if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+                syms = cached[2]
+            else:
+                text = _read_text_file(p, _MAX_INDEX_FILE_BYTES)
+                if text is None:
+                    syms = []
+                else:
+                    syms = [{**s, "path": rel}
+                            for s in _extract_symbols(p.suffix.lower(), text)]
+                _index_cache[key] = (st.st_mtime_ns, st.st_size, syms)
+            out.extend(syms)
+        for stale in [k for k in _index_cache if k not in seen]:
+            del _index_cache[stale]
+        return out
+
+    def search_symbols(query: str, kind: str = "", max_results: int = 50) -> str:
+        """在生效根的符号索引里找定义（函数/类/类型）：按名精确>前缀>子串>子序列排序。
+
+        找定义优先用它（全仓一次定位），结果带文件与行号；kind 可限定
+        function/class/type。模糊时 query 给片段（如 "compute"）即可。"""
+        q = str(query or "").strip()
+        if not q:
+            return _err("query 为空：请给出符号名或片段。")
+        ql = q.lower()
+        kindl = str(kind or "").strip().lower()
+
+        def _score(name: str) -> int | None:
+            nl = name.lower()
+            if name == q:
+                return 0
+            if nl == ql:
+                return 1
+            if nl.startswith(ql):
+                return 2
+            if ql in nl:
+                return 3
+            it = iter(nl)
+            return 4 if all(ch in it for ch in ql) else None
+
+        hits: list[tuple[int, dict[str, Any]]] = []
+        for s in _indexed_symbols():
+            if kindl and s["kind"] != kindl:
+                continue
+            sc = _score(s["name"])
+            if sc is not None:
+                hits.append((sc, s))
+        hits.sort(key=lambda t: (t[0], t[1]["path"], t[1]["line"]))
+        limit = max(1, min(int(max_results or 50), 200))
+        return json.dumps({
+            "query": q, "total": len(hits),
+            "symbols": [{k: s[k] for k in ("name", "kind", "path", "line", "signature")}
+                        for _sc, s in hits[:limit]],
+            "truncated": len(hits) > limit,
+        }, ensure_ascii=False)
+
+    def find_references(name: str, path: str = "") -> str:
+        """找某个符号名的全部引用（整词匹配，分文件列出行，定义行标 is_definition）。
+
+        path 可限定子目录/文件缩小范围。先用 search_symbols 确认定义，再用它看调用方。"""
+        nm = str(name or "").strip()
+        if not re.fullmatch(r"[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*", nm):
+            return _err(f"符号名不合法：{name}")
+        start = _resolve_in_root(base, path)
+        if start is None or not start.exists():
+            return _err(f"path 不在生效根内或不存在：{path}")
+        rx = re.compile(r"(?<![\w$])" + re.escape(nm) + r"(?![\w$])")
+        defs = {(s["path"], s["line"]) for s in _indexed_symbols() if s["name"] == nm}
+        patterns = _gitignore_patterns(base)
+        files: list[dict[str, Any]] = []
+        total = 0
+        for abs_path, rel in _walk_files(base, start, patterns):
+            p = Path(abs_path)
+            if p.suffix.lower() not in _SYMBOL_EXTS and p.suffix.lower() not in (".md", ".txt", ".rst"):
+                continue
+            text = _read_text_file(p, _MAX_INDEX_FILE_BYTES)
+            if text is None:
+                continue
+            hits = []
+            for i, line in enumerate(text.splitlines(), start=1):
+                if rx.search(line):
+                    hits.append({"line": i, "text": line.strip()[:200],
+                                 "is_definition": (rel, i) in defs})
+                    if len(hits) >= 20:
+                        break
+            if hits:
+                files.append({"path": rel, "hits": hits})
+                total += len(hits)
+            if total >= 200:
+                break
+        return json.dumps({"name": nm, "total_hits": total, "files": files,
+                           "truncated": total >= 200}, ensure_ascii=False)
 
     return [
         build_spec(grep_search),
@@ -473,15 +613,18 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
         build_spec(git_diff),
         build_spec(run_tests),
         build_spec(file_outline),
+        build_spec(search_symbols),
+        build_spec(find_references),
     ]
 
 
 #: 代码工具名集合（权限白名单/证据标签/文档共用，避免两处维护漂移）。
 CODE_TOOL_NAMES = frozenset({
     "grep_search", "glob_files", "patch_text", "git_status", "git_diff", "run_tests",
-    "file_outline",
+    "file_outline", "search_symbols", "find_references",
 })
 #: 其中纯只读的（run_tests 执行仓库代码、patch_text 写文件，均不在只读档）。
 CODE_READONLY_TOOL_NAMES = frozenset({
     "grep_search", "glob_files", "git_status", "git_diff", "file_outline",
+    "search_symbols", "find_references",
 })

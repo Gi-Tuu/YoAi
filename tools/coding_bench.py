@@ -88,6 +88,11 @@ def _seed_repo(base: Path) -> Path:
         "    assert slugify('Hello World') == 'hello-world'\n"
         "    assert slugify('  Foo--Bar_Baz! ') == 'foo-bar-baz'\n",
         encoding="utf-8")
+    (repo / "src" / "pricing.py").write_text(
+        "def compute_total(items):\n    return sum(i['price'] for i in items)\n", encoding="utf-8")
+    (repo / "src" / "report.py").write_text(
+        "from pricing import compute_total\n\n\ndef build_report(items):\n"
+        "    return {'total': compute_total(items)}\n", encoding="utf-8")
     (repo / "src" / "__init__.py").write_text("", encoding="utf-8")
     _git(repo, "init", "-q")
     _git(repo, "config", "user.email", "bench@example.com")
@@ -101,6 +106,7 @@ TASKS = {
     "locate": "仓库里函数 target_score 定义在哪个文件的第几行？请实际查找后只回答文件路径和行号。",
     "fix_bug": "src/calc.py 里的 add 函数有 bug，运行测试能看到失败。请定位并修好它，让测试通过。",
     "implement": "src/util.py 里的 slugify 还没实现（抛 NotImplementedError）。请按 tests/test_util.py 的期望实现它，让测试通过。",
+    "symbol_locate": "仓库里 compute_total 函数定义在哪个文件？它被哪些文件调用？请实际查找（优先用符号搜索与引用查找工具）后回答定义位置与调用文件列表。",
 }
 
 
@@ -124,7 +130,9 @@ async def _run_agent(agent, prompt: str, timeout_s: float = 300.0) -> tuple[str,
                 tool = data.get("tool") or data.get("name")
                 if tool and ("tool" in str(getattr(ev, "type", getattr(ev, "name", ""))).lower()
                              or tool in ("grep_search", "glob_files", "patch_text", "run_tests",
-                                         "git_status", "git_diff", "file_read", "file_list")):
+                                         "git_status", "git_diff", "file_read", "file_list",
+                                         "file_outline", "search_symbols", "find_references",
+                                         "file_patch", "file_create")):
                     tools_seen.append(str(tool))
 
     await asyncio.wait_for(_collect(), timeout=timeout_s)
@@ -156,6 +164,9 @@ def run_one(name: str, prompt: str, data_dir: Path, model_id: str, keep: bool) -
         if name == "locate":
             ok = "alpha.py" in final_text and str(want_line) in final_text
             detail = f"want alpha.py:{want_line}"
+        elif name == "symbol_locate":
+            ok = "pricing.py" in final_text and "report.py" in final_text
+            detail = "want 定义在 pricing.py、调用在 report.py"
         elif name == "fix_bug":
             ok = _pytest_ok(repo, "tests/test_calc.py")
             detail = "tests/test_calc.py 全绿" if ok else "测试仍失败"
@@ -175,7 +186,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="代码工具真模型小基准")
     ap.add_argument("--data-dir", default=str(ROOT / "dist" / "output"),
                     help="模型配置所在 data_dir（默认 dist/output）")
-    ap.add_argument("--model-id", default="anthropic", help="anthropic=DeepSeek 线，openai=讯飞线")
+    ap.add_argument("--model-id", default="openai", help="openai=讯飞线（默认，用户指定不用 anthropic 线），anthropic=DeepSeek 线")
     ap.add_argument("--only", default="", help="只跑某个任务：locate/fix_bug/implement")
     ap.add_argument("--keep", action="store_true", help="保留种子仓库便于排查")
     args = ap.parse_args()

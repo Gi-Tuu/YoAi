@@ -293,6 +293,45 @@ def test_file_outline_python_ast_and_other_languages(tmp_path):
     assert "error" in out
 
 
+def test_symbol_index_search_and_references(tmp_path):
+    """符号索引：search_symbols 精确优先+kind 过滤+忽略目录排除+缓存失效；
+    find_references 整词匹配并标定义行，越界范围拒绝。"""
+    from yoai.code_tools import code_tool_specs
+    proj = tmp_path / "proj"
+    (proj / "src").mkdir(parents=True)
+    (proj / "src" / "pricing.py").write_text(
+        "def compute_total(items):\n    return sum(items)\n\n\nclass PriceTag:\n    pass\n",
+        encoding="utf-8")
+    (proj / "src" / "main.py").write_text(
+        "from pricing import compute_total\n\ntotal = compute_total([1, 2])\nprint(compute_total([3]))\n",
+        encoding="utf-8")
+    (proj / "src" / "app.js").write_text(
+        "function computeTotal(x) { return x; }\ncomputeTotal(1);\n", encoding="utf-8")
+    (proj / "node_modules").mkdir()
+    (proj / "node_modules" / "x.js").write_text("function compute_total() {}\n", encoding="utf-8")
+    specs = {s.name: s for s in code_tool_specs(proj)}
+    assert "search_symbols" in specs and "find_references" in specs
+    out = json.loads(_call(specs["search_symbols"], query="compute_total"))
+    assert out["symbols"][0]["name"] == "compute_total"
+    assert out["symbols"][0]["path"] == "src/pricing.py" and out["symbols"][0]["line"] == 1
+    assert all(not s["path"].startswith("node_modules") for s in out["symbols"])
+    out2 = json.loads(_call(specs["search_symbols"], query="price", kind="class"))
+    assert [s["name"] for s in out2["symbols"]] == ["PriceTag"]
+    refs = json.loads(_call(specs["find_references"], name="compute_total"))
+    files = {f["path"]: f for f in refs["files"]}
+    assert files["src/pricing.py"]["hits"][0]["is_definition"] is True
+    assert len(files["src/main.py"]["hits"]) == 3
+    assert all(not h["is_definition"] for h in files["src/main.py"]["hits"])
+    # 缓存按 mtime/size 失效：新增定义后索引立即反映
+    (proj / "src" / "pricing.py").write_text(
+        (proj / "src" / "pricing.py").read_text(encoding="utf-8")
+        + "\n\ndef compute_tax(items):\n    return 0\n", encoding="utf-8")
+    out3 = json.loads(_call(specs["search_symbols"], query="compute_tax"))
+    assert [s["name"] for s in out3["symbols"]] == ["compute_tax"]
+    bad = json.loads(_call(specs["find_references"], name="compute_total", path="../x"))
+    assert "error" in bad
+
+
 def test_whole_file_patch_descriptions_steer_to_patch_text(tmp_path):
     """整文件重写工具的描述须引导小改动用 patch_text（真模型 bench 曾整文件重写小桩）。"""
     from yoai.agent import YoAiAgent
