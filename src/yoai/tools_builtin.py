@@ -106,6 +106,11 @@ def builtin_tool_specs(root: str | Path | None = None) -> list[Any]:
         spec = build_spec(fn)
         if fn.__name__ in ("file_create", "file_patch"):
             spec = replace(spec, governance=ToolGovernance(gate=write_gate))
+        if fn.__name__ == "file_patch":
+            # 引导小改动走 patch_text（精确替换+自动 diff，比整文件重写省且可撤销）
+            spec = replace(spec, description=(spec.description or "")
+                           + " 小改动优先用 patch_text 精确替换（更省 token、自动出 diff）；"
+                             "整文件重写仅用于大面积改动。")
         specs.append(spec)
 
     # 联网工具：两个纯函数，用 build_spec 自动出 schema。

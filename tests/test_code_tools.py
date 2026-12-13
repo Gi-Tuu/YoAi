@@ -268,3 +268,17 @@ def test_agent_wiring_project_mode_root(tmp_path):
     spec = next(s for s in agent._all_tool_specs if s.name == "grep_search")
     out = json.loads(_call(spec, pattern="alpha"))
     assert any(m["path"] == "src/a.py" for m in out["matches"])
+
+
+def test_whole_file_patch_descriptions_steer_to_patch_text(tmp_path):
+    """整文件重写工具的描述须引导小改动用 patch_text（真模型 bench 曾整文件重写小桩）。"""
+    from yoai.agent import YoAiAgent
+    from yoai.demo_model import DemoModel
+    proj = tmp_path / "proj"
+    _seed(proj)
+    agent = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "data",
+                      temporal_memory=False, builtin_tools=True,
+                      workspace_root=tmp_path / "ws", project_root=proj)
+    specs = {s.name: s for s in agent._all_tool_specs}
+    for name in ("file_patch", "proj_patch"):
+        assert "patch_text" in (specs[name].description or ""), name

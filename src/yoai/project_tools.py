@@ -93,7 +93,8 @@ def project_tool_specs(
 
     def proj_patch(path: str, content: str, expected_sha256: str) -> str:
         """整体改写项目内已存在文件。expected_sha256 必须是上次 proj_read 返回的 sha256
-        （乐观并发：文件被改过会拒绝，需重新读取）。"""
+        （乐观并发：文件被改过会拒绝，需重新读取）。小改动优先用 patch_text 精确替换
+        （更省 token、自动出 diff）；整体改写仅用于大面积改动。"""
         try:
             p = resolve_in_project(base, path)
         except ProjectError as exc:
