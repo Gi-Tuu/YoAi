@@ -476,13 +476,43 @@ def test_lsp_hover_and_definition_fake_server(tmp_path, monkeypatch):
     monkeypatch.setenv("YOAI_PYRIGHT_LS_BIN", str(tmp_path / "nope.py"))
     hov2 = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=1, character=10))
     assert hov2["available"] is False and "pyright-langserver" in hov2["notes"][0]
-    # 非 Python 文件：仅支持 Python 的说明
-    (proj / "src" / "app.js").write_text("function f() {}\n", encoding="utf-8")
-    hov3 = json.loads(_call(specs["lsp_hover"], path="src/app.js", line=1, character=10))
-    assert hov3["available"] is False and "Python" in hov3["notes"][0]
+    # 不支持的后缀（.md）：仅支持 Python/TS 的说明（.js 已放行走 TS 服务器）
+    (proj / "src" / "note.md").write_text("# hi\n", encoding="utf-8")
+    hov3 = json.loads(_call(specs["lsp_hover"], path="src/note.md", line=1, character=10))
+    assert hov3["available"] is False and "Python 与 TypeScript" in hov3["notes"][0]
     # 坐标 0 起拒绝（工具面是 1 起）
     bad = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=0, character=10))
     assert "error" in bad
+
+
+def test_lsp_ts_files_via_env_override(tmp_path, monkeypatch):
+    """TS 文件走 typescript-language-server（YOAI_TSLS_BIN 指假服务器）：
+    hover/outline 可用且回执标注正确服务器；服务器缺失如实 available=false；
+    不支持的后缀仍拒绝。证明语言分流生效（真服务器本机手验另行覆盖）。"""
+    from yoai.code_tools import code_tool_specs
+    proj = tmp_path / "proj"
+    (proj / "src").mkdir(parents=True)
+    (proj / "src" / "labels.ts").write_text(
+        "export function formatLabel(name: string): string {\n  return name.trim();\n}\n",
+        encoding="utf-8")
+    fake = tmp_path / "fake_lsp.py"
+    fake.write_text(_FAKE_LSP_SERVER, encoding="utf-8")
+    monkeypatch.setenv("YOAI_TSLS_BIN", str(fake))
+    monkeypatch.setenv("YOAI_PYRIGHT_LS_BIN", str(tmp_path / "nope.py"))
+    specs = {s.name: s for s in code_tool_specs(proj)}
+    hov = json.loads(_call(specs["lsp_hover"], path="src/labels.ts", line=1, character=20))
+    assert hov["available"] is True and hov["servers_checked"] == ["typescript-language-server"]
+    assert "list[dict]" in hov["hover"]  # 假服务器固定回执（与语言无关的帧协议证明）
+    ol = json.loads(_call(specs["lsp_outline"], path="src/labels.ts"))
+    assert ol["available"] is True and ol["servers_checked"] == ["typescript-language-server"]
+    # 服务器缺失：如实回报且点名 typescript-language-server
+    monkeypatch.setenv("YOAI_TSLS_BIN", str(tmp_path / "nope2.py"))
+    hov2 = json.loads(_call(specs["lsp_hover"], path="src/labels.ts", line=1, character=20))
+    assert hov2["available"] is False and "typescript-language-server" in hov2["notes"][0]
+    # 不支持的后缀（.md）拒绝
+    (proj / "src" / "note.md").write_text("# hi\n", encoding="utf-8")
+    ol2 = json.loads(_call(specs["lsp_outline"], path="src/note.md"))
+    assert ol2["available"] is False and "Python 与 TypeScript" in ol2["notes"][0]
 
 
 def test_whole_file_patch_descriptions_steer_to_patch_text(tmp_path):

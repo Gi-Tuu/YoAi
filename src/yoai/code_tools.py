@@ -332,6 +332,46 @@ def _pyright_ls_argv() -> list[str] | None:
     return None
 
 
+def _ts_ls_argv() -> list[str] | None:
+    """定位 typescript-language-server（stdio）argv：环境覆盖 YOAI_TSLS_BIN 优先
+    （.py 替身按 sys.executable 解释），否则 PATH 的 typescript-language-server；
+    Windows .cmd shim 经 COMSPEC 启动，参数同 pyright 需 --stdio。"""
+    env_bin = os.environ.get("YOAI_TSLS_BIN", "").strip()
+    cand = env_bin or shutil.which("typescript-language-server") or ""
+    if not cand:
+        return None
+    if cand.endswith(".py"):
+        return [sys.executable, cand] if Path(cand).is_file() else None
+    resolved = cand if Path(cand).is_file() else shutil.which(cand)
+    if not resolved:
+        return None
+    if resolved.lower().endswith((".cmd", ".bat")):
+        return [os.environ.get("COMSPEC", "cmd.exe"), "/c", resolved, "--stdio"]
+    return [resolved, "--stdio"]
+
+
+#: LSP 查询支持的 TS/JS 后缀与对应 languageId（.py 走 pyright、其余走 typescript-language-server）。
+_LSP_TS_SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"}
+_LSP_LANGUAGE_IDS = {".py": "python", ".ts": "typescript", ".tsx": "typescriptreact",
+                     ".js": "javascript", ".jsx": "javascriptreact", ".mts": "typescript",
+                     ".cts": "typescript", ".mjs": "javascript", ".cjs": "javascript"}
+
+
+def _lsp_server_label(suffix: str) -> str:
+    """按后缀给服务器名（回执 servers_checked 用）。"""
+    return "pyright-langserver" if suffix.lower() == ".py" else "typescript-language-server"
+
+
+def _lsp_server_for(target: Path) -> list[str] | None:
+    """按文件后缀选语言服务器 argv（Python→pyright，TS/JS→typescript-language-server）。"""
+    suffix = target.suffix.lower()
+    if suffix == ".py":
+        return _pyright_ls_argv()
+    if suffix in _LSP_TS_SUFFIXES:
+        return _ts_ls_argv()
+    return None
+
+
 class _LspClient:
     """一次性 stdio LSP 会话（Content-Length 帧）：initialize→didOpen→请求→shutdown。
 
@@ -449,13 +489,13 @@ def _rel_or_abs(path_str: str, base: Path) -> tuple[str, bool]:
 
 def _lsp_query(root: Path, target: Path, steps: list[tuple[str, dict[str, Any]]],
                line0: int, char0: int) -> list[Any]:
-    """对单个 Python 文件做一次 LSP 会话并依次执行 steps，返回各步原始 result。
+    """对单个源文件做一次 LSP 会话并依次执行 steps，返回各步原始 result。
 
     steps 每项 (method, extra_params)：extra 并入 {textDocument, position} 参数
     （references 的 context、rename 的 newName 都走这里）。"""
-    argv = _pyright_ls_argv()
+    argv = _lsp_server_for(target)
     if argv is None:
-        raise RuntimeError("未找到 pyright-langserver")
+        raise RuntimeError(f"未找到 {_lsp_server_label(target.suffix)}")
     client = _LspClient(argv, root)
     try:
         root_uri = root.resolve().as_uri()
@@ -466,7 +506,9 @@ def _lsp_query(root: Path, target: Path, steps: list[tuple[str, dict[str, Any]]]
         client.notify("initialized", {})
         uri = target.resolve().as_uri()
         client.notify("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "python", "version": 1,
+            "uri": uri,
+            "languageId": _LSP_LANGUAGE_IDS.get(target.suffix.lower(), "python"),
+            "version": 1,
             "text": target.read_text(encoding="utf-8"),
         }})
         results: list[Any] = []
@@ -940,14 +982,19 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
                           ensure_ascii=False)
 
     def _lsp_target_checks(target: Path):
-        """后缀（仅 Python）+ 服务器存在校验，返回 error_json|None。"""
-        if target.suffix.lower() != ".py":
+        """后缀（Python/TS/JS）+ 对应服务器存在校验，返回 error_json|None。"""
+        suffix = target.suffix.lower()
+        if suffix != ".py" and suffix not in _LSP_TS_SUFFIXES:
             return _lsp_unavailable(
-                ["当前 LSP 查询仅支持 Python（pyright-langserver），"
+                ["当前 LSP 查询仅支持 Python 与 TypeScript/JavaScript 文件，"
                  f"目标是 {target.suffix or '未知'} 文件"])
-        if _pyright_ls_argv() is None:
-            return _lsp_unavailable(
-                ["未找到 pyright-langserver（可安装 pyright 或用 YOAI_PYRIGHT_LS_BIN 指定）"])
+        if _lsp_server_for(target) is None:
+            if suffix == ".py":
+                note = "未找到 pyright-langserver（可安装 pyright 或用 YOAI_PYRIGHT_LS_BIN 指定）"
+            else:
+                note = ("未找到 typescript-language-server"
+                        "（npm i -g typescript-language-server typescript，或用 YOAI_TSLS_BIN 指定）")
+            return _lsp_unavailable([note])
         return None
 
     def _lsp_ready(path: str, line: int, character: int):
@@ -989,9 +1036,9 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
         return out
 
     def lsp_hover(path: str, line: int, character: int) -> str:
-        """对 Python 文件指定位置（行/列均 1 起）查 hover：类型签名与文档。
+        """对 Python/TypeScript 文件指定位置（行/列均 1 起）查 hover：类型签名与文档。
 
-        走本机 pyright-langserver（一次性会话）；服务器不可用时如实
+        走本机语言服务器（Python: pyright-langserver；TS/JS: typescript-language-server；一次性会话）；服务器不可用时如实
         available=false 并说明，可用 search_symbols 看签名作退路。"""
         target, line0, char0, err = _lsp_ready(path, line, character)
         if err:
@@ -1017,12 +1064,12 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
                         parts.append(c)
                 text = "\n".join(parts)
         rel = target.relative_to(base.resolve()).as_posix()
-        return json.dumps({"available": True, "servers_checked": ["pyright-langserver"],
+        return json.dumps({"available": True, "servers_checked": [_lsp_server_label(target.suffix)],
                            "path": rel, "line": int(line), "character": int(character),
                            "hover": text}, ensure_ascii=False)
 
     def lsp_definition(path: str, line: int, character: int) -> str:
-        """对 Python 文件指定位置（行/列均 1 起）查定义位置（走 pyright-langserver）。
+        """对 Python 文件指定位置（行/列均 1 起）查定义位置（走本机语言服务器，见 lsp_hover 说明）。
 
         返回 locations：path（根内给相对路径、根外给原路径并标 in_root=false）、
         line/column（1 起）。服务器不可用时如实 available=false。"""
@@ -1034,7 +1081,7 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
             result = _lsp_query(base, target, [("textDocument/definition", {})], line0, char0)[0]
         except Exception as exc:  # noqa: BLE001
             return _lsp_unavailable([f"LSP 会话失败：{exc}"])
-        return json.dumps({"available": True, "servers_checked": ["pyright-langserver"],
+        return json.dumps({"available": True, "servers_checked": [_lsp_server_label(target.suffix)],
                            "locations": _lsp_locations(result)}, ensure_ascii=False)
 
     def _lsp_edit_plan(edit: Any) -> list[dict[str, Any]]:
@@ -1086,7 +1133,7 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
 
     def lsp_references(path: str, line: int, character: int,
                        include_declaration: bool = True) -> str:
-        """对 Python 文件指定位置（行/列均 1 起）查全部引用（走 pyright-langserver）。
+        """对 Python 文件指定位置（行/列均 1 起）查全部引用（走本机语言服务器，见 lsp_hover 说明）。
 
         比文本找引用精确（区分同名/遮蔽）；跨文件结果取决于服务器的导入解析
         （src 布局下可能漏个别文件，必要时用 find_references 复核）。
@@ -1103,7 +1150,7 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
                                 line0, char0)[0]
         except Exception as exc:  # noqa: BLE001
             return _lsp_unavailable([f"LSP 会话失败：{exc}"])
-        return json.dumps({"available": True, "servers_checked": ["pyright-langserver"],
+        return json.dumps({"available": True, "servers_checked": [_lsp_server_label(target.suffix)],
                            "include_declaration": include,
                            "locations": _lsp_locations(result)}, ensure_ascii=False)
 
@@ -1114,8 +1161,8 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
         用 patch_text 逐处替换，替换失败不得声称已改名。位置不可重命名时
         renamable=false 并说明。"""
         new_name = str(new_name or "").strip()
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", new_name):
-            return _err("new_name 必须是合法 Python 标识符")
+        if not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", new_name):
+            return _err("new_name 必须是合法标识符")
         target, line0, char0, err = _lsp_ready(path, line, character)
         if err:
             return err
@@ -1129,12 +1176,12 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
             return _lsp_unavailable([f"LSP 会话失败：{exc}"])
         prepare = results[0] if results else None
         if prepare is None:
-            return json.dumps({"available": True, "servers_checked": ["pyright-langserver"],
+            return json.dumps({"available": True, "servers_checked": [_lsp_server_label(target.suffix)],
                                "renamable": False, "new_name": new_name, "edits": [],
                                "notes": ["该位置不可重命名（prepareRename 无结果）"]},
                               ensure_ascii=False)
         plan = _lsp_edit_plan(results[1] if len(results) > 1 else None)
-        return json.dumps({"available": True, "servers_checked": ["pyright-langserver"],
+        return json.dumps({"available": True, "servers_checked": [_lsp_server_label(target.suffix)],
                            "renamable": True, "new_name": new_name,
                            "edits": plan[:100], "truncated": len(plan) > 100,
                            "notes": ["仅预览，未修改任何文件；请逐处复核后用 patch_text 应用"]},
@@ -1177,7 +1224,7 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
         return out
 
     def lsp_outline(path: str) -> str:
-        """用 LSP documentSymbol 给单个 Python 文件出结构化大纲（带 kind 与行区）。
+        """用 LSP documentSymbol 给单个 Python/TS 文件出结构化大纲（带 kind 与行区）。
 
         比 file_outline 正则版精确；服务器给出层级时保留 children 树，pyright
         实际返回扁平表。服务器不可用时 available=false，请用 file_outline 退路。
@@ -1193,7 +1240,7 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
         budget = [500]
         symbols = _lsp_symbol_tree(result, budget)
         rel = target.relative_to(base.resolve()).as_posix()
-        return json.dumps({"available": True, "servers_checked": ["pyright-langserver"],
+        return json.dumps({"available": True, "servers_checked": [_lsp_server_label(target.suffix)],
                            "path": rel, "symbols": symbols,
                            "truncated": budget[0] <= 0}, ensure_ascii=False)
 
