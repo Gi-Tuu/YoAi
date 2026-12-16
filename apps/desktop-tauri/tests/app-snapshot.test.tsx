@@ -178,3 +178,28 @@ describe("项目模式 UI", () => {
     expect(screen.getByText("证据✓").getAttribute("title")).toContain("ev-1");
   });
 });
+
+
+describe("斜杠指令菜单", () => {
+  beforeEach(() => { listeners.clear(); localStorage.clear(); });
+
+  it("输入 / 弹出指令菜单，点击后补全到输入框", async () => {
+    render(<App />);
+    await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
+    await act(async () => {
+      emit({ v: 1, type: "ready", protocol: 1, python: "3.13", tools: [], sessions: [], config: {} });
+      emit(snap);
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    const box = screen.getByRole("textbox", { name: "输入任务" }) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "/co" } });
+    const menu = screen.getByRole("listbox", { name: "斜杠指令" });
+    fireEvent.click(menu.querySelector("button")!);
+    expect(box.value).toBe("/compact ");
+    // 带参数后菜单收起
+    expect(screen.queryByRole("listbox", { name: "斜杠指令" })).toBeNull();
+    // 工具栏按钮也能唤起菜单
+    fireEvent.click(screen.getByRole("button", { name: "指令 /" }));
+    expect(screen.getByRole("listbox", { name: "斜杠指令" })).toBeTruthy();
+  });
+});

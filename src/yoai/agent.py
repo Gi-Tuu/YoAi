@@ -739,6 +739,56 @@ class YoAiAgent:
         self._subagent_events.append(
             YoAiEvent(_YoAiType("subagent_completed"), dict(data)))
 
+    def _summary_system_prompt(self) -> str:
+        try:
+            from yai_core.kernel.compaction import _SUMMARY_SYSTEM as summary_system
+            return summary_system
+        except Exception:  # noqa: BLE001 - 与 Core 系统指令保持一致的镜像
+            return (
+                "你是对话摘要器。把给定的对话历史压缩成简洁的中文摘要，务必保留："
+                "用户目标与关键约束、已确认的事实与数据、已完成的工具调用及其关键结果、"
+                "尚未解决的问题；去掉寒暄与重复。只输出摘要本身，不要分点标题。")
+
+    async def compact_now(self, instruction: str = "") -> dict[str, Any]:
+        """手工 /compact：无视水位，把当前全部可见上下文压成一份摘要并写回记忆。
+
+        返回 {ok, summary, compacted_messages, compacted_chars, summary_chars,
+        context_chars_after}；失败/为空返回 {ok: False, error} 不抛异常。"""
+        memory = getattr(getattr(self, "core", None), "memory", None)
+        plan_fn = getattr(memory, "plan_manual_compaction", None)
+        commit_fn = getattr(memory, "commit_compaction", None)
+        if not callable(plan_fn) or not callable(commit_fn):
+            return {"ok": False, "error": "当前会话不支持上下文压缩"}
+        try:
+            plan = plan_fn()
+            if not plan:
+                return {"ok": False, "error": "当前上下文为空，无需压缩"}
+            system = self._summary_system_prompt()
+            extra = str(instruction or "").strip()
+            if extra:
+                system += f"\n用户额外要求（必须优先保留）：{extra}"
+            resp = await self.model.achat(
+                [{"role": "system", "content": system},
+                 {"role": "user", "content": plan["text"]}],
+                tools=None, tier="standard")
+            summary = (getattr(resp, "content", "") or "").strip()
+            if not summary:
+                return {"ok": False, "error": "摘要模型返回为空，上下文未改动"}
+            commit_fn(summary, plan["hide_from"], plan["hide_until"], reset=True)
+            after = sum(len(str(getattr(m, "content", "") or ""))
+                        for m in memory.history())
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"压缩失败：{type(exc).__name__}: {exc}"}
+        meta = plan.get("meta") or {}
+        return {
+            "ok": True,
+            "summary": summary,
+            "compacted_messages": int(meta.get("compacted_messages", 0)),
+            "compacted_chars": int(meta.get("compacted_chars", 0)),
+            "summary_chars": len(summary),
+            "context_chars_after": after,
+        }
+
     async def _compact_memory_if_needed(self):
         """运行前把超水位的旧轮摘要写回记忆覆盖层（增量压缩，见 __init__ 注）。
 
@@ -759,15 +809,9 @@ class YoAiAgent:
             plan = plan_fn(policy)
             if not plan:
                 return None
-            try:
-                from yai_core.kernel.compaction import _SUMMARY_SYSTEM as summary_system
-            except Exception:  # noqa: BLE001 - 与 Core 系统指令保持一致的镜像
-                summary_system = (
-                    "你是对话摘要器。把给定的对话历史压缩成简洁的中文摘要，务必保留："
-                    "用户目标与关键约束、已确认的事实与数据、已完成的工具调用及其关键结果、"
-                    "尚未解决的问题；去掉寒暄与重复。只输出摘要本身，不要分点标题。")
+            system_base = self._summary_system_prompt()
             resp = await self.model.achat(
-                [{"role": "system", "content": summary_system},
+                [{"role": "system", "content": system_base},
                  {"role": "user", "content": plan["text"]}],
                 tools=None, tier="standard")
             summary = (getattr(resp, "content", "") or "").strip()

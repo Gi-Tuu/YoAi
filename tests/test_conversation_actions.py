@@ -111,3 +111,26 @@ def test_corrupt_action_log_is_not_fatal(tmp_path):
     (tmp_path / "conversation_actions.jsonl").write_text("坏行\n", encoding="utf-8")
     actions = ConversationActions(tmp_path)
     assert actions.list("s1") == []
+
+
+def test_manual_compaction_and_clear_reset_previous_summaries(tmp_path):
+    actions = ConversationActions(tmp_path)
+    memory = ConversationMemory(_rounds_message_store(), actions, "s1")
+    actions.add(session_id="s1", kind="compact", hide_from=0, hide_until=4, note="旧摘要")
+    # 手工压缩：reset 后旧摘要作废、所有原始消息隐藏
+    plan = memory.plan_manual_compaction()
+    assert plan is not None
+    assert "问题3" in plan["text"]           # 可见区间（旧摘要 + 未被隐藏的最近消息）
+    assert "旧摘要" in plan["text"]           # 旧摘要也要纳入新摘要
+    memory.commit_compaction("合并摘要", plan["hide_from"], plan["hide_until"], reset=True)
+    hist = memory.history()
+    assert len(hist) == 1 and "合并摘要" in str(hist[0].content)
+    assert [c["note"] for c in actions.compactions("s1")] == ["合并摘要"]
+
+    # /clear：上下文清空，旧摘要也一并作废
+    actions.add_clear("s1", len(memory.history_full()))
+    assert memory.history() == []
+    assert actions.compactions("s1") == []
+    assert memory.plan_manual_compaction() is None
+    stats = memory.context_stats()
+    assert stats == {"messages": 0, "chars": 0, "summaries": 0}

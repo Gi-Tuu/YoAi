@@ -206,3 +206,65 @@ def test_model_config_ack_optional_config():
     assert a["type"] == "model.config_ack" and "config" not in a
     b = model_config_ack(message="已保存", config={"configured": True})
     assert b["config"]["configured"] is True
+
+
+def test_runtime_slash_commands_help_compact_clear_and_unknown(tmp_path, monkeypatch):
+    """Runtime._run_slash_command：不进历史、直接回 final、/compact 写回摘要。"""
+    import asyncio
+    import yoai_runtime as rt
+
+    class FakeAgent:
+        def __init__(self):
+            self.compact_calls = []
+
+        async def compact_now(self, instruction=""):
+            self.compact_calls.append(instruction)
+            if instruction == "空":
+                return {"ok": False, "error": "当前上下文为空，无需压缩"}
+            return {"ok": True, "summary": "摘要正文", "compacted_messages": 4,
+                    "compacted_chars": 120, "summary_chars": 4, "context_chars_after": 4}
+
+    r = rt.Runtime.__new__(rt.Runtime)
+    r.agent = FakeAgent()
+    r.seq = rt.Seq()
+    r.tasks = {}
+    r.model_options = {"m1": "模型一", "m2": "模型二"}
+    r.model_id = "m1"
+    r.sessions = None
+    r.actions = None
+    r.scheduler = None
+    r._model_name = lambda: "模型一"
+    sent = []
+
+    async def fake_send(msg):
+        sent.append(msg)
+
+    monkeypatch.setattr(r, "send", fake_send)
+    monkeypatch.setattr(r, "_push_snapshot", lambda: asyncio.sleep(0))
+    monkeypatch.setattr(r, "_push_permission_state", lambda: asyncio.sleep(0))
+
+    async def run(text):
+        from yoai.commands import parse_command
+        sent.clear()
+        await r._run_slash_command("t1", "r1", parse_command(text), text)
+        return {m["type"]: m for m in sent if m["type"] in ("final", "status")}
+
+    out = asyncio.run(run("/help"))
+    assert "可用指令" in out["final"]["text"] and "/compact" in out["final"]["text"]
+    assert out["status"]["state"] == "done"
+    assert r.agent.compact_calls == []
+
+    out = asyncio.run(run("/compact 保留接口设计"))
+    assert r.agent.compact_calls == ["保留接口设计"]
+    assert "已压缩上下文" in out["final"]["text"] and "摘要正文" in out["final"]["text"]
+
+    out = asyncio.run(run("/compact 空"))
+    assert "为空" in out["final"]["text"]
+
+    out = asyncio.run(run("/nope"))
+    assert "未知指令" in out["final"]["text"]
+
+    out = asyncio.run(run("/status"))
+    assert "模型：m1" in out["final"]["text"]
+    out = asyncio.run(run("/model"))
+    assert "m2" in out["final"]["text"]

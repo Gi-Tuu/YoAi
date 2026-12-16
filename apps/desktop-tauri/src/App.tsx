@@ -26,6 +26,7 @@ import { ModelConfigPage } from "./components/ModelConfigPage";
 import { InterruptedBanner } from "./components/InterruptedBanner";
 import { ModalConfirm, ModalInput } from "./components/Dialog";
 import { MessageActions } from "./components/MessageActions";
+import { matchSlashCommands } from "./lib/commands";
 import { open as openFile, save as saveFile } from "@tauri-apps/plugin-dialog";
 import type { AttachmentInfo, InterruptedTurn, RuntimeMsg, SnapshotMsg, ThinkingRecord, PermissionLevel } from "./types/ipc";
 
@@ -237,6 +238,8 @@ export default function App() {
   const procRef = useRef(0);
   const currentIdRef = useRef("");
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const commandMatches = matchSlashCommands(input);
   const stickBottomRef = useRef(true);   // 用户是否在底部（主动上滚则暂停自动跟随）
 
   // 滚动跟随：内容变化/切会话/发消息时滚底；用户主动上滚时不打扰
@@ -318,6 +321,18 @@ export default function App() {
   const send = useCallback(() => {
     const text = input.trim();
     if (!text || !ready) return;
+    // 斜杠指令走纯文本通道：不拼附件块，runtime 直接执行
+    if (text.startsWith("/")) {
+      const taskId = newId("t"); const runId = newId("r");
+      beginRun(taskId, runId, text);
+      setMsgs([]);
+      stickBottomRef.current = true;
+      requestAnimationFrame(() => scrollToBottom(true));
+      void ipc.startTask(taskId, runId, text).catch((e) => setErr(String(e)));
+      setInput("");
+      setAttachments([]);
+      return;
+    }
     const attachmentBlock = attachments.map((a) =>
       `[附件：${a.name}]\n${a.content.trim() || "(二进制附件，已登记到本地，内容未抽取)"}`
     ).join("\n\n");
@@ -736,6 +751,11 @@ export default function App() {
                           onClick={() => void pickAttachment()}>＋ 附件</button>
                   <button type="button" className="attach-btn" title="导出当前会话"
                           onClick={shareConversation}>分享会话</button>
+                  <button type="button" className="attach-btn" title="斜杠指令（也可直接在输入框打 /）"
+                          onClick={() => {
+                            setInput("/");
+                            requestAnimationFrame(() => composerRef.current?.focus());
+                          }}>指令 /</button>
                   <label className="perm-control" title={permission.description}>
                     <span>权限</span>
                     <select value={permission.level}
@@ -785,9 +805,40 @@ export default function App() {
                       <span style={{ height: percent + "%" }} />
                     </div>
                   </div>
-                  <textarea id="composer-input" value={input} onChange={(e) => setInput(e.target.value)}
-                            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }}
-                            aria-label="输入任务" placeholder="输入任务…（Enter 发送，Shift+Enter 换行）" rows={2} />
+                  {commandMatches.length > 0 && (
+                    <div className="command-palette" role="listbox" aria-label="斜杠指令">
+                      {commandMatches.map((c) => (
+                        <button key={c.name} type="button" role="option" aria-selected={false}
+                                className="command-item"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => {
+                                  setInput(`/${c.name}${c.takesArg ? " " : ""}`);
+                                  requestAnimationFrame(() => composerRef.current?.focus());
+                                }}>
+                          <code>{c.usage}</code><span>{c.desc}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <textarea id="composer-input" ref={composerRef} value={input} onChange={(e) => setInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Tab" && commandMatches.length > 0) {
+                                e.preventDefault();
+                                const first = commandMatches[0]!;
+                                setInput(`/${first.name}${first.takesArg ? " " : ""}`);
+                                return;
+                              }
+                              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                                e.preventDefault();
+                                if (commandMatches.length === 1 && input.trim() === `/${commandMatches[0]!.name}`) {
+                                  // 已经是完整指令名：直接发送
+                                }
+                                send();
+                              } else if (e.key === "Escape" && input.startsWith("/")) {
+                                setInput("");
+                              }
+                            }}
+                            aria-label="输入任务" placeholder="输入任务或 / 指令…（Enter 发送，Shift+Enter 换行）" rows={2} />
                   {busy
                     ? <button className="stop" onClick={cancel}>■ 停止</button>
                     : <button className="send" onClick={send} disabled={!ready || !input.trim()}>发送 →</button>}

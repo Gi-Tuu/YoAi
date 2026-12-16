@@ -170,6 +170,23 @@ Core 源码不需要私有补丁。
 
 记忆、目标、会话历史、执行证据都只存在本地数据目录里。
 
+## 对话指令
+
+输入框里打 `/` 会弹出指令菜单（或点工具栏「指令 /」），指令不进入对话上下文：
+
+| 指令 | 作用 |
+|---|---|
+| `/help` | 列出全部指令 |
+| `/compact [重点提示]` | 立即把当前上下文压成一份摘要（可指定要保留的重点） |
+| `/clear` | 清空当前会话上下文（会话保留，原始记录仍可审计） |
+| `/new [会话名]` | 新建会话 |
+| `/model [模型 ID]` | 查看可用模型或切换模型 |
+| `/permission [readonly\|smart\|manual\|full]` | 查看或切换权限档位 |
+| `/status` | 查看会话、模型、权限、上下文占用与自动压缩配置 |
+| `/memory` | 查看已记住的个人事实与长期目标 |
+
+自动上下文压缩默认开启：上下文超过约 85% 预算时，旧轮压成摘要写回记忆、保留最近 3 轮；可用 `YOAI_CONTEXT_COMPACT=0` 关闭。
+
 ## 常用环境变量
 
 | 变量 | 作用 |
@@ -183,6 +200,9 @@ Core 源码不需要私有补丁。
 | `YOAI_COMPUTER=0` | 关闭电脑操作工具（默认开，仅 Windows 有实操） |
 | `YOAI_VISION_BASE_URL` / `YOAI_VISION_API_KEY` / `YOAI_VISION_MODEL` | 可选：给 `computer_task` 配一个能吃图的 OpenAI 兼容网关（三者齐全才启用，截图以 0–1000 网格图附给模型）；不配则走 UIA 控件树文本感知 |
 | `YOAI_MAX_ITERS` | 单轮工具循环上限（默认沿用 Core 的 6；建模等多步任务可调到 12–20，代码内也可 `YoAiAgent(max_iters=...)` 显式传，钳制 1–50） |
+| `YOAI_CONTEXT_COMPACT=0` | 关闭自动上下文压缩（默认开启） |
+| `YOAI_CONTEXT_MAX_TOKENS` | 上下文 token 预算（默认 `100000`；`0` 改走字符口径） |
+| `YOAI_CONTEXT_MAX_CHARS` | 上下文字符预算（默认 `120000`，token 口径关闭时生效） |
 | `YOAI_BLENDER=0` | 关闭 Blender 建模工具（默认开；没装 Blender 时如实报不可用） |
 | `YOAI_BLENDER_BIN` | 显式指定 Blender 可执行文件（默认自动探测 PATH 与常见安装目录） |
 | `YOAI_READONLY_ROOTS` | 额外只读挂载的目录（分号分隔），用于让智能体查看宿主机上的项目 |

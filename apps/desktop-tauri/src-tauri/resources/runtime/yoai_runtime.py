@@ -862,6 +862,156 @@ class Runtime:
                 _log(f"capability profile failed: {exc}")
         await self.send(boundary_state(report=report))
 
+    # ---- 斜杠指令 ----
+    async def _run_slash_command(self, task_id: str, run_id: str,
+                                 parsed: tuple[str, str], raw: str) -> None:
+        """执行 /help /compact /clear /new /model /permission /status /memory。
+
+        指令不进入对话历史、不触发模型调用（/compact 的摘要模型除外），
+        结果以普通 final 文本回复，随后刷新快照。"""
+        from yoai.commands import COMMANDS, help_text
+
+        name, arg = parsed
+        self._active_task_id, self._active_run_id = task_id, run_id
+        self.seq.reset_run(task_id, run_id)
+        await self.send(status(task_id, run_id, self.seq.for_run(task_id, run_id), "running"))
+        known = {c["name"] for c in COMMANDS}
+        reply = ""
+        push_snapshot = False
+        push_permission = False
+        try:
+            if name not in known:
+                reply = f"未知指令 /{name}。\n\n{help_text()}"
+            elif name == "help":
+                reply = help_text()
+            elif name == "compact":
+                result = await self.agent.compact_now(arg) if hasattr(self.agent, "compact_now") else {
+                    "ok": False, "error": "当前版本不支持手工压缩"}
+                if result.get("ok"):
+                    preview = str(result.get("summary", ""))[:400]
+                    reply = (
+                        f"已压缩上下文：{result.get('compacted_messages', 0)} 条消息 / "
+                        f"{result.get('compacted_chars', 0)} 字 → 摘要 {result.get('summary_chars', 0)} 字，"
+                        f"当前上下文 {result.get('context_chars_after', 0)} 字。\n\n摘要预览：\n{preview}"
+                    )
+                    push_snapshot = True
+                else:
+                    reply = str(result.get("error") or "压缩失败")
+            elif name == "clear":
+                memory = getattr(getattr(self.agent, "core", None), "memory", None)
+                if self.actions is None or memory is None:
+                    reply = "消息动作尚未初始化，无法清空"
+                else:
+                    full = (memory.history_full() if hasattr(memory, "history_full")
+                            else list(memory.history()))
+                    self.actions.add_clear(self._session_id(), len(full))
+                    reply = f"已清空当前会话上下文（{len(full)} 条原始历史上隐藏，仍可审计）。"
+                    push_snapshot = True
+            elif name == "new":
+                self.sessions.create(arg or "新会话")
+                self.agent = self.sessions.current_agent()
+                self._sync_permission_for_session(self.agent)
+                reply = f"已新建会话「{self.sessions.current.name}」。"
+                push_snapshot = True
+            elif name == "model":
+                if not arg:
+                    lines = [f"当前模型：{self.model_id}（{self._model_name()}）", "可用模型："]
+                    for key, label in self.model_options.items():
+                        lines.append(f"  {key}  —  {label}")
+                    lines.append("切换：/model <模型 ID>")
+                    reply = "\n".join(lines)
+                elif arg not in self.model_options:
+                    reply = f"未找到模型 {arg}。可用：{', '.join(self.model_options)}"
+                elif arg == self.model_id:
+                    reply = f"当前已是 {arg}。"
+                else:
+                    await self._select_model(arg)
+                    reply = f"已切换模型到 {arg}（{self._model_name()}）。"
+                    push_snapshot = True
+            elif name == "permission":
+                from yoai.bootstrap import PERMISSION_LEVELS, apply_permission_level, permission_level_of
+                from yoai.user_config import UserConfig
+                policy = getattr(getattr(self.agent, "core", None), "policy", None)
+                cur = permission_level_of(policy) if policy is not None else "smart"
+                if not arg:
+                    reply = ("当前权限档位：" + cur + "\n"
+                             "可切换：readonly（只读）/ smart（智能）/ manual（手批）/ full（完全访问）\n"
+                             "用法：/permission <档位>")
+                elif self.scheduler is not None and self.scheduler.is_session(self._session_id()):
+                    reply = "定时任务会话的权限固定为无人值守白名单，不能修改。"
+                elif arg not in PERMISSION_LEVELS:
+                    reply = f"未知权限档位 {arg}。可选：readonly / smart / manual / full"
+                elif policy is not None:
+                    import copy as _copy
+                    policy = _copy.copy(policy)
+                    self.agent.core.policy = policy
+                    executor = getattr(self.agent.core, "executor", None)
+                    if executor is not None:
+                        executor.policy = policy
+                    err = apply_permission_level(policy, arg)
+                    if err:
+                        reply = f"切换失败：{err}"
+                    else:
+                        UserConfig(_data_dir()).set_permission(self._session_id(), arg)
+                        reply = f"已切换权限档位到 {arg}。"
+                        push_permission = True
+                else:
+                    reply = "当前 agent 没有可调整的策略对象"
+            elif name == "status":
+                from yoai.bootstrap import permission_level_of
+                memory = getattr(getattr(self.agent, "core", None), "memory", None)
+                stats = (memory.context_stats() if hasattr(memory, "context_stats")
+                         else {"messages": len(memory.history()) if memory is not None else 0,
+                               "chars": 0, "summaries": 0})
+                cur = self.sessions.current if self.sessions is not None else None
+                policy = getattr(getattr(self.agent, "core", None), "policy", None)
+                level = permission_level_of(policy) if policy is not None else "smart"
+                max_chars = int(getattr(self.agent, "_context_max_chars", 0) or 0)
+                max_tokens = int(getattr(self.agent, "_context_max_tokens", 0) or 0)
+                compact_on = getattr(self.agent, "_compaction_policy", None) is not None
+                lines = [
+                    f"会话：{getattr(cur, 'name', '') or '（无）'}  [{self._session_id()}]",
+                    f"模型：{self.model_id}（{self._model_name()}）",
+                    f"权限：{level}",
+                    f"上下文：{stats.get('messages', 0)} 条消息 / 约 {stats.get('chars', 0)} 字，"
+                    f"已含摘要 {stats.get('summaries', 0)} 份",
+                    f"自动压缩：{'开' if compact_on else '关'}（阈值约 {max_tokens or max_chars} "
+                    f"{'tokens' if max_tokens else '字符'}，超过 85% 触发，保留最近 3 轮）",
+                ]
+                reply = "\n".join(lines)
+            elif name == "memory":
+                facts: dict[str, str] = {}
+                goals: list[dict[str, Any]] = []
+                try:
+                    facts = {str(k): str(v) for k, v in self.agent.context.list_all().items()}
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    goals = [dict(g) for g in self.agent.goals.list_goals()]
+                except Exception:  # noqa: BLE001
+                    pass
+                lines = ["已记住的事实："]
+                if facts:
+                    for k, v in list(facts.items())[:20]:
+                        lines.append(f"  {k}：{v[:120]}")
+                else:
+                    lines.append("  （暂无）")
+                lines.append("长期目标：")
+                if goals:
+                    for g in goals[:20]:
+                        lines.append(f"  [{g.get('status', '')}] {g.get('title', '')}")
+                else:
+                    lines.append("  （暂无）")
+                reply = "\n".join(lines)
+        except Exception as exc:  # noqa: BLE001
+            reply = f"指令执行失败：{type(exc).__name__}: {exc}"
+        await self.send(final(task_id, run_id, self.seq.for_run(task_id, run_id), reply))
+        await self.send(status(task_id, run_id, self.seq.for_run(task_id, run_id), "done"))
+        if push_snapshot:
+            await self._push_snapshot()
+        if push_permission:
+            await self._push_permission_state()
+
     # ---- 任务执行 ----
     async def start_task(self, task_id: str, run_id: str, user_input: str) -> None:
         try:
@@ -886,6 +1036,15 @@ class Runtime:
                                     session_name=getattr(current, "name", ""), user_input=user_input)
             except Exception as exc:  # noqa: BLE001
                 _log(f"inflight start failed: {exc}")
+
+        # 斜杠指令：不进对话历史、不调主模型，直接执行并返回文本
+        from yoai.commands import parse_command
+        parsed = parse_command(user_input)
+        if parsed is not None:
+            if self.inflight is not None:
+                self.inflight.finish(run_id)
+            await self._run_slash_command(task_id, run_id, parsed, user_input)
+            return
 
         self._active_task_id, self._active_run_id = task_id, run_id
         self.seq.reset_run(task_id, run_id)

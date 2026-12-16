@@ -67,7 +67,8 @@ class ConversationActions:
                 os.unlink(tmp)
 
     def add(self, *, session_id: str, kind: str, hide_from: int,
-            hide_until: int, text_hash: str = "", note: str = "") -> dict[str, Any]:
+            hide_until: int, text_hash: str = "", note: str = "",
+            reset: bool = False) -> dict[str, Any]:
         record = {
             "id": uuid.uuid4().hex[:12],
             "session_id": str(session_id),
@@ -78,6 +79,9 @@ class ConversationActions:
             "note": str(note),
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
+        if reset:
+            # 手工 /compact 或 /clear：此记录之前的摘要/区间作废（读视图重置）
+            record["reset"] = True
         with self._lock:
             self._records.append(record)
             self._save()
@@ -101,13 +105,37 @@ class ConversationActions:
             return [dict(r) for r in self._records if r.get("session_id") == session_id]
 
     def compactions(self, session_id: str) -> list[dict[str, Any]]:
-        """本会话全部 compact 记录（按写入顺序，2026-12-12 增量压缩）。
+        """本会话有效 compact 记录（按写入顺序，2026-12-12 增量压缩）。
 
         与 Core 循环内压缩一致：旧摘要不进新摘要的范围，读视图按顺序合成
-        全部摘要消息（多次压缩即多条摘要，不丢旧要点）。"""
+        全部摘要消息（多次压缩即多条摘要，不丢旧要点）。遇到 reset=True 的
+        记录（手工 /compact 或 /clear）后，之前的摘要全部作废。"""
         with self._lock:
-            return [dict(r) for r in self._records
-                    if r.get("session_id") == session_id and r.get("kind") == "compact" and r.get("note")]
+            rows = [dict(r) for r in self._records
+                    if r.get("session_id") == session_id
+                    and r.get("kind") in ("compact", "clear")
+                    and (r.get("note") or r.get("reset"))]
+            last_reset = -1
+            for i, row in enumerate(rows):
+                if row.get("reset"):
+                    last_reset = i
+            if last_reset >= 0:
+                rows = rows[last_reset:]
+            return [r for r in rows if r.get("kind") == "compact" and r.get("note")]
+
+    def reset_boundary(self, session_id: str) -> int:
+        """最近一次 reset（手工压缩/清空）标记，供读视图判断之前的隐藏区间失效。"""
+        with self._lock:
+            last = -1
+            for i, r in enumerate(self._records):
+                if r.get("session_id") == session_id and r.get("reset"):
+                    last = i
+            return last
+
+    def add_clear(self, session_id: str, total: int) -> dict[str, Any]:
+        """清空当前上下文：隐藏 [0,total) 并作废之前所有摘要。"""
+        return self.add(session_id=session_id, kind="clear", hide_from=0,
+                        hide_until=int(total), reset=True)
 
 
 class ConversationMemory:
@@ -202,12 +230,57 @@ class ConversationMemory:
             },
         }
 
-    def commit_compaction(self, summary_text: str, hide_from: int, hide_until: int) -> dict[str, Any]:
+    def plan_manual_compaction(self) -> dict[str, Any] | None:
+        """手工 /compact：不设水位，把当前全部可见上下文（含旧摘要）合成一份摘要。
+
+        压缩后原始历史全部隐藏（hide_from=0, hide_until=len(full)），并 reset
+        掉此前的摘要记录，读视图只剩「一份新摘要」。"""
+        visible = self.history()
+        if not any(getattr(m, "role", "") in ("user", "assistant")
+                   and str(getattr(m, "content", "") or "").strip() for m in visible):
+            return None
+        lines: list[str] = []
+        for m in visible:
+            role = str(getattr(m, "role", "") or "")
+            content = getattr(m, "content", "")
+            if isinstance(content, list):
+                content = " ".join(str(p.get("text", "")) for p in content
+                                   if isinstance(p, dict))
+            content = str(content or "").strip()
+            if not content:
+                continue
+            lines.append(f"{role}: {content}")
+        if not lines:
+            return None
+        full = self.history_full()
+        return {
+            "text": "\n\n".join(lines),
+            "hide_from": 0,
+            "hide_until": len(full),
+            "meta": {"compacted_messages": len(visible),
+                     "compacted_chars": sum(len(x) for x in lines)},
+        }
+
+    def commit_compaction(self, summary_text: str, hide_from: int, hide_until: int,
+                          *, reset: bool = False) -> dict[str, Any]:
         """把摘要原文写入 compact 记录（note 存原文，text_hash 存校验）。"""
         return self._actions.add(
             session_id=self._session_id, kind="compact",
             hide_from=int(hide_from), hide_until=int(hide_until),
-            text_hash=content_hash(summary_text), note=summary_text)
+            text_hash=content_hash(summary_text), note=summary_text, reset=reset)
+
+    def context_stats(self) -> dict[str, int]:
+        """当前模型可见上下文的体量（条数/字符数/摘要数），供 /status 展示。"""
+        visible = self.history()
+        chars = 0
+        for m in visible:
+            content = getattr(m, "content", "")
+            if isinstance(content, list):
+                content = " ".join(str(p.get("text", "")) for p in content
+                                   if isinstance(p, dict))
+            chars += len(str(content or ""))
+        return {"messages": len(visible), "chars": chars,
+                "summaries": len(self._compactions())}
 
     async def append_history(self, message: Any) -> None:
         await self._store.append_history(message)
