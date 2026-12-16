@@ -230,6 +230,9 @@ export default function App() {
     level: PermissionLevel; description: string;
   }>({ level: "smart", description: "" });
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [commandPulse, setCommandPulse] = useState(0);
+  const [commandTabPulling, setCommandTabPulling] = useState(false);
+  const commandPullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [sessionsOpen, setSessionsOpen] = useState(false);
   const [dialog, setDialog] = useState<
     | { kind: "rename"; sessionId: string; initial: string }
@@ -311,6 +314,18 @@ export default function App() {
     });
     void ipc.connect().catch((e) => setErr(String(e)));
     return () => { off(); void ipc.shutdown().catch(() => {}); };
+  }, []);
+
+  // 指令页签：点击时像从书页里抽出来一样轻微上提，并触发指令面板从左向右展开
+  const openCommandPalette = useCallback(() => {
+    setCommandPulse((n) => n + 1);
+    setCommandTabPulling(true);
+    if (commandPullTimerRef.current) clearTimeout(commandPullTimerRef.current);
+    commandPullTimerRef.current = setTimeout(() => setCommandTabPulling(false), 360);
+    composerRef.current?.setTextAndFocus("/");
+  }, []);
+  useEffect(() => () => {
+    if (commandPullTimerRef.current) clearTimeout(commandPullTimerRef.current);
   }, []);
 
   // 模型选择浮层：点外部或 Esc 收起
@@ -839,8 +854,9 @@ export default function App() {
                           onClick={() => void pickAttachment()}>＋ 附件</button>
                   <button type="button" className="composer-tab" title="导出当前会话"
                           onClick={shareConversation}>分享会话</button>
-                  <button type="button" className="composer-tab" title="斜杠指令（也可直接在输入框打 /）"
-                          onClick={() => { composerRef.current?.setTextAndFocus("/"); }}>指令 /</button>
+                  <button type="button" className={`composer-tab${commandTabPulling ? " is-pulling" : ""}`}
+                          title="斜杠指令（也可直接在输入框打 /）"
+                          onClick={openCommandPalette}>指令 /</button>
                 </div>
                 {modelMenuOpen && (
                   <div className="model-popover" role="dialog" aria-label="选择模型">
@@ -915,7 +931,7 @@ export default function App() {
                     <span className="context-bar-fill" style={{ height: percent + "%" }} />
                   </button>
                   {commandMatches.length > 0 && (
-                    <div className="command-palette" role="listbox" aria-label="斜杠指令">
+                    <div className="command-palette" role="listbox" aria-label="斜杠指令" key={`cmd-${commandPulse}`}>
                       {commandMatches.map((c) => (
                         <button key={c.name} type="button" role="option" aria-selected={false}
                                 className="command-item"
