@@ -457,7 +457,20 @@ export default function App() {
   const usage = snap?.context_usage;
   const used = usage ? Math.min(usage.limit, usage.used + Array.from(input).length) : 0;
   const percent = usage ? Math.round(100 * used / usage.limit) : 0;
-  const contextLabel = usage ? `历史与草稿约 ${used.toLocaleString()} / ${usage.limit.toLocaleString()} 字符（${percent}%）` : (ready ? "正在读取上下文" : "未连接，暂无上下文数据");
+  const ctxBudget = snap?.context_budget;
+  const budgetNote = ctxBudget?.window_tokens
+    ? ` · 模型窗口 ${ctxBudget.window_tokens.toLocaleString()} tokens，压缩预算 ${(ctxBudget.budget_tokens ?? 0).toLocaleString()}（${ctxBudget.source ?? "default"}）`
+    : "";
+  const contextLabel = usage
+    ? `历史与草稿约 ${used.toLocaleString()} / ${usage.limit.toLocaleString()} 字符（${percent}%）${budgetNote}`
+    : (ready ? "正在读取上下文" : "未连接，暂无上下文数据");
+  const agentMode = snap?.agent_mode ?? "normal";
+  const agentModes = snap?.agent_modes ?? [
+    { id: "normal" as const, label: "普通", desc: "按当前权限档位直接执行任务" },
+    { id: "plan" as const, label: "Plan", desc: "只读调研并产出可执行计划" },
+    { id: "goal" as const, label: "Goal", desc: "目标驱动持续执行直到验收" },
+  ];
+  const currentModeInfo = agentModes.find((m) => m.id === agentMode) ?? agentModes[0];
   const errIsRaw = /TypeError|transformCallback|__TAURI|Cannot read/i.test(err);
   const friendlyErr = errIsRaw ? "本地服务未连接，应用可能尚未完全启动，请稍候或重启应用。" : err;
   const modelOptions = snap?.model_options ?? [];
@@ -756,6 +769,20 @@ export default function App() {
                             setInput("/");
                             requestAnimationFrame(() => composerRef.current?.focus());
                           }}>指令 /</button>
+                  <label className="perm-control mode-control" title={currentModeInfo?.desc ?? ""}>
+                    <span>模式</span>
+                    <select value={agentMode}
+                            data-mode={agentMode}
+                            aria-label="工作模式"
+                            disabled={!ready || busy}
+                            onChange={(e) => {
+                              setErr("");
+                              void ipc.send({ v: 1, type: "session.set_mode", mode: e.target.value as typeof agentMode })
+                                .catch((error) => setErr(String(error)));
+                            }}>
+                      {agentModes.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                    </select>
+                  </label>
                   <label className="perm-control" title={permission.description}>
                     <span>权限</span>
                     <select value={permission.level}

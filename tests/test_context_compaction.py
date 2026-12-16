@@ -85,10 +85,11 @@ def test_default_wiring_enables_compaction(tmp_path, monkeypatch):
     assert agent._context_max_chars == 120000
     # Core 未升级到 context_max_chars 时透传自动跳过（签名守卫），此时 loop 无此属性
     assert getattr(agent.core._loop, "context_max_chars", 120000) == 120000
-    # token 预算默认 100000 并透传 loop；压缩策略高水位按 0.85 折算（85000）
-    assert agent._context_max_tokens == 100000
-    assert getattr(agent.core._loop, "context_max_tokens", 100000) == 100000
-    assert getattr(policy, "max_tokens", 0) in (0, 85000)   # 旧 Core 无字段时为 0
+    # 按模型窗口对齐：未知模型走默认 128K 窗口 × 0.8 = 102000 token 预算
+    assert agent._context_max_tokens == 102000
+    assert getattr(agent.core._loop, "context_max_tokens", 102000) == 102000
+    assert agent._context_window_tokens == 128000
+    assert getattr(policy, "max_tokens", 0) in (0, 86700)   # 旧 Core 无字段时为 0
 
 
 def test_env_can_disable_and_resize(tmp_path, monkeypatch):

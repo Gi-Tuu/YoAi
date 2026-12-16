@@ -19,5 +19,8 @@ describe("斜杠指令菜单数据", () => {
     expect(compact.usage).toContain("/compact");
     expect(SLASH_COMMANDS.some((c) => c.name === "permission")).toBe(true);
     expect(SLASH_COMMANDS.some((c) => c.name === "clear")).toBe(true);
+    expect(matchSlashCommands("/pl").map((c) => c.name)).toEqual(["plan"]);
+    expect(matchSlashCommands("/go").map((c) => c.name)).toEqual(["goal"]);
+    expect(matchSlashCommands("/mode").map((c) => c.name)).toEqual(["model", "mode"]);
   });
 });

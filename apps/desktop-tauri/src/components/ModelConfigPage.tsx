@@ -8,7 +8,7 @@ import { Notice } from "./Notice";
 import type { ModelConfigInfo, ModelConfigAckMsg, ModelConfigMsg } from "../types/ipc";
 
 const EMPTY: ModelConfigInfo = {
-  backend: "openai", base_url: "", api_key: "", model: "", headers: {}, configured: false,
+  backend: "openai", base_url: "", api_key: "", model: "", context_window: "", headers: {}, configured: false,
 };
 
 export function ModelConfigPage() {
@@ -43,6 +43,7 @@ export function ModelConfigPage() {
     base_url: cfg.base_url.trim(),
     api_key: cfg.api_key.trim(),   // 未改时是脱敏串，runtime 会保留旧值
     model: cfg.model.trim(),
+    context_window: String(cfg.context_window ?? "").trim(),
     headers: cfg.headers ?? {},
   });
 
@@ -101,6 +102,13 @@ export function ModelConfigPage() {
           <input value={cfg.model} placeholder="your-model-name"
                  onChange={(e) => setCfg({ ...cfg, model: e.target.value })} />
         </label>
+        <label className="model-config-field">
+          <span>上下文窗口 tokens（可选，留空自动识别）</span>
+          <input type="number" min={4000} step={1000}
+                 value={cfg.context_window ?? ""}
+                 placeholder="如 200000；留空按模型名推断（默认 128000）"
+                 onChange={(e) => setCfg({ ...cfg, context_window: e.target.value })} />
+        </label>
         {cfg.backend === "responses" && (
           <label className="model-config-field">
             <span>额外请求头（逗号分隔 k=v，可选）</span>
@@ -129,6 +137,7 @@ export function ModelConfigPage() {
       </div>
       <p className="model-config-hint">
         留空 API Key 表示保持已保存的 key 不变。测试连接不会修改当前生效配置；保存后立即生效，无需重启。
+        上下文窗口用于按模型对齐自动压缩预算（预算≈窗口的 80%，达到 85% 触发压缩）；留空时按模型名自动推断。
       </p>
     </div>
   );

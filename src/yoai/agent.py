@@ -186,17 +186,33 @@ class YoAiAgent:
         # token 预算（2026-12-13，经 Core PR 新增 context_max_tokens 配置链）：
         # 字符口径对中英混排误差大（120000 字符 ≈ 英文 3 万 token / 中文 10 万），
         # token 口径启用时压缩触发与硬裁剪都按 estimate_tokens 估算计量。
-        # 默认 100000（主流 128K+ 窗口留输出与系统提示余量），YOAI_CONTEXT_MAX_TOKENS=0
-        # 关闭回字符口径；非法值回默认。子代理继承同一值（见 subagent.py）。
-        try:
-            _tok_budget = int(os.environ.get("YOAI_CONTEXT_MAX_TOKENS", "100000").strip())
-        except ValueError:
-            _tok_budget = 100000
+        # 按当前模型窗口对齐（2026-12-16）：128K→102000 token，200K→160000；
+        # YOAI_CONTEXT_MAX_TOKENS 显式设置时优先（=0 关闭回字符口径），
+        # 默认预算来自 model_context.budget_for_model（窗口 × 0.8），
+        # 子代理继承同一预算（见 subagent.py）。
+        from yoai.model_context import budget_for_model, provider_model_name
+        _model_ctx = budget_for_model(provider_model_name(model))
+        self._context_window_tokens = int(_model_ctx["window_tokens"])
+        self._context_window_source = str(_model_ctx["source"])
+        self._context_model_name = str(_model_ctx["model"])
+        _keep_recent = int(_model_ctx["keep_recent_rounds"])
+        _raw_tok = os.environ.get("YOAI_CONTEXT_MAX_TOKENS", "").strip()
+        if _raw_tok:
+            try:
+                _tok_budget = int(_raw_tok)
+            except ValueError:
+                _tok_budget = int(_model_ctx["budget_tokens"])
+        else:
+            _tok_budget = int(_model_ctx["budget_tokens"])
         self._context_max_tokens = _tok_budget if _tok_budget > 0 else 0
+        self._context_budget_source = (
+            "off" if self._context_max_tokens == 0
+            else ("env" if _raw_tok else str(_model_ctx["source"]))
+        )
 
         def _make_policy(_chars: int):
             _p = CompactionPolicy.from_context_window(
-                _chars, keep_recent_rounds=3, hard_ratio=0.85, target_ratio=0.5)
+                _chars, keep_recent_rounds=_keep_recent, hard_ratio=0.85, target_ratio=0.5)
             if self._context_max_tokens > 0:
                 # 旧 Core 无 max_tokens 字段时跳过（签名守卫同 context_max_* 口径）
                 from dataclasses import fields as _dc_fields, replace as _dc_replace

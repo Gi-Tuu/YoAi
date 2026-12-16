@@ -51,13 +51,21 @@ class ModelConfig:
         """保存配置。key 为空字符串时保留旧值（前端脱敏显示，不回传完整 key）。"""
         with _LOCK:
             data = self.load()
-            allowed = ("backend", "base_url", "api_key", "model", "headers")
+            allowed = ("backend", "base_url", "api_key", "model", "headers", "context_window")
             for k in allowed:
                 if k not in patch:
                     continue
                 v = patch[k]
                 # 空 api_key = 用户没改（前端显示的是脱敏串），保留原值
                 if k == "api_key" and not str(v or "").strip():
+                    continue
+                if k == "context_window":
+                    # 可选：模型上下文窗口（token），空串/非法值按不设置处理
+                    try:
+                        n = int(float(v))
+                    except (TypeError, ValueError):
+                        n = 0
+                    data[k] = n if n > 0 else ""
                     continue
                 data[k] = v
             backend = str(data.get("backend", "")).strip().lower()
@@ -78,7 +86,7 @@ class ModelConfig:
         """给前端的安全视图：api_key 只留后 4 位。"""
         data = self.load()
         out = {k: data.get(k, "") for k in
-               ("backend", "base_url", "model")}
+               ("backend", "base_url", "model", "context_window")}
         out["api_key"] = mask_key(str(data.get("api_key", "")))
         out["headers"] = data.get("headers") or {}
         out["configured"] = bool(data.get("base_url") and data.get("api_key") and data.get("model"))
@@ -93,6 +101,16 @@ class ModelConfig:
         model = str(data.get("model", "")).strip()
         if not (base and key and model):
             return
+        # 可选：模型上下文窗口（token）→ 注入 YOAI_MODEL_CONTEXT_WINDOW，供压缩预算对齐
+        if "context_window" in data:
+            try:
+                cw = int(data.get("context_window") or 0)
+            except (TypeError, ValueError):
+                cw = 0
+            if cw > 0:
+                os.environ["YOAI_MODEL_CONTEXT_WINDOW"] = str(cw)
+            else:
+                os.environ.pop("YOAI_MODEL_CONTEXT_WINDOW", None)
         if backend == "responses":
             os.environ["YOAI_RESPONSES_BASE_URL"] = base
             os.environ["YOAI_RESPONSES_API_KEY"] = key

@@ -184,8 +184,17 @@ Core 源码不需要私有补丁。
 | `/permission [readonly\|smart\|manual\|full]` | 查看或切换权限档位 |
 | `/status` | 查看会话、模型、权限、上下文占用与自动压缩配置 |
 | `/memory` | 查看已记住的个人事实与长期目标 |
+| `/plan [off]` | 切换到 Plan 模式：权限临时锁定只读，只调研并输出可执行计划；`/plan off` 退出 |
+| `/goal [off]` | 切换到 Goal 模式：按目标与验收标准持续执行，迭代上限自动提高到 24；`/goal off` 退出 |
+| `/mode [normal\|plan\|goal]` | 查看或切换当前会话的工作模式 |
 
-自动上下文压缩默认开启：上下文超过约 85% 预算时，旧轮压成摘要写回记忆、保留最近 3 轮；可用 `YOAI_CONTEXT_COMPACT=0` 关闭。
+工作模式也可在输入框工具栏「模式」下拉里直接切换，按会话独立保存：
+
+- **普通**：按当前权限档位直接执行任务。
+- **Plan**：强制只读（写操作会被策略直接拒绝），模型先调研范围、步骤、风险与验收标准并输出计划，不假装实施；退出后恢复原权限档位。
+- **Goal**：目标驱动执行，输入会附带当前进行中的长期目标；模型拆解步骤、持续调工具推进并逐条验收，迭代上限从默认值临时提高到至少 24，退出后恢复。
+
+自动上下文压缩默认开启，并**按当前模型的上下文窗口对齐**：工作预算 ≈ 窗口 × 80%（向下取整到千 token，例如 128K→102000、200K→160000、1M→800000），达到预算的 85% 触发压缩，小窗口（≤64K）只保留最近 2 轮，其余保留 3 轮。窗口优先取模型配置页里填的「上下文窗口」`context_window`（或环境变量 `YOAI_MODEL_CONTEXT_WINDOW`），其次按模型名推断（claude→200K、gemini/gpt-4.1→1M、gpt-5→400K、deepseek/spark/glm/qwen/kimi→128K），未知模型走保守默认 128K。`YOAI_CONTEXT_COMPACT=0` 可关闭自动压缩。
 
 ## 常用环境变量
 
@@ -201,8 +210,9 @@ Core 源码不需要私有补丁。
 | `YOAI_VISION_BASE_URL` / `YOAI_VISION_API_KEY` / `YOAI_VISION_MODEL` | 可选：给 `computer_task` 配一个能吃图的 OpenAI 兼容网关（三者齐全才启用，截图以 0–1000 网格图附给模型）；不配则走 UIA 控件树文本感知 |
 | `YOAI_MAX_ITERS` | 单轮工具循环上限（默认沿用 Core 的 6；建模等多步任务可调到 12–20，代码内也可 `YoAiAgent(max_iters=...)` 显式传，钳制 1–50） |
 | `YOAI_CONTEXT_COMPACT=0` | 关闭自动上下文压缩（默认开启） |
-| `YOAI_CONTEXT_MAX_TOKENS` | 上下文 token 预算（默认 `100000`；`0` 改走字符口径） |
+| `YOAI_CONTEXT_MAX_TOKENS` | 上下文 token 预算（默认按当前模型窗口对齐：窗口 × 80%；显式设置时优先，`0` 改走字符口径） |
 | `YOAI_CONTEXT_MAX_CHARS` | 上下文字符预算（默认 `120000`，token 口径关闭时生效） |
+| `YOAI_MODEL_CONTEXT_WINDOW` | 模型上下文窗口（tokens，可选；也可在模型配置页填「上下文窗口」，优先级高于模型名推断） |
 | `YOAI_BLENDER=0` | 关闭 Blender 建模工具（默认开；没装 Blender 时如实报不可用） |
 | `YOAI_BLENDER_BIN` | 显式指定 Blender 可执行文件（默认自动探测 PATH 与常见安装目录） |
 | `YOAI_READONLY_ROOTS` | 额外只读挂载的目录（分号分隔），用于让智能体查看宿主机上的项目 |

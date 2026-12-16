@@ -248,11 +248,11 @@ export class IpcClient {
     await this.send({ v: PROTOCOL_VERSION, type: "model.config_get" });
   }
   async setModelConfig(cfg: { backend: string; base_url: string; api_key: string;
-      model: string; headers: Record<string, string> }): Promise<void> {
+      model: string; headers: Record<string, string>; context_window?: number | string }): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "model.config_set", ...cfg });
   }
   async testModelConfig(cfg: { backend: string; base_url: string; api_key: string;
-      model: string; headers: Record<string, string> }): Promise<void> {
+      model: string; headers: Record<string, string>; context_window?: number | string }): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "model.config_test", ...cfg });
   }
   async getSkillStatus(): Promise<void> {

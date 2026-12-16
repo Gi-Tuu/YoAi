@@ -74,6 +74,23 @@ def test_apply_to_env_responses(tmp_path, monkeypatch):
     assert os.environ["YOAI_MODEL_BACKEND"] == "responses"
 
 
+def test_context_window_roundtrip_and_env(tmp_path, monkeypatch):
+    for k in ("YOAI_BASE_URL", "YOAI_API_KEY", "YOAI_MODEL", "YOAI_MODEL_BACKEND",
+              "YOAI_MODEL_CONTEXT_WINDOW"):
+        monkeypatch.delenv(k, raising=False)
+    c = ModelConfig(tmp_path)
+    c.save({"backend": "openai", "base_url": "https://example.test/v1",
+            "api_key": "sk-synthetic", "model": "m1", "context_window": "200000"})
+    assert c.masked()["context_window"] == 200000
+    c.apply_to_env()
+    import os
+    assert os.environ["YOAI_MODEL_CONTEXT_WINDOW"] == "200000"
+    # 清空窗口：移除环境变量
+    c.save({"context_window": ""})
+    c.apply_to_env()
+    assert "YOAI_MODEL_CONTEXT_WINDOW" not in os.environ
+
+
 def test_apply_to_env_noop_when_incomplete(tmp_path, monkeypatch):
     monkeypatch.delenv("YOAI_MODEL", raising=False)
     c = ModelConfig(tmp_path)

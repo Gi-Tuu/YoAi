@@ -31,6 +31,24 @@ export interface SessionInfo {
   last_active?: string;
   mode?: "chat" | "project";   // 聊天模式(沙箱) | 项目模式(可写项目文件夹)
   project_id?: string;
+  agent_mode?: AgentMode;      // 普通 | Plan 只读规划 | Goal 目标驱动执行
+}
+
+export type AgentMode = "normal" | "plan" | "goal";
+
+export interface AgentModeOption {
+  id: AgentMode;
+  label: string;
+  desc: string;
+}
+
+export interface ContextBudget {
+  model?: string;
+  window_tokens?: number;
+  budget_tokens?: number;
+  source?: string;
+  hard_tokens?: number;
+  keep_recent_rounds?: number;
 }
 
 export interface ProjectInfo {
@@ -95,6 +113,9 @@ export interface SnapshotMsg extends BaseMsg {
   model_id?: string;
   model_options?: { id: string; label: string }[];
   context_usage?: { used: number; limit: number };
+  agent_mode?: AgentMode;
+  agent_modes?: AgentModeOption[];
+  context_budget?: ContextBudget;
   facts: Record<string, string>;
   goals: GoalInfo[];
   write_stats: Record<string, number>;
@@ -639,6 +660,7 @@ export interface ModelConfigInfo {
   base_url: string;
   api_key: string;        // 脱敏视图：只留后 4 位
   model: string;
+  context_window?: number | string;
   headers?: Record<string, string>;
   configured: boolean;
 }
@@ -678,6 +700,7 @@ export type Command =
   | { v: 1; type: "model.select"; model_id: string }
   | { v: 1; type: "session.switch"; session_id: string }
   | { v: 1; type: "session.rename"; session_id: string; name: string }
+  | { v: 1; type: "session.set_mode"; mode: AgentMode }
   | { v: 1; type: "session.delete"; session_id: string }
   | { v: 1; type: "chat.state" }
   | { v: 1; type: "chat.history"; target: string }

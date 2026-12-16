@@ -79,6 +79,25 @@ describe("模型配置页", () => {
     spy.mockRestore();
   });
 
+  it("上下文窗口字段回填并随保存下发", async () => {
+    const spy = vi.spyOn(ipc, "send").mockImplementation(async (m: unknown) => { sent.push(m as Record<string, unknown>); });
+    await openModelPage();
+    await act(async () => {
+      emit({ v: 1, type: "model.config", config: {
+        backend: "openai", base_url: "https://example.test/v1",
+        api_key: "sk-***abcd", model: "test-model", context_window: 200000, configured: true,
+      } });
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    const win = screen.getByPlaceholderText(/如 200000/) as HTMLInputElement;
+    expect(win.value).toBe("200000");
+    fireEvent.change(win, { target: { value: "32000" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存并生效" }));
+    await waitFor(() => expect(sent.some((s) => s.type === "model.config_set")).toBe(true));
+    expect(sent.find((s) => s.type === "model.config_set")?.context_window).toBe("32000");
+    spy.mockRestore();
+  });
+
   it("model.config_ack 的提示显示，且不回显完整 key", async () => {
     await openModelPage();
     await act(async () => {

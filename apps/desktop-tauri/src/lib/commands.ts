@@ -16,6 +16,9 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "permission", aliases: ["perm"], usage: "/permission [readonly|smart|manual|full]", desc: "查看或切换权限档位", takesArg: true },
   { name: "status", usage: "/status", desc: "查看会话、模型、权限与上下文占用" },
   { name: "memory", aliases: ["mem"], usage: "/memory", desc: "查看已记住的事实与长期目标" },
+  { name: "plan", usage: "/plan [off]", desc: "切换到 Plan 模式（只读调研并输出可执行计划）", takesArg: true },
+  { name: "goal", usage: "/goal [off]", desc: "切换到 Goal 模式（目标驱动持续执行直到验收）", takesArg: true },
+  { name: "mode", usage: "/mode [normal|plan|goal]", desc: "查看或切换当前会话的工作模式", takesArg: true },
 ];
 
 /** 输入框内容以 `/` 开头且还没打空格时返回过滤后的指令候选。 */

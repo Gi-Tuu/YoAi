@@ -455,6 +455,8 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 .perm-control select[data-level="full"] { border-left: 3px solid var(--bad); }
 .perm-control select[data-level="smart"] { border-left: 3px solid var(--ok); }
 .perm-control select[data-level="manual"] { border-left: 3px solid var(--warn); }
+.mode-control select[data-mode="plan"] { border-left: 3px solid var(--accent); }
+.mode-control select[data-mode="goal"] { border-left: 3px solid var(--warn); }
 
 .attach-btn { padding: 3px 9px; font-size: var(--fs-note); }
 .attachment-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: var(--sp-2) var(--sp-3) 0; }

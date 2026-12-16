@@ -429,6 +429,25 @@ class Runtime:
         state["model_id"] = self.model_id
         state["model_options"] = [{"id": key, "label": label} for key, label in self.model_options.items()]
         state["context_usage"] = {"used": min(context.total_chars(), context.max_chars), "limit": context.max_chars}
+        # 会话工作模式 + 按模型对齐的上下文预算（2026-12-16）
+        from yoai.agent_modes import mode_catalog, normalize_mode
+        state["agent_mode"] = normalize_mode(getattr(current, "agent_mode", "normal") if current else "normal")
+        state["agent_modes"] = mode_catalog()
+        ctx_budget: dict[str, Any] = {}
+        try:
+            policy = getattr(getattr(self.agent, "core", None), "policy", None)
+            max_tokens = int(getattr(self.agent, "_context_max_tokens", 0) or 0)
+            ctx_budget = {
+                "model": str(getattr(self.agent, "_context_model_name", "") or ""),
+                "window_tokens": int(getattr(self.agent, "_context_window_tokens", 0) or 0),
+                "budget_tokens": max_tokens,
+                "source": str(getattr(self.agent, "_context_budget_source", "") or ""),
+                "hard_tokens": int(max_tokens * 0.85) if max_tokens > 0 else 0,
+                "keep_recent_rounds": int(getattr(policy, "keep_recent_rounds", 3) or 3),
+            }
+        except Exception:  # noqa: BLE001
+            ctx_budget = {}
+        state["context_budget"] = ctx_budget
         return state
 
     async def _select_model(self, model_id: str) -> None:
@@ -462,7 +481,7 @@ class Runtime:
             if typ == "model.config_test":
                 # 用请求里的临时配置做最小验证，不落盘、不改当前生效配置
                 patch = {k: cmd.get(k, "") for k in
-                         ("backend", "base_url", "api_key", "model")}
+                         ("backend", "base_url", "api_key", "model", "context_window")}
                 headers = cmd.get("headers") or {}
                 patch["headers"] = headers if isinstance(headers, dict) else {}
                 ok, detail = await asyncio.to_thread(self._test_model_config, patch)
@@ -474,7 +493,7 @@ class Runtime:
 
             # model.config_set
             patch = {k: cmd.get(k, "") for k in
-                     ("backend", "base_url", "api_key", "model")}
+                     ("backend", "base_url", "api_key", "model", "context_window")}
             headers = cmd.get("headers") or {}
             patch["headers"] = headers if isinstance(headers, dict) else {}
             cfg.save(patch)
@@ -603,11 +622,83 @@ class Runtime:
         apply_permission_level(policy, level)
         return level
 
+    # ---- 会话工作模式（normal / plan / goal，2026-12-16）----
+    def _current_agent_mode(self) -> str:
+        from yoai.agent_modes import normalize_mode
+        cur = self.sessions.current if self.sessions is not None else None
+        return normalize_mode(getattr(cur, "agent_mode", "normal") if cur else "normal")
+
+    def _apply_agent_mode(self, agent: Any = None) -> None:
+        """把当前会话模式落到 agent：Plan 强制只读策略；Goal 提高迭代上限；退出时恢复。"""
+        from yoai.agent_modes import normalize_mode
+        target = agent if agent is not None else self.agent
+        if target is None:
+            return
+        if self.scheduler is not None and self.scheduler.owns(target):
+            return
+        mode = normalize_mode(self._current_agent_mode())
+        core = getattr(target, "core", None)
+        loop = getattr(core, "loop", None) or getattr(core, "_loop", None)
+        saved = getattr(target, "_goal_saved_max_iters", None)
+        if mode != "goal" and saved is not None and loop is not None:
+            loop.max_iters = saved
+            target._goal_saved_max_iters = None
+        if mode == "plan":
+            from yoai.bootstrap import apply_permission_level
+            policy = getattr(core, "policy", None)
+            if policy is not None:
+                import copy as _copy
+                policy = _copy.copy(policy)
+                core.policy = policy
+                executor = getattr(core, "executor", None)
+                if executor is not None:
+                    executor.policy = policy
+                apply_permission_level(policy, "readonly")
+                target._plan_policy_active = True
+        elif getattr(target, "_plan_policy_active", False):
+            target._plan_policy_active = False
+            # 退出 Plan：恢复该会话自己保存的权限档位
+            self._sync_permission_for_session(target)
+        if mode == "goal" and loop is not None:
+            if saved is None:
+                target._goal_saved_max_iters = int(getattr(loop, "max_iters", 0) or 0)
+                saved = target._goal_saved_max_iters
+            loop.max_iters = max(int(saved or 0), 24)
+
+    def _set_agent_mode(self, mode: str) -> bool:
+        from yoai.agent_modes import normalize_mode
+        mode = normalize_mode(mode)
+        sid = self._session_id()
+        if not sid or self.sessions is None:
+            return False
+        if not self.sessions.set_agent_mode(sid, mode):
+            return False
+        self._apply_agent_mode(self.agent)
+        return True
+
+    def _mode_prompt_input(self, agent: Any, text: str) -> str:
+        from yoai.agent_modes import build_mode_input
+        mode = self._current_agent_mode()
+        if mode == "normal":
+            return text
+        active_goals: list[dict[str, Any]] = []
+        try:
+            active_goals = [dict(g) for g in agent.goals.list_goals()
+                            if str(g.get("status", "")) == "active"]
+        except Exception:  # noqa: BLE001
+            pass
+        return build_mode_input(text, mode, active_goals=active_goals)
+
     async def _push_permission_state(self) -> None:
         """推当前会话的权限档位给前端（UI 控件显示）。"""
         from yoai.bootstrap import permission_level_of
         from yoai.user_config import UserConfig
         level = self._sync_permission_for_session()
+        try:
+            self._apply_agent_mode(self.agent)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"apply agent mode failed: {exc}")
+        mode = self._current_agent_mode()
         if not level:
             level = permission_level_of(
                 getattr(getattr(self.agent, "core", None), "policy", None)) or \
@@ -623,6 +714,9 @@ class Runtime:
                 level="smart",
                 description="定时任务会话：固定为无人值守白名单（只读 + 记忆类），其他工具需要你手动确认"))
             return
+        if mode == "plan":
+            level = "readonly"
+            descriptions = {**descriptions, "readonly": "Plan 模式：本轮强制只读（只调研并输出计划），退出 Plan 后恢复原权限档位"}
         await self.send(permission_state(
             level=level, description=descriptions.get(level, "")))
 
@@ -957,6 +1051,35 @@ class Runtime:
                         push_permission = True
                 else:
                     reply = "当前 agent 没有可调整的策略对象"
+            elif name in ("plan", "goal", "mode"):
+                from yoai.agent_modes import AGENT_MODES, MODE_INFO
+                cur = self._current_agent_mode()
+                target = ""
+                if name in ("plan", "goal"):
+                    off = arg.strip().lower() in ("off", "normal", "close", "exit", "退出", "关闭")
+                    target = "normal" if off else name
+                else:
+                    if not arg:
+                        lines = [f"当前工作模式：{cur}（{MODE_INFO[cur]['label']}）", "可用模式："]
+                        for m in AGENT_MODES:
+                            lines.append(f"  {m}  —  {MODE_INFO[m]['desc']}")
+                        reply = "\n".join(lines)
+                    elif arg.strip().lower() not in AGENT_MODES:
+                        reply = f"未知模式 {arg}。可选：normal / plan / goal"
+                    else:
+                        target = arg.strip().lower()
+                if target:
+                    if self._set_agent_mode(target):
+                        info = MODE_INFO[target]
+                        reply = f"已切换到 {info['label']} 模式（{target}）。{info['desc']}。"
+                        if target == "plan":
+                            reply += "\nPlan 模式下权限已临时锁定为只读，输入任务开始调研规划；/plan off 退出。"
+                        elif target == "goal":
+                            reply += "\nGoal 模式下会持续推进目标并自动提高迭代上限；/goal off 退出。"
+                        push_snapshot = True
+                        push_permission = True
+                    else:
+                        reply = "切换模式失败：当前没有活动会话"
             elif name == "status":
                 from yoai.bootstrap import permission_level_of
                 memory = getattr(getattr(self.agent, "core", None), "memory", None)
@@ -969,14 +1092,20 @@ class Runtime:
                 max_chars = int(getattr(self.agent, "_context_max_chars", 0) or 0)
                 max_tokens = int(getattr(self.agent, "_context_max_tokens", 0) or 0)
                 compact_on = getattr(self.agent, "_compaction_policy", None) is not None
+                window = int(getattr(self.agent, "_context_window_tokens", 0) or 0)
+                budget_src = str(getattr(self.agent, "_context_budget_source", "") or "default")
+                keep_recent = int(getattr(policy, "keep_recent_rounds", 3) or 3)
+                from yoai.agent_modes import MODE_INFO
+                cur_mode = self._current_agent_mode()
                 lines = [
                     f"会话：{getattr(cur, 'name', '') or '（无）'}  [{self._session_id()}]",
-                    f"模型：{self.model_id}（{self._model_name()}）",
+                    f"模型：{self.model_id}（{self._model_name()}）· 窗口 {window or '未知'} tokens",
+                    f"工作模式：{cur_mode}（{MODE_INFO[cur_mode]['label']}）",
                     f"权限：{level}",
                     f"上下文：{stats.get('messages', 0)} 条消息 / 约 {stats.get('chars', 0)} 字，"
                     f"已含摘要 {stats.get('summaries', 0)} 份",
-                    f"自动压缩：{'开' if compact_on else '关'}（阈值约 {max_tokens or max_chars} "
-                    f"{'tokens' if max_tokens else '字符'}，超过 85% 触发，保留最近 3 轮）",
+                    f"自动压缩：{'开' if compact_on else '关'}（预算 {max_tokens or max_chars} "
+                    f"{'tokens' if max_tokens else '字符'}，来源 {budget_src}，超过 85% 触发，保留最近 {keep_recent} 轮）",
                 ]
                 reply = "\n".join(lines)
             elif name == "memory":
@@ -1094,6 +1223,12 @@ class Runtime:
 
                 # 本轮用的 agent：门控记录挂在它身上，收尾时要取出来
                 agent = self.agent
+                # 工作模式（Plan/Goal）落策略与迭代上限；模式提示只加给模型输入
+                try:
+                    self._apply_agent_mode(agent)
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"apply agent mode failed: {exc}")
+                run_input = self._mode_prompt_input(agent, user_input)
 
                 async def _consume(text_in: str) -> tuple[int, str, dict[str, Any], int]:
                     """跑一轮对话，返回 (工具收据数, 最终文本, DONE 事件数据, DONE 的 seq)。
@@ -1130,12 +1265,13 @@ class Runtime:
                         text_out = self.stream_text.get(run_id, "")
                     return receipts, text_out, done_data, done_seq
 
-                receipts, text, done_data, done_seq = await _consume(user_input)
+                receipts, text, done_data, done_seq = await _consume(run_input)
 
                 # 护栏（2026-12-09）：模型宣称"已完成"但本轮**没有任何工具收据** →
                 # 实际根本没做。真实案例：说"已把目标状态改成进行中"，状态其实没变，
                 # 下一轮它自查才发现。追问一次，让它真去调工具；做不到就如实说。
-                if _claim_guard_enabled():
+                # Plan 模式本来就只读调研，不触发"没工具收据"追问。
+                if _claim_guard_enabled() and self._current_agent_mode() != "plan":
                     from yoai.verification.unverified_claim import CLAIM_NUDGE, should_reask
                     if should_reask(user_input, text, receipts):
                         _log("claim guard: 宣称完成但无工具收据，追问一次")
@@ -1374,6 +1510,17 @@ class Runtime:
             if not ok:
                 await self.send(error("protocol", "会话名称不能为空"))
             await self._push_snapshot()
+        elif typ == "session.set_mode":
+            self._ensure_agent()
+            from yoai.agent_modes import AGENT_MODES
+            mode = str(cmd.get("mode", "")).strip().lower()
+            if mode not in AGENT_MODES:
+                await self.send(error("protocol", f"未知工作模式: {mode}"))
+            elif self._set_agent_mode(mode):
+                await self._push_snapshot()
+                await self._push_permission_state()
+            else:
+                await self.send(error("protocol", "切换工作模式失败：没有活动会话"))
         elif typ == "session.delete":
             self._ensure_agent()
             previous = self._session_id()

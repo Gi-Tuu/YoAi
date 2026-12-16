@@ -26,6 +26,12 @@ COMMANDS: list[dict[str, Any]] = [
      "desc": "查看会话、模型、权限与上下文占用情况"},
     {"name": "memory", "aliases": ["mem"], "usage": "/memory",
      "desc": "查看已记住的个人事实与长期目标"},
+    {"name": "plan", "aliases": [], "usage": "/plan [off]",
+     "desc": "切换到 Plan 模式（只读调研并输出可执行计划），/plan off 退出"},
+    {"name": "goal", "aliases": [], "usage": "/goal [off]",
+     "desc": "切换到 Goal 模式（目标驱动持续执行直到验收），/goal off 退出"},
+    {"name": "mode", "aliases": [], "usage": "/mode [normal|plan|goal]",
+     "desc": "查看或切换当前会话的工作模式"},
 ]
 
 _ALIAS: dict[str, str] = {}

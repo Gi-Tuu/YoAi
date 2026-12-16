@@ -81,6 +81,31 @@ describe("App snapshot 消费", () => {
     fireEvent.click(screen.getByRole("button", { name: "收起个人事实" }));
     expect(screen.queryByText(/主题偏好/)).toBeNull();
   });
+it("显示工作模式选择器与模型对齐的上下文预算提示", async () => {
+    const withMode: SnapshotMsg = {
+      ...snap,
+      agent_mode: "plan",
+      agent_modes: [
+        { id: "normal", label: "普通", desc: "直接执行" },
+        { id: "plan", label: "Plan", desc: "只读规划" },
+        { id: "goal", label: "Goal", desc: "目标驱动" },
+      ],
+      context_usage: { used: 100, limit: 1000 },
+      context_budget: { model: "claude-sonnet-4-5", window_tokens: 200000, budget_tokens: 160000,
+        source: "model", hard_tokens: 136000, keep_recent_rounds: 3 },
+    };
+    render(<App />);
+    await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
+    await act(async () => {
+      emit({ v: 1, type: "ready", protocol: 1, python: "3.13", tools: [], sessions: [], config: {} });
+      emit(withMode);
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    const mode = screen.getByRole("combobox", { name: "工作模式" }) as HTMLSelectElement;
+    expect(mode.value).toBe("plan");
+    expect([...mode.options].map((o) => o.textContent)).toEqual(["普通", "Plan", "Goal"]);
+    expect(screen.getByText("10%").getAttribute("title")).toContain("模型窗口 200,000 tokens");
+  });
 });
 
 describe("历史消息 thinking 显示", () => {

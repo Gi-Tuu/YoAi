@@ -44,6 +44,7 @@ class Session:
     message_count: int = 0
     mode: str = "chat"             # "chat"(沙箱，默认) | "project"(项目模式，可写)
     project_id: str = ""           # 项目模式时绑定的项目 id
+    agent_mode: str = "normal"     # "normal" | "plan"(只读规划) | "goal"(目标驱动执行)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -51,6 +52,7 @@ class Session:
             "created_at": self.created_at, "last_active": self.last_active,
             "message_count": self.message_count,
             "mode": self.mode, "project_id": self.project_id,
+            "agent_mode": self.agent_mode,
         }
 
     @classmethod
@@ -61,6 +63,8 @@ class Session:
             message_count=int(d.get("message_count", 0)),
             mode=d.get("mode", "chat") if d.get("mode") in ("chat", "project") else "chat",
             project_id=str(d.get("project_id", "")),
+            agent_mode=(d.get("agent_mode") if d.get("agent_mode") in ("normal", "plan", "goal")
+                        else "normal"),
         )
 
 
@@ -143,13 +147,15 @@ class SessionManager:
                 os.unlink(tmp)
 
     # --- 会话 CRUD ---
-    def create(self, name: str = "", *, mode: str = "chat", project_id: str = "") -> Session:
+    def create(self, name: str = "", *, mode: str = "chat", project_id: str = "",
+               agent_mode: str = "normal") -> Session:
         sid = uuid.uuid4().hex[:12]
         now = _now()
         session = Session(id=sid, name=name or f"会话 {len(self._sessions) + 1}",
                           created_at=now, last_active=now,
                           mode=mode if mode in ("chat", "project") else "chat",
-                          project_id=project_id)
+                          project_id=project_id,
+                          agent_mode=agent_mode if agent_mode in ("normal", "plan", "goal") else "normal")
         self._sessions[sid] = session
         self._current_id = sid
         self._save_index()
@@ -185,6 +191,15 @@ class SessionManager:
         except OSError:
             session.name = previous
             raise
+        return True
+
+    def set_agent_mode(self, session_id: str, mode: str) -> bool:
+        """切换会话的工作模式（normal / plan / goal），会持久化到 sessions.json。"""
+        session = self.get(session_id)
+        if session is None or mode not in ("normal", "plan", "goal"):
+            return False
+        session.agent_mode = mode
+        self._save_index()
         return True
 
     def delete(self, session_id: str) -> bool:

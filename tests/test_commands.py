@@ -28,7 +28,8 @@ def test_help_text_lists_all_commands():
     text = help_text()
     for c in COMMANDS:
         assert c["usage"] in text
-    for name in ("/compact", "/clear", "/new", "/model", "/permission", "/status", "/memory"):
+    for name in ("/compact", "/clear", "/new", "/model", "/permission", "/status", "/memory",
+                 "/plan", "/goal", "/mode"):
         assert name in text
 
 
