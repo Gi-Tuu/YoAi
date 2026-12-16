@@ -26,15 +26,18 @@ describe("右上角圆球窗口控制", () => {
     Object.values(native.api).forEach((fn) => (fn as ReturnType<typeof vi.fn>).mockClear());
   });
 
-  it("默认只显示圆球；悬停展开一列：关闭 / 放大缩小 / 最小化", () => {
+  it("默认只显示圆球；悬停形变露出图标列：× □ -", () => {
     const { container } = render(<WindowControls onError={vi.fn()} />);
     expect(screen.getByRole("button", { name: "关闭前台并保留后台" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "最小化" })).toBeNull();
     const box = container.querySelector(".window-controls")!;
     fireEvent.mouseEnter(box);
-    expect([...box.querySelectorAll(".window-control")].map((el) => el.textContent))
-      .toEqual(["关闭", "放大", "最小化"]);
+    expect(box.classList.contains("open")).toBe(true);
+    expect([...box.querySelectorAll(".orb-action")].map((el) => el.textContent))
+      .toEqual(["×", "□", "-"]);
+    expect(box.querySelector(".window-control-column")).toBeNull();
     fireEvent.mouseLeave(box);
+    expect(box.classList.contains("open")).toBe(false);
     expect(screen.queryByRole("button", { name: "最小化" })).toBeNull();
   });
 
@@ -56,7 +59,7 @@ describe("右上角圆球窗口控制", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "最大化" }));
     await waitFor(() => expect(native.api.toggleMaximize).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(screen.getByRole("button", { name: "还原窗口" }).textContent).toBe("缩小"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "还原窗口" }).textContent).toBe("□"));
 
     fireEvent.click(screen.getByRole("button", { name: "关闭到后台" }));
     expect(native.api.hide).toHaveBeenCalledTimes(1);
