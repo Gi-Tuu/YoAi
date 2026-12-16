@@ -248,6 +248,15 @@ fn runtime_status(state: State<'_, RuntimeState>) -> bool {
     state.child.lock().map(|g| g.as_ref().is_some_and(|c| c.id() > 0)).unwrap_or(false)
 }
 
+/// 从托盘/单实例唤回主窗：先取消最小化再显示并聚焦，隐藏到后台后可正常恢复。
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -255,10 +264,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         // 单实例守卫（对齐旧端 QLocalSocket 语义）：第二实例把已运行的窗口唤到前台
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            show_main_window(app);
         }))
         .manage(RuntimeState::new())
         .setup(|app| {
@@ -269,27 +275,49 @@ pub fn run() {
                 }));
             }
             create_overlay_windows(app.handle());
-            // 托盘图标（阶段 D）：点击显示主窗，退出走 shutdown
+            // 托盘图标：必须显式设置图标并持有 TrayIcon 句柄（TrayIcon 是引用计数的，
+            // 构建后立刻丢弃会导致图标被立即移除；没有图标的托盘在 Windows 上不可见）。
             use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder};
             use tauri::menu::{Menu, MenuItem};
-            if let Ok(quit) = MenuItem::with_id(app, "quit", "退出 YoAi", true, None::<&str>) {
-                if let Ok(show) = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>) {
-                    if let Ok(menu) = Menu::with_items(app, &[&show, &quit]) {
-                        let _ = TrayIconBuilder::new()
+            match (
+                MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>),
+                MenuItem::with_id(app, "quit", "退出 YoAi", true, None::<&str>),
+            ) {
+                (Ok(show), Ok(quit)) => match Menu::with_items(app, &[&show, &quit]) {
+                    Ok(menu) => {
+                        let mut builder = TrayIconBuilder::new()
+                            .tooltip("YoAi")
                             .menu(&menu)
+                            .show_menu_on_left_click(false)
                             .on_menu_event(|app, event| match event.id().as_ref() {
                                 "quit" => app.exit(0),
-                                "show" => { if let Some(w) = app.get_webview_window("main") { let _ = w.show(); let _ = w.set_focus(); } }
+                                "show" => show_main_window(app),
                                 _ => {}
                             })
                             .on_tray_icon_event(|tray, event| {
-                                if let tauri::tray::TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                                    if let Some(w) = tray.app_handle().get_webview_window("main") { let _ = w.show(); let _ = w.set_focus(); }
+                                if let tauri::tray::TrayIconEvent::Click {
+                                    button: MouseButton::Left,
+                                    button_state: MouseButtonState::Up,
+                                    ..
+                                } = event
+                                {
+                                    show_main_window(tray.app_handle());
                                 }
-                            })
-                            .build(app);
+                            });
+                        if let Some(icon) = app.default_window_icon() {
+                            builder = builder.icon(icon.clone());
+                        }
+                        match builder.build(app) {
+                            Ok(tray) => {
+                                // 交给 Tauri 状态管理持有，进程存活期间托盘图标一直存在。
+                                app.manage(tray);
+                            }
+                            Err(err) => eprintln!("[tray] 初始化失败: {err}"),
+                        }
                     }
-                }
+                    Err(err) => eprintln!("[tray] 菜单创建失败: {err}"),
+                },
+                _ => eprintln!("[tray] 菜单项创建失败"),
             }
             Ok(())
         })
