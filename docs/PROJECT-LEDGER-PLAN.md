@@ -102,4 +102,4 @@
 | 21 | 电脑操作 P1 闭环（`computer_task` 看-想-做循环、文本感知/UIA 元素树接入） | 已实现（待真机三任务验收） | `computer_agent.py` + `tests/test_computer_agent.py` 16 项；已装 `uiautomation`，真实模型只读实测 1 步 5.1s；下一步在你不用电脑时跑真机三任务（记事本写存/浏览器搜索/设置改项） | 验收时需占用桌面 |
 | 22 | 视觉通路 P2（多模态图片块透传 + 视觉模型实测） | 代码就绪、缺视觉模型 | 已实测讯飞网关无视觉模型（spark-x2.6 读不了图，DeepSeek 带图 400）；`computer_agent` 已预留 `YOAI_VISION_BASE_URL/API_KEY/MODEL` 三件套与截图 data URI，填上能看图的网关即可用 | 需选视觉模型/网关 |
 | 23 | 叠层与交互 P3（Tauri 透明置顶窗、状态/高亮/暂停） | 待开工 | 依赖 P1 闭环 | — |
-| 24 | Blender 建模 P4 后续：建模 Skill 包（流程方法论）+ 建模基准 | 部分完成 | 工具链已落地（`blender_tools.py` 4 工具，真机往返通过）；下一步写建模 Skill 包与首个建模基准任务 | — |
+| 24 | Blender 建模 P4 后续：建模 Skill 包（流程方法论）+ 建模基准 | 已完成（基准真跑待复测） | 工具链 `blender_tools.py` 4 工具 + 技能包 `skills/blender-modeling/`（`skill.json`+`playbook.md`，`python tools/install_skill.py` 安装）+ 基准 `tools/modeling_bench.py`（mug/earbuds_case 客观判分，需 `YoAiAgent(max_iters=14)` 或 `YOAI_MAX_ITERS`）；首次真跑发现 6 轮上限不够已修参数，网关慢待复跑 | 可让我现在装到 output/skills 或等你空闲时跑 |

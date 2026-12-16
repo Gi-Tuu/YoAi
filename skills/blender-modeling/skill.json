@@ -1,0 +1,18 @@
+{
+  "name": "blender-modeling",
+  "version": "0.1.0",
+  "description": "Blender 代码驱动建模流程：需求拆解→灰模→细节→材质灯光→渲染回看→迭代修正→导出。用 blender_info/blender_inspect/blender_run/blender_render 四件套，不靠鼠标捏。",
+  "prompt": "你在 Blender 里完成建模任务时严格按这个流程走：\n1) 先读需求并写清单：成品尺寸（用真实单位，米/毫米换算清楚）、由哪几个部件组成、各部件材质、灯光与镜头需求。调用 blender_info 确认 Blender 可用，已有工程先用 blender_inspect 看现状。\n2) 先调用 skill_resource_read(name='blender-modeling', path='playbook.md') 获取 bpy 写法、材质参数、灯光相机和避坑清单，再动手写脚本。\n3) 灰模：只用基本体 + 修改器（Bevel/Subdivision/Array/Solidify/Mirror）搭出正确比例与轮廓，部件分开命名、落地 Z=0、正面朝 -Y 或 +Y 保持一致。不要一上来堆细节。\n4) 结构：倒角宽度按真实工艺给（塑料 1–2mm、金属 0.5–1mm），细分曲面配支撑环，布尔后检查法线/穿插，最后 shade_smooth_by_angle。\n5) 材质：每个部件都给 Principled BSDF 具体参数（Base Color/Metallic/Roughness/Transmission Weight/Coat 等），不要留默认灰；金属度与粗糙度要有区分，必要时加程序化纹理。\n6) 灯光与相机：三点布光（大面积主光 + 弱补光 + 轮廓光），相机 50–85mm，产品居中留边，背景不要纯白死板。\n7) 渲染回看：用 blender_render 出预览图，看结果并至少自查一轮：比例对不对、有没有悬浮/穿插/穿模、曝光和阴影是否正常、材质是否像真实材质；有问题改脚本重渲，最多迭代 2–3 轮。\n8) 交付：把脚本与 .blend 存到工作区（blender_run 的 save_as），命名清晰；需要时导出 glb，并在最终回答里说明文件路径、对象清单、用了什么材质与灯光。\n约束：所有建模改动都通过 blender_run 脚本完成（可重复、可回溯），不要用鼠标在界面里拖；每次脚本都要打印结果摘要；改动前先想清楚要改哪个对象，避免每次清空重来。",
+  "tools": [
+    "blender_info",
+    "blender_inspect",
+    "blender_run",
+    "blender_render"
+  ],
+  "enforce_tools": false,
+  "scripts": [],
+  "resources": [
+    "playbook.md"
+  ],
+  "requirements": []
+}

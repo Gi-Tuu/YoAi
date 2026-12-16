@@ -182,6 +182,7 @@ Core 源码不需要私有补丁。
 | `YOAI_BUILTIN_TOOLS=0` | 关闭文件 / 联网 / 终端 / 电脑操作 / Blender 等实操工具 |
 | `YOAI_COMPUTER=0` | 关闭电脑操作工具（默认开，仅 Windows 有实操） |
 | `YOAI_VISION_BASE_URL` / `YOAI_VISION_API_KEY` / `YOAI_VISION_MODEL` | 可选：给 `computer_task` 配一个能吃图的 OpenAI 兼容网关（三者齐全才启用，截图以 0–1000 网格图附给模型）；不配则走 UIA 控件树文本感知 |
+| `YOAI_MAX_ITERS` | 单轮工具循环上限（默认沿用 Core 的 6；建模等多步任务可调到 12–20，代码内也可 `YoAiAgent(max_iters=...)` 显式传，钳制 1–50） |
 | `YOAI_BLENDER=0` | 关闭 Blender 建模工具（默认开；没装 Blender 时如实报不可用） |
 | `YOAI_BLENDER_BIN` | 显式指定 Blender 可执行文件（默认自动探测 PATH 与常见安装目录） |
 | `YOAI_READONLY_ROOTS` | 额外只读挂载的目录（分号分隔），用于让智能体查看宿主机上的项目 |

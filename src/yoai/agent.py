@@ -82,6 +82,7 @@ class YoAiAgent:
         model_timeout: float | None = "env",  # type: ignore[assignment]
         context_compaction: Any = "env",
         extra_tool_specs: Any = None,   # 宿主额外工具：ToolSpec 列表，或返回列表的 callable
+        max_iters: int | None = None,   # 单轮工具循环上限；None=读 YOAI_MAX_ITERS，未设则用 Core 默认(6)
     ) -> None:
         """tool_filter: 可选 callable(task)->set[str]|None，在每次 astream 开始时按任务
         过滤可用工具（专家白名单接线）。None 或返回 None 表示不限制。默认不启用，
@@ -237,10 +238,22 @@ class YoAiAgent:
         # 预算仍记在 self._context_max_chars 上供子代理/诊断读取。
         try:
             import inspect as _inspect
-            if "context_max_chars" in _inspect.signature(AgentCore.__init__).parameters:
+            _core_params = _inspect.signature(AgentCore.__init__).parameters
+            if "context_max_chars" in _core_params:
                 core_kwargs["context_max_chars"] = self._context_max_chars
-            if "context_max_tokens" in _inspect.signature(AgentCore.__init__).parameters:
+            if "context_max_tokens" in _core_params:
                 core_kwargs["context_max_tokens"] = self._context_max_tokens
+            # 多步工具任务（建模/桌面操作）6 轮不够用：可显式传或 YOAI_MAX_ITERS 调大；未设保持 Core 默认。
+            _iters = max_iters
+            if _iters is None:
+                _raw_iters = os.environ.get("YOAI_MAX_ITERS", "").strip()
+                if _raw_iters:
+                    try:
+                        _iters = int(_raw_iters)
+                    except ValueError:
+                        _iters = None
+            if _iters is not None and "max_iters" in _core_params:
+                core_kwargs["max_iters"] = max(1, min(50, int(_iters)))
         except (TypeError, ValueError):
             pass
         # 实操工具（文件/联网）：Core 公开 API 注册，内核零改动、升级兼容。

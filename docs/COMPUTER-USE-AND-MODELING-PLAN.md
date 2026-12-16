@@ -1,6 +1,6 @@
 # 电脑操作能力 + 建模能力 规划（对标 OpenAI Skydive）
 
-> 2026-12-16 建立。状态：**P0（电脑操作底座）、P4（Blender 工具链）已落地**；**P1 闭环 `computer_task` 已实现**（UIA 文本感知 + 脚本化/真实模型实测通过，真机三任务验收待跑）；P2 视觉通路：已实测当前讯飞网关不支持视觉（spark-x2.6 接受 image_url 但看不懂图、deepseek 路由 400），代码已预留 `YOAI_VISION_*` 网关开关，待接一个能看图的模型；P3/P5 待开工；后续进度见 `PROJECT-LEDGER-STATUS.md` / `PROJECT-LEDGER-PLAN.md`。
+> 2026-12-16 建立。状态：**P0（电脑操作底座）、P4（Blender 工具链 + 建模 Skill 包 + 建模基准脚本）已落地**；**P1 闭环 `computer_task` 已实现**（UIA 文本感知 + 脚本化/真实模型实测通过，真机三任务验收待跑）；P2 视觉通路：已实测当前讯飞网关不支持视觉（spark-x2.6 接受 image_url 但看不懂图、deepseek 路由 400），代码已预留 `YOAI_VISION_*` 网关开关，待接一个能看图的模型；P3 待开工；P5 已有建模基准脚本，桌面 10 任务基准待开工；后续进度见 `PROJECT-LEDGER-STATUS.md` / `PROJECT-LEDGER-PLAN.md`。
 > 目标：让 YoAi 具备「看屏幕、动键鼠、跨应用完成桌面任务」的电脑操作能力（对标 OpenAI Skydive），
 > 以及「在 Blender 里真正建出可看、可用的 3D 模型」的建模能力。
 
@@ -130,8 +130,8 @@ Skydive（OpenAI，2026-12-14 发布，macOS ChatGPT 桌面端，Windows 尚未�
 | P1 闭环 MVP | `computer_task` 循环（文本感知 UIA 或视觉）+ 急停热键 + 动作批处理（20 个测试 + 真实模型 1 步 5s 实测；密码框拒绝输入） | 真机完成 3 个任务：打开记事本写一段文字并保存；在浏览器搜索并打开结果；在设置里改一个选项（待跑） |
 | P2 视觉通路 | 多模态图片块透传 + 选一个视觉模型实测 + 坐标网格截图（代码已预留 `YOAI_VISION_*` 三件套与截图 data URI；当前网关实测不吃图，待接视觉模型） | 模型能看懂截图并点中目标（标注位置与真实控件偏差在容差内）；3 个纯视觉任务通过 |
 | P3 叠层与交互 | Tauri 透明置顶叠加层、状态/高亮/暂停按钮、边做边改口 | 目视验收：操作期间能看到状态与高亮，点暂停立即停下 |
-| P4 建模工具链 | blender_info/inspect/run/render + 建模 Skill 包 | 真机：从一句描述建出一个带材质和灯光的产品级小模型（如马克杯/耳机盒），渲染图可看；能按反馈迭代两轮 |
-| P5 评测与提速 | 自建 10 个桌面小任务基准 + 1 个 Blender 建模基准；UIA 直点、截图差分、动作批优化 | 有可复跑分数；记录平均步数与耗时 |
+| P4 建模工具链 | blender_info/inspect/run/render + 建模 Skill 包（`skills/blender-modeling/` + playbook.md，`tools/install_skill.py` 安装） | 真机：从一句描述建出一个带材质和灯光的产品级小模型（如马克杯/耳机盒），渲染图可看；能按反馈迭代两轮（工具/Skill 已就绪，模型端到端待稳定网关窗口复跑） |
+| P5 评测与提速 | 建模基准 `tools/modeling_bench.py`（mug / earbuds_case，客观判分场景+渲染图）；桌面 10 个任务基准待开工 | 有可复跑分数；记录平均步数与耗时（建模基准首次真跑：Core 默认 6 轮工具预算不够，已加 `YOAI_MAX_ITERS`/`max_iters` 可调；待复跑） |
 
 ---
 
