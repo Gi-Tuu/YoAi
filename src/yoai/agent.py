@@ -371,13 +371,14 @@ class YoAiAgent:
                 print(f"[yoai] code tools failed: {exc}", file=_sys.stderr, flush=True)
         # 电脑操作底座（2026-12-16）：截屏/窗口/键鼠/批处理，对标 Skydive 的桌面操作。
         # 仅 Windows 有实操，非 Windows 如实返回不可用；YOAI_COMPUTER=0 可关。
-        # 感知类进智能/只读白名单；执行类（mouse/key/window/batch）不进 → 弹窗确认。
+        # 感知类进智能/只读白名单；执行类（mouse/key/window/batch/computer_task）不进 → 弹窗确认。
         if builtin_tools and os.environ.get("YOAI_COMPUTER", "1").strip().lower() not in ("0", "off", "false", "no"):
             try:
                 from yoai.computer_tools import computer_tool_specs
+                from yoai.computer_agent import computer_task_specs
                 from yoai.tools_builtin import DEFAULT_WORKSPACE
                 _pc_root = project_root or workspace_root or DEFAULT_WORKSPACE
-                specs = specs + computer_tool_specs(_pc_root)
+                specs = specs + computer_tool_specs(_pc_root) + computer_task_specs(_pc_root)
             except Exception as exc:  # noqa: BLE001
                 import sys as _sys
                 print(f"[yoai] computer tools failed: {exc}", file=_sys.stderr, flush=True)

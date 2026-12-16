@@ -45,7 +45,7 @@ TOOL_TAGS_EXACT: dict[str, str] = {
     "screen_info": "computer", "screen_capture": "computer",
     "window_list": "computer", "desktop_tree": "computer",
     "mouse_action": "computer", "key_action": "computer",
-    "window_action": "computer", "computer_batch": "computer",
+    "window_action": "computer", "computer_batch": "computer", "computer_task": "computer",
     # Blender 建模工具链 → modeling 桶
     "blender_info": "modeling", "blender_inspect": "modeling",
     "blender_run": "modeling", "blender_render": "modeling",

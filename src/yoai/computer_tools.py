@@ -730,8 +730,16 @@ def _collect_uia_nodes(root: Any, max_elements: int, max_depth: int = 8) -> list
                        "width": int(getattr(rect, "right", 0) - getattr(rect, "left", 0)),
                        "height": int(getattr(rect, "bottom", 0) - getattr(rect, "top", 0))}
             if name or ctype in ("ButtonControl", "EditControl", "ListItemControl", "MenuItemControl"):
-                out.append({"type": ctype, "name": name[:120], "rect": box,
-                            "enabled": bool(getattr(ctrl, "IsEnabled", True))})
+                is_pwd = False
+                try:
+                    is_pwd = bool(getattr(ctrl, "IsPassword", False))
+                except Exception:  # noqa: BLE001
+                    is_pwd = False
+                node = {"type": ctype, "name": name[:120], "rect": box,
+                        "enabled": bool(getattr(ctrl, "IsEnabled", True))}
+                if is_pwd:
+                    node["password"] = True
+                out.append(node)
         except Exception:  # noqa: BLE001
             continue
         try:
@@ -829,6 +837,16 @@ def mouse_action(action: str, x: int = 0, y: int = 0, x2: int = 0, y2: int = 0,
         return _err(f"{type(exc).__name__}: {exc}")
 
 
+def _focused_is_password() -> bool:
+    """当前焦点控件是否为密码框（UIA IsPassword）。未装 uiautomation/读取失败一律按 False。"""
+    try:
+        import uiautomation as auto  # type: ignore[import-not-found]
+        ctrl = auto.GetFocusedControl()
+        return bool(ctrl is not None and getattr(ctrl, "IsPassword", False))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def key_action(action: str = "type", text: str = "", keys: str = "") -> str:
     """执行键盘动作：action='type' 用 text 输入文本（Unicode 注入，支持中文，≤3000 字）；
     action='press' 用 keys 按组合键（如 'ctrl+s'、'alt+f4'、'enter'、'ctrl+shift+esc'）。"""
@@ -842,6 +860,8 @@ def key_action(action: str = "type", text: str = "", keys: str = "") -> str:
             payload = str(text or "")
             if not payload:
                 return _err("type 需要非空 text")
+            if _focused_is_password():
+                return _err("当前焦点是密码框，出于安全考虑拒绝自动输入密码")
             if len(payload) > _MAX_TYPE_CHARS:
                 return _err(f"text 过长（{len(payload)} 字 > 上限 {_MAX_TYPE_CHARS}），请分段输入")
             raw = payload.encode("utf-16-le")
