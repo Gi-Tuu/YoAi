@@ -417,7 +417,7 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 
 /* ══ 排版台（输入区）═══════════════════════════════════ */
 .composer {
-  flex: none; position: relative; margin: 0 var(--sp-5) var(--sp-5);
+  flex: none; position: relative; margin: 26px var(--sp-5) var(--sp-5);
   border: 1px solid var(--ink); border-top-width: 2px; background: var(--bg);
 }
 .composer:focus-within { border-color: var(--accent); }
@@ -430,10 +430,17 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   padding: 2px 8px; background: var(--ink); color: var(--bg);
   font-family: var(--mono); font-size: var(--fs-cap); pointer-events: none;
 }
-.composer-toolbar {
-  display: flex; align-items: center; gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--rule); background: var(--surface);
+/* 贴在输入框上沿的三个页签 */
+.composer-tabs {
+  position: absolute; left: 12px; top: -24px; z-index: 2;
+  display: flex; align-items: flex-end; gap: 4px; height: 24px;
 }
+.composer-tab {
+  height: 24px; padding: 0 11px; border: 1px solid var(--ink); border-bottom: 0;
+  background: var(--bg); color: var(--ink); font-size: var(--fs-note); line-height: 22px;
+  white-space: nowrap;
+}
+.composer-tab:hover { background: var(--surface-2); border-color: var(--ink); }
 .composer-field { display: flex; align-items: stretch; gap: var(--sp-3); padding: var(--sp-3); }
 .composer-editor {
   flex: 1; min-width: 0; min-height: calc(1.55em * 2); max-height: 180px; overflow-y: auto;
@@ -444,25 +451,51 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 .composer-editor[data-empty="true"]::before {
   content: attr(data-placeholder); color: var(--dim); pointer-events: none;
 }
-.composer-field button { flex-shrink: 0; align-self: flex-end; }
+.composer-field > button { flex-shrink: 0; align-self: flex-end; }
 .send { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 600; }
 .send:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .stop { background: var(--bad); color: var(--on-accent); border-color: var(--bad); }
 
-.context-model { position: relative; flex: 0 0 8px; align-self: stretch; }
-.context-track {
-  position: absolute; inset: 0; overflow: hidden;
-  background: var(--surface-2); border: 1px solid var(--rule);
+/* 左侧上下文条：也是模型选择入口 */
+.composer-field > .context-bar {
+  position: relative; flex: 0 0 8px; align-self: stretch; min-height: 42px;
+  padding: 0; border: 1px solid var(--rule); background: var(--surface-2);
+  overflow: hidden; cursor: pointer;
 }
-.context-track span { position: absolute; inset: auto 0 0; background: var(--accent); }
-.model-select {
-  margin-left: auto; max-width: 240px; background: var(--bg); color: var(--ink);
-  border: 1px solid var(--rule); padding: 3px 8px; font-size: var(--fs-note);
-  font-family: var(--mono); cursor: pointer;
+.context-bar:hover, .context-bar[aria-expanded="true"] { border-color: var(--accent); }
+.context-bar-fill {
+  position: absolute; left: 0; right: 0; bottom: 0; background: var(--accent);
+  pointer-events: none; transition: height var(--fast) var(--ease);
 }
-.model-select:focus { border-color: var(--accent); outline: none; }
-.model-name { margin-left: auto; font-family: var(--mono); font-size: var(--fs-cap); color: var(--dim); }
 .context-pct { font-family: var(--mono); font-size: var(--fs-cap); color: var(--dim); }
+
+/* 点上下文条展开的模型选择浮层 */
+.model-popover {
+  position: absolute; left: 0; bottom: calc(100% + 30px); z-index: 12;
+  width: 282px; max-height: 360px; overflow-y: auto; padding: 8px;
+  border: 1px solid var(--ink); border-top-width: 2px; background: var(--bg);
+}
+.model-popover-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 2px 4px 8px; margin-bottom: 6px; border-bottom: 1px solid var(--rule);
+  font-family: var(--font-title); font-size: var(--fs-body); color: var(--ink);
+}
+.model-popover-list { display: flex; flex-direction: column; gap: 2px; max-height: 210px; overflow-y: auto; }
+.model-option {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; padding: 6px 8px; text-align: left; border: 1px solid transparent;
+  background: transparent; color: var(--ink); font-size: var(--fs-note);
+}
+.model-option:hover { border-color: var(--rule); background: var(--surface-2); }
+.model-option[aria-pressed="true"] { border-color: var(--rule); background: var(--accent-soft); font-weight: 600; }
+.model-option-mark { color: var(--accent); font-family: var(--mono); }
+.model-popover-empty { padding: 8px 6px; color: var(--dim); font-family: var(--mono); font-size: var(--fs-note); }
+.model-popover-settings {
+  display: flex; flex-direction: column; gap: 6px; margin-top: 8px; padding-top: 8px;
+  border-top: 1px solid var(--rule);
+}
+.model-popover-settings .perm-control { justify-content: space-between; }
+.model-popover-settings .perm-control select { flex: 1; min-width: 0; }
 
 .perm-control {
   display: inline-flex; align-items: center; gap: 6px;
@@ -479,7 +512,6 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 .mode-control select[data-mode="plan"] { border-left: 3px solid var(--accent); }
 .mode-control select[data-mode="goal"] { border-left: 3px solid var(--warn); }
 
-.attach-btn { padding: 3px 9px; font-size: var(--fs-note); }
 /* 内联附件胶囊：随正文排版，可在句子中指向具体某一附件 */
 .inline-attachment {
   display: inline-flex; align-items: center; gap: 4px; vertical-align: middle;
@@ -493,6 +525,7 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 .inline-attachment-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inline-attachment-remove {
   display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  align-self: center;
   width: 16px; height: 16px; padding: 0; margin-left: 1px;
   border: 0; border-radius: 999px; background: transparent;
   color: var(--dim); font-size: 13px; line-height: 1; cursor: pointer;

@@ -62,9 +62,18 @@ describe("App snapshot 消费", () => {
     expect(screen.getByRole("button", { name: "最大化" })).toBeTruthy();
     fireEvent.mouseLeave(orb.closest(".window-controls")!);
     const input = screen.getByRole("textbox", { name: "输入任务" });
+    const tabs = screen.getByRole("group", { name: "输入区工具" });
+    expect([...tabs.querySelectorAll("button")].map((b) => b.textContent))
+      .toEqual(["＋ 附件", "分享会话", "指令 /"]);
+    const contextBar = screen.getByRole("button", { name: /上下文/ });
+    expect(contextBar.closest(".composer")).toBe(input.closest(".composer"));
+    expect(screen.queryByRole("dialog", { name: "选择模型" })).toBeNull();
+    fireEvent.click(contextBar);
+    expect(screen.getByRole("dialog", { name: "选择模型" })).toBeTruthy();
     const permission = screen.getByRole("combobox", { name: "权限" });
     expect(permission.closest(".composer")).toBe(input.closest(".composer"));
-    expect(permission.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(contextBar);
+    expect(screen.queryByRole("dialog", { name: "选择模型" })).toBeNull();
     expect(screen.queryByText(/主题偏好/)).toBeNull();
     const facts = screen.getByRole("button", { name: /个人事实/ });
     fireEvent.pointerEnter(facts);
@@ -107,6 +116,9 @@ it("显示工作模式选择器与模型对齐的上下文预算提示", async (
       emit(withMode);
       await new Promise((r) => setTimeout(r, 50));
     });
+    const contextBar = screen.getByRole("button", { name: /上下文/ });
+    expect(contextBar.getAttribute("title")).toContain("模型窗口 200,000 tokens");
+    fireEvent.click(contextBar);
     const mode = screen.getByRole("combobox", { name: "工作模式" }) as HTMLSelectElement;
     expect(mode.value).toBe("plan");
     expect([...mode.options].map((o) => o.textContent)).toEqual(["普通", "Plan", "Goal"]);

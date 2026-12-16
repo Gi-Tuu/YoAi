@@ -229,6 +229,7 @@ export default function App() {
   const [permission, setPermission] = useState<{
     level: PermissionLevel; description: string;
   }>({ level: "smart", description: "" });
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [sessionsOpen, setSessionsOpen] = useState(false);
   const [dialog, setDialog] = useState<
     | { kind: "rename"; sessionId: string; initial: string }
@@ -242,6 +243,7 @@ export default function App() {
   const procRef = useRef(0);
   const currentIdRef = useRef("");
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const composerBoxRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<ComposerEditorHandle | null>(null);
   const commandMatches = matchSlashCommands(input);
   const stickBottomRef = useRef(true);   // 用户是否在底部（主动上滚则暂停自动跟随）
@@ -310,6 +312,23 @@ export default function App() {
     void ipc.connect().catch((e) => setErr(String(e)));
     return () => { off(); void ipc.shutdown().catch(() => {}); };
   }, []);
+
+  // 模型选择浮层：点外部或 Esc 收起
+  useEffect(() => {
+    if (!modelMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (!composerBoxRef.current?.contains(event.target as Node)) setModelMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setModelMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [modelMenuOpen]);
 
   // 成功类提示 2.5s 自动消失（已复制 / 已导出 / 已撤回 / 已重新生成）
   useEffect(() => {
@@ -811,72 +830,90 @@ export default function App() {
                 </div>
               )}
               {toast && <div className="toast" role="status" aria-label="操作提示">{toast}</div>}
-              <div className={`composer${composerDropActive ? " drop-target" : ""}`}
+              <div ref={composerBoxRef} className={`composer${composerDropActive ? " drop-target" : ""}`}
                    onDragOver={onComposerDragOver}
                    onDragLeave={onComposerDragLeave}
                    onDrop={onComposerDrop}>
+                <div className="composer-tabs" role="group" aria-label="输入区工具">
+                  <button type="button" className="composer-tab" title="添加附件"
+                          onClick={() => void pickAttachment()}>＋ 附件</button>
+                  <button type="button" className="composer-tab" title="导出当前会话"
+                          onClick={shareConversation}>分享会话</button>
+                  <button type="button" className="composer-tab" title="斜杠指令（也可直接在输入框打 /）"
+                          onClick={() => { composerRef.current?.setTextAndFocus("/"); }}>指令 /</button>
+                </div>
+                {modelMenuOpen && (
+                  <div className="model-popover" role="dialog" aria-label="选择模型">
+                    <div className="model-popover-head">
+                      <strong>选择模型</strong>
+                      <span className="context-pct" title={contextLabel}>{usage ? `${percent}%` : "—"}</span>
+                    </div>
+                    <div className="model-popover-list">
+                      {modelOptions.length > 0 ? modelOptions.map((model) => {
+                        const selected = snap?.model_id === model.id;
+                        return (
+                          <button key={model.id} type="button" className="model-option"
+                                  aria-pressed={selected} disabled={!ready || busy}
+                                  onClick={() => {
+                                    setErr("");
+                                    setModelMenuOpen(false);
+                                    void ipc.send({ v: 1, type: "model.select", model_id: model.id })
+                                      .catch((error) => setErr(String(error)));
+                                  }}>
+                            <span>{model.label}</span>
+                            {selected && <span className="model-option-mark" aria-hidden="true">✓</span>}
+                          </button>
+                        );
+                      }) : (
+                        <div className="model-popover-empty" title={`当前模型：${snap?.model ?? "未连接"}`}>
+                          {snap?.model ?? (ready ? "未配置模型" : "未连接")}
+                        </div>
+                      )}
+                    </div>
+                    <div className="model-popover-settings">
+                      <label className="perm-control mode-control" title={currentModeInfo?.desc ?? ""}>
+                        <span>模式</span>
+                        <select value={agentMode}
+                                data-mode={agentMode}
+                                aria-label="工作模式"
+                                disabled={!ready || busy}
+                                onChange={(e) => {
+                                  setErr("");
+                                  void ipc.send({ v: 1, type: "session.set_mode", mode: e.target.value as typeof agentMode })
+                                    .catch((error) => setErr(String(error)));
+                                }}>
+                          {agentModes.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                        </select>
+                      </label>
+                      <label className="perm-control" title={permission.description}>
+                        <span>权限</span>
+                        <select value={permission.level}
+                                aria-label="权限"
+                                data-level={permission.level}
+                                onChange={(e) => {
+                                  const level = e.target.value as PermissionLevel;
+                                  void ipc.setPermission(level).catch((err) => setErr(String(err)));
+                                }}>
+                          <option value="readonly">只读访问</option>
+                          <option value="full">允许完全访问</option>
+                          <option value="smart">智能访问</option>
+                          <option value="manual">手批访问</option>
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+                )}
                 {composerDropActive && (
                   <div className="composer-drop-hint" role="status">松开放入输入框</div>
                 )}
-                <div className="composer-toolbar">
-                  <button type="button" className="attach-btn" title="添加附件"
-                          onClick={() => void pickAttachment()}>＋ 附件</button>
-                  <button type="button" className="attach-btn" title="导出当前会话"
-                          onClick={shareConversation}>分享会话</button>
-                  <button type="button" className="attach-btn" title="斜杠指令（也可直接在输入框打 /）"
-                          onClick={() => { composerRef.current?.setTextAndFocus("/"); }}>指令 /</button>
-                  <label className="perm-control mode-control" title={currentModeInfo?.desc ?? ""}>
-                    <span>模式</span>
-                    <select value={agentMode}
-                            data-mode={agentMode}
-                            aria-label="工作模式"
-                            disabled={!ready || busy}
-                            onChange={(e) => {
-                              setErr("");
-                              void ipc.send({ v: 1, type: "session.set_mode", mode: e.target.value as typeof agentMode })
-                                .catch((error) => setErr(String(error)));
-                            }}>
-                      {agentModes.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-                    </select>
-                  </label>
-                  <label className="perm-control" title={permission.description}>
-                    <span>权限</span>
-                    <select value={permission.level}
-                            data-level={permission.level}
-                            onChange={(e) => {
-                              const level = e.target.value as PermissionLevel;
-                              void ipc.setPermission(level).catch((err) => setErr(String(err)));
-                            }}>
-                      <option value="readonly">只读访问</option>
-                      <option value="full">允许完全访问</option>
-                      <option value="smart">智能访问</option>
-                      <option value="manual">手批访问</option>
-                    </select>
-                  </label>
-                  {modelOptions.length > 0 ? (
-                    <select className="model-select" aria-label="切换模型" title="切换模型" value={snap?.model_id ?? ""}
-                            disabled={!ready || busy}
-                            onChange={(e) => {
-                              setErr("");
-                              void ipc.send({ v: 1, type: "model.select", model_id: e.target.value })
-                                .catch((error) => setErr(String(error)));
-                            }}>
-                      {modelOptions.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
-                    </select>
-                  ) : snap?.model ? (
-                    <span className="model-name" title={`当前模型：${snap.model}`}>{snap.model}</span>
-                  ) : (
-                    <span className="model-name">{ready ? "未配置模型" : "未连接"}</span>
-                  )}
-                  {usage && <span className="context-pct" title={contextLabel}>{percent}%</span>}
-                </div>
                 <div className="composer-field">
-                  <div className="context-model" title={`${contextLabel} · ${snap?.model ?? "模型"}`}>
-                    <div className="context-track" role="meter" aria-valuemin={0} aria-valuemax={100}
-                         aria-valuenow={percent} aria-label={contextLabel}>
-                      <span style={{ height: percent + "%" }} />
-                    </div>
-                  </div>
+                  <button type="button" className="context-bar"
+                          aria-label={`上下文 ${percent}%，选择模型`}
+                          aria-haspopup="dialog" aria-expanded={modelMenuOpen}
+                          title={`${contextLabel} · ${snap?.model ?? "模型"} · 点击选择模型`}
+                          onClick={() => setModelMenuOpen((open) => !open)}>
+                    <span className="context-bar-fill" style={{ height: percent + "%" }} />
+                  </button>
                   {commandMatches.length > 0 && (
                     <div className="command-palette" role="listbox" aria-label="斜杠指令">
                       {commandMatches.map((c) => (
