@@ -17,6 +17,7 @@ import { ProjectPanel } from "./components/ProjectPanel";
 import { Artifacts, Changes } from "./components/FileChanges";
 import { shrinkWindow, restoreWindow } from "./lib/capsuleWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { WindowControls } from "./components/WindowControls";
 import { CommsPage } from "./components/CommsPage";
 import { GalaxyPage } from "./components/GalaxyPage";
 import { BoundaryPage } from "./components/BoundaryPage";
@@ -748,6 +749,7 @@ export default function App() {
 
       <div className="main-col">
         <div className="window-drag-strip" data-tauri-drag-region aria-hidden="true" />
+        <WindowControls onError={setErr} onFloat={() => void setCapsuleMode(true)} disabled={awaitingApproval} />
 
         {err ? (
           <div className="error-bar" role="alert">

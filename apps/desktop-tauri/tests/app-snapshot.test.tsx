@@ -54,8 +54,8 @@ describe("App snapshot 消费", () => {
     expect(screen.queryByText("就绪")).toBeNull();
     expect(screen.queryByText("我的对话")).toBeNull();
     expect(screen.getByRole("button", { name: "对话" }).getAttribute("aria-current")).toBe("page");
-    expect(screen.queryByRole("button", { name: "关闭前台并保留后台" })).toBeNull();
-    expect(document.querySelector(".window-controls")).toBeNull();
+    const orb = screen.getByRole("button", { name: "进入悬浮窗" });
+    expect(orb.closest(".window-controls")).toBeTruthy();
     const floatButton = screen.getByRole("button", { name: "悬浮窗" });
     expect(floatButton.closest(".toc-colophon")).toBeTruthy();
     const input = screen.getByRole("textbox", { name: "输入任务" });
