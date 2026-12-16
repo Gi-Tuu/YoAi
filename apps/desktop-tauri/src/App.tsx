@@ -740,8 +740,6 @@ export default function App() {
           <button type="button" title={theme === "light" ? "切换到深色（墨纸档）" : "切换到浅色（纸档）"} onClick={toggleTheme}>
             {theme === "light" ? "切到深色" : "切到浅色"}
           </button>
-          <button type="button" title="切换悬浮模式：把窗口缩成悬浮小窗" disabled={awaitingApproval}
-                  onClick={() => void setCapsuleMode(true)}>悬浮窗</button>
           <span className="spacer" />
           <span aria-hidden="true">{ready ? "在线" : "连接中"}</span>
         </div>
