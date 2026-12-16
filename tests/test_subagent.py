@@ -33,7 +33,8 @@ def test_filter_excludes_recursion_memory_writes_and_list_tools():
     specs = [SimpleNamespace(name=n) for n in
              ("spawn_agent", "spawn_agents", "remember_fact", "remember_event", "list_tools", "file_read", "web_search")]
     assert [s.name for s in filter_subagent_specs(specs)] == ["file_read", "web_search"]
-    assert SUBAGENT_EXCLUDED_TOOLS == {"spawn_agent", "spawn_agents", "remember_fact", "remember_event", "list_tools"}
+    assert SUBAGENT_EXCLUDED_TOOLS == {"spawn_agent", "spawn_agents", "remember_fact", "remember_event", "list_tools",
+                                       "mouse_action", "key_action", "window_action", "computer_batch"}
 
 
 def test_subagent_enabled_env_switch(monkeypatch):

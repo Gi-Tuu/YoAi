@@ -41,6 +41,14 @@ TOOL_TAGS_EXACT: dict[str, str] = {
     "lsp_diagnostics": "coding", "lsp_hover": "coding", "lsp_definition": "coding",
     "lsp_references": "coding", "lsp_rename": "coding", "lsp_outline": "coding", "lsp_call_hierarchy": "coding", "lsp_workspace_symbols": "coding",
     "revert_file_change": "files",     # 按改动记录恢复文件（files 桶看待）
+    # 电脑操作底座（2026-12-16）：看屏/动键鼠/窗口 → computer 桶
+    "screen_info": "computer", "screen_capture": "computer",
+    "window_list": "computer", "desktop_tree": "computer",
+    "mouse_action": "computer", "key_action": "computer",
+    "window_action": "computer", "computer_batch": "computer",
+    # Blender 建模工具链 → modeling 桶
+    "blender_info": "modeling", "blender_inspect": "modeling",
+    "blender_run": "modeling", "blender_render": "modeling",
 }
 TOOL_TAG_PREFIXES: tuple[tuple[str, str], ...] = (
     ("file_", "files"),      # file_list / file_read / file_create / file_patch / file_ro_*

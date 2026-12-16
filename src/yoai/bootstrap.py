@@ -58,6 +58,10 @@ _SMART_ALLOWED = {
     "grep_search", "glob_files", "git_status", "git_diff", "file_outline",
     "search_symbols", "find_references", "lsp_diagnostics", "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename", "lsp_outline", "lsp_call_hierarchy", "lsp_workspace_symbols",
     "schedule_list", "schedule_runs",   # 只读；schedule_create/cancel/toggle/run_now 弹窗
+    # 电脑操作感知类只读自动放行；执行类（mouse_action/key_action/window_action/computer_batch）
+    # 永不自动放行 → 弹窗确认；blender_run/blender_render 执行代码 → 弹窗确认
+    "screen_info", "screen_capture", "window_list", "desktop_tree",
+    "blender_info", "blender_inspect",
 }
 
 # readonly 档白名单：纯只读（查记忆/目标/文件/项目/定时、联网检索、读挂载目录）。
@@ -73,6 +77,9 @@ _READONLY_ALLOWED = {
     "grep_search", "glob_files", "git_status", "git_diff", "file_outline",   # 代码搜索/只读 git
     "search_symbols", "find_references", "lsp_diagnostics", "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename", "lsp_outline", "lsp_call_hierarchy", "lsp_workspace_symbols",
     "schedule_list", "schedule_runs",
+    # 电脑/Blender 只读感知进只读档；执行类不在只读档（直接拒绝）
+    "screen_info", "screen_capture", "window_list", "desktop_tree",
+    "blender_info", "blender_inspect",
 }
 
 # 公开只读集合：验收器判「只读工具收据 unknown」时共用同一份名单（只读无副作用，
@@ -149,6 +156,10 @@ def agent_kwargs(data_dir=None, *, channel=None, auto_approve: bool = False) -> 
         "search_symbols", "find_references", "lsp_diagnostics", "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename", "lsp_outline", "lsp_call_hierarchy", "lsp_workspace_symbols",
         # 定时任务：只读的进白名单；建 / 删 / 暂停 / 立即运行都会持久化自主行为 → 弹窗确认
         "schedule_list", "schedule_runs",
+        # 电脑操作 / Blender 只读感知自动放行；执行类（mouse_action/key_action/window_action/
+        # computer_batch/blender_run/blender_render）不进白名单 → 弹窗确认
+        "screen_info", "screen_capture", "window_list", "desktop_tree",
+        "blender_info", "blender_inspect",
         # forget_fact / forget_event 是删除操作、shell_run 可执行命令：
         # 不进白名单，auto 档每次弹窗确认（默认拒绝）
     }

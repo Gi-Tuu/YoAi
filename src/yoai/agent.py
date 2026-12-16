@@ -155,10 +155,12 @@ class YoAiAgent:
         # 之后在正文里输出工具名数组而不是真正发 tool_calls（2026-11-25 实测：
         # 项目模式 30 工具触发聚焦 → 写文件全失败 + [object Object] 乱码）。
         # 调大预算让全部 schema 一次注入，跳过聚焦；内核零改动、公开构造参数。
+        # 2026-12-16：新增电脑操作 8 + Blender 4 个工具后全量工具数 67，默认 64 会触发聚焦
+        # （实测子代理的脚本化模型轮次被聚焦调用吃掉），预算随工具增长调到 80。
         try:
-            focus_budget = int(os.environ.get("YOAI_SCHEMA_BUDGET", "64").strip())
+            focus_budget = int(os.environ.get("YOAI_SCHEMA_BUDGET", "80").strip())
         except ValueError:
-            focus_budget = 64
+            focus_budget = 80
         # 上下文摘要压缩（2026-12-12）：Core 的 CompactionPolicy 把旧轮压成一条摘要、
         # 最近完整轮原样保留，失败回退硬裁剪——此前 YoAi 从不开启，长会话到
         # Context 硬上限就静默丢弃最旧轮，模型会「忘掉」早期目标。
@@ -367,6 +369,29 @@ class YoAiAgent:
             except Exception as exc:  # noqa: BLE001
                 import sys as _sys
                 print(f"[yoai] code tools failed: {exc}", file=_sys.stderr, flush=True)
+        # 电脑操作底座（2026-12-16）：截屏/窗口/键鼠/批处理，对标 Skydive 的桌面操作。
+        # 仅 Windows 有实操，非 Windows 如实返回不可用；YOAI_COMPUTER=0 可关。
+        # 感知类进智能/只读白名单；执行类（mouse/key/window/batch）不进 → 弹窗确认。
+        if builtin_tools and os.environ.get("YOAI_COMPUTER", "1").strip().lower() not in ("0", "off", "false", "no"):
+            try:
+                from yoai.computer_tools import computer_tool_specs
+                from yoai.tools_builtin import DEFAULT_WORKSPACE
+                _pc_root = project_root or workspace_root or DEFAULT_WORKSPACE
+                specs = specs + computer_tool_specs(_pc_root)
+            except Exception as exc:  # noqa: BLE001
+                import sys as _sys
+                print(f"[yoai] computer tools failed: {exc}", file=_sys.stderr, flush=True)
+        # Blender 建模工具链（2026-12-16）：bpy 后台执行 + 场景检查 + 渲染回看。
+        # YOAI_BLENDER=0 可关；没装 Blender 时 blender_info 如实报不可用。
+        if builtin_tools and os.environ.get("YOAI_BLENDER", "1").strip().lower() not in ("0", "off", "false", "no"):
+            try:
+                from yoai.blender_tools import blender_tool_specs
+                from yoai.tools_builtin import DEFAULT_WORKSPACE
+                _bl_root = project_root or workspace_root or DEFAULT_WORKSPACE
+                specs = specs + blender_tool_specs(_bl_root)
+            except Exception as exc:  # noqa: BLE001
+                import sys as _sys
+                print(f"[yoai] blender tools failed: {exc}", file=_sys.stderr, flush=True)
         # MCP：标准协议外部 server 暴露的工具，经 Core ToolSpec(source=mcp) 同构注册。
         # 配置无 server 时零开销；坏 server 不影响其它工具。
         manager = getattr(self, "mcp_manager", None)

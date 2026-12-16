@@ -191,6 +191,9 @@ READONLY_TOOLS = frozenset({
     "search_symbols", "find_references", "lsp_diagnostics", "lsp_hover", "lsp_definition",
     "lsp_references", "lsp_rename", "lsp_outline", "lsp_call_hierarchy", "lsp_workspace_symbols",
     "schedule_list", "schedule_runs",
+    # 电脑操作/Blender 只读感知（与 bootstrap.READONLY_ALLOWED 同步，有守护测试）
+    "screen_info", "screen_capture", "window_list", "desktop_tree",
+    "blender_info", "blender_inspect",
 })
 RULE_READONLY_UNKNOWN = "readonly_unknown_is_failure"
 

@@ -25,6 +25,8 @@ TAG_DESCRIPTIONS: dict[str, str] = {
     "temporal": "日期、时间、星期、时刻、时区相关",
     "files": "本地文件与目录的查看、读取或写入",
     "chat": "打招呼、闲聊等日常对话",
+    "computer": "操作电脑桌面：截屏、看窗口、点击鼠标、敲键盘、切换应用",
+    "modeling": "3D 建模：用 Blender/bpy 建模型、调材质灯光、渲染预览",
 }
 
 _TOKEN_RE = re.compile(r"[a-z][a-z_]*")

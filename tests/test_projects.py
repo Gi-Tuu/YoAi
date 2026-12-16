@@ -134,10 +134,10 @@ def test_schema_budget_avoids_tool_focus_for_project_mode(monkeypatch, tmp_path)
 
     monkeypatch.delenv("YOAI_SCHEMA_BUDGET", raising=False)
     a = YoAiAgent(data_dir=tmp_path)
-    assert a.core._loop.full_schema_budget == 64
+    assert a.core._loop.full_schema_budget == 80
 
     monkeypatch.setenv("YOAI_SCHEMA_BUDGET", "0")
     assert YoAiAgent(data_dir=tmp_path / "b").core._loop.full_schema_budget == 0
 
     monkeypatch.setenv("YOAI_SCHEMA_BUDGET", "bad")
-    assert YoAiAgent(data_dir=tmp_path / "c").core._loop.full_schema_budget == 64
+    assert YoAiAgent(data_dir=tmp_path / "c").core._loop.full_schema_budget == 80

@@ -36,6 +36,9 @@ NEVER_UNATTENDED = frozenset({
     "open_url",                    # 无人时弹系统浏览器没有意义，也可被注入利用
     "schedule_create", "schedule_cancel", "schedule_run_now",  # 定时任务不能自我繁殖
     "skill_run", "ct_anchor",      # 执行技能脚本 / 向外提交
+    # 电脑操作执行类 / Blender 执行：无人值守绝不动用户桌面或跑建模脚本
+    "mouse_action", "key_action", "window_action", "computer_batch",
+    "blender_run", "blender_render",
 })
 
 DEFAULT_UNATTENDED = READ_ONLY_TOOLS | MEMORY_WRITE_TOOLS
