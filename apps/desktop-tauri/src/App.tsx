@@ -7,9 +7,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent as ReactDragEvent } from "react";
 import { ipc } from "./lib/ipc";
-import { CONVERSATION_DRAG_MIME, hasDroppableText, insertDroppedText, readDroppedText } from "./lib/dropText";
+import { CONVERSATION_DRAG_MIME, hasDroppableText, readDroppedText } from "./lib/dropText";
 import { useTaskStream, type RunState } from "./hooks/useTaskStream";
 import { ProcessPanel } from "./components/ProcessPanel";
+import { ComposerEditor, type ComposerEditorHandle } from "./components/ComposerEditor";
 import { Markdown } from "./components/Markdown";
 import { ToolDock } from "./components/ToolDock";
 import { ProjectPanel } from "./components/ProjectPanel";
@@ -212,7 +213,7 @@ function useFold() {
 export default function App() {
   const [msgs, setMsgs] = useState<RuntimeMsg[]>([]);
   const [input, setInput] = useState("");
-  const [attachments, setAttachments] = useState<AttachmentInfo[]>([]);
+  const attachmentsRef = useRef<AttachmentInfo[]>([]);
   const [composerDropActive, setComposerDropActive] = useState(false);
   const [ready, setReady] = useState(false);
   const [err, setErr] = useState("");
@@ -241,9 +242,22 @@ export default function App() {
   const procRef = useRef(0);
   const currentIdRef = useRef("");
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
-  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerRef = useRef<ComposerEditorHandle | null>(null);
   const commandMatches = matchSlashCommands(input);
   const stickBottomRef = useRef(true);   // 用户是否在底部（主动上滚则暂停自动跟随）
+
+  // 内联附件：以编辑器 DOM 中的胶囊为准；删掉胶囊时同步移除 runtime 附件。
+  const onComposerChange = useCallback((text: string, activeAttachmentIds: string[]) => {
+    setInput(text);
+    const active = new Set(activeAttachmentIds);
+    const prev = attachmentsRef.current;
+    const removed = prev.filter((a) => !active.has(a.id));
+    if (removed.length === 0) return;
+    attachmentsRef.current = prev.filter((a) => active.has(a.id));
+    for (const a of removed) {
+      void ipc.removeAttachment(a.id).catch((e) => setErr(String(e)));
+    }
+  }, []);
 
   // 滚动跟随：内容变化/切会话/发消息时滚底；用户主动上滚时不打扰
   const scrollToBottom = useCallback((force = false) => {
@@ -275,7 +289,8 @@ export default function App() {
       }
       if (m.type === "error" && (m.stage === "startup" || (m.stage === "protocol" && !m.run_id))) setErr(m.message);
       if (m.type === "attachment.ready") {
-        setAttachments((prev) => [...prev, m.attachment]);
+        attachmentsRef.current = [...attachmentsRef.current, m.attachment];
+        composerRef.current?.insertAttachment(m.attachment);
       }
       if (m.type === "message.updated") {
         setToast(m.kind === "retract" ? "已撤回该提问及其回答" :
@@ -332,11 +347,12 @@ export default function App() {
       stickBottomRef.current = true;
       requestAnimationFrame(() => scrollToBottom(true));
       void ipc.startTask(taskId, runId, text).catch((e) => setErr(String(e)));
+      composerRef.current?.clear();
+      attachmentsRef.current = [];
       setInput("");
-      setAttachments([]);
       return;
     }
-    const attachmentBlock = attachments.map((a) =>
+    const attachmentBlock = attachmentsRef.current.map((a) =>
       `[附件：${a.name}]\n${a.content.trim() || "(二进制附件，已登记到本地，内容未抽取)"}`
     ).join("\n\n");
     const finalInput = attachmentBlock ? `${text}\n\n${attachmentBlock}` : text;
@@ -346,8 +362,9 @@ export default function App() {
     stickBottomRef.current = true;
     requestAnimationFrame(() => scrollToBottom(true));   // 发消息跳到底部
     void ipc.startTask(taskId, runId, finalInput).catch((e) => setErr(String(e)));
+    composerRef.current?.clear();
+    attachmentsRef.current = [];
     setInput("");
-    setAttachments([]);
   }, [input, ready, beginRun, scrollToBottom]);
 
   // 对话文本拖拽：选中文字后拖到输入区，插入到光标处（无光标时接在末尾）
@@ -360,22 +377,8 @@ export default function App() {
   }, []);
 
   const insertComposerText = useCallback((text: string) => {
-    const el = composerRef.current;
-    const start = el ? (el.selectionStart ?? input.length) : input.length;
-    const end = el ? (el.selectionEnd ?? start) : start;
-    const next = insertDroppedText(input, start, end, text);
-    setInput(next.text);
-    requestAnimationFrame(() => {
-      const node = composerRef.current;
-      if (!node) return;
-      node.focus();
-      try {
-        node.setSelectionRange(next.cursor, next.cursor);
-      } catch {
-        // 忽略旧浏览器不支持 setSelectionRange 的情况
-      }
-    });
-  }, [input]);
+    composerRef.current?.insertText(text);
+  }, []);
 
   const onComposerDragOver = useCallback((e: ReactDragEvent<HTMLDivElement>) => {
     if (!hasDroppableText(e.dataTransfer)) return;
@@ -477,16 +480,14 @@ export default function App() {
   const pickAttachment = useCallback(async () => {
     try {
       const picked = await openFile({
-        multiple: false, title: "选择附件",
+        multiple: true, title: "选择附件",
         filters: [{ name: "常用文件", extensions: ["txt", "md", "py", "js", "ts", "json", "csv", "html", "css", "yml", "yaml", "toml", "log", "pdf", "png", "jpg", "jpeg", "gif"] }],
       });
-      if (picked && typeof picked === "string") await ipc.prepareAttachment(picked);
+      const paths = Array.isArray(picked) ? picked : picked ? [picked] : [];
+      for (const path of paths) {
+        if (typeof path === "string") await ipc.prepareAttachment(path);
+      }
     } catch (e) { setErr(`添加附件失败：${String(e)}`); }
-  }, []);
-
-  const removeAttachment = useCallback((id: string) => {
-    setAttachments((prev) => prev.filter((a) => a.id !== id));
-    void ipc.removeAttachment(id).catch((e) => setErr(String(e)));
   }, []);
 
   const startEdit = useCallback((index: number, initial: string) => {
@@ -756,7 +757,7 @@ export default function App() {
                     <div className="empty-examples">
                       {["查看你记住的关于我的事", "列出已有的定时任务", "帮我搜索一下今天值得关注的新闻"].map((example) => (
                         <button key={example} type="button" disabled={!ready}
-                                onClick={() => { setInput(example); document.getElementById("composer-input")?.focus(); }}>
+                                onClick={() => { composerRef.current?.setTextAndFocus(example); }}>
                           {example}
                         </button>
                       ))}
@@ -823,10 +824,7 @@ export default function App() {
                   <button type="button" className="attach-btn" title="导出当前会话"
                           onClick={shareConversation}>分享会话</button>
                   <button type="button" className="attach-btn" title="斜杠指令（也可直接在输入框打 /）"
-                          onClick={() => {
-                            setInput("/");
-                            requestAnimationFrame(() => composerRef.current?.focus());
-                          }}>指令 /</button>
+                          onClick={() => { composerRef.current?.setTextAndFocus("/"); }}>指令 /</button>
                   <label className="perm-control mode-control" title={currentModeInfo?.desc ?? ""}>
                     <span>模式</span>
                     <select value={agentMode}
@@ -872,17 +870,6 @@ export default function App() {
                   )}
                   {usage && <span className="context-pct" title={contextLabel}>{percent}%</span>}
                 </div>
-                {attachments.length > 0 && (
-                  <div className="attachment-chips">
-                    {attachments.map((a) => (
-                      <span key={a.id} className="attachment-chip" title={a.path}>
-                        📎 {a.name}
-                        <button type="button" aria-label={`移除附件 ${a.name}`}
-                                onClick={() => removeAttachment(a.id)}>×</button>
-                      </span>
-                    ))}
-                  </div>
-                )}
                 <div className="composer-field">
                   <div className="context-model" title={`${contextLabel} · ${snap?.model ?? "模型"}`}>
                     <div className="context-track" role="meter" aria-valuemin={0} aria-valuemax={100}
@@ -897,33 +884,36 @@ export default function App() {
                                 className="command-item"
                                 onMouseDown={(e) => e.preventDefault()}
                                 onClick={() => {
-                                  setInput(`/${c.name}${c.takesArg ? " " : ""}`);
-                                  requestAnimationFrame(() => composerRef.current?.focus());
+                                  composerRef.current?.setTextAndFocus(`/${c.name}${c.takesArg ? " " : ""}`);
                                 }}>
                           <code>{c.usage}</code><span>{c.desc}</span>
                         </button>
                       ))}
                     </div>
                   )}
-                  <textarea id="composer-input" ref={composerRef} value={input} onChange={(e) => setInput(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Tab" && commandMatches.length > 0) {
-                                e.preventDefault();
-                                const first = commandMatches[0]!;
-                                setInput(`/${first.name}${first.takesArg ? " " : ""}`);
-                                return;
-                              }
-                              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                                e.preventDefault();
-                                if (commandMatches.length === 1 && input.trim() === `/${commandMatches[0]!.name}`) {
-                                  // 已经是完整指令名：直接发送
-                                }
-                                send();
-                              } else if (e.key === "Escape" && input.startsWith("/")) {
-                                setInput("");
-                              }
-                            }}
-                            aria-label="输入任务" placeholder="输入任务或 / 指令…（Enter 发送；选中的对话文字可直接拖进来）" rows={2} />
+                  <ComposerEditor ref={composerRef}
+                                  empty={!input}
+                                  placeholder="输入任务或 / 指令…（Enter 发送，Shift+Enter 换行；选中的对话文字可直接拖进来）"
+                                  onChange={onComposerChange}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Tab" && commandMatches.length > 0) {
+                                      e.preventDefault();
+                                      const first = commandMatches[0]!;
+                                      composerRef.current?.setTextAndFocus(`/${first.name}${first.takesArg ? " " : ""}`);
+                                      return;
+                                    }
+                                    if (e.key === "Enter" && e.nativeEvent.isComposing) return;
+                                    if (e.key === "Enter" && !e.shiftKey) {
+                                      e.preventDefault();
+                                      send();
+                                    } else if (e.key === "Enter" && e.shiftKey) {
+                                      e.preventDefault();
+                                      composerRef.current?.insertText("\n");
+                                    } else if (e.key === "Escape" && input.startsWith("/")) {
+                                      e.preventDefault();
+                                      composerRef.current?.setTextAndFocus("");
+                                    }
+                                  }} />
                   {busy
                     ? <button className="stop" onClick={cancel}>■ 停止</button>
                     : <button className="send" onClick={send} disabled={!ready || !input.trim()}>发送 →</button>}

@@ -144,9 +144,16 @@ it("选中对话文本可拖入输入框光标处", async () => {
     selectionSpy.mockRestore();
 
     // 拖到输入区：按光标位置插入，并高亮输入区
-    const input = screen.getByRole("textbox", { name: "输入任务" }) as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: "前文后文" } });
-    input.setSelectionRange(2, 2);
+    const input = screen.getByRole("textbox", { name: "输入任务" });
+    input.textContent = "前文后文";
+    fireEvent.input(input);
+    const textNode = input.firstChild!;
+    const caret = document.createRange();
+    caret.setStart(textNode, 2);
+    caret.collapse(true);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(caret);
     const dropData = new Map<string, string>([
       ["application/x-yoai-conversation-text", "【拖入文本】"],
       ["text/plain", "【拖入文本】"],
@@ -160,9 +167,46 @@ it("选中对话文本可拖入输入框光标处", async () => {
     fireEvent.dragOver(composer, { dataTransfer: dropTransfer });
     expect(screen.getByText("松开放入输入框")).toBeTruthy();
     fireEvent.drop(composer, { dataTransfer: dropTransfer });
-    await waitFor(() => expect(input.value).toBe("前文【拖入文本】后文"));
+    await waitFor(() => expect(input.textContent).toBe("前文【拖入文本】后文"));
     expect(document.activeElement).toBe(input);
     expect(composer.classList.contains("drop-target")).toBe(false);
+  });
+
+  it("附件以胶囊内联插入正文，可针对某一附件继续输入", async () => {
+    render(<App />);
+    await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
+    await act(async () => {
+      emit({ v: 1, type: "ready", protocol: 1, python: "3.13", tools: [], sessions: [], config: {} });
+      emit(snap);
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    const input = screen.getByRole("textbox", { name: "输入任务" });
+    input.textContent = "看看这张图 ";
+    fireEvent.input(input);
+    const caret = document.createRange();
+    caret.selectNodeContents(input);
+    caret.collapse(false);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(caret);
+
+    await act(async () => {
+      emit({ v: 1, type: "attachment.ready", attachment: {
+        id: "att1", name: "Clipboard_Screenshot.png", size: 123, path: "C:\\tmp\\Clipboard_Screenshot.png",
+        content: "", truncated: false,
+      } });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const chip = input.querySelector(".inline-attachment") as HTMLElement;
+    expect(chip).toBeTruthy();
+    expect(chip.textContent).toContain("Clipboard_Screenshot.png");
+    expect(input.querySelector(".attachment-chips")).toBeNull();
+    expect(input.textContent).toContain("看看这张图 ");
+
+    // 点胶囊上的 × 移除，附件胶囊与状态同步消失
+    const remove = input.querySelector('[aria-label="移除附件 Clipboard_Screenshot.png"]') as HTMLElement;
+    fireEvent.click(remove);
+    await waitFor(() => expect(input.querySelector(".inline-attachment")).toBeNull());
   });
 });
 
@@ -274,11 +318,12 @@ describe("斜杠指令菜单", () => {
       emit(snap);
       await new Promise((r) => setTimeout(r, 50));
     });
-    const box = screen.getByRole("textbox", { name: "输入任务" }) as HTMLTextAreaElement;
-    fireEvent.change(box, { target: { value: "/co" } });
+    const box = screen.getByRole("textbox", { name: "输入任务" });
+    box.textContent = "/co";
+    fireEvent.input(box);
     const menu = screen.getByRole("listbox", { name: "斜杠指令" });
     fireEvent.click(menu.querySelector("button")!);
-    expect(box.value).toBe("/compact ");
+    expect(box.textContent).toBe("/compact ");
     // 带参数后菜单收起
     expect(screen.queryByRole("listbox", { name: "斜杠指令" })).toBeNull();
     // 工具栏按钮也能唤起菜单
