@@ -57,7 +57,13 @@ describe("App snapshot 消费", () => {
     const orb = screen.getByRole("button", { name: "进入悬浮窗" });
     expect(orb.closest(".window-controls")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "悬浮窗" })).toBeNull();
-    expect(document.querySelector(".toc-colophon .ink-sun")).toBeTruthy();
+    const colophon = document.querySelector(".toc-colophon")!;
+    expect(colophon.querySelector("button.ink-sun")).toBeTruthy();
+    expect(colophon.textContent?.trim()).toBe("");
+    const sun = screen.getByRole("button", { name: "切换到深色主题" });
+    fireEvent.click(sun);
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(screen.getByRole("button", { name: "切换到浅色主题" })).toBeTruthy();
     const input = screen.getByRole("textbox", { name: "输入任务" });
     const tabs = screen.getByRole("group", { name: "输入区工具" });
     expect([...tabs.querySelectorAll("button")].map((b) => b.textContent))

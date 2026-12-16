@@ -62,7 +62,7 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   position: relative; z-index: 3; flex: 0 0 var(--rail-w); width: var(--rail-w);
   display: flex; flex-direction: column; min-height: 0;
   background: var(--surface); border-right: 1px solid var(--rule);
-  padding: 0 0 var(--sp-2);
+  padding: 0;
 }
 .toc-masthead { padding: var(--sp-4) var(--sp-4) var(--sp-3); border-bottom: 1px solid var(--ink); }
 .toc-masthead .name {
@@ -144,29 +144,67 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 .toc-entry .dot { flex: none; width: 5px; height: 5px; background: var(--accent); align-self: center; }
 .toc-entry .dot.warn { background: var(--warn); }
 
-/* 版权页：主题 / 在线状态，左下角叠一枚墨水红日 */
+/* 版权页：左下角半露的墨水星球（底边为直径），点击整球切换主题并回弹 */
 .toc-colophon {
-  position: relative; z-index: 0; min-height: 86px; overflow: hidden;
-  display: flex; align-items: flex-end; gap: var(--sp-2);
-  padding: 8px var(--sp-4) 10px; border-top: 0;
-  font-family: var(--mono); font-size: var(--fs-cap); color: var(--weak);
+  position: relative; z-index: 0; height: 88px; min-height: 88px; overflow: hidden;
+  display: flex; align-items: flex-end;
+  padding: 0; border-top: 0;
 }
 .ink-sun {
-  position: absolute; left: -4px; bottom: -2px; z-index: 0;
-  width: 152px; height: 90px; pointer-events: none;
-  opacity: 0.92;
+  position: absolute; left: 8px; bottom: 0; z-index: 2;
+  width: 160px; height: 80px; padding: 0; margin: 0;
+  border: 0; border-radius: 0; background: transparent; cursor: pointer;
+  overflow: visible; transform-origin: 50% 100%;
+  -webkit-tap-highlight-color: transparent;
+  transition: filter 200ms var(--ease);
 }
-[data-theme="dark"] .ink-sun { opacity: 0.78; filter: brightness(0.95); }
-.toc-colophon button, .toc-colophon > span {
-  position: relative; z-index: 1;
-  flex: none; white-space: nowrap;
+.ink-sun:hover, .ink-sun:active { border: 0; background: transparent; }
+.ink-sun:hover { filter: brightness(1.06) saturate(1.06); }
+.ink-sun:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; border-radius: 80px 80px 0 0; }
+.ink-sun-art {
+  position: absolute; left: 0; bottom: -80px; display: block;
+  width: 160px; height: 160px; overflow: visible;
 }
-.toc-colophon button {
-  padding: 4px 8px; font-family: var(--font); font-size: var(--fs-note);
-  border-color: var(--rule); color: var(--ink); background: transparent;
+.ink-sun-spin { transform-origin: 80px 80px; animation: ink-sun-spin 28s linear infinite; }
+@keyframes ink-sun-spin { to { transform: rotate(360deg); } }
+.ink-sun.is-bouncing { animation: ink-sun-bounce 620ms cubic-bezier(.3,1.4,.5,1); }
+@keyframes ink-sun-bounce {
+  0% { transform: scale(1, 1); }
+  22% { transform: scale(1.12, .86); }
+  48% { transform: scale(.93, 1.10); }
+  70% { transform: scale(1.04, .97); }
+  86% { transform: scale(.99, 1.02); }
+  100% { transform: scale(1, 1); }
 }
-.toc-colophon button:hover { background: color-mix(in srgb, var(--bg) 55%, transparent); border-color: var(--ink); }
-.toc-colophon .spacer { flex: 1; }
+.ink-sun-dark-body, .ink-sun-dark-texture, .ink-sun-rim, .ink-sun-stars { opacity: 0; }
+.ink-sun-light-body, .ink-sun-light-texture { opacity: 1; }
+[data-theme="dark"] .ink-sun-light-body,
+[data-theme="dark"] .ink-sun-light-texture { opacity: 0; }
+[data-theme="dark"] .ink-sun-dark-body { opacity: 1; }
+[data-theme="dark"] .ink-sun-dark-texture { opacity: .92; }
+[data-theme="dark"] .ink-sun-rim { opacity: 1; }
+[data-theme="dark"] .ink-sun-stars { opacity: .85; }
+.ink-sun-stars circle { fill: #e9e3d3; }
+.ink-sun-light-body, .ink-sun-dark-body, .ink-sun-rim, .ink-sun-stars { transition: opacity 480ms var(--ease); }
+@media (prefers-reduced-motion: reduce) {
+  .ink-sun-spin { animation: none; }
+  .ink-sun.is-bouncing { animation: none; }
+}
+
+/* 主题切换：新主题从太阳球心呈圆形向外铺开，而不是瞬间整页替换 */
+::view-transition-group(root) { animation: none; }
+::view-transition-old(root),
+::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+::view-transition-new(root) {
+  animation: theme-radial-reveal 760ms cubic-bezier(.22, .8, .22, 1) both;
+}
+@keyframes theme-radial-reveal {
+  from { clip-path: circle(0px at var(--theme-origin-x, 80px) var(--theme-origin-y, 100vh)); }
+  to { clip-path: circle(150vmax at var(--theme-origin-x, 80px) var(--theme-origin-y, 100vh)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-new(root) { animation: none; }
+}
 
 /* 会话抽屉：从目录条目右侧展开 */
 .session-nav { position: relative; }

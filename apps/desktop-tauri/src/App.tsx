@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent as ReactDragEvent } from "react";
+import { flushSync } from "react-dom";
 import { ipc } from "./lib/ipc";
 import { CONVERSATION_DRAG_MIME, hasDroppableText, readDroppedText } from "./lib/dropText";
 import { useTaskStream, type RunState } from "./hooks/useTaskStream";
@@ -167,9 +168,13 @@ function useTheme() {
     () => (localStorage.getItem("yoai-theme") as "light" | "dark") || "light");
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    localStorage.setItem("yoai-theme", theme);
   }, [theme]);
-  return [theme, () => setTheme((t) => (t === "light" ? "dark" : "light"))] as const;
+  const applyTheme = useCallback((next: "light" | "dark") => {
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem("yoai-theme", next);
+    setTheme(next);
+  }, []);
+  return [theme, applyTheme] as const;
 }
 
 type PageId = "chat" | "comms" | "galaxy" | "boundary" | "mcp" | "skill" | "meta" | "schedule" | "model";
@@ -241,7 +246,35 @@ export default function App() {
     | { kind: "edit"; index: number; initial: string }
     | null
   >(null);
-  const [theme, toggleTheme] = useTheme();
+  const [theme, applyTheme] = useTheme();
+  const themeTransitioningRef = useRef(false);
+  const toggleThemeFromSun = useCallback((origin: { x: number; y: number }) => {
+    if (themeTransitioningRef.current) return;
+    const next = theme === "light" ? "dark" : "light";
+    const root = document.documentElement;
+    root.style.setProperty("--theme-origin-x", `${origin.x}px`);
+    root.style.setProperty("--theme-origin-y", `${origin.y}px`);
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    const switchNow = () => {
+      flushSync(() => applyTheme(next));
+    };
+    type ViewTransitionDoc = Document & {
+      startViewTransition?: (callback: () => void) => { finished: Promise<void> };
+    };
+    const doc = document as ViewTransitionDoc;
+    if (reduce || typeof doc.startViewTransition !== "function") {
+      switchNow();
+      return;
+    }
+    try {
+      themeTransitioningRef.current = true;
+      const transition = doc.startViewTransition(switchNow);
+      void transition.finished.finally(() => { themeTransitioningRef.current = false; });
+    } catch {
+      themeTransitioningRef.current = false;
+      switchNow();
+    }
+  }, [theme, applyTheme]);
   const { runs, activeRunId, beginRun, clearApproval, resetRuns } = useTaskStream(msgs);
   // 快照增量消费 + 会话切换检测
   const procRef = useRef(0);
@@ -738,12 +771,7 @@ export default function App() {
         </div>
 
         <div className="toc-colophon">
-          <InkSun />
-          <button type="button" title={theme === "light" ? "切换到深色（墨纸档）" : "切换到浅色（纸档）"} onClick={toggleTheme}>
-            {theme === "light" ? "切到深色" : "切到浅色"}
-          </button>
-          <span className="spacer" />
-          <span aria-hidden="true">{ready ? "在线" : "连接中"}</span>
+          <InkSun dark={theme === "dark"} onToggle={toggleThemeFromSun} />
         </div>
       </nav>
 
