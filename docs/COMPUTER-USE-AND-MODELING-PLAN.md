@@ -1,6 +1,6 @@
 # 电脑操作能力 + 建模能力 规划（对标 OpenAI Skydive）
 
-> 2026-12-16 建立。状态：**P0（电脑操作底座）、P4（Blender 工具链 + 建模 Skill 包 + 建模基准脚本）已落地**；**P1 闭环 `computer_task` 已实现**（UIA 文本感知 + 脚本化/真实模型实测通过，真机三任务验收待跑）；P2 视觉通路：已实测当前讯飞网关不支持视觉（spark-x2.6 接受 image_url 但看不懂图、deepseek 路由 400），代码已预留 `YOAI_VISION_*` 网关开关，待接一个能看图的模型；P3 待开工；P5 已有建模基准脚本，桌面 10 任务基准待开工；后续进度见 `PROJECT-LEDGER-STATUS.md` / `PROJECT-LEDGER-PLAN.md`。
+> 2026-12-16 建立。状态：**P0（电脑操作底座）、P4（Blender 工具链 + 建模 Skill 包 + 建模基准脚本）已落地**；**P1 闭环 `computer_task` 已实现**（UIA 文本感知 + 脚本化/真实模型实测通过，真机三任务验收待跑）；P2 视觉通路：已实测当前讯飞网关不支持视觉（spark-x2.6 接受 image_url 但看不懂图、deepseek 路由 400），代码已预留 `YOAI_VISION_*` 网关开关，待接一个能看图的模型；P3 叠加层（透明高亮窗 + 状态控制条 + 暂停/继续/停止）已落地待目视验收；P5 已有建模基准脚本，桌面 10 任务基准待开工；后续进度见 `PROJECT-LEDGER-STATUS.md` / `PROJECT-LEDGER-PLAN.md`。
 > 目标：让 YoAi 具备「看屏幕、动键鼠、跨应用完成桌面任务」的电脑操作能力（对标 OpenAI Skydive），
 > 以及「在 Blender 里真正建出可看、可用的 3D 模型」的建模能力。
 

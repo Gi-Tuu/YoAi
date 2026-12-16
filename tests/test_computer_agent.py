@@ -47,8 +47,12 @@ def _isolate(tmp_path, monkeypatch):
     ct.reset_estop()
     ct.set_last_capture(None)
     monkeypatch.setattr(ca, "_MODEL_CALLER", None)
-    for k in ("YOAI_VISION_BASE_URL", "YOAI_VISION_API_KEY", "YOAI_VISION_MODEL"):
+    for k in ("YOAI_VISION_BASE_URL", "YOAI_VISION_API_KEY", "YOAI_VISION_MODEL",
+              "YOAI_OVERLAY_DIR"):
         monkeypatch.delenv(k, raising=False)
+    ca._PAUSED = False
+    ca._OVERLAY_STATE = {}
+    ct._ACTION_HOOK = None
     yield
     ca.set_model_caller(None)
     ct._STATE.clear()
@@ -282,6 +286,112 @@ def test_vision_mode_sends_image_block_and_mentions_attachment(monkeypatch, tmp_
     assert isinstance(last, list) and len(last) == 2
     assert "已附在本条消息末尾" in last[0]["text"]
     assert last[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+
+# ---------------------------------------------------------------------------
+# P3 叠加层状态 / 暂停 / 停止
+# ---------------------------------------------------------------------------
+
+def _overlay_paths():
+    base = Path(ct._out_dir())
+    return base / "overlay_state.json", base / "overlay_control.json"
+
+
+def test_overlay_state_written_during_run_and_cleared_after(monkeypatch):
+    _patch_desktop(monkeypatch)
+    def fake_batch(steps):
+        for s in json.loads(steps):
+            if ct._ACTION_HOOK:
+                ct._ACTION_HOOK(s)
+        return json.dumps({"ok": True, "executed": 1, "total": 1, "results": []})
+
+    monkeypatch.setattr(ct, "computer_batch", fake_batch)
+    seen: list[dict] = []
+
+    def model(messages):
+        state_path, _ = _overlay_paths()
+        seen.append(json.loads(state_path.read_text(encoding="utf-8")))
+        if len(seen) == 1:
+            return json.dumps({"thought": "点输入框", "actions": [
+                {"tool": "click", "x": 500, "y": 300, "coord": "screen"}], "done": False})
+        return json.dumps({"thought": "完成", "actions": [], "done": True, "summary": "好了"})
+
+    ca.set_model_caller(model)
+    res = json.loads(computer_task("写点东西", max_steps=4, time_limit_s=30))
+    assert res["ok"] is True
+    # 第一轮模型调用时：正在运行、第 1 步
+    assert seen[0]["active"] is True and seen[0]["status"] == "running"
+    assert seen[0]["step"] == 1 and seen[0]["goal"] == "写点东西" and seen[0]["max_steps"] == 4
+    # 第二轮模型调用时：上一轮的动作目标已写入（供高亮）
+    assert seen[1]["thought"] == "点输入框"
+    assert seen[1]["target"] == {"x": 500, "y": 300}
+    # 结束后状态落盘为 done / active=false，动作钩子已还原
+    state = json.loads(_overlay_paths()[0].read_text(encoding="utf-8"))
+    assert state["active"] is False and state["status"] == "done" and state["summary"] == "好了"
+    assert ct._ACTION_HOOK is None
+
+
+def test_overlay_pause_resume_delays_batch(monkeypatch):
+    import threading
+    import time as _time
+
+    _patch_desktop(monkeypatch)
+    events: list[float] = []
+    monkeypatch.setattr(ct, "computer_batch", lambda steps: (events.append(_time.time()), json.dumps(
+        {"ok": True, "executed": 1, "total": 1, "results": []}))[1])
+    _, ctrl = _overlay_paths()
+    ctrl.parent.mkdir(parents=True, exist_ok=True)
+    paused_at: list[float] = []
+
+    def model(messages):
+        if not paused_at:
+            paused_at.append(_time.time())
+            ctrl.write_text(json.dumps({"action": "pause"}), encoding="utf-8")
+
+            def later():
+                _time.sleep(0.35)
+                ctrl.write_text(json.dumps({"action": "resume"}), encoding="utf-8")
+
+            threading.Thread(target=later, daemon=True).start()
+            return json.dumps({"thought": "点", "actions": [
+                {"tool": "click", "x": 500, "y": 300, "coord": "screen"}], "done": False})
+        return json.dumps({"thought": "完", "actions": [], "done": True, "summary": "ok"})
+
+    ca.set_model_caller(model)
+    res = json.loads(computer_task("x", max_steps=3, time_limit_s=30))
+    assert res["ok"] is True
+    assert events and events[0] - paused_at[0] >= 0.25   # 暂停生效后才执行动作
+    assert not ctrl.exists()                              # 控制指令被消费后删除
+
+
+def test_overlay_stop_button_aborts_before_actions(monkeypatch):
+    _patch_desktop(monkeypatch)
+    batches: list = []
+    monkeypatch.setattr(ct, "computer_batch", lambda steps: (batches.append(steps), "{}")[1])
+    _, ctrl = _overlay_paths()
+    ctrl.parent.mkdir(parents=True, exist_ok=True)
+
+    def model(messages):
+        ctrl.write_text(json.dumps({"action": "stop"}), encoding="utf-8")
+        return json.dumps({"thought": "点", "actions": [
+            {"tool": "click", "x": 1, "y": 1, "coord": "screen"}], "done": False})
+
+    ca.set_model_caller(model)
+    res = json.loads(computer_task("x", max_steps=3, time_limit_s=30))
+    assert res["ok"] is False and "急停" in res["reason"]
+    assert batches == []                                  # 停止指令生效，动作没执行
+    state = json.loads(_overlay_paths()[0].read_text(encoding="utf-8"))
+    assert state["active"] is False and state["status"] == "stopped"
+
+
+def test_overlay_control_only_in_estop_cases_and_hook_isolated(monkeypatch):
+    # 直接单测 _target_of_step：norm 坐标需要截图基准，无基准时返回 None 不抛异常
+    ct.set_last_capture(None)
+    assert ca._target_of_step({"tool": "click", "x": 500, "y": 500, "coord": "norm"}) is None
+    assert ca._target_of_step({"tool": "click", "x": 123, "y": 456, "coord": "screen"}) == {"x": 123, "y": 456}
+    assert ca._target_of_step({"tool": "type", "text": "hi"}) is None
+    ca._overlay_write(active=True, status="running")
+    assert (_overlay_paths()[0]).is_file()
 
 
 # ---------------------------------------------------------------------------

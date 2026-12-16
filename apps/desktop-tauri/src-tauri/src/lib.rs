@@ -56,6 +56,112 @@ fn dev_root() -> PathBuf {
     here
 }
 
+/// 叠加层目录（与 Python computer_agent._overlay_dir 约定一致）：
+/// ① YOAI_DATA_DIR/overlay；② 打包态 resource/output/overlay；③ 源码态 仓库根/output/overlay。
+fn resolve_overlay_dir(app: &tauri::AppHandle) -> PathBuf {
+    if let Ok(env) = std::env::var("YOAI_DATA_DIR") {
+        let trimmed = env.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("overlay");
+        }
+    }
+    if let Ok(res) = app.path().resource_dir() {
+        let out = res.join("output");
+        if out.is_dir() {
+            return out.join("overlay");
+        }
+    }
+    let dev = dev_root();
+    if let Some(repo) = dev.parent().and_then(|p| p.parent()) {
+        return repo.join("output").join("overlay");
+    }
+    dev.join("output").join("overlay")
+}
+
+/// 创建两个透明置顶叠加层窗：
+/// - overlay-highlight：覆盖主屏、完全鼠标穿透，只画目标高亮环；
+/// - overlay-bar：底部居中的任务状态条（含暂停/继续/停止按钮）。
+/// 二者初始隐藏，由前端轮询 overlay_state.json 决定显隐。
+fn create_overlay_windows(app: &tauri::AppHandle) {
+    use tauri::{PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl, WebviewWindowBuilder};
+
+    let monitor = app.primary_monitor().ok().flatten();
+    let (scale, mx, my, mw, mh) = match &monitor {
+        Some(m) => {
+            let s = m.size();
+            let p = m.position();
+            (m.scale_factor(), p.x as f64, p.y as f64, s.width as f64, s.height as f64)
+        }
+        None => (1.0, 0.0, 0.0, 1920.0, 1080.0),
+    };
+
+    // 高亮层：先按逻辑尺寸建窗，再用物理像素精确铺满主屏
+    if let Ok(w) = WebviewWindowBuilder::new(
+        app,
+        "overlay-highlight",
+        WebviewUrl::App("index.html?overlay=highlight".into()),
+    )
+    .title("YoAi Overlay Highlight")
+    .inner_size(100.0, 100.0)
+    .transparent(true)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .resizable(false)
+    .focused(false)
+    .visible(false)
+    .build()
+    {
+        let _ = w.set_position(Position::Physical(PhysicalPosition::new(mx as i32, my as i32)));
+        let _ = w.set_size(Size::Physical(PhysicalSize::new(mw as u32, mh as u32)));
+        let _ = w.set_ignore_cursor_events(true);
+    }
+
+    // 控制条：底部居中，440×64 逻辑像素
+    let (bar_w, bar_h, gap) = (440.0_f64, 64.0_f64, 72.0_f64);
+    let bx = (mw - bar_w * scale) / 2.0;
+    let by = mh - (bar_h + gap) * scale;
+    let _ = WebviewWindowBuilder::new(
+        app,
+        "overlay-bar",
+        WebviewUrl::App("index.html?overlay=bar".into()),
+    )
+    .title("YoAi Overlay Bar")
+    .inner_size(bar_w, bar_h)
+    .position(bx / scale + mx / scale, by / scale + my / scale)
+    .transparent(true)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .resizable(false)
+    .focused(false)
+    .visible(false)
+    .build();
+}
+
+#[tauri::command]
+fn overlay_read_state(app: tauri::AppHandle) -> Option<serde_json::Value> {
+    let path = resolve_overlay_dir(&app).join("overlay_state.json");
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+#[tauri::command]
+fn overlay_control(action: String, app: tauri::AppHandle) -> Result<(), String> {
+    let action = action.trim().to_lowercase();
+    if !matches!(action.as_str(), "pause" | "resume" | "stop") {
+        return Err(format!("未知叠加层控制指令：{}", action));
+    }
+    let dir = resolve_overlay_dir(&app);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let payload = serde_json::json!({ "action": action });
+    let tmp = dir.join("overlay_control.json.tmp");
+    std::fs::write(&tmp, payload.to_string()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, dir.join("overlay_control.json")).map_err(|e| e.to_string())
+}
+
 fn spawn_runtime(app: &tauri::AppHandle, state: &RuntimeState) -> Result<(), String> {
     let (python, script) = runtime_paths(app);
     // Windows 隐藏 Python 子进程控制台；非 Windows 用空函数 no-op。
@@ -64,12 +170,15 @@ fn spawn_runtime(app: &tauri::AppHandle, state: &RuntimeState) -> Result<(), Str
     #[cfg(not(windows))]
     fn hide_console(_cmd: &mut Command) {}
 
+    let overlay_dir = resolve_overlay_dir(app);
+    let _ = std::fs::create_dir_all(&overlay_dir);
     let mut cmd = Command::new(&python);
     cmd.arg(&script)
         .current_dir(script.parent().unwrap_or(std::path::Path::new(".")))
         // 数据目录由 runtime 自举（dist/runtime → dist/output，保留旧端会话数据）；
         // 不再注入 Tauri AppData，否则新旧端数据分家。
         .env("PYTHONUNBUFFERED", "1")
+        .env("YOAI_OVERLAY_DIR", overlay_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -149,6 +258,7 @@ pub fn run() {
                     "v": 1, "type": "error", "stage": "startup", "message": e
                 }));
             }
+            create_overlay_windows(app.handle());
             // 托盘图标（阶段 D）：点击显示主窗，退出走 shutdown
             use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder};
             use tauri::menu::{Menu, MenuItem};
@@ -188,7 +298,12 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![ipc_send, runtime_status])
+        .invoke_handler(tauri::generate_handler![
+            ipc_send,
+            runtime_status,
+            overlay_read_state,
+            overlay_control
+        ])
         .run(tauri::generate_context!())
         .expect("YoAi Tauri 启动失败");
 }

@@ -33,7 +33,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from yai_core import build_spec
 
@@ -61,6 +61,8 @@ _MAX_TYPE_CHARS = 3000
 
 _STATE: dict[str, Any] = {"last_capture": None, "estop": False, "out_dir": None}
 _LOCK = threading.Lock()
+# 宿主可选钩子：computer_batch 每步执行前调用（P3 叠加层高亮当前动作目标用）。
+_ACTION_HOOK: Callable[[dict[str, Any]], None] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -1034,6 +1036,12 @@ def computer_batch(steps: str) -> str:
                 results.append({"index": i, "ok": False, "error": "步骤必须是 JSON 对象"})
                 all_ok = False
                 break
+            hook = _ACTION_HOOK
+            if callable(hook):
+                try:
+                    hook(step)
+                except Exception:  # noqa: BLE001 - 钩子失败不影响动作执行
+                    pass
             ok, out = _batch_step(step)
             executed += 1
             try:

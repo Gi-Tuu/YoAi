@@ -336,9 +336,132 @@ def _observe(goal: str, step: int, last_result: str = "",
     return "\n".join(lines), meta
 
 
+# ---------------------------------------------------------------------------
+# P3 叠加层状态 / 控制（与 Tauri 透明置顶窗协作：文件交换，双方零耦合）
+# ---------------------------------------------------------------------------
+
+_PAUSED = False
+_OVERLAY_STATE: dict[str, Any] = {}
+
+
+def _overlay_dir() -> Path:
+    """叠加层状态/控制目录：桌面宿主用 YOAI_OVERLAY_DIR 指定；否则落 computer_tools 输出目录。"""
+    env = os.environ.get("YOAI_OVERLAY_DIR", "").strip()
+    base = Path(env) if env else ct._out_dir()
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def _overlay_write(**fields: Any) -> None:
+    """合并写入 overlay_state.json（原子替换；失败不影响任务）。"""
+    global _OVERLAY_STATE
+    state = dict(_OVERLAY_STATE)
+    state.update(fields)
+    state["updated_at"] = time.time()
+    _OVERLAY_STATE = state
+    try:
+        target = _overlay_dir() / "overlay_state.json"
+        tmp = target.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, target)
+    except OSError:
+        pass
+
+
+def _overlay_clear_control() -> None:
+    try:
+        (_overlay_dir() / "overlay_control.json").unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _consume_control() -> str:
+    """读取并消费 Tauri 控制条写入的一次性控制指令：pause / resume / stop。"""
+    global _PAUSED
+    path = _overlay_dir() / "overlay_control.json"
+    if not path.exists():
+        return ""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        data = {}
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    action = str((data or {}).get("action", "")).strip().lower()
+    if action == "pause":
+        _PAUSED = True
+    elif action == "resume":
+        _PAUSED = False
+    elif action == "stop":
+        ct.emergency_stop("overlay stop")
+    return action
+
+
+def _wait_while_paused(t0: float, time_limit_s: float) -> None:
+    """暂停期间每 0.15s 轮询控制指令与急停；resume 或 stop/超时返回。"""
+    announced = False
+    while _PAUSED:
+        _consume_control()
+        if not _PAUSED:
+            break
+        if ct.is_estopped() or time.time() - t0 > time_limit_s:
+            return
+        if not announced:
+            _overlay_write(status="paused", message="已暂停 · 点继续恢复")
+            announced = True
+        time.sleep(0.15)
+    if announced and not ct.is_estopped():
+        _overlay_write(status="running", message="")
+
+
+def _target_of_step(step: dict[str, Any]) -> dict[str, int] | None:
+    """把动作里的坐标换算成物理屏幕像素（返回 None 表示该动作没有位置目标）。"""
+    tool = str(step.get("tool", "")).strip().lower()
+    if tool not in ("click", "double_click", "right_click", "move", "drag", "scroll"):
+        return None
+    try:
+        x, y = float(step.get("x", 0) or 0), float(step.get("y", 0) or 0)
+    except (TypeError, ValueError):
+        return None
+    if tool == "scroll" and x == 0 and y == 0:
+        return None
+    try:
+        px, py = ct._resolve_point(x, y, str(step.get("coord") or "norm"))
+    except Exception:  # noqa: BLE001
+        return None
+    return {"x": int(px), "y": int(py)}
+
+
+def _on_action_step(step: dict[str, Any]) -> None:
+    """computer_batch 每步执行前的钩子：更新叠加层当前动作与高亮目标。"""
+    tool = str(step.get("tool", "")).strip().lower()
+    target = _target_of_step(step)
+    patch: dict[str, Any] = {"action": tool}
+    if target is not None:
+        patch["target"] = target
+        patch["message"] = f"{tool} @ ({target['x']}, {target['y']})"
+    elif tool == "type":
+        patch["message"] = "输入文字"
+    elif tool == "press":
+        patch["message"] = f"按键 {step.get('keys', '')}"
+    elif tool == "wait":
+        patch["message"] = "等待"
+    else:
+        patch["message"] = tool
+    _overlay_write(**patch)
+
+
 def _run_loop(goal: str, max_steps: int, time_limit_s: float) -> dict[str, Any]:
+    global _PAUSED, _OVERLAY_STATE
     t0 = time.time()
     ct.reset_estop()
+    _PAUSED = False
+    _OVERLAY_STATE = {}
+    _overlay_clear_control()
+    _overlay_write(active=True, status="running", goal=goal[:300], step=0,
+                   max_steps=max_steps, thought="", action="", target=None, message="观察屏幕")
     vision_on = _vision_settings() is not None
     messages: list[dict[str, Any]] = [{"role": "system", "content": _SYSTEM_PROMPT}]
     trace: list[dict[str, Any]] = []
@@ -358,6 +481,7 @@ def _run_loop(goal: str, max_steps: int, time_limit_s: float) -> dict[str, Any]:
             break
         obs, obs_meta = _observe(goal, step, last_result, vision=vision_on)
         messages.append({"role": "user", "content": obs})
+        _overlay_write(step=step, status="running", message="思考下一步")
         call_messages = messages
         if vision_on:
             cap_path = (obs_meta.get("capture") or {}).get("path")
@@ -385,6 +509,16 @@ def _run_loop(goal: str, max_steps: int, time_limit_s: float) -> dict[str, Any]:
             continue
         messages.append({"role": "assistant", "content": raw})
 
+        # P3 叠加层控制：模型思考期间用户可能按了暂停/停止，动作执行前先响应
+        _consume_control()
+        _wait_while_paused(t0, time_limit_s)
+        if ct.is_estopped():
+            reason = "已急停"
+            break
+        if time.time() - t0 > time_limit_s:
+            reason = f"超过时间上限 {int(time_limit_s)}s"
+            break
+
         decision = _parse_json_obj(raw)
         if decision is None:
             last_result = ("你上一轮输出不是合法 JSON。请只输出一个 JSON 对象："
@@ -393,6 +527,7 @@ def _run_loop(goal: str, max_steps: int, time_limit_s: float) -> dict[str, Any]:
             continue
 
         thought = str(decision.get("thought") or "")[:300]
+        _overlay_write(thought=thought, step=step)
         actions = decision.get("actions")
         if not isinstance(actions, list):
             actions = []
@@ -410,7 +545,12 @@ def _run_loop(goal: str, max_steps: int, time_limit_s: float) -> dict[str, Any]:
         if valid_actions:
             if dropped:
                 last_result = f"注意：有 {dropped} 个动作无效或超出每轮上限被丢弃。\n"
-            out_raw = ct.computer_batch(json.dumps(valid_actions, ensure_ascii=False))
+            old_hook = ct._ACTION_HOOK
+            ct._ACTION_HOOK = _on_action_step
+            try:
+                out_raw = ct.computer_batch(json.dumps(valid_actions, ensure_ascii=False))
+            finally:
+                ct._ACTION_HOOK = old_hook
             out = _jloads(out_raw)
             step_record["ok"] = bool(out.get("ok"))
             step_record["executed"] = out.get("executed")
@@ -448,6 +588,9 @@ def _run_loop(goal: str, max_steps: int, time_limit_s: float) -> dict[str, Any]:
     ct._audit("computer_task", {"goal": goal[:300], "max_steps": max_steps}, ok,
               json.dumps({"summary": summary, "steps": len(trace), "elapsed_s": elapsed,
                           "reason": reason}, ensure_ascii=False))
+    final_status = "done" if ok else ("stopped" if "急停" in reason else "failed")
+    _overlay_write(active=False, status=final_status, target=None, action="",
+                   message=str(summary)[:160], summary=summary)
     return result
 
 
@@ -471,6 +614,7 @@ def computer_task(goal: str, max_steps: int = _DEFAULT_MAX_STEPS,
     try:
         result = _run_loop(goal_text, steps_n, limit_s)
     except Exception as exc:  # noqa: BLE001
+        _overlay_write(active=False, status="error", target=None, message=f"{type(exc).__name__}: {exc}"[:160])
         return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False)
     return json.dumps(result, ensure_ascii=False)
 
