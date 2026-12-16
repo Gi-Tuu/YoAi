@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import {
   OVERLAY_POLL_MS,
   OverlayAction,
@@ -84,29 +85,27 @@ function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-/** 轮询 overlay_state.json 的窗口壳：按 active 自动显隐窗口，失活后保留 2.5s 展示结果。 */
+/** 轮询 overlay_state.json 的窗口壳：任务结束后的终态保留 lingerMs 再清空。 */
 export function useOverlayState(lingerMs = 2500): OverlayState | null {
   const [state, setState] = useState<OverlayState | null>(null);
   const wasActive = useRef(false);
-  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [shown, setShown] = useState(false);
+  const clearTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     const tick = async () => {
       const next = await readOverlayState();
-      if (cancelled) return;
-      setState(next);
-      const active = !!next?.active;
-      if (active) {
+      if (cancelled || !next) return;
+      if (next.active) {
         wasActive.current = true;
-        if (hideTimer.current) { clearTimeout(hideTimer.current); hideTimer.current = null; }
-        setShown(true);
+        if (clearTimer.current) { clearTimeout(clearTimer.current); clearTimer.current = null; }
+        setState(next);
       } else if (wasActive.current) {
         wasActive.current = false;
-        if (hideTimer.current) clearTimeout(hideTimer.current);
-        hideTimer.current = setTimeout(() => {
-          if (!cancelled) setShown(false);
+        setState(next);
+        if (clearTimer.current) clearTimeout(clearTimer.current);
+        clearTimer.current = setTimeout(() => {
+          if (!cancelled) setState(null);
         }, lingerMs);
       }
     };
@@ -115,28 +114,21 @@ export function useOverlayState(lingerMs = 2500): OverlayState | null {
     return () => {
       cancelled = true;
       clearInterval(timer);
-      if (hideTimer.current) clearTimeout(hideTimer.current);
+      if (clearTimer.current) clearTimeout(clearTimer.current);
     };
   }, [lingerMs]);
-
-  useEffect(() => {
-    if (!isTauri()) return;
-    void (async () => {
-      try {
-        const { getCurrentWindow } = await import("@tauri-apps/api/window");
-        const win = getCurrentWindow();
-        if (shown) await win.show();
-        else await win.hide();
-      } catch { /* 非 Tauri 或权限不足时忽略 */ }
-    })();
-  }, [shown]);
 
   return state;
 }
 
-/** 状态条窗口壳。 */
+/** 状态条窗口壳：不做 show/hide（避免抢焦点），只按 active 切换是否接收鼠标。 */
 export function OverlayBar() {
   const state = useOverlayState();
+  const active = !!state?.active;
+  useEffect(() => {
+    if (!isTauri()) return;
+    void invoke("overlay_set_interactive", { interactive: active }).catch(() => {});
+  }, [active]);
   return (
     <OverlayBarView
       state={state}

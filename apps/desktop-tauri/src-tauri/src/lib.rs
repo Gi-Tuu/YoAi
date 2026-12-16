@@ -110,7 +110,6 @@ fn create_overlay_windows(app: &tauri::AppHandle) {
     .shadow(false)
     .resizable(false)
     .focused(false)
-    .visible(false)
     .build()
     {
         let _ = w.set_position(Position::Physical(PhysicalPosition::new(mx as i32, my as i32)));
@@ -122,7 +121,8 @@ fn create_overlay_windows(app: &tauri::AppHandle) {
     let (bar_w, bar_h, gap) = (440.0_f64, 64.0_f64, 72.0_f64);
     let bx = (mw - bar_w * scale) / 2.0;
     let by = mh - (bar_h + gap) * scale;
-    let _ = WebviewWindowBuilder::new(
+    // 控制条常驻透明窗（无任务时页面为空，且鼠标穿透），避免 show() 抢焦点
+    if let Ok(w) = WebviewWindowBuilder::new(
         app,
         "overlay-bar",
         WebviewUrl::App("index.html?overlay=bar".into()),
@@ -137,8 +137,18 @@ fn create_overlay_windows(app: &tauri::AppHandle) {
     .shadow(false)
     .resizable(false)
     .focused(false)
-    .visible(false)
-    .build();
+    .build()
+    {
+        let _ = w.set_ignore_cursor_events(true);
+    }
+}
+
+/// 任务进行中才让状态条接收鼠标（可点按钮）；空闲时恢复穿透，不挡桌面点击。
+#[tauri::command]
+fn overlay_set_interactive(interactive: bool, app: tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("overlay-bar") {
+        let _ = w.set_ignore_cursor_events(!interactive);
+    }
 }
 
 #[tauri::command]
@@ -302,7 +312,8 @@ pub fn run() {
             ipc_send,
             runtime_status,
             overlay_read_state,
-            overlay_control
+            overlay_control,
+            overlay_set_interactive
         ])
         .run(tauri::generate_context!())
         .expect("YoAi Tauri 启动失败");
