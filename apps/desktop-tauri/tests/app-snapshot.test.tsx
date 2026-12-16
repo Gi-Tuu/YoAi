@@ -54,13 +54,10 @@ describe("App snapshot 消费", () => {
     expect(screen.queryByText("就绪")).toBeNull();
     expect(screen.queryByText("我的对话")).toBeNull();
     expect(screen.getByRole("button", { name: "对话" }).getAttribute("aria-current")).toBe("page");
-    const orb = screen.getByRole("button", { name: "关闭前台并保留后台" });
-    expect(screen.queryByRole("button", { name: "最小化" })).toBeNull();
-    fireEvent.mouseEnter(orb.closest(".window-controls")!);
-    expect(screen.getByRole("button", { name: "最小化" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "关闭到后台" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "最大化" })).toBeTruthy();
-    fireEvent.mouseLeave(orb.closest(".window-controls")!);
+    expect(screen.queryByRole("button", { name: "关闭前台并保留后台" })).toBeNull();
+    expect(document.querySelector(".window-controls")).toBeNull();
+    const floatButton = screen.getByRole("button", { name: "悬浮窗" });
+    expect(floatButton.closest(".toc-colophon")).toBeTruthy();
     const input = screen.getByRole("textbox", { name: "输入任务" });
     const tabs = screen.getByRole("group", { name: "输入区工具" });
     expect([...tabs.querySelectorAll("button")].map((b) => b.textContent))
