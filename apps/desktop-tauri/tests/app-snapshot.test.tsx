@@ -57,6 +57,7 @@ describe("App snapshot 消费", () => {
     const orb = screen.getByRole("button", { name: "进入悬浮窗" });
     expect(orb.closest(".window-controls")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "悬浮窗" })).toBeNull();
+    expect(document.querySelector(".toc-colophon .ink-sun")).toBeTruthy();
     const input = screen.getByRole("textbox", { name: "输入任务" });
     const tabs = screen.getByRole("group", { name: "输入区工具" });
     expect([...tabs.querySelectorAll("button")].map((b) => b.textContent))

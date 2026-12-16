@@ -18,6 +18,7 @@ import { Artifacts, Changes } from "./components/FileChanges";
 import { shrinkWindow, restoreWindow } from "./lib/capsuleWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { WindowControls } from "./components/WindowControls";
+import { InkSun } from "./components/InkSun";
 import { CommsPage } from "./components/CommsPage";
 import { GalaxyPage } from "./components/GalaxyPage";
 import { BoundaryPage } from "./components/BoundaryPage";
@@ -737,6 +738,7 @@ export default function App() {
         </div>
 
         <div className="toc-colophon">
+          <InkSun />
           <button type="button" title={theme === "light" ? "切换到深色（墨纸档）" : "切换到浅色（纸档）"} onClick={toggleTheme}>
             {theme === "light" ? "切到深色" : "切到浅色"}
           </button>
