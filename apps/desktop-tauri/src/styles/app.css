@@ -42,8 +42,7 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 .main-col {
   position: relative; flex: 1; display: flex; flex-direction: column;
   min-width: 0; min-height: 0;
-  --window-button-width: 34px; --window-control-inset: 4px;
-  --window-control-width: calc(3 * var(--window-button-width) + 2 * var(--window-control-inset));
+  --window-control-width: 50px;
 }
 
 /* 校样四角裁切线 + 套准十字（真实印刷标记，用 background 画，不占 DOM） */
@@ -203,23 +202,43 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 /* ══ 窗口控件 ══════════════════════════════════════════ */
 .window-drag-strip { position: absolute; z-index: 2; inset: 4px var(--window-control-width) auto 0; height: 16px; }
 [data-tauri-drag-region] { user-select: none; }
+/* 右上角单圆球：悬停时向下拉出一列窗口操作（关闭 / 放大缩小 / 最小化） */
 .window-controls {
-  display: flex; position: absolute; right: var(--window-control-inset, 4px); top: 4px; z-index: 5;
+  position: absolute; right: 33px; top: 8px; z-index: 5;
+  width: 14px; height: 14px;
+}
+.window-orb {
+  position: relative; z-index: 2; display: block;
+  width: 14px; height: 14px; padding: 0; border-radius: 50%;
+  border: 1px solid var(--ink); background: var(--accent); cursor: pointer;
+  box-shadow: 0 0 0 3px var(--bg);
+  transition: transform 0.18s var(--ease), background 0.18s var(--ease), box-shadow 0.18s var(--ease);
+}
+.window-orb:hover, .window-controls.open .window-orb {
+  transform: scale(1.12); background: var(--ink);
+  box-shadow: 0 0 0 3px var(--bg), 0 0 0 5px var(--accent-soft);
+}
+.window-control-column {
+  position: absolute; top: 0; right: -25px; width: 64px;
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 22px 4px 5px;
+  background: var(--surface); border: 1px solid var(--ink);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+  transform-origin: top center;
+  transform: translateY(-4px) scaleY(0.08); opacity: 0; visibility: hidden;
+  transition: transform 0.2s var(--ease), opacity 0.16s var(--ease), visibility 0s linear 0.2s;
+}
+.window-controls.open .window-control-column {
+  transform: translateY(0) scaleY(1); opacity: 1; visibility: visible;
+  border-radius: 0 0 7px 7px;
+  transition: transform 0.2s var(--ease), opacity 0.16s var(--ease), visibility 0s;
 }
 .window-control {
-  position: relative; display: grid; place-items: center;
-  width: var(--window-button-width, 34px); height: 28px; padding: 0;
+  display: block; width: 100%; height: 24px; padding: 0;
   border: 1px solid transparent; background: transparent; color: var(--ink);
+  font-family: var(--font); font-size: var(--fs-cap); line-height: 1;
+  cursor: pointer; white-space: nowrap;
 }
-.window-control::before, .window-control::after { content: ""; position: absolute; pointer-events: none; }
-.window-control.minimize::before { width: 10px; border-top: 1px solid; }
-.window-control.maximize::before { width: 8px; height: 8px; border: 1px solid; }
-.window-control.restore::before, .window-control.restore::after { width: 6px; height: 6px; border: 1px solid; }
-.window-control.restore::before { transform: translate(2px, -2px); }
-.window-control.restore::after { transform: translate(-1px, 1px); background: var(--bg); }
-.window-control.close::before, .window-control.close::after { width: 11px; border-top: 1px solid; }
-.window-control.close::before { transform: rotate(45deg); }
-.window-control.close::after { transform: rotate(-45deg); }
 .window-control:hover { background: var(--surface-2); border-color: var(--rule); }
 .window-control.close:hover { background: var(--bad); color: var(--on-accent); border-color: var(--bad); }
 :is(.boundary-head, .main-col > :is(.comms-page, .galaxy-page, .boot-bar, .error-bar)) {
