@@ -106,6 +106,58 @@ it("显示工作模式选择器与模型对齐的上下文预算提示", async (
     expect([...mode.options].map((o) => o.textContent)).toEqual(["普通", "Plan", "Goal"]);
     expect(screen.getByText("10%").getAttribute("title")).toContain("模型窗口 200,000 tokens");
   });
+it("选中对话文本可拖入输入框光标处", async () => {
+    const withHistory: SnapshotMsg = {
+      ...snap,
+      history: [
+        { role: "user", text: "帮我看看这段" },
+        { role: "assistant", text: "这是可拖拽的回复文本" },
+      ],
+    };
+    const { container } = render(<App />);
+    await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
+    await act(async () => {
+      emit({ v: 1, type: "ready", protocol: 1, python: "3.13", tools: [], sessions: [], config: {} });
+      emit(withHistory);
+      await new Promise((r) => setTimeout(r, 50));
+    });
+
+    // 选中对话文本后开始拖动：写入自定义 MIME 与 text/plain
+    const selectionSpy = vi.spyOn(window, "getSelection").mockReturnValue({
+      toString: () => "拖拽选中的回复",
+    } as unknown as Selection);
+    const startData = new Map<string, string>();
+    const startTransfer = {
+      types: [] as string[],
+      setData: (type: string, value: string) => { startData.set(type, value); },
+      effectAllowed: "",
+    };
+    fireEvent.dragStart(container.querySelector(".chat-scroll")!, { dataTransfer: startTransfer });
+    expect(startData.get("application/x-yoai-conversation-text")).toBe("拖拽选中的回复");
+    expect(startData.get("text/plain")).toBe("拖拽选中的回复");
+    selectionSpy.mockRestore();
+
+    // 拖到输入区：按光标位置插入，并高亮输入区
+    const input = screen.getByRole("textbox", { name: "输入任务" }) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "前文后文" } });
+    input.setSelectionRange(2, 2);
+    const dropData = new Map<string, string>([
+      ["application/x-yoai-conversation-text", "【拖入文本】"],
+      ["text/plain", "【拖入文本】"],
+    ]);
+    const dropTransfer = {
+      types: ["application/x-yoai-conversation-text", "text/plain"],
+      getData: (type: string) => dropData.get(type) ?? "",
+      dropEffect: "none",
+    };
+    const composer = input.closest(".composer")!;
+    fireEvent.dragOver(composer, { dataTransfer: dropTransfer });
+    expect(screen.getByText("松开放入输入框")).toBeTruthy();
+    fireEvent.drop(composer, { dataTransfer: dropTransfer });
+    await waitFor(() => expect(input.value).toBe("前文【拖入文本】后文"));
+    expect(document.activeElement).toBe(input);
+    expect(composer.classList.contains("drop-target")).toBe(false);
+  });
 });
 
 describe("历史消息 thinking 显示", () => {

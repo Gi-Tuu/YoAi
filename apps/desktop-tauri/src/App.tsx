@@ -5,7 +5,9 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { DragEvent as ReactDragEvent } from "react";
 import { ipc } from "./lib/ipc";
+import { CONVERSATION_DRAG_MIME, hasDroppableText, insertDroppedText, readDroppedText } from "./lib/dropText";
 import { useTaskStream, type RunState } from "./hooks/useTaskStream";
 import { ProcessPanel } from "./components/ProcessPanel";
 import { Markdown } from "./components/Markdown";
@@ -211,6 +213,7 @@ export default function App() {
   const [msgs, setMsgs] = useState<RuntimeMsg[]>([]);
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<AttachmentInfo[]>([]);
+  const [composerDropActive, setComposerDropActive] = useState(false);
   const [ready, setReady] = useState(false);
   const [err, setErr] = useState("");
   const [toast, setToast] = useState("");   // 成功类提示：输入区上方 2.5s 自动消失，不占 error-bar
@@ -346,6 +349,54 @@ export default function App() {
     setInput("");
     setAttachments([]);
   }, [input, ready, beginRun, scrollToBottom]);
+
+  // 对话文本拖拽：选中文字后拖到输入区，插入到光标处（无光标时接在末尾）
+  const onChatDragStart = useCallback((e: ReactDragEvent<HTMLDivElement>) => {
+    const selected = window.getSelection()?.toString() ?? "";
+    if (!selected.trim()) return;
+    e.dataTransfer.effectAllowed = "copy";
+    e.dataTransfer.setData(CONVERSATION_DRAG_MIME, selected);
+    e.dataTransfer.setData("text/plain", selected);
+  }, []);
+
+  const insertComposerText = useCallback((text: string) => {
+    const el = composerRef.current;
+    const start = el ? (el.selectionStart ?? input.length) : input.length;
+    const end = el ? (el.selectionEnd ?? start) : start;
+    const next = insertDroppedText(input, start, end, text);
+    setInput(next.text);
+    requestAnimationFrame(() => {
+      const node = composerRef.current;
+      if (!node) return;
+      node.focus();
+      try {
+        node.setSelectionRange(next.cursor, next.cursor);
+      } catch {
+        // 忽略旧浏览器不支持 setSelectionRange 的情况
+      }
+    });
+  }, [input]);
+
+  const onComposerDragOver = useCallback((e: ReactDragEvent<HTMLDivElement>) => {
+    if (!hasDroppableText(e.dataTransfer)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    setComposerDropActive(true);
+  }, []);
+
+  const onComposerDragLeave = useCallback((e: ReactDragEvent<HTMLDivElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setComposerDropActive(false);
+  }, []);
+
+  const onComposerDrop = useCallback((e: ReactDragEvent<HTMLDivElement>) => {
+    if (!hasDroppableText(e.dataTransfer)) return;
+    e.preventDefault();
+    setComposerDropActive(false);
+    const dropped = readDroppedText(e.dataTransfer);
+    if (!dropped.trim()) return;
+    insertComposerText(dropped);
+  }, [insertComposerText]);
 
   // S5-2：被打断的轮次用同样的输入重新发送（Core 没有断点续跑，不假装从中间继续）
   const resendInterrupted = useCallback((item: InterruptedTurn) => {
@@ -683,7 +734,8 @@ export default function App() {
         {page === "chat" && (
           <main className="chat-layout">
             <div className="chat-col">
-              <div className="chat-scroll" ref={chatScrollRef} onScroll={onChatScroll}>
+              <div className="chat-scroll" ref={chatScrollRef} onScroll={onChatScroll}
+                   onDragStart={onChatDragStart}>
                 {/* 历史消息（当前会话持久化历史） */}
                 {(snap?.history ?? []).map((h, i, arr) => {
                   if (h.role === "user") return <UserMessage key={`h${i}`} text={h.text} at={h.at}
@@ -758,7 +810,13 @@ export default function App() {
                 </div>
               )}
               {toast && <div className="toast" role="status" aria-label="操作提示">{toast}</div>}
-              <div className="composer">
+              <div className={`composer${composerDropActive ? " drop-target" : ""}`}
+                   onDragOver={onComposerDragOver}
+                   onDragLeave={onComposerDragLeave}
+                   onDrop={onComposerDrop}>
+                {composerDropActive && (
+                  <div className="composer-drop-hint" role="status">松开放入输入框</div>
+                )}
                 <div className="composer-toolbar">
                   <button type="button" className="attach-btn" title="添加附件"
                           onClick={() => void pickAttachment()}>＋ 附件</button>
@@ -865,7 +923,7 @@ export default function App() {
                                 setInput("");
                               }
                             }}
-                            aria-label="输入任务" placeholder="输入任务或 / 指令…（Enter 发送，Shift+Enter 换行）" rows={2} />
+                            aria-label="输入任务" placeholder="输入任务或 / 指令…（Enter 发送；选中的对话文字可直接拖进来）" rows={2} />
                   {busy
                     ? <button className="stop" onClick={cancel}>■ 停止</button>
                     : <button className="send" onClick={send} disabled={!ready || !input.trim()}>发送 →</button>}

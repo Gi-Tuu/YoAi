@@ -412,6 +412,15 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   border: 1px solid var(--ink); border-top-width: 2px; background: var(--bg);
 }
 .composer:focus-within { border-color: var(--accent); }
+.composer.drop-target {
+  border-color: var(--accent);
+  outline: 2px dashed var(--accent); outline-offset: 2px;
+}
+.composer-drop-hint {
+  position: absolute; right: 10px; top: 6px; z-index: 3;
+  padding: 2px 8px; background: var(--ink); color: var(--bg);
+  font-family: var(--mono); font-size: var(--fs-cap); pointer-events: none;
+}
 .composer-toolbar {
   display: flex; align-items: center; gap: var(--sp-2);
   padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--rule); background: var(--surface);
