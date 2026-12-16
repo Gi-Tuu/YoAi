@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
-/** 右上角竖向胶囊窗口控制（按草图）：
+/** 右上角窗口控制：默认只露一颗红球，悬停/聚焦时平滑形变为竖向胶囊：
  *  - 顶部红色圆球：点击进入悬浮窗
- *  - 下方竖排 ×（关闭到后台）/ □（放大·缩小）/ -（最小化）
+ *  - 展开后竖排 ×（关闭到后台）/ □（放大·缩小）/ -（最小化）
  */
 export function WindowControls({ onError, onFloat, disabled = false }: {
   onError: (message: string) => void;

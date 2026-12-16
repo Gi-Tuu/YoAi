@@ -35,9 +35,10 @@ describe("右上角竖向胶囊窗口控制", () => {
     expect(native.api.close).not.toHaveBeenCalled();
   });
 
-  it("胶囊内常驻显示 × □ - 图标列", () => {
+  it("默认只露圆球，悬停展开的胶囊内含 × □ - 图标", () => {
     const { container } = render(<WindowControls onError={vi.fn()} onFloat={vi.fn()} />);
     const box = container.querySelector(".window-controls")!;
+    expect(box).toBeTruthy();
     expect([...box.querySelectorAll(".orb-action")].map((el) => el.textContent))
       .toEqual(["×", "□", "-"]);
     expect(screen.getByRole("button", { name: "最小化" })).toBeTruthy();
