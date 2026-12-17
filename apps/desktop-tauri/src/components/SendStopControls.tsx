@@ -12,13 +12,13 @@ import type { CSSProperties, RefObject } from "react";
 interface Props {
   dark: boolean;
   busy: boolean;
-  hasInput: boolean;
   canSend: boolean;
   queueBurst: number;
   onSend: () => void;
   onStop: () => void;
 }
 
+const ENTER_MS = 360;
 const MORPH_MS = 920;
 const BURST_MS = 720;
 
@@ -456,21 +456,116 @@ function InkSunFinishGlyph() {
   );
 }
 
+function EnterDarkGlyph() {
+  const rawId = useId();
+  const uid = tokenId(rawId);
+  return (
+    <svg className="action-svg enter-art enter-art-dark" viewBox="0 0 44 44" aria-hidden="true">
+      <DarkTriangleDefs uid={uid} />
+      <defs>
+        <radialGradient id={`${uid}-bh-halo`} cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#ffb07a" stopOpacity=".58" />
+          <stop offset="42%" stopColor="#b45f3e" stopOpacity=".22" />
+          <stop offset="100%" stopColor="#000000" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id={`${uid}-bh-ring`} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#f5b991" stopOpacity=".92" />
+          <stop offset="55%" stopColor="#8d4e39" stopOpacity=".56" />
+          <stop offset="100%" stopColor="#f0d2b3" stopOpacity=".2" />
+        </linearGradient>
+      </defs>
+      <g className="enter-triangle">
+        <DarkTriangleShape uid={uid} />
+      </g>
+      <g className="enter-blackhole">
+        <circle cx="22" cy="22" r="21" fill={`url(#${uid}-bh-halo)`} />
+        <ellipse cx="22" cy="22" rx="17.5" ry="6.6" transform="rotate(-22 22 22)"
+                 fill="none" stroke={`url(#${uid}-bh-ring)`} strokeWidth="1.5" strokeDasharray="24 12 8 12" />
+        <ellipse cx="22" cy="22" rx="15.2" ry="4.7" transform="rotate(38 22 22)"
+                 fill="none" stroke="#f0b68e" strokeOpacity=".52" strokeWidth=".9" strokeDasharray="10 7" />
+        <circle cx="22" cy="22" r="12.2" fill="none" stroke="#e8b48f" strokeOpacity=".55" strokeWidth="1.1" />
+        <circle cx="22" cy="22" r="9.2" fill="#030202" />
+      </g>
+    </svg>
+  );
+}
+
+function EnterLightGlyph() {
+  const rawId = useId();
+  const uid = tokenId(rawId);
+  return (
+    <svg className="action-svg enter-art enter-art-light" viewBox="0 0 44 44" aria-hidden="true">
+      <InkDefs uid={uid} />
+      <defs>
+        <radialGradient id={`${uid}-sunfill`} cx="46%" cy="42%" r="66%">
+          <stop offset="0%" stopColor="#f29b58" />
+          <stop offset="54%" stopColor="#e1793f" />
+          <stop offset="100%" stopColor="#c6562a" />
+        </radialGradient>
+        <radialGradient id={`${uid}-sunaura`} cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#e9854a" stopOpacity=".26" />
+          <stop offset="62%" stopColor="#e9854a" stopOpacity=".08" />
+          <stop offset="100%" stopColor="#e9854a" stopOpacity="0" />
+        </radialGradient>
+        <filter id={`${uid}-sunink`} x="-30%" y="-30%" width="160%" height="160%">
+          <feTurbulence type="fractalNoise" baseFrequency="0.8" numOctaves="2" seed="9" result="noise" />
+          <feDisplacementMap in="SourceGraphic" in2="noise" scale="1.05" xChannelSelector="R" yChannelSelector="G" />
+        </filter>
+        <filter id={`${uid}-cloudink`} x="-30%" y="-30%" width="160%" height="160%">
+          <feTurbulence type="fractalNoise" baseFrequency="1.15" numOctaves="1" seed="5" result="noise" />
+          <feDisplacementMap in="SourceGraphic" in2="noise" scale=".55" xChannelSelector="R" yChannelSelector="G" />
+        </filter>
+      </defs>
+      <g className="enter-ink-triangle">
+        <InkTriangleShape uid={uid} />
+      </g>
+      <circle className="enter-ink-dot" cx="22" cy="22" r="1.35" fill="currentColor" />
+      <g className="enter-sun">
+        <circle cx="22" cy="22" r="15" fill={`url(#${uid}-sunaura)`} />
+        <g filter={`url(#${uid}-sunink)`}>
+          <path className="sun-disc"
+                d="M22 12.7c5.1-.2 9.5 3.8 9.5 9 0 5.3-4.1 9.7-9.4 9.7-5.4 0-9.7-4.1-9.7-9.5 0-5.2 4.1-9 9.6-9.2z"
+                fill={`url(#${uid}-sunfill)`} />
+          <path className="sun-rim"
+                d="M22 12.4c5.4-.2 9.9 4 9.8 9.3-.1 5.4-4.3 9.9-9.6 9.9-5.5 0-10-4.2-10-9.7 0-5.3 4.2-9.3 9.8-9.5"
+                fill="none" stroke="currentColor" strokeOpacity=".76" strokeWidth="1.15" strokeLinecap="round" />
+        </g>
+        <g className="enter-clouds" filter={`url(#${uid}-cloudink)`}>
+          <g transform="translate(22 6.4)"><CloudShape variant="a" /></g>
+          <g transform="translate(37.2 27.8)"><CloudShape variant="b" /></g>
+          <g transform="translate(21.8 38.5)"><CloudShape variant="a" /></g>
+          <g transform="translate(6.8 28.2)"><CloudShape variant="b" /></g>
+        </g>
+      </g>
+    </svg>
+  );
+}
+
 export function SendStopControls({
-  dark, busy, hasInput, canSend, queueBurst, onSend, onStop,
+  dark, busy, canSend, queueBurst, onSend, onStop,
 }: Props) {
+  const [starting, setStarting] = useState(false);
   const [ending, setEnding] = useState(false);
   const wasBusy = useRef(busy);
   const [bursting, setBursting] = useState(false);
   const burstTimer = useRef<number | null>(null);
 
-  // 任务从运行态结束时，先播完“收束 → 重组成三角”，再把实际发送按钮交回来。
+  // 发送 -> 停止：先播“三角吸入 / 墨迹化开成日”，再接上运行态；
+  // 停止 -> 发送：任务结束时播放重组 / 聚点展开，再交回普通发送按钮。
   useEffect(() => {
     if (busy) {
+      const firstStart = !wasBusy.current;
       wasBusy.current = true;
       setEnding(false);
-      return;
+      if (!firstStart) {
+        setStarting(false);
+        return;
+      }
+      setStarting(true);
+      const timer = window.setTimeout(() => setStarting(false), ENTER_MS);
+      return () => window.clearTimeout(timer);
     }
+    setStarting(false);
     if (!wasBusy.current) return;
     wasBusy.current = false;
     setEnding(true);
@@ -478,7 +573,7 @@ export function SendStopControls({
     return () => window.clearTimeout(timer);
   }, [busy]);
 
-  // 排队点击只负责短促加速；到点自动恢复原速。
+  // 排队点击（运行中按 Enter 提交）只负责短促加速；到点自动恢复原速。
   useEffect(() => {
     if (!queueBurst) return;
     setBursting(true);
@@ -489,16 +584,14 @@ export function SendStopControls({
     };
   }, [queueBurst]);
 
-  const queueSend = busy && hasInput;
-  const phase = busy ? "stop" : ending ? "ending" : "send";
+  const phase = busy ? (starting ? "starting" : "stop") : ending ? "ending" : "send";
 
   return (
     <div className={`composer-actions${dark ? " is-dark" : " is-light"}`}>
-      {queueSend && (
-        <button type="button" className="action-square send queue-send" onClick={onSend}
-                disabled={!canSend} aria-label="发送"
-                title="加入消息队列，当前任务结束后自动发送">
-          <SendArtwork dark={dark} />
+      {phase === "starting" && (
+        <button type="button" className="action-square stop is-starting" onClick={onStop}
+                aria-label="停止" title="停止当前任务">
+          {dark ? <EnterDarkGlyph /> : <EnterLightGlyph />}
         </button>
       )}
 

@@ -712,6 +712,63 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   100% { transform: rotate(calc(var(--angle) + 175deg)) translateY(13px) scale(.2); opacity: 0; }
 }
 
+/* ── 发送 -> 停止：三角坍缩吸入黑洞 / 墨三角化开成日 ── */
+.enter-art-dark .enter-triangle {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: enter-dark-triangle 360ms cubic-bezier(.3, .6, .2, 1) both;
+}
+.enter-art-dark .enter-blackhole {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: enter-dark-hole 360ms cubic-bezier(.25, .7, .2, 1) both;
+}
+.enter-art-light .enter-ink-triangle {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: enter-light-ink 360ms cubic-bezier(.3, .6, .2, 1) both;
+}
+.enter-art-light .enter-ink-dot {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: enter-light-dot 360ms ease both;
+}
+.enter-art-light .enter-sun {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: enter-light-sun 360ms cubic-bezier(.2, .7, .2, 1) both;
+}
+.enter-art-light .enter-clouds {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: enter-light-clouds 360ms ease both;
+}
+@keyframes enter-dark-triangle {
+  0% { opacity: 1; transform: scale(1) rotate(0deg); }
+  55% { opacity: .42; transform: scale(.52) rotate(-8deg); }
+  100% { opacity: 0; transform: scale(.1) rotate(-16deg); }
+}
+@keyframes enter-dark-hole {
+  0% { opacity: 0; transform: scale(.18); }
+  42% { opacity: .28; transform: scale(.34); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@keyframes enter-light-ink {
+  0% { opacity: 1; transform: scale(1) rotate(0deg); }
+  45% { opacity: .34; transform: scale(.48) rotate(-6deg); }
+  67% { opacity: 0; transform: scale(.06) rotate(-10deg); }
+  100% { opacity: 0; transform: scale(0) rotate(-10deg); }
+}
+@keyframes enter-light-dot {
+  0%, 25% { opacity: 0; transform: scale(.2); }
+  45% { opacity: 1; transform: scale(1.2); }
+  62% { opacity: 1; transform: scale(.8); }
+  82%, 100% { opacity: 0; transform: scale(2.2); }
+}
+@keyframes enter-light-sun {
+  0%, 38% { opacity: 0; transform: scale(.15) rotate(-14deg); }
+  74% { opacity: .82; transform: scale(.88) rotate(2deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+@keyframes enter-light-clouds {
+  0%, 42% { opacity: 0; transform: scale(.25) rotate(-35deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+
 /* ── 任务完成：黑洞爆炸重组三角 / 水墨聚点后展开三角 ── */
 .finish-flash {
   fill: #fff6e5; transform-box: view-box; transform-origin: 22px 22px;

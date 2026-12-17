@@ -233,7 +233,7 @@ describe("App snapshot 消费", () => {
     }
   });
 
-  it("暗色：柔光三角切黑洞，排队点击触发短暂加速，完成后爆炸重组三角", async () => {
+  it("暗色：柔光三角切黑洞，排队提交触发短暂加速，完成后爆炸重组三角", async () => {
     localStorage.setItem("yoai-theme", "dark");
     render(<App />);
     await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
@@ -249,17 +249,14 @@ describe("App snapshot 消费", () => {
     const run1 = document.querySelector<HTMLElement>("[data-turn]")!.dataset.turn!;
     emit({ v: 1, type: "status", task_id: "t1", run_id: run1, state: "running", seq: 0 });
     await screen.findByRole("button", { name: "停止" });
-    expect(document.querySelector(".blackhole-art")).toBeTruthy();
+    expect(document.querySelector(".enter-art-dark")).toBeTruthy();
+    await waitFor(() => expect(document.querySelector(".blackhole-art")).toBeTruthy(), { timeout: 1200 });
     expect(document.querySelector(".bh-halo")).toBeTruthy();
 
     editor.textContent = "排队一问";
     fireEvent.input(editor);
-    const queueSend = await waitFor(() => {
-      const button = document.querySelector<HTMLButtonElement>(".queue-send");
-      expect(button).toBeTruthy();
-      return button!;
-    });
-    fireEvent.click(queueSend);
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
     await waitFor(() => expect(document.querySelector(".bh-burst-layer")).toBeTruthy());
     expect(document.querySelector(".action-square.stop")?.classList.contains("is-burst")).toBe(true);
     await waitFor(() => expect(document.querySelector(".bh-burst-layer")).toBeNull(), { timeout: 1500 });
@@ -271,7 +268,7 @@ describe("App snapshot 消费", () => {
     expect(document.querySelector(".finish-art-dark")).toBeNull();
   });
 
-  it("亮色：水墨三角切墨日祥云，排队点击触发祥云加速，完成后聚点展开三角", async () => {
+  it("亮色：水墨三角切墨日祥云，排队提交触发祥云加速，完成后聚点展开三角", async () => {
     render(<App />);
     await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
     emit({ v: 1, type: "ready", tools: [], sessions: [], config: {} });
@@ -286,16 +283,14 @@ describe("App snapshot 消费", () => {
     const run1 = document.querySelector<HTMLElement>("[data-turn]")!.dataset.turn!;
     emit({ v: 1, type: "status", task_id: "t1", run_id: run1, state: "running", seq: 0 });
     await screen.findByRole("button", { name: "停止" });
-    expect(document.querySelector(".ink-sun-art")).toBeTruthy();
+    expect(document.querySelector(".enter-art-light")).toBeTruthy();
+    await waitFor(() => expect(document.querySelector(".ink-sun-art")).toBeTruthy(), { timeout: 1200 });
     expect(document.querySelector(".cloud-orbit")).toBeTruthy();
 
     editor.textContent = "排队一问";
     fireEvent.input(editor);
-    fireEvent.click(await waitFor(() => {
-      const button = document.querySelector<HTMLButtonElement>(".queue-send");
-      expect(button).toBeTruthy();
-      return button!;
-    }));
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
     await waitFor(() => expect(document.querySelector(".sun-burst-layer")).toBeTruthy());
     expect(document.querySelector(".action-square.stop")?.classList.contains("is-burst")).toBe(true);
 

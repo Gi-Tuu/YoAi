@@ -1247,7 +1247,6 @@ export default function App() {
                   <SendStopControls
                     dark={theme === "dark"}
                     busy={busy}
-                    hasInput={!!input.trim()}
                     canSend={ready && !!input.trim()}
                     queueBurst={queueBurst}
                     onSend={send}
