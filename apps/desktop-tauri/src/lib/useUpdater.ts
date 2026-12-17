@@ -1,6 +1,9 @@
 /** 自动更新状态机：启动静默检查 + 设置页/横幅共用。 */
 import { useCallback, useRef, useState } from "react";
-import { checkForUpdate, downloadAndInstallUpdate, type UpdateState } from "./updater";
+import {
+  checkForUpdate, downloadAndInstallUpdate, readSkippedUpdateVersion,
+  writeSkippedUpdateVersion, type UpdateState,
+} from "./updater";
 
 const INITIAL: UpdateState = { phase: "idle" };
 
@@ -18,6 +21,12 @@ export function useUpdater() {
     try {
       const info = await checkForUpdate();
       if (seq !== checkSeq.current) return;   // 被更新的检查请求覆盖
+      if (info && options?.silent && readSkippedUpdateVersion() === info.version) {
+        // 用户主动跳过这个版本：启动静默检查不再弹横幅；手动检查仍会显示
+        setState({ phase: "idle" });
+        return;
+      }
+      if (info && !options?.silent) writeSkippedUpdateVersion("");
       setState(info ? { phase: "available", info } : { phase: "latest" });
     } catch (err) {
       if (seq !== checkSeq.current) return;
@@ -69,5 +78,11 @@ export function useUpdater() {
     setState((prev) => (prev.phase === "available" ? { phase: "idle" } : prev));
   }, []);
 
-  return { state, checkForUpdates, installUpdate, dismissUpdate };
+  const skipVersion = useCallback(() => {
+    const version = stateRef.current.info?.version;
+    if (version) writeSkippedUpdateVersion(version);
+    setState((prev) => (prev.phase === "available" ? { phase: "idle" } : prev));
+  }, []);
+
+  return { state, checkForUpdates, installUpdate, dismissUpdate, skipVersion };
 }

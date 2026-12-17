@@ -404,3 +404,48 @@ async def test_task_timeout_saves_checkpoint_and_usage(monkeypatch, tmp_path):
     import json
     row = json.loads(usage.read_text(encoding="utf-8").splitlines()[-1])
     assert row["run_id"] == "r1" and row["status"] == "timeout"
+    assert row["session_id"] == "s1" and row["session_name"] == "会话一"
+    assert row["tool_calls"] == 1 and row["tool_failures"] == 0
+    assert row["model_calls"] == 0 and row["tool_duration_ms"] == 0
+
+
+@pytest.mark.asyncio
+async def test_usage_commands_report_and_budget(monkeypatch, tmp_path):
+    """usage.get 推聚合报告；usage.set_budget 写入 config 并回推新预算状态。"""
+    import time
+    import yoai_runtime as runtime_mod
+
+    monkeypatch.setattr(runtime_mod, "_data_dir", lambda: tmp_path)
+    usage = tmp_path / "runs" / "usage.jsonl"
+    usage.parent.mkdir(parents=True, exist_ok=True)
+    usage.write_text(json.dumps({
+        "run_id": "r1", "task_id": "t1", "session_id": "s1", "session_name": "测试会话",
+        "model_id": "m1", "status": "done", "duration_ms": 800,
+        "prompt_tokens": 80, "completion_tokens": 40, "total_tokens": 120,
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    rt = runtime_mod.Runtime()
+    sent = []
+    async def fake_send(msg):
+        sent.append(msg)
+    monkeypatch.setattr(rt, "send", fake_send)
+
+    await rt.handle({"type": "usage.get"})
+    assert sent[-1]["type"] == "usage.state"
+    report = sent[-1]["report"]
+    assert report["windows"]["today"]["runs"] == 1
+    assert report["windows"]["today"]["total_tokens"] == 120
+    assert report["budget"]["state"] == "off"
+
+    await rt.handle({"type": "usage.set_budget", "daily_token_limit": 5000})
+    assert sent[-1]["type"] == "usage.state"
+    budget = sent[-1]["report"]["budget"]
+    assert budget["daily_token_limit"] == 5000
+    assert budget["used_today"] == 120 and budget["remaining"] == 4880
+    assert budget["state"] == "ok"
+    cfg = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert cfg["usage_daily_token_budget"] == 5000
+
+    await rt.handle({"type": "usage.set_budget", "daily_token_limit": 0})
+    assert sent[-1]["report"]["budget"]["state"] == "off"

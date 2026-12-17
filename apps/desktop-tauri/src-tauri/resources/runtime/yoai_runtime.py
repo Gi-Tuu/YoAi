@@ -72,7 +72,7 @@ from protocol import (  # noqa: E402  (自举后导入)
     rsi_promoted, rsi_rolled_back, rsi_triggered, rsi_validated, share_exported,
     skill_ack, skill_config, skill_ct_result, skill_market_state, skill_state,
     snapshot, status,
-    trial_report, trial_state,
+    trial_report, trial_state, usage_state,
 )
 
 
@@ -1063,6 +1063,12 @@ class Runtime:
         return TrialController(archive, self.evidence_store, self.feedback_store,
                                self.evolution_reports, self.trial_store)
 
+    async def _push_usage_state(self) -> None:
+        """运行观察与成本中心：从本地 usage/audit 日志即时聚合。"""
+        from yoai.usage_stats import build_usage_report
+        report = build_usage_report(_data_dir())
+        await self.send(usage_state(report=report))
+
     async def _push_boundary_state(self) -> None:
         """RSI R1：把能力边界统计推给看板（只统计，不触发进化）。"""
         from yoai.evidence import build_boundary_report
@@ -1338,6 +1344,15 @@ class Runtime:
             keep_inflight = False   # 被关应用 / 进程退出打断时保留记录，下次启动提示
             run_status = "failed"
             run_final_text = ""
+            run_model_calls = 0
+            run_session_id = self._session_id()
+            run_session_name = ""
+            try:
+                if self.sessions is not None and self.sessions.current is not None:
+                    run_session_name = str(getattr(self.sessions.current, "name", "") or "")
+            except Exception:  # noqa: BLE001
+                run_session_name = ""
+            tool_timing: dict[str, Any] = {"starts": {}, "duration_ms": 0, "failures": 0}
             usage_start = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
             usage_provider: Any = None
             self._run_tools = getattr(self, "_run_tools", {})
@@ -1423,16 +1438,32 @@ class Runtime:
                                             or data.get("tool_name") or "")
                             if tool_name:
                                 self._run_tools.setdefault(run_id, []).append(tool_name)
+                                tool_timing["starts"].setdefault(tool_name, []).append(time.monotonic())
                             audit_security(_data_dir(), "tool_call",
                                            task_id=task_id, run_id=run_id,
                                            tool=tool_name,
                                            args=data.get("arguments") or data.get("args") or {})
                         if name == "tool_result":
                             receipts += 1
+                            result_tool = str(data.get("tool") or data.get("name") or "")
+                            result_status = str(data.get("status") or "").strip().lower()
+                            raw_ok = data.get("ok")
+                            if not result_status and raw_ok is True:
+                                result_status = "ok"
+                            elif not result_status and raw_ok is False:
+                                result_status = "error"
+                            starts = tool_timing["starts"].get(result_tool)
+                            if starts:
+                                started_at = starts.pop(0)
+                                tool_timing["duration_ms"] += max(
+                                    0, int((time.monotonic() - started_at) * 1000))
+                            if result_status not in {"", "ok", "success", "done", "completed",
+                                                     "succeeded", "cached"}:
+                                tool_timing["failures"] += 1
                             audit_security(_data_dir(), "tool_result",
                                            task_id=task_id, run_id=run_id,
-                                           tool=str(data.get("tool") or data.get("name") or ""),
-                                           status=str(data.get("status", "")))
+                                           tool=result_tool,
+                                           status=result_status)
                         if collector is not None:
                             collector.observe(ev)
                         if name == "delta":
@@ -1463,6 +1494,10 @@ class Runtime:
                     return await asyncio.wait_for(coro, timeout=remaining)
 
                 receipts, text, done_data, done_seq = await _consume(run_input)
+                try:
+                    run_model_calls = max(0, int(done_data.get("model_calls", 0) or 0))
+                except (TypeError, ValueError):
+                    run_model_calls = 0
 
                 # 护栏（2026-12-09）：模型宣称"已完成"但本轮**没有任何工具收据** →
                 # 实际根本没做。真实案例：说"已把目标状态改成进行中"，状态其实没变，
@@ -1476,6 +1511,11 @@ class Runtime:
                         r2, t2, d2, s2 = await _consume(CLAIM_NUDGE)
                         if t2:
                             text, done_data, done_seq = t2, (d2 or done_data), s2
+                            try:
+                                run_model_calls = max(
+                                    0, int((d2 or {}).get("model_calls", 0) or 0))
+                            except (TypeError, ValueError):
+                                pass
 
                 if done_data:
                     # thinking 与用时落盘（历史消息回放也能看到思考与用时）
@@ -1548,6 +1588,7 @@ class Runtime:
                                        "failed", err_text))
                 return
             finally:
+                run_tool_count = len(self._run_tools.get(run_id, []))
                 self.stream_text.pop(run_id, None)
                 self.think_buffer.pop(run_id, None)
                 self._run_tools.pop(run_id, None)
@@ -1555,13 +1596,18 @@ class Runtime:
                     usage_end = _usage_snapshot(usage_provider)
                     _append_run_usage({
                         "run_id": run_id, "task_id": task_id,
-                        "session_id": self._session_id(),
+                        "session_id": run_session_id,
+                        "session_name": run_session_name,
                         "model_id": self.model_id,
                         "status": run_status,
                         "duration_ms": max(0, int((time.monotonic() - run_started) * 1000)),
                         "prompt_tokens": usage_end["prompt_tokens"] - usage_start["prompt_tokens"],
                         "completion_tokens": usage_end["completion_tokens"] - usage_start["completion_tokens"],
                         "total_tokens": usage_end["total_tokens"] - usage_start["total_tokens"],
+                        "model_calls": run_model_calls,
+                        "tool_calls": run_tool_count,
+                        "tool_duration_ms": tool_timing["duration_ms"],
+                        "tool_failures": tool_timing["failures"],
                         "final_chars": len(run_final_text),
                         "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
                     })
@@ -2399,6 +2445,16 @@ class Runtime:
             await self._push_boundary_state()
         elif typ == "boundary.get":
             await self._push_boundary_state()
+        elif typ == "usage.get":
+            await self._push_usage_state()
+        elif typ == "usage.set_budget":
+            from yoai.user_config import UserConfig
+            try:
+                limit = max(0, int(cmd.get("daily_token_limit", 0) or 0))
+            except (TypeError, ValueError):
+                limit = 0
+            UserConfig(_data_dir()).save({"usage_daily_token_budget": limit})
+            await self._push_usage_state()
         elif typ == "feedback.record":
             # RSI R0：只采集用户动作，不做任何触发/晋升判断。
             import uuid

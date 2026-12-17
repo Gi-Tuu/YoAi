@@ -1,10 +1,11 @@
 /** 自动更新横幅：启动后检测到新版时提示，安装期间展示进度。 */
 import type { UpdateState } from "../lib/updater";
 
-export function UpdateBanner({ state, onInstall, onDismiss }: {
+export function UpdateBanner({ state, onInstall, onDismiss, onSkip }: {
   state: UpdateState;
   onInstall: () => void;
   onDismiss: () => void;
+  onSkip?: () => void;
 }) {
   const { phase, info, percent, error } = state;
   if (phase === "idle" || phase === "checking" || phase === "latest") return null;
@@ -38,6 +39,7 @@ export function UpdateBanner({ state, onInstall, onDismiss }: {
           <>
             <button type="button" onClick={onInstall}>立即更新</button>
             <button type="button" onClick={onDismiss}>稍后</button>
+            {onSkip && <button type="button" onClick={onSkip}>跳过此版本</button>}
           </>
         )}
         {phase === "error" && <button type="button" onClick={onInstall}>重试</button>}

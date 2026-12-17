@@ -4,6 +4,7 @@ import type { RuntimeMsg } from "../types/ipc";
 
 const signals = {
   chat: [], comms: ["chat.state"], galaxy: ["archive.state"], boundary: ["boundary.state"],
+  usage: ["usage.state"],
   mcp: ["mcp.state", "mcp.config"], skill: ["skill.state", "skill.config", "skill.market.state"],
   meta: ["rsi.meta.state"], schedule: ["schedule.state"], model: ["model.config"],
   traffic: [], notes: [], quota: [], keys: [], memos: [],

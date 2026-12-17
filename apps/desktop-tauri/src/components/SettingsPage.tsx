@@ -20,6 +20,8 @@ type SettingsPageProps = {
   updateState?: UpdateState;
   onCheckUpdate?: () => void;
   onInstallUpdate?: () => void;
+  autoCheckUpdate?: boolean;
+  onToggleAutoCheckUpdate?: (next: boolean) => void;
 };
 
 type SettingRow = {
@@ -100,7 +102,8 @@ function LinkButton({ children, onClick, disabled }: { children: ReactNode; onCl
 
 export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offlineDemo, schedulerOff,
   permissionLevel, permissionDesc, permissionDefault, onPermissionChange, onPermissionDefaultChange,
-  updateState = { phase: "idle" }, onCheckUpdate = () => {}, onInstallUpdate = () => {} }: SettingsPageProps) {
+  updateState = { phase: "idle" }, onCheckUpdate = () => {}, onInstallUpdate = () => {},
+  autoCheckUpdate = true, onToggleAutoCheckUpdate = () => {} }: SettingsPageProps) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState("general");
   const [ready, setReady] = useState(false);
@@ -289,6 +292,12 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
           desc: `已保存 ${modelCount} 个可用模型；在这里管理多个供应商、密钥和默认模型。`,
           keywords: "provider api key 供应商 密钥",
           control: <LinkButton onClick={() => onOpenPage("model")}>打开模型配置 →</LinkButton>,
+        },
+        {
+          title: "用量与成本",
+          desc: "查看今日与近 7 天的 token、模型调用、工具耗时、失败率和每日预算提醒；数据只保存在本机。",
+          keywords: "usage cost token budget 用量 成本 预算 统计",
+          control: <LinkButton onClick={() => onOpenPage("usage")}>打开用量 →</LinkButton>,
         },
       ],
     },
@@ -480,6 +489,15 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
             : <LinkButton onClick={onCheckUpdate}>{updateState.phase === "latest" ? "再检查一次" : "检查更新"}</LinkButton>,
         },
         {
+          title: "启动时自动检查更新",
+          desc: autoCheckUpdate
+            ? "启动后约 2.5 秒静默检查 GitHub Releases，发现新版只在对话页顶部显示横幅，不打断正在做的事。"
+            : "已关闭启动时的静默检查；仍可以在上方手动检查更新。",
+          keywords: "auto update check startup 自动 检查 更新 静默",
+          control: <Switch checked={autoCheckUpdate} label="启动时自动检查更新"
+                           onChange={onToggleAutoCheckUpdate} />,
+        },
+        {
           title: "更新签名校验",
           desc:
             updateState.phase === "error" && updateState.error ? `最近一次错误：${updateState.error}`
@@ -497,7 +515,8 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
     },
   ], [autostart, autostartBusy, closeToTray, closeBusy, offlineDemo, modelLabel, modelCount, schedulerOff, ready, tauri, onOpenPage,
       permissionLevel, permissionDesc, permissionDefault, onPermissionChange, onPermissionDefaultChange, dataDir,
-      backups, dataBusy, dataMsg, confirmRestore, updateState, onCheckUpdate, onInstallUpdate, appVersion]);
+      backups, dataBusy, dataMsg, confirmRestore, updateState, onCheckUpdate, onInstallUpdate, appVersion,
+      autoCheckUpdate, onToggleAutoCheckUpdate]);
 
   const q = query.trim().toLowerCase();
   const groups = useMemo(() => categories.map(category => ({

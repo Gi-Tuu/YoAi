@@ -23,6 +23,39 @@ export type UpdateProgress = {
   percent?: number;
 };
 
+const AUTO_CHECK_KEY = "yoai-update-auto-check";
+const SKIP_VERSION_KEY = "yoai-update-skip-version";
+
+/** 是否在启动后自动静默检查更新（默认开）。 */
+export function readAutoCheckUpdate(): boolean {
+  try {
+    return localStorage.getItem(AUTO_CHECK_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+export function writeAutoCheckUpdate(enabled: boolean): void {
+  try {
+    localStorage.setItem(AUTO_CHECK_KEY, enabled ? "1" : "0");
+  } catch { /* 忽略存储失败 */ }
+}
+
+export function readSkippedUpdateVersion(): string {
+  try {
+    return localStorage.getItem(SKIP_VERSION_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function writeSkippedUpdateVersion(version: string): void {
+  try {
+    if (version) localStorage.setItem(SKIP_VERSION_KEY, version);
+    else localStorage.removeItem(SKIP_VERSION_KEY);
+  } catch { /* 忽略存储失败 */ }
+}
+
 /** 检查更新；没有新版本返回 null。 */
 export async function checkForUpdate(): Promise<UpdateInfo | null> {
   const update = await check({ timeout: 15000 });

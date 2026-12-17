@@ -5,6 +5,7 @@ import { WorkScene } from "./components/ChatDetails";
 import { SettingsGear, SettingsPage } from "./components/SettingsPage";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { useUpdater } from "./lib/useUpdater";
+import { readAutoCheckUpdate, writeAutoCheckUpdate } from "./lib/updater";
 import { prepareFlight } from "./lib/letterFlight";
 import dayLogo from "./assets/yoai-day.png";
 import nightLogo from "./assets/yoai-night.png";
@@ -35,6 +36,7 @@ import { InkSun } from "./components/InkSun";
 import { CommsPage } from "./components/CommsPage";
 import { GalaxyPage } from "./components/GalaxyPage";
 import { BoundaryPage } from "./components/BoundaryPage";
+import { UsagePage } from "./components/UsagePage";
 import { McpPage } from "./components/McpPage";
 import { SkillPage } from "./components/SkillPage";
 import { MetaPage } from "./components/MetaPage";
@@ -257,6 +259,7 @@ function useTheme() {
 const VOLUMES: { id: string; name: string; items: { id: PageId; label: string; hint: string }[] }[] = [
   { id: "gao", name: "会话与任务", items: [
     { id: "chat", label: "对话", hint: "我的对话" },
+    { id: "usage", label: "用量", hint: "运行观察与成本" },
   ] },
   { id: "ji", name: "记忆与进化", items: [
     { id: "galaxy", label: "星球", hint: "进化谱系" },
@@ -310,6 +313,7 @@ export default function App() {
   const [ready, setReady] = useState(false);
   const updater = useUpdater();
   const autoUpdateCheckedRef = useRef(false);
+  const [autoCheckUpdate, setAutoCheckUpdate] = useState(readAutoCheckUpdate);
   const [err, setErr] = useState("");
   const [toast, setToast] = useState("");   // 成功类提示：输入区上方 2.5s 自动消失，不占 error-bar
   const [showJumpBottom, setShowJumpBottom] = useState(false);
@@ -489,12 +493,12 @@ export default function App() {
 
   // 启动后静默检查一次更新；发现新版只弹横幅，不打断正在做的事
   useEffect(() => {
-    if (!ready || autoUpdateCheckedRef.current) return;
+    if (!ready || !autoCheckUpdate || autoUpdateCheckedRef.current) return;
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
     autoUpdateCheckedRef.current = true;
     const timer = setTimeout(() => { void updater.checkForUpdates({ silent: true }); }, 2500);
     return () => clearTimeout(timer);
-  }, [ready, updater.checkForUpdates]);
+  }, [ready, autoCheckUpdate, updater.checkForUpdates]);
 
   // 指令页签：点击时像从书页里抽出来一样轻微上提，并触发指令面板从左向右展开
   const openCommandPalette = useCallback(() => {
@@ -1134,6 +1138,7 @@ export default function App() {
                 state={updater.state}
                 onInstall={() => { void updater.installUpdate(); }}
                 onDismiss={updater.dismissUpdate}
+                onSkip={updater.skipVersion}
               />
               {offlineDemo && (
                 <div className="offline-demo-banner" role="status" aria-label="模型配置提示">
@@ -1341,6 +1346,7 @@ export default function App() {
         {page === "comms" && <CommsPage />}
         {page === "galaxy" && <GalaxyPage />}
         {page === "boundary" && <BoundaryPage />}
+        {page === "usage" && <UsagePage onOpenSession={sid => enterSession(sid)} />}
         {page === "mcp" && <McpPage />}
         {page === "skill" && <SkillPage />}
         {page === "meta" && <MetaPage />}
@@ -1384,6 +1390,12 @@ export default function App() {
           updateState={updater.state}
           onCheckUpdate={() => { void updater.checkForUpdates(); }}
           onInstallUpdate={() => { void updater.installUpdate(); }}
+          autoCheckUpdate={autoCheckUpdate}
+          onToggleAutoCheckUpdate={(next) => {
+            writeAutoCheckUpdate(next);
+            if (next) autoUpdateCheckedRef.current = false;
+            setAutoCheckUpdate(next);
+          }}
         />
       )}
       {dialog?.kind === "edit" && (

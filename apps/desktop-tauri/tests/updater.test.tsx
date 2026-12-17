@@ -1,9 +1,13 @@
 /** 自动更新：Tauri updater 封装与更新横幅。 */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { act, render, renderHook, screen, fireEvent, cleanup } from "@testing-library/react";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { checkForUpdate, downloadAndInstallUpdate } from "../src/lib/updater";
+import {
+  checkForUpdate, downloadAndInstallUpdate, readSkippedUpdateVersion,
+  writeSkippedUpdateVersion,
+} from "../src/lib/updater";
+import { useUpdater } from "../src/lib/useUpdater";
 import { UpdateBanner } from "../src/components/UpdateBanner";
 
 vi.mock("@tauri-apps/plugin-updater", () => ({ check: vi.fn() }));
@@ -12,8 +16,8 @@ vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: vi.fn() }));
 const mockedCheck = vi.mocked(check);
 const mockedRelaunch = vi.mocked(relaunch);
 
-beforeEach(() => { vi.clearAllMocks(); });
-afterEach(() => cleanup());
+beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); });
+afterEach(() => { cleanup(); localStorage.clear(); });
 
 describe("自动更新封装", () => {
   it("发现新版返回版本信息并释放资源", async () => {
@@ -56,20 +60,37 @@ describe("自动更新封装", () => {
     await expect(downloadAndInstallUpdate()).rejects.toThrow("最新版本");
     expect(mockedRelaunch).not.toHaveBeenCalled();
   });
+
+  it("跳过版本后静默检查不弹横幅，手动检查仍能发现并清除跳过记录", async () => {
+    writeSkippedUpdateVersion("0.1.2");
+    expect(readSkippedUpdateVersion()).toBe("0.1.2");
+    mockedCheck.mockResolvedValue({
+      currentVersion: "0.1.1", version: "0.1.2", body: "更新说明", close: vi.fn(async () => {}),
+    } as never);
+    const { result } = renderHook(() => useUpdater());
+    await act(async () => { await result.current.checkForUpdates({ silent: true }); });
+    expect(result.current.state.phase).toBe("idle");
+    await act(async () => { await result.current.checkForUpdates(); });
+    expect(result.current.state.phase).toBe("available");
+    expect(result.current.state.info?.version).toBe("0.1.2");
+    expect(readSkippedUpdateVersion()).toBe("");
+  });
 });
 
 describe("更新横幅", () => {
-  it("发现新版时展示版本并提供立即更新/稍后", () => {
-    const onInstall = vi.fn(); const onDismiss = vi.fn();
+  it("发现新版时展示版本并提供立即更新/稍后/跳过此版本", () => {
+    const onInstall = vi.fn(); const onDismiss = vi.fn(); const onSkip = vi.fn();
     render(<UpdateBanner state={{ phase: "available",
       info: { currentVersion: "0.1.0", version: "0.1.1", body: "修复问题" } }}
-      onInstall={onInstall} onDismiss={onDismiss} />);
+      onInstall={onInstall} onDismiss={onDismiss} onSkip={onSkip} />);
     expect(screen.getByText("发现新版本 v0.1.1")).toBeTruthy();
     expect(screen.getByText(/修复问题/)).toBeTruthy();
     fireEvent.click(screen.getByText("立即更新"));
     expect(onInstall).toHaveBeenCalled();
     fireEvent.click(screen.getByText("稍后"));
     expect(onDismiss).toHaveBeenCalled();
+    fireEvent.click(screen.getByText("跳过此版本"));
+    expect(onSkip).toHaveBeenCalled();
   });
 
   it("下载中显示百分比，不显示稍后按钮", () => {

@@ -647,6 +647,130 @@ export interface FeedbackRecordedMsg extends BaseMsg {
   };
 }
 
+// ---- 运行观察与成本中心 ----
+export interface UsageSummary {
+  runs: number;
+  done: number;
+  failed: number;
+  timeout: number;
+  cancelled: number;
+  decided: number;
+  success_rate: number;
+  failure_rate: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  avg_tokens: number;
+  total_duration_ms: number;
+  avg_duration_ms: number;
+  model_calls: number;
+  tool_calls: number;
+  tool_duration_ms: number;
+  avg_tool_duration_ms: number;
+  tool_failures: number;
+  sessions: number;
+  models: number;
+}
+
+export interface UsageDailyPoint {
+  date: string;
+  runs: number;
+  failed: number;
+  tokens: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  tool_calls: number;
+  tool_duration_ms: number;
+  duration_ms: number;
+  model_calls: number;
+}
+
+export interface UsageModelRow {
+  model_id: string;
+  runs: number;
+  done: number;
+  failed: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  avg_duration_ms: number;
+  tool_calls: number;
+  last_at: string;
+}
+
+export interface UsageSessionRow {
+  session_id: string;
+  session_name: string;
+  runs: number;
+  done: number;
+  failed: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  total_duration_ms: number;
+  avg_duration_ms: number;
+  tool_calls: number;
+  last_at: string;
+}
+
+export interface UsageRecentRow {
+  run_id: string;
+  session_id: string;
+  session_name: string;
+  model_id: string;
+  status: string;
+  bucket: "done" | "failed" | "cancelled";
+  ts: string;
+  duration_ms: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  model_calls: number;
+  tool_calls: number;
+  tool_duration_ms: number;
+  tool_failures: number;
+}
+
+export interface UsageAuditInfo {
+  window_days: number;
+  events: Record<string, number>;
+  tool_call: number;
+  tool_result: number;
+  approval: number;
+  denied: number;
+  top_tools: { tool: string; calls: number }[];
+}
+
+export interface UsageBudgetInfo {
+  daily_token_limit: number;
+  used_today: number;
+  remaining: number | null;
+  ratio: number;
+  state: "off" | "ok" | "warn" | "over";
+}
+
+export interface UsageReport {
+  generated_at: string;
+  windows: {
+    today: UsageSummary;
+    "7d": UsageSummary;
+    "30d": UsageSummary;
+    all: UsageSummary;
+  };
+  daily: UsageDailyPoint[];
+  models: UsageModelRow[];
+  sessions: UsageSessionRow[];
+  recent: UsageRecentRow[];
+  audit: UsageAuditInfo;
+  budget: UsageBudgetInfo;
+  data_files: { usage_exists: boolean; audit_exists: boolean };
+}
+
+export interface UsageStateMsg extends BaseMsg {
+  type: "usage.state";
+  report: UsageReport;
+}
+
 /** 右侧工具面板：系统浏览器兜底已触发。 */
 export interface BrowserOpenedMsg extends BaseMsg {
   type: "browser.opened";
@@ -719,6 +843,7 @@ export type RuntimeMsg =
   | FileChangedMsg | BrowserOpenedMsg | FileTreeMsg | FileContentMsg
   | AttachmentReadyMsg | MessageUpdatedMsg | ShareExportedMsg | FeedbackRecordedMsg
   | BoundaryStateMsg | RsiTriggeredMsg | RsiValidatedMsg | RsiPromotedMsg
+  | UsageStateMsg
   | TrialStateMsg | TrialReportMsg | ApprovalRecordedMsg | RsiRolledBackMsg
   | McpStateMsg | McpConfigMsg | McpAckMsg | ModelConfigMsg | ModelConfigAckMsg
   | SkillStateMsg | SkillConfigMsg
@@ -766,6 +891,8 @@ export type Command =
   | { v: 1; type: "share.export"; path: string; content: string; count: number }
   | { v: 1; type: "feedback.record"; kind: string; task: string; run_id: string; note?: string }
   | { v: 1; type: "boundary.get" }
+  | { v: 1; type: "usage.get" }
+  | { v: 1; type: "usage.set_budget"; daily_token_limit: number }
   | { v: 1; type: "rsi.trigger"; tags?: string[] }
   | { v: 1; type: "rsi.validate"; node_id: string }
   | { v: 1; type: "rsi.trial_start"; node_id: string; scope: string; max_n?: number }

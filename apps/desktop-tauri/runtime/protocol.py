@@ -345,3 +345,10 @@ def feedback_recorded(*, signal: dict[str, Any]) -> dict[str, Any]:
     return {
         "v": PROTOCOL_VERSION, "type": "feedback.recorded", "signal": signal,
     }
+
+
+def usage_state(*, report: dict[str, Any]) -> dict[str, Any]:
+    """运行观察与成本中心：本地 usage/audit 日志的聚合报告。"""
+    return {
+        "v": PROTOCOL_VERSION, "type": "usage.state", "report": report,
+    }

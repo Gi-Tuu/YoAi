@@ -83,6 +83,16 @@ describe("设置中心", () => {
     expect(install).toHaveBeenCalledTimes(1);
   });
 
+  it("关于页：可关闭启动时自动检查更新", () => {
+    const onToggleAutoCheckUpdate = vi.fn();
+    setup({ autoCheckUpdate: true, onToggleAutoCheckUpdate });
+    fireEvent.click(screen.getByText("关于"));
+    const sw = screen.getByRole("switch", { name: "启动时自动检查更新" });
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(sw);
+    expect(onToggleAutoCheckUpdate).toHaveBeenCalledWith(false);
+  });
+
   it("关于页：显示更新失败原因并可重新检查", () => {
     const onCheckUpdate = vi.fn();
     setup({ onCheckUpdate, updateState: { phase: "error", error: "network down" } });

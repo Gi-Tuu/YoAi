@@ -224,6 +224,14 @@ export class IpcClient {
   async getBoundary(): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "boundary.get" });
   }
+
+  async getUsage(): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "usage.get" });
+  }
+
+  async setUsageBudget(dailyTokenLimit: number): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "usage.set_budget", daily_token_limit: dailyTokenLimit });
+  }
   async triggerRsi(tags: string[] = []): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "rsi.trigger", tags });
   }
