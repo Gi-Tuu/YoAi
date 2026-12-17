@@ -1074,58 +1074,60 @@ export default function App() {
                    onDragLeave={onComposerDragLeave}
                    onDrop={onComposerDrop}>
                 {motion && <WorkScene working={working || !!revealId} dark={theme === "dark"} />}
-                <div className="composer-tabs" role="group" aria-label="输入区工具">
-                  <button type="button" className="composer-tab" title="添加附件"
-                          onClick={() => void pickAttachment()}>＋ 附件</button>
-                  <button type="button" className="composer-tab" title="导出当前会话"
-                          onClick={shareConversation}>分享会话</button>
-                  <button type="button" className={`composer-tab${commandTabPulling ? " is-pulling" : ""}`}
-                          title="斜杠指令（也可直接在输入框打 /）"
-                          onClick={openCommandPalette}>指令 /</button>
-                </div>
-                {pending.length > 0 && (
-                  <div className="queue-tabs" role="list" aria-label="待发送队列">
-                    {pending.map((item) => (
-                      <div key={item.id} className="queue-tab" role="listitem">
-                        {editingQueuedId === item.id ? (
-                          <input className="queue-tab-edit" value={editingQueuedText} autoFocus
-                                 aria-label="编辑待发送消息"
-                                 onChange={(e) => setEditingQueuedText(e.target.value)}
-                                 onKeyDown={(e) => {
-                                   if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                                     e.preventDefault();
-                                     commitEditQueued(item.id);
-                                   } else if (e.key === "Escape") {
-                                     e.preventDefault();
-                                     setEditingQueuedId(null);
-                                     setEditingQueuedText("");
-                                   }
-                                 }} />
-                        ) : (
-                          <span className="queue-tab-text" title={item.text}>{item.text}</span>
-                        )}
-                        <div className="queue-tab-actions">
-                          {editingQueuedId === item.id ? (
-                            <>
-                              <button type="button" onClick={() => commitEditQueued(item.id)}
-                                      disabled={!editingQueuedText.trim()}>保存</button>
-                              <button type="button" onClick={() => {
-                                setEditingQueuedId(null);
-                                setEditingQueuedText("");
-                              }}>取消</button>
-                            </>
-                          ) : (
-                            <>
-                              <button type="button" onClick={() => removeQueued(item.id)}>删除</button>
-                              <button type="button" onClick={() => beginEditQueued(item)}>编辑</button>
-                              <button type="button" onClick={() => sendQueuedNow(item.id)}>立马发送</button>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    ))}
+                <div className="composer-top-row">
+                  <div className="composer-tabs" role="group" aria-label="输入区工具">
+                    <button type="button" className="composer-tab" title="添加附件"
+                            onClick={() => void pickAttachment()}>＋ 附件</button>
+                    <button type="button" className="composer-tab" title="导出当前会话"
+                            onClick={shareConversation}>分享会话</button>
+                    <button type="button" className={`composer-tab${commandTabPulling ? " is-pulling" : ""}`}
+                            title="斜杠指令（也可直接在输入框打 /）"
+                            onClick={openCommandPalette}>指令 /</button>
                   </div>
-                )}
+                  {pending.length > 0 && (
+                    <div className="queue-tabs" role="list" aria-label="待发送队列">
+                      {pending.map((item) => (
+                        <div key={item.id} className="queue-tab" role="listitem">
+                          {editingQueuedId === item.id ? (
+                            <input className="queue-tab-edit" value={editingQueuedText} autoFocus
+                                   aria-label="编辑待发送消息"
+                                   onChange={(e) => setEditingQueuedText(e.target.value)}
+                                   onKeyDown={(e) => {
+                                     if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                                       e.preventDefault();
+                                       commitEditQueued(item.id);
+                                     } else if (e.key === "Escape") {
+                                       e.preventDefault();
+                                       setEditingQueuedId(null);
+                                       setEditingQueuedText("");
+                                     }
+                                   }} />
+                          ) : (
+                            <span className="queue-tab-text" title={item.text}>{item.text}</span>
+                          )}
+                          <div className="queue-tab-actions">
+                            {editingQueuedId === item.id ? (
+                              <>
+                                <button type="button" onClick={() => commitEditQueued(item.id)}
+                                        disabled={!editingQueuedText.trim()}>保存</button>
+                                <button type="button" onClick={() => {
+                                  setEditingQueuedId(null);
+                                  setEditingQueuedText("");
+                                }}>取消</button>
+                              </>
+                            ) : (
+                              <>
+                                <button type="button" onClick={() => removeQueued(item.id)}>删除</button>
+                                <button type="button" onClick={() => beginEditQueued(item)}>编辑</button>
+                                <button type="button" onClick={() => sendQueuedNow(item.id)}>立马发送</button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 {composerDropActive && (
                   <div className="composer-drop-hint" role="status">松开放入输入框</div>
                 )}

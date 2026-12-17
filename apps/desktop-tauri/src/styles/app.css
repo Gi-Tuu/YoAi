@@ -493,11 +493,15 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   font-family: var(--mono); font-size: var(--fs-cap); pointer-events: none;
 }
 /* 页签在卡片上沿后方露出，内侧阴影表现遮挡。 */
-.composer-tabs {
-  position: absolute; left: 20px; bottom: calc(100% + 1px); z-index: 2;
-  display: flex; align-items: flex-end; gap: 5px;
+.composer-top-row {
+  position: absolute; left: 20px; right: 20px; bottom: calc(100% + 1px); z-index: 2;
+  display: flex; align-items: flex-end; gap: 12px; pointer-events: none;
 }
-.composer-tab {
+.composer-tabs {
+  position: relative; flex: none;
+  display: flex; align-items: flex-end; gap: 5px; pointer-events: auto;
+}
+.composer-tab, .queue-tab {
   height: 30px; padding: 0 13px; white-space: nowrap;
   border: 1px solid var(--card-line); border-bottom: 0;
   border-radius: 9px 9px 0 0; color: var(--dim);
@@ -512,7 +516,7 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   height: 1px; background: color-mix(in srgb, var(--dim) 35%, var(--card-line));
   pointer-events: none;
 }
-[data-theme="dark"] .composer-tab {
+[data-theme="dark"] .composer-tab, [data-theme="dark"] .queue-tab {
   box-shadow: 0 -3px 10px #0004, inset 0 -6px 7px -5px #000a;
 }
 .composer-tab:is(:hover, :focus-visible) {
@@ -539,25 +543,25 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 .composer-field > button { flex-shrink: 0; align-self: flex-end; }
 .composer-actions { display: flex; align-items: flex-end; gap: 6px; flex-shrink: 0; align-self: flex-end; }
 .queue-tabs {
-  display: flex; gap: 8px; padding: 0 var(--sp-3) 6px; overflow-x: auto;
-  scrollbar-width: none;
+  position: relative; flex: 0 1 auto; min-width: 0; margin-left: auto;
+  display: flex; align-items: flex-end; gap: 5px; overflow-x: auto;
+  pointer-events: auto; scrollbar-width: none;
 }
 .queue-tabs::-webkit-scrollbar { display: none; }
 .queue-tab {
-  display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 360px;
-  padding: 3px 5px 3px 10px; background: var(--surface); border: 1px solid var(--rule);
-  border-left: 2px solid var(--accent); color: var(--ink);
-  font-family: var(--mono); font-size: var(--fs-cap);
+  display: flex; align-items: center; gap: 8px; flex: 0 0 auto; min-width: 0; max-width: 440px;
+  padding: 0 7px 0 13px; color: var(--ink); font-family: var(--font);
 }
+.queue-tab:hover { background: var(--surface); color: var(--ink); }
 .queue-tab-text { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue-tab-edit {
-  min-width: 120px; flex: 1; height: 22px; padding: 0 6px; background: var(--bg);
+  min-width: 120px; width: 180px; flex: 1; height: 22px; padding: 0 6px; background: var(--bg);
   border: 1px solid var(--accent); color: var(--ink); font-family: var(--font);
   font-size: var(--fs-cap); outline: none;
 }
-.queue-tab-actions { display: flex; gap: 3px; flex: none; }
+.queue-tab-actions { display: flex; gap: 2px; flex: none; }
 .queue-tab-actions button {
-  padding: 1px 6px; font-family: var(--mono); font-size: 11px; line-height: 1.5;
+  height: 22px; padding: 0 4px; font-family: var(--font); font-size: 11px; line-height: 1;
   color: var(--dim); background: transparent; border-color: transparent;
 }
 .queue-tab-actions button:hover { color: var(--accent); border-color: var(--rule); background: var(--surface-2); }
