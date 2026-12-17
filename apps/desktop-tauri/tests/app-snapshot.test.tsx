@@ -135,7 +135,7 @@ describe("App snapshot 消费", () => {
     expect(buttons[0]?.closest(".chat-run")?.textContent).toContain("答二");
   });
 
-  it("运行中继续发送进入消息队列，上一轮结束后自动执行", async () => {
+  it("运行中继续发送显示为待发送页签，支持删除/编辑并在结束后自动发送", async () => {
     render(<App />);
     await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
     emit({ v: 1, type: "ready", tools: [], sessions: [], config: {} });
@@ -153,24 +153,74 @@ describe("App snapshot 消费", () => {
     editor.textContent = "第二问";
     fireEvent.input(editor);
     fireEvent.keyDown(editor, { key: "Enter" });
-    await waitFor(() => expect(document.querySelectorAll("[data-turn]")).toHaveLength(2));
-    const run2 = document.querySelectorAll<HTMLElement>("[data-turn]")[1]!.dataset.turn!;
-    expect(screen.getByText("排队中，等上一条完成后自动发送")).toBeTruthy();
-    emit({ v: 1, type: "status", task_id: "t2", run_id: run2, state: "queued", seq: 0 });
+    await screen.findByText("第二问");
+    expect(document.querySelectorAll("[data-turn]")).toHaveLength(1);
+    expect(document.querySelector(".queue-tab")).toBeTruthy();
+    expect(screen.getByText("删除")).toBeTruthy();
+    expect(screen.getByText("编辑")).toBeTruthy();
+    expect(screen.getByText("立马发送")).toBeTruthy();
+
+    editor.textContent = "第三问";
+    fireEvent.input(editor);
+    fireEvent.keyDown(editor, { key: "Enter" });
+    await screen.findByText("第三问");
+    expect(document.querySelectorAll(".queue-tab")).toHaveLength(2);
+    fireEvent.click(screen.getAllByText("删除")[0]!);
+    await waitFor(() => expect(screen.queryByText("第二问")).toBeNull());
+    expect(screen.getByText("第三问")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("编辑"));
+    const editBox = screen.getByLabelText("编辑待发送消息") as HTMLInputElement;
+    expect(editBox.value).toBe("第三问");
+    fireEvent.change(editBox, { target: { value: "第三问改" } });
+    fireEvent.click(screen.getByText("保存"));
+    expect(screen.getByText("第三问改")).toBeTruthy();
 
     emit({ v: 1, type: "final", task_id: "t1", run_id: run1, seq: 1, text: "答一" });
     emit({ v: 1, type: "status", task_id: "t1", run_id: run1, state: "done", seq: 2 });
-    await screen.findByText("答一");
-    expect(screen.getByText("排队中，等上一条完成后自动发送")).toBeTruthy();
-
+    await waitFor(() => expect(document.querySelectorAll("[data-turn]")).toHaveLength(2));
+    await waitFor(() => expect(document.querySelector(".queue-tabs")).toBeNull());
+    const run2 = document.querySelectorAll<HTMLElement>("[data-turn]")[1]!.dataset.turn!;
     emit({ v: 1, type: "status", task_id: "t2", run_id: run2, state: "running", seq: 0 });
-    await waitFor(() => expect(screen.queryByText("排队中，等上一条完成后自动发送")).toBeNull());
-    emit({ v: 1, type: "final", task_id: "t2", run_id: run2, seq: 1, text: "答二" });
+    emit({ v: 1, type: "final", task_id: "t2", run_id: run2, seq: 1, text: "答改" });
     emit({ v: 1, type: "status", task_id: "t2", run_id: run2, state: "done", seq: 2 });
-    await screen.findByText("答二");
+    await screen.findByText("答改");
   });
 
-it("收到 ready + snapshot 后显示会话、输入区和事实", async () => {
+  it("待发送页签的立马发送会取消当前任务并立即发出", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const inv = vi.mocked(invoke);
+    inv.mockClear();
+    render(<App />);
+    await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
+    emit({ v: 1, type: "ready", tools: [], sessions: [], config: {} });
+    emit(snap);
+    await waitFor(() => expect(document.querySelector(".boot-bar")).toBeNull());
+    const editor = screen.getByRole("textbox", { name: "输入任务" });
+    editor.textContent = "旧任务";
+    fireEvent.input(editor);
+    fireEvent.keyDown(editor, { key: "Enter" });
+    await waitFor(() => expect(document.querySelectorAll("[data-turn]")).toHaveLength(1));
+    const run1 = document.querySelector<HTMLElement>("[data-turn]")!.dataset.turn!;
+    emit({ v: 1, type: "status", task_id: "t1", run_id: run1, state: "running", seq: 0 });
+    await screen.findByText("■ 停止");
+    editor.textContent = "插队消息";
+    fireEvent.input(editor);
+    fireEvent.keyDown(editor, { key: "Enter" });
+    await screen.findByText("插队消息");
+    fireEvent.click(screen.getByText("立马发送"));
+    await waitFor(() => expect(document.querySelectorAll("[data-turn]")).toHaveLength(2));
+    expect(document.querySelector(".queue-tabs")).toBeNull();
+    await waitFor(() => {
+      const types = inv.mock.calls.map((call) => {
+        try { return JSON.parse(String((call[1] as { json?: string })?.json ?? "{}")).type; }
+        catch { return ""; }
+      });
+      expect(types).toContain("task.cancel");
+    });
+  });
+
+  it("收到 ready + snapshot 后显示会话、输入区和事实", async () => {
     render(<App />);
     // 等 useEffect 注册 listener（listen 是异步 mock）
     await waitFor(() => expect(listeners.size).toBeGreaterThan(0));

@@ -538,6 +538,29 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 }
 .composer-field > button { flex-shrink: 0; align-self: flex-end; }
 .composer-actions { display: flex; align-items: flex-end; gap: 6px; flex-shrink: 0; align-self: flex-end; }
+.queue-tabs {
+  display: flex; gap: 8px; padding: 0 var(--sp-3) 6px; overflow-x: auto;
+  scrollbar-width: none;
+}
+.queue-tabs::-webkit-scrollbar { display: none; }
+.queue-tab {
+  display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 360px;
+  padding: 3px 5px 3px 10px; background: var(--surface); border: 1px solid var(--rule);
+  border-left: 2px solid var(--accent); color: var(--ink);
+  font-family: var(--mono); font-size: var(--fs-cap);
+}
+.queue-tab-text { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-tab-edit {
+  min-width: 120px; flex: 1; height: 22px; padding: 0 6px; background: var(--bg);
+  border: 1px solid var(--accent); color: var(--ink); font-family: var(--font);
+  font-size: var(--fs-cap); outline: none;
+}
+.queue-tab-actions { display: flex; gap: 3px; flex: none; }
+.queue-tab-actions button {
+  padding: 1px 6px; font-family: var(--mono); font-size: 11px; line-height: 1.5;
+  color: var(--dim); background: transparent; border-color: transparent;
+}
+.queue-tab-actions button:hover { color: var(--accent); border-color: var(--rule); background: var(--surface-2); }
 .queued-wait {
   font-family: var(--mono); font-size: var(--fs-cap); color: var(--dim);
   padding: 4px 0 8px;

@@ -286,11 +286,20 @@ function useFold() {
   return [folded, toggle] as const;
 }
 
+interface QueuedMessage {
+  id: string;
+  text: string;
+  payload: string;
+}
+
 export default function App() {
   const [msgs, setMsgs] = useState<RuntimeMsg[]>([]);
   const [revealId, setRevealId] = useState("");
   const [motion, setMotion] = useState(() => localStorage.getItem("yoai-chat-motion") !== "off");
   const [input, setInput] = useState("");
+  const [pending, setPending] = useState<QueuedMessage[]>([]);
+  const [editingQueuedId, setEditingQueuedId] = useState<string | null>(null);
+  const [editingQueuedText, setEditingQueuedText] = useState("");
   const attachmentsRef = useRef<AttachmentInfo[]>([]);
   const [composerDropActive, setComposerDropActive] = useState(false);
   const [ready, setReady] = useState(false);
@@ -349,6 +358,11 @@ export default function App() {
     }
   }, [theme, applyTheme]);
   const { runs, activeRunId, beginRun, clearApproval, resetRuns } = useTaskStream(msgs);
+  const runList = useMemo(() => [...runs.values()], [runs]);
+  const runningRun = runList.find((run) => run.state === "running");
+  const active = runningRun ?? runs.get(activeRunId);
+  const busy = !!runningRun;
+  const working = busy || runList.some((run) => run.state === "queued");
   // 快照增量消费 + 会话切换检测
   const procRef = useRef(0);
   const currentIdRef = useRef("");
@@ -481,6 +495,9 @@ export default function App() {
         if (currentIdRef.current) {
           setRevealId("");
           resetRuns();
+          setPending([]);
+          setEditingQueuedId(null);
+          setEditingQueuedText("");
         }
         currentIdRef.current = m.current_id;
         stickBottomRef.current = true;
@@ -491,50 +508,94 @@ export default function App() {
     }
   }, [msgs, resetRuns]);
 
+  const startTurn = useCallback((value: string, animate = true) => {
+    setRevealId("");
+    const fly = animate && motion ? prepareFlight() : undefined;
+    const taskId = newId("t"); const runId = newId("r");
+    beginRun(taskId, runId, value);
+    setMsgs([]);   // 事件数组有界：新一轮从零开始（run 视图保留，历史由 snapshot 承担）
+    stickBottomRef.current = true;
+    requestAnimationFrame(() => {
+      scrollToBottom(true);
+      const target = chatScrollRef.current?.querySelector<HTMLElement>(`[data-turn="${runId}"] .user-msg`);
+      if (target) fly?.(target);
+    });
+    return ipc.startTask(taskId, runId, value).catch(error => {
+      setErr(String(error));
+      setMsgs(prev => [...prev, { v: 1, type: "status", task_id: taskId, run_id: runId,
+        seq: -1, state: "failed", detail: String(error) }]);
+    });
+  }, [beginRun, scrollToBottom, motion]);
+
   const send = useCallback(() => {
     const text = input.trim();
     if (!text || !ready) return;
-    setRevealId("");
-    const fly = motion ? prepareFlight() : undefined;
-    const dispatch = (taskId: string, runId: string, value: string) => {
-      void ipc.startTask(taskId, runId, value).catch(error => {
-        setErr(String(error));
-        setMsgs(prev => [...prev, { v: 1, type: "status", task_id: taskId, run_id: runId,
-          seq: -1, state: "failed", detail: String(error) }]);
-      });
-    };
-    const reveal = (id: string) => requestAnimationFrame(() => {
-      scrollToBottom(true);
-      const target = chatScrollRef.current?.querySelector<HTMLElement>(`[data-turn="${id}"] .user-msg`);
-      if (target) fly?.(target);
-    });
     // 斜杠指令走纯文本通道：不拼附件块，runtime 直接执行
-    if (text.startsWith("/")) {
-      const taskId = newId("t"); const runId = newId("r");
-      beginRun(taskId, runId, text);
-      setMsgs([]);
-      stickBottomRef.current = true;
-      reveal(runId);
-      dispatch(taskId, runId, text);
-      composerRef.current?.clear();
-      attachmentsRef.current = [];
-      setInput("");
-      return;
-    }
-    const attachmentBlock = attachmentsRef.current.map((a) =>
+    const slash = text.startsWith("/");
+    const attachmentBlock = slash ? "" : attachmentsRef.current.map((a) =>
       `[附件：${a.name}]\n${a.content.trim() || "(二进制附件，已登记到本地，内容未抽取)"}`
     ).join("\n\n");
-    const finalInput = attachmentBlock ? `${text}\n\n${attachmentBlock}` : text;
-    const taskId = newId("t"); const runId = newId("r");
-    beginRun(taskId, runId, finalInput);
-    setMsgs([]);   // 事件数组有界：新一轮从零开始（run 视图保留，历史由 snapshot 承担）
-    stickBottomRef.current = true;
-    reveal(runId);   // 发消息跳到底部
-    dispatch(taskId, runId, finalInput);
+    const payload = !slash && attachmentBlock ? `${text}\n\n${attachmentBlock}` : text;
+    if (working) {
+      setPending(prev => [...prev, { id: newId("q"), text, payload }]);
+    } else {
+      void startTurn(payload, true);
+    }
     composerRef.current?.clear();
     attachmentsRef.current = [];
     setInput("");
-  }, [input, ready, beginRun, scrollToBottom, motion]);
+  }, [input, ready, working, startTurn]);
+
+  // 当前轮次结束后，自动把页签队列里的第一条真正发出去
+  useEffect(() => {
+    if (working || pending.length === 0) return;
+    const next = pending[0]!;
+    setPending(prev => prev.filter(item => item.id !== next.id));
+    if (editingQueuedId === next.id) {
+      setEditingQueuedId(null);
+      setEditingQueuedText("");
+    }
+    void startTurn(next.payload, false);
+  }, [working, pending, editingQueuedId, startTurn]);
+
+  const removeQueued = useCallback((id: string) => {
+    setPending(prev => prev.filter(item => item.id !== id));
+    if (editingQueuedId === id) {
+      setEditingQueuedId(null);
+      setEditingQueuedText("");
+    }
+  }, [editingQueuedId]);
+
+  const beginEditQueued = useCallback((item: QueuedMessage) => {
+    setEditingQueuedId(item.id);
+    setEditingQueuedText(item.text);
+  }, []);
+
+  const commitEditQueued = useCallback((id: string) => {
+    const nextText = editingQueuedText.trim();
+    if (nextText) {
+      setPending(prev => prev.map(item => item.id === id
+        ? { ...item, text: nextText, payload: nextText } : item));
+    }
+    setEditingQueuedId(null);
+    setEditingQueuedText("");
+  }, [editingQueuedText]);
+
+  const sendQueuedNow = useCallback((id: string) => {
+    const item = pending.find(q => q.id === id);
+    if (!item) return;
+    setPending(prev => prev.filter(q => q.id !== id));
+    if (editingQueuedId === id) {
+      setEditingQueuedId(null);
+      setEditingQueuedText("");
+    }
+    const previous = runningRun;
+    void startTurn(item.payload, false).then(() => {
+      if (previous) {
+        return ipc.cancelTask(previous.taskId, previous.runId).catch(e => setErr(String(e)));
+      }
+    });
+  }, [pending, editingQueuedId, runningRun, startTurn]);
 
   // 对话文本拖拽：选中文字后拖到输入区，插入到光标处（无光标时接在末尾）
   const onChatDragStart = useCallback((e: ReactDragEvent<HTMLDivElement>) => {
@@ -582,9 +643,6 @@ export default function App() {
     void ipc.startTask(taskId, runId, item.input).catch((e) => setErr(String(e)));
   }, [ready, beginRun, scrollToBottom]);
 
-  const runList = useMemo(() => [...runs.values()], [runs]);
-  const runningRun = runList.find((run) => run.state === "running");
-  const active = runningRun ?? runs.get(activeRunId);
   useEffect(() => {
     const frame = requestAnimationFrame(() => scrollToBottom());
     return () => cancelAnimationFrame(frame);
@@ -676,8 +734,6 @@ export default function App() {
     void ipc.regenerate(index, input, taskId, runId).catch((e) => setErr(String(e)));
   }, [beginRun]);
 
-  const busy = !!runningRun;
-  const working = busy || runList.some((run) => run.state === "queued");
   const usage = snap?.context_usage;
   const used = usage ? Math.min(usage.limit, usage.used + Array.from(input).length) : 0;
   const percent = usage ? Math.round(100 * used / usage.limit) : 0;
@@ -1027,6 +1083,49 @@ export default function App() {
                           title="斜杠指令（也可直接在输入框打 /）"
                           onClick={openCommandPalette}>指令 /</button>
                 </div>
+                {pending.length > 0 && (
+                  <div className="queue-tabs" role="list" aria-label="待发送队列">
+                    {pending.map((item) => (
+                      <div key={item.id} className="queue-tab" role="listitem">
+                        {editingQueuedId === item.id ? (
+                          <input className="queue-tab-edit" value={editingQueuedText} autoFocus
+                                 aria-label="编辑待发送消息"
+                                 onChange={(e) => setEditingQueuedText(e.target.value)}
+                                 onKeyDown={(e) => {
+                                   if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                                     e.preventDefault();
+                                     commitEditQueued(item.id);
+                                   } else if (e.key === "Escape") {
+                                     e.preventDefault();
+                                     setEditingQueuedId(null);
+                                     setEditingQueuedText("");
+                                   }
+                                 }} />
+                        ) : (
+                          <span className="queue-tab-text" title={item.text}>{item.text}</span>
+                        )}
+                        <div className="queue-tab-actions">
+                          {editingQueuedId === item.id ? (
+                            <>
+                              <button type="button" onClick={() => commitEditQueued(item.id)}
+                                      disabled={!editingQueuedText.trim()}>保存</button>
+                              <button type="button" onClick={() => {
+                                setEditingQueuedId(null);
+                                setEditingQueuedText("");
+                              }}>取消</button>
+                            </>
+                          ) : (
+                            <>
+                              <button type="button" onClick={() => removeQueued(item.id)}>删除</button>
+                              <button type="button" onClick={() => beginEditQueued(item)}>编辑</button>
+                              <button type="button" onClick={() => sendQueuedNow(item.id)}>立马发送</button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {composerDropActive && (
                   <div className="composer-drop-hint" role="status">松开放入输入框</div>
                 )}
