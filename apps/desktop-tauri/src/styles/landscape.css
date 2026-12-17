@@ -235,8 +235,9 @@
 .chat-content { display: flow-root; }
 /* 回到底部：挂在输入框下沿，像向下垂的页签。 */
 .composer-bottom-tab {
-  position: absolute; top: calc(100% + 1px); right: 22px; z-index: 4;
-  height: 24px; min-width: 38px; padding: 0 12px;
+  /* 与 36px 发送按钮同宽、同右侧内缩，垂线严格对齐 */
+  position: absolute; top: calc(100% + 1px); right: 14px; z-index: 4;
+  height: 24px; width: 36px; min-width: 36px; padding: 0;
   display: inline-flex; align-items: center; justify-content: center;
   border: 1px solid var(--card-line); border-top: 0; border-radius: 0 0 9px 9px;
   background: color-mix(in srgb, var(--surface-2) 70%, var(--surface));
