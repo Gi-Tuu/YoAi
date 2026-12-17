@@ -165,6 +165,7 @@ class Runtime:
         self.seq = Seq()
         self.agent: Any = None
         self.model_id = ""
+        self.model_router: Any = None     # 多模型编排路由器（无编排时为 None）
         self.model_options: dict[str, str] = {}
         self.sessions: Any = None
         self.channel: Any = None          # peer 通讯（通讯页）
@@ -212,7 +213,7 @@ class Runtime:
     def _ensure_agent(self) -> None:
         if self.agent is not None:
             return
-        from yoai.bootstrap import agent_kwargs, available_main_models, build_main_model
+        from yoai.bootstrap import agent_kwargs, available_main_models
         from yoai.user_config import UserConfig
         from yoai.session import SessionManager
         from yoai.project import ProjectStore
@@ -246,7 +247,7 @@ class Runtime:
         self.model_options = available_main_models()
         preferred = UserConfig(data_dir).load().get("desktop_model")
         self.model_id = preferred if isinstance(preferred, str) and preferred in self.model_options else next(iter(self.model_options))
-        provider, _archive = build_main_model(data_dir, model_id=self.model_id)
+        provider, _archive = self._build_model_provider(data_dir, self.model_id)
         self.router = getattr(provider, "router", None)
         agent_kwargs_base = agent_kwargs(data_dir, channel=channel_cb)
         agent_kwargs_base["mcp_manager"] = self.mcp_manager
@@ -534,8 +535,35 @@ class Runtime:
         state["context_budget"] = ctx_budget
         return state
 
+    def _build_model_provider(self, data_dir: Path, model_id: str):
+        """构建主对话模型：openai/responses 走多模型编排，其余/未配置退回旧路径。"""
+        from yoai.bootstrap import build_main_model, build_orchestrated_model
+        if model_id in ("", "openai", "responses"):
+            try:
+                provider, archive, router_model = build_orchestrated_model(
+                    data_dir, model_id=model_id)
+                self.model_router = router_model
+                return provider, archive
+            except Exception as exc:  # noqa: BLE001 - 编排异常不拖垮启动
+                _log(f"model orchestration unavailable, fallback: {exc}")
+        self.model_router = None
+        return build_main_model(data_dir, model_id=model_id)
+
+    def _model_config_view(self, cfg: Any) -> dict[str, Any]:
+        """模型配置页视图：脱敏配置 + 各供应商最近 7 天健康/熔断状态。"""
+        view = cfg.masked()
+        try:
+            from yoai.model_failover import ModelHealthStore
+            cooldowns = (self.model_router.breaker_snapshot()
+                         if getattr(self, "model_router", None) is not None else {})
+            ids = [str(p.get("id", "")) for p in view.get("providers", [])]
+            view["health"] = ModelHealthStore(_data_dir()).summary(
+                ids, days=7, cooldowns=cooldowns)
+        except Exception:  # noqa: BLE001 - 健康统计失败不影响配置读取
+            view["health"] = {}
+        return view
+
     async def _select_model(self, model_id: str) -> None:
-        from yoai.bootstrap import build_main_model
         from yoai.user_config import UserConfig
 
         self._ensure_agent()
@@ -545,7 +573,7 @@ class Runtime:
         if model_id == self.model_id:
             return
         data_dir = _data_dir()
-        provider, _archive = build_main_model(data_dir, model_id=model_id)
+        provider, _archive = self._build_model_provider(data_dir, model_id)
         UserConfig(data_dir).save({"desktop_model": model_id})
         self.sessions.replace_model_factory(lambda: provider)
         self.agent = self.sessions.current_agent()
@@ -557,14 +585,14 @@ class Runtime:
         """按当前环境变量重建主对话模型；有任务在跑时不打断。"""
         if self.agent is None or any(not t.done() for t in self.tasks.values()):
             return False
-        from yoai.bootstrap import available_main_models, build_main_model
+        from yoai.bootstrap import available_main_models
         from yoai.user_config import UserConfig
         self.model_options = available_main_models()
         data_dir = _data_dir()
         saved = UserConfig(data_dir).load().get("desktop_model")
         model_id = saved if isinstance(saved, str) and saved in self.model_options \
             else next(iter(self.model_options))
-        provider, _archive = build_main_model(data_dir, model_id=model_id)
+        provider, _archive = self._build_model_provider(data_dir, model_id)
         self.sessions.replace_model_factory(lambda: provider)
         self.agent = self.sessions.current_agent()
         self.model_id = model_id
@@ -578,7 +606,19 @@ class Runtime:
         cfg = ModelConfig(_data_dir())
         try:
             if typ == "model.config_get":
-                await self.send(model_config(config=cfg.masked()))
+                await self.send(model_config(config=self._model_config_view(cfg)))
+                return
+
+            if typ == "model.routing_set":
+                roles = cmd.get("roles") if isinstance(cmd.get("roles"), dict) else {}
+                fallback_ids = cmd.get("fallback_ids") if isinstance(cmd.get("fallback_ids"), list) else []
+                cfg.save_routing(roles, fallback_ids)
+                cfg.apply_to_env()
+                rebuilt = await self._rebuild_main_model()
+                msg = "模型编排已保存并生效" if rebuilt else "模型编排已保存（有任务在运行，空闲后生效）"
+                await self.send(model_config_ack(
+                    message=msg, config=self._model_config_view(cfg),
+                ))
                 return
 
             if typ == "model.provider_switch":
@@ -590,7 +630,7 @@ class Runtime:
                 name = active.get("name", "") if active else ""
                 await self.send(model_config_ack(
                     message=f"已切换到供应商：{name}" if name else "已切换供应商",
-                    config=cfg.masked(),
+                    config=self._model_config_view(cfg),
                 ))
                 return
 
@@ -600,7 +640,7 @@ class Runtime:
                 cfg.apply_to_env()
                 await self._rebuild_main_model()
                 await self.send(model_config_ack(
-                    message="供应商已删除", config=cfg.masked(),
+                    message="供应商已删除", config=self._model_config_view(cfg),
                 ))
                 return
 
@@ -617,7 +657,7 @@ class Runtime:
                 ok, detail = await asyncio.to_thread(self._test_model_config, patch)
                 await self.send(model_config_ack(
                     message=f"连接{'成功' if ok else '失败'}：{detail}",
-                    config=cfg.masked(),
+                    config=self._model_config_view(cfg),
                 ))
                 return
 
@@ -637,7 +677,7 @@ class Runtime:
             # 重建主对话模型：有任务在跑时不打断（与 _select_model 同口径）
             await self._rebuild_main_model()
             await self.send(model_config_ack(
-                message="模型配置已保存并生效", config=cfg.masked(),
+                message="模型配置已保存并生效", config=self._model_config_view(cfg),
             ))
         except (ValueError, OSError) as exc:
             await self.send(error("model", f"模型配置操作失败：{exc}"))
@@ -2366,7 +2406,8 @@ class Runtime:
                 await self.send(mcp_ack(message="MCP 已重新加载"))
                 await self.send(mcp_state(status=self.mcp_manager.status()))
         elif typ in ("model.config_get", "model.config_set", "model.config_test",
-                     "model.provider_switch", "model.provider_delete"):
+                     "model.provider_switch", "model.provider_delete",
+                     "model.routing_set"):
             await self._handle_model_config(typ, cmd)
         elif typ == "rsi.meta_status":
             if self.meta_evolution is None:

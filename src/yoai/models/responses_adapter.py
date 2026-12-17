@@ -65,6 +65,7 @@ class ResponsesAdapter(PeerAdapter):
         timeout_s: float | None = None,
         store: bool | None = None,
         retries: int | None = None,
+        provider_config: dict[str, Any] | None = None,
     ) -> None:
         if timeout_s is None:
             try:
@@ -81,9 +82,21 @@ class ResponsesAdapter(PeerAdapter):
             store = os.environ.get("YOAI_RESPONSES_STORE", "0").strip() == "1"
         self.store = store
         self.retries = max(0, retries)
+        # 多模型编排：传入 provider_config 时绑定这一份供应商档案，不读共享环境变量。
+        self._provider_config = dict(provider_config) if isinstance(provider_config, dict) else None
 
     # --- 配置 ---
     def _config(self) -> tuple[str, str, str, dict[str, str]]:
+        if self._provider_config is not None:
+            raw_headers = self._provider_config.get("headers")
+            headers = ({str(k): str(v) for k, v in raw_headers.items()}
+                       if isinstance(raw_headers, dict) else {})
+            return (
+                str(self._provider_config.get("base_url", "") or "").strip().rstrip("/"),
+                str(self._provider_config.get("api_key", "") or "").strip(),
+                str(self._provider_config.get("model", "") or "").strip(),
+                headers,
+            )
         base = os.environ.get("YOAI_RESPONSES_BASE_URL", "").strip().rstrip("/")
         key = os.environ.get("YOAI_RESPONSES_API_KEY", "").strip()
         model = os.environ.get("YOAI_RESPONSES_MODEL", "").strip()

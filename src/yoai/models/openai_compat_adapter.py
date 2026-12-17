@@ -117,6 +117,7 @@ class OpenAICompatAdapter(PeerAdapter):
         max_tokens: int | None = None,   # None=读 YOAI_MAX_TOKENS，默认 32000
         temperature: float | None = None,
         transport_retries: int | None = None,
+        provider_config: dict[str, Any] | None = None,
     ) -> None:
         if timeout_s is None:
             try:
@@ -130,6 +131,9 @@ class OpenAICompatAdapter(PeerAdapter):
             except ValueError:
                 transport_retries = 2
         self.env_path = Path(env_path)
+        # 多模型编排：传入 provider_config 时绑定这一份供应商档案，
+        # 不再依赖共享环境变量（多供应商/故障转移时每个适配器各用各的）。
+        self._provider_config = dict(provider_config) if isinstance(provider_config, dict) else None
         # max_tokens 是单次模型输出上限（含 tool_calls 的 arguments JSON）。
         # 默认 1024 会让"把整份源码写进 proj_write(content=...)"这类调用被截断：
         # JSON 参数没写完 → 解析成空 {} → 工具报"path/content 必填"（2026-11-25 实测）。
@@ -157,6 +161,12 @@ class OpenAICompatAdapter(PeerAdapter):
         self.stream_round = -1
 
     def _config(self) -> tuple[str, str, str]:
+        if self._provider_config is not None:
+            return (
+                str(self._provider_config.get("base_url", "") or "").strip().rstrip("/"),
+                str(self._provider_config.get("api_key", "") or "").strip(),
+                str(self._provider_config.get("model", "") or "").strip(),
+            )
         env = read_env_file(self.env_path)
         # 环境变量覆盖：仅当显式设置时才生效，用于评测切换网关而不改桌面默认配置。
         # 三个变量必须同时设置才整体覆盖，避免只改了 key 却用旧 base_url 的错配。

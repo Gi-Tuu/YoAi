@@ -46,6 +46,18 @@ class ExpertModelProvider:
         """转发 base provider 的真实累计用量（证据采集读这里）。"""
         return getattr(self.base, "total_usage", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
 
+    def for_role(self, role: str) -> "ExpertModelProvider":
+        """返回绑定到模型编排角色（压缩/子代理等）的代理，共享底层的用量统计。"""
+        fn = getattr(self.base, "for_role", None)
+        if not callable(fn):
+            return self
+        try:
+            bound = fn(role)
+        except Exception:  # noqa: BLE001 - 角色绑定失败退回主对话模型，不拖垮主流程
+            return self
+        clone = ExpertModelProvider(bound, self.router, self.archive)
+        return clone
+
     @property
     def last_expert_id(self) -> str | None:
         return self.last_decision.selected_id if self.last_decision else None

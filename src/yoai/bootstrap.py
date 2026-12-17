@@ -245,6 +245,13 @@ def build_main_model(data_dir=None, *, model_id: str = ""):
         base = DemoModel()
 
     # 进化档案 + 节能路由：给主对话一个"谁执行"的真实决策
+    return _wrap_expert_provider(base, data_dir)
+
+
+def _wrap_expert_provider(base, data_dir=None):
+    """给任意 ModelProvider 套上进化档案 + 节能路由包装（主/编排路径共用）。"""
+    from yoai.evolution import EvolutionArchive, ExpertRouter, ExpertSpec
+    from yoai.models import ExpertModelProvider
     from yoai.agent import _default_data_dir
     archive = EvolutionArchive(
         (data_dir or _default_data_dir()) / "evolution" / "evolution.json",
@@ -268,6 +275,29 @@ def build_main_model(data_dir=None, *, model_id: str = ""):
             profiles = None
     router = ExpertRouter(archive, profiles=profiles)
     return ExpertModelProvider(base, router, archive), archive
+
+
+def build_orchestrated_model(data_dir=None, *, model_id: str = "", **router_kwargs):
+    """多模型编排主模型：角色分工 + 故障转移路由器 + 进化专家包装。
+
+    返回 (provider, archive, router)。没有可用的编排供应商（例如 model_id=demo、
+    未配置任何供应商或路由表为空）时，自动退回旧的 build_main_model 行为。
+    """
+    from yoai.agent import _default_data_dir
+    if model_id == "demo":
+        provider, archive = build_main_model(data_dir, model_id=model_id)
+        return provider, archive, None
+    from yoai.model_failover import build_router_from_config
+    root_dir = data_dir or _default_data_dir()
+    try:
+        router_model = build_router_from_config(root_dir, **router_kwargs)
+    except Exception:  # noqa: BLE001 - 编排配置坏了不能拖垮启动，退回旧单供应商路径
+        router_model = None
+    if router_model is None:
+        provider, archive = build_main_model(data_dir, model_id=model_id)
+        return provider, archive, None
+    provider, archive = _wrap_expert_provider(router_model, data_dir)
+    return provider, archive, router_model
 
 
 def resolve_model_name(provider) -> str:

@@ -182,7 +182,7 @@ async def _run_isolated_flow(agent, full_task: str, timeout: float):
     返回 (result, extra, suffix)。隔离不可用时回退普通执行，extra 如实标注。"""
     async def fallback(note: str):
         result = await asyncio.wait_for(run_subagent_task(
-            agent.model, getattr(agent, "_all_tool_specs", []) or [], full_task,
+            _role_model(agent, "subagent"), getattr(agent, "_all_tool_specs", []) or [], full_task,
             policy=getattr(agent, "_policy", None),
             channel=getattr(agent, "_channel", None),
             router=getattr(agent, "_router", None),
@@ -227,7 +227,7 @@ async def _run_isolated_flow(agent, full_task: str, timeout: float):
             "路径仍写相对路径。完成时在结果中列出改过的文件；宿主会把改动以"
             "补丁方式应用回主工作区（冲突时保留副本并报告路径，不强行覆盖）。")
         result = await run_subagent_task(
-            agent.model, specs, note_task,
+            _role_model(agent, "subagent"), specs, note_task,
             policy=getattr(agent, "_policy", None),
             channel=getattr(agent, "_channel", None),
             router=getattr(agent, "_router", None),
@@ -262,6 +262,19 @@ async def _run_isolated_flow(agent, full_task: str, timeout: float):
     if not extra.get("worktree"):
         _remove_worktree(root, wt, tmpdir)
     return result, extra, suffix
+
+
+def _role_model(agent: Any, role: str) -> Any:
+    """取该角色绑定的模型（多模型编排）；普通单模型路径退回 agent.model。"""
+    fn = getattr(agent, "model_for_role", None)
+    if callable(fn):
+        try:
+            bound = fn(role)
+            if bound is not None:
+                return bound
+        except Exception:  # noqa: BLE001
+            pass
+    return agent.model
 
 
 async def run_subagent_task(model, specs, task: str, *, policy=None, channel=None,
@@ -398,7 +411,7 @@ async def _delegate(agent, full_task: str, timeout: float,
         return await asyncio.wait_for(_run_isolated_flow(agent, full_task, timeout), timeout)
     result = await asyncio.wait_for(
         run_subagent_task(
-            agent.model,
+            _role_model(agent, "subagent"),
             getattr(agent, "_all_tool_specs", []) or [],
             full_task,
             policy=getattr(agent, "_policy", None),

@@ -11,7 +11,7 @@ const EVENT_LABELS: Record<string, string> = {
   tool_discovered: "发现工具", tool_composed: "组合工具",
   code_tool_created: "创建代码工具", code_tool_retired: "停用代码工具",
   context_compacted: "压缩上下文", memories_recalled: "召回记忆",
-  subagent_completed: "子代理",
+  subagent_completed: "子代理", model_failover: "模型切换",
   plan_revised: "修订计划", tier_changed: "切换档位",
   budget_exceeded: "预算超限", error: "出错", done: "完成",
 };
@@ -34,6 +34,14 @@ function describe(e: ProcEvent): { label: string; text: string; kind: string } {
     const iso = d.isolated ? (merged ? `［隔离·已合并 ${merged} 文件］` : "［隔离］") : "";
     return { label, kind: "step", text:
       `${mark} ${String(d.task ?? "")}（工具：${tools || "无"}）${iso}` };
+  }
+  if (e.name === "model_failover") {
+    const role = String(d.role_label ?? "主对话");
+    const from = String(d.from_name ?? d.from_id ?? "主供应商");
+    const to = String(d.to_name ?? d.to_id ?? "备用供应商");
+    const reason = String(d.reason ?? d.status ?? "");
+    return { label, kind: "step",
+      text: `${role}：${from} 调用失败 → 已自动切到 ${to}${reason ? `（${reason}）` : ""}` };
   }
   if (e.name === "tool_call") return { label, text: `${d.tool ?? ""} ${formatValue(d.arguments)}`, kind: "step" };
   if (e.name === "tool_result") return { label, text: `${d.tool ?? ""} ${formatValue(d.result ?? "")}`, kind: "result" };
@@ -120,11 +128,14 @@ function ProgressFeed({ events, live }: { events: ProcEvent[]; live: boolean }) 
       const action = actions[tool] ?? tool;
       const result = e.name === "tool_result";
       const failed = result && (e.data.ok === false || !!e.data.error);
+      const failoverText = e.name === "model_failover"
+        ? `${String(e.data.from_name ?? e.data.from_id ?? "主供应商")} → ${String(e.data.to_name ?? e.data.to_id ?? "备用供应商")}`
+        : "";
       return <div key={e.seq}>
         {e.name === "tool_call" && typeof note === "string" && <p>{note}</p>}
-        <div className="progress-action" title={tool}>
+        <div className="progress-action" title={tool || failoverText}>
           <span aria-hidden="true">{result ? failed ? "!" : "↳" : "›_"}</span>
-          {failed ? "工具出错" : EVENT_LABELS[e.name]} {action}
+          {failed ? "工具出错" : EVENT_LABELS[e.name]} {e.name === "model_failover" ? failoverText : action}
         </div>
       </div>;
     })}

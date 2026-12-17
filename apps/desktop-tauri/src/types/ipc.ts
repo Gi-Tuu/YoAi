@@ -240,7 +240,7 @@ export type EventName =
   | "tool_composed" | "code_tool_created" | "code_tool_retired"
   | "context_compacted" | "memories_recalled" | "host_state"
   | "plan_revised" | "tier_changed" | "budget_exceeded" | "error" | "done"
-  | "thinking" | "delta";
+  | "thinking" | "delta" | "model_failover";
 
 export interface EventMsg extends BaseMsg {
   type: "event";
@@ -800,6 +800,21 @@ export interface FileContentMsg extends BaseMsg {
   truncated: boolean;
 }
 
+export interface ModelHealthInfo {
+  attempts: number;
+  successes: number;
+  failures: number;
+  success_rate: number | null;
+  avg_latency_ms: number | null;
+  last_status: string;
+  last_error: string;
+  last_at?: number | null;
+  last_latency_ms?: number | null;
+  cooldown_remaining_s: number;
+  consecutive_failures: number;
+  state: "unknown" | "ok" | "degraded" | "cooldown";
+}
+
 export interface ModelProviderInfo {
   id: string;
   name: string;
@@ -824,6 +839,12 @@ export interface ModelConfigInfo {
   name?: string;
   active_id?: string;
   providers?: ModelProviderInfo[];
+  /** 多模型编排：角色 -> 供应商 id（空串表示跟随主对话/不启用） */
+  roles?: { main?: string; compaction?: string; subagent?: string; vision?: string };
+  /** 主供应商失败后的回退顺序（provider id） */
+  fallback_ids?: string[];
+  /** 各供应商最近 7 天健康状态（key 为 provider id） */
+  health?: Record<string, ModelHealthInfo>;
 }
 
 export interface ModelConfigMsg extends BaseMsg {
@@ -944,6 +965,7 @@ export type Command =
       provider_id?: string }
   | { v: 1; type: "model.provider_switch"; provider_id: string }
   | { v: 1; type: "model.provider_delete"; provider_id: string }
+  | { v: 1; type: "model.routing_set"; roles: Record<string, string>; fallback_ids: string[] }
   | { v: 1; type: "config.get" }
   | { v: 1; type: "config.set"; patch: Record<string, unknown> }
   | { v: 1; type: "approval.reply"; task_id: string; run_id: string; allow: boolean }

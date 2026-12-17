@@ -771,6 +771,18 @@ class YoAiAgent:
                 "用户目标与关键约束、已确认的事实与数据、已完成的工具调用及其关键结果、"
                 "尚未解决的问题；去掉寒暄与重复。只输出摘要本身，不要分点标题。")
 
+    def model_for_role(self, role: str):
+        """取模型编排里某角色绑定的模型代理；普通单供应商路径原样返回主模型。"""
+        fn = getattr(self.model, "for_role", None)
+        if callable(fn):
+            try:
+                bound = fn(role)
+                if bound is not None:
+                    return bound
+            except Exception:  # noqa: BLE001 - 角色绑定失败回退主模型
+                pass
+        return self.model
+
     async def compact_now(self, instruction: str = "") -> dict[str, Any]:
         """手工 /compact：无视水位，把当前全部可见上下文压成一份摘要并写回记忆。
 
@@ -789,7 +801,7 @@ class YoAiAgent:
             extra = str(instruction or "").strip()
             if extra:
                 system += f"\n用户额外要求（必须优先保留）：{extra}"
-            resp = await self.model.achat(
+            resp = await self.model_for_role("compaction").achat(
                 [{"role": "system", "content": system},
                  {"role": "user", "content": plan["text"]}],
                 tools=None, tier="standard")
@@ -832,7 +844,7 @@ class YoAiAgent:
             if not plan:
                 return None
             system_base = self._summary_system_prompt()
-            resp = await self.model.achat(
+            resp = await self.model_for_role("compaction").achat(
                 [{"role": "system", "content": system_base},
                  {"role": "user", "content": plan["text"]}],
                 tools=None, tier="standard")
@@ -900,6 +912,10 @@ class YoAiAgent:
                 if callable(drain_x):
                     out.extend(YoAiEvent(_YoAiType("delta"), {"round": r, "text": t})
                                for r, t in drain_x() if t)
+                drain_n = getattr(model, "drain_notices", None)
+                if callable(drain_n):
+                    out.extend(YoAiEvent(_YoAiType("model_failover"), dict(n or {}))
+                               for n in drain_n() if isinstance(n, dict))
                 if self._subagent_events:
                     out.extend(self._subagent_events)
                     self._subagent_events = []

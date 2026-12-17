@@ -239,5 +239,54 @@ describe("模型配置页", () => {
     spy.mockRestore();
     confirmSpy.mockRestore();
   });
+
+  it("模型编排：角色回填、回退链排序、健康状态与保存命令", async () => {
+    const spy = vi.spyOn(ipc, "send").mockImplementation(async (m: unknown) => { sent.push(m as Record<string, unknown>); });
+    const providers = [
+      { id: "p-a", name: "供应商A", backend: "openai", base_url: "https://a.example.test/v1",
+        api_key: "sk-***1111", model: "model-a", configured: true, active: true },
+      { id: "p-b", name: "供应商B", backend: "openai", base_url: "https://b.example.test/v1",
+        api_key: "sk-***2222", model: "model-b", configured: true, active: false },
+      { id: "p-c", name: "供应商C", backend: "openai", base_url: "https://c.example.test/v1",
+        api_key: "sk-***3333", model: "model-c", configured: true, active: false },
+    ];
+    await openModelPage();
+    await act(async () => {
+      emit({ v: 1, type: "model.config", config: {
+        backend: "openai", base_url: "https://a.example.test/v1", api_key: "sk-***1111",
+        model: "model-a", configured: true, active_id: "p-a", providers,
+        roles: { main: "p-a", compaction: "p-b", subagent: "", vision: "" },
+        fallback_ids: ["p-b", "p-c"],
+        health: {
+          "p-a": { attempts: 10, successes: 9, failures: 1, success_rate: 90,
+            avg_latency_ms: 1234, last_status: "ok", last_error: "", cooldown_remaining_s: 0,
+            consecutive_failures: 0, state: "ok" },
+          "p-b": { attempts: 3, successes: 1, failures: 2, success_rate: 33.3,
+            avg_latency_ms: 2345, last_status: "http_402", last_error: "余额不足",
+            cooldown_remaining_s: 42, consecutive_failures: 1, state: "cooldown" },
+        },
+      } });
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    expect((screen.getByLabelText("上下文压缩角色") as HTMLSelectElement).value).toBe("p-b");
+    expect((screen.getByLabelText("子代理角色") as HTMLSelectElement).value).toBe("");
+    expect((screen.getByLabelText("视觉角色") as HTMLSelectElement).value).toBe("");
+    expect((screen.getByLabelText("回退 供应商B") as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText("回退 供应商C") as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText(/90% · 1234ms/)).toBeTruthy();
+    expect(screen.getAllByText(/冷却中 42s/).length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "上移 供应商C" }));
+    fireEvent.change(screen.getByLabelText("子代理角色"), { target: { value: "p-c" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存编排" }));
+    await waitFor(() => expect(sent.some((s) => s.type === "model.routing_set")).toBe(true));
+    expect(sent.find((s) => s.type === "model.routing_set")).toMatchObject({
+      type: "model.routing_set",
+      roles: { compaction: "p-b", subagent: "p-c", vision: "" },
+      fallback_ids: ["p-c", "p-b"],
+    });
+    spy.mockRestore();
+  });
 });
 

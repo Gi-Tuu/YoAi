@@ -300,6 +300,9 @@ export class IpcClient {
   async deleteModelProvider(providerId: string): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "model.provider_delete", provider_id: providerId });
   }
+  async setModelRouting(cfg: { roles: Record<string, string>; fallback_ids: string[] }): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "model.routing_set", ...cfg });
+  }
   async getSkillStatus(): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "skill.status" });
   }

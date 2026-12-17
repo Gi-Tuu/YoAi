@@ -23,6 +23,9 @@ from urllib.parse import urlparse
 _LOCK = threading.RLock()
 _VALID_BACKENDS = {"openai", "responses"}
 _FIELDS = ("backend", "base_url", "api_key", "model", "headers", "context_window")
+# 多模型编排角色：main=主对话，其余留空表示跟随主对话（vision 留空表示不启用视觉网关）。
+ROLE_KEYS = ("main", "compaction", "subagent", "vision")
+_ROUTED_ROLES = ("compaction", "subagent", "vision")
 
 
 def mask_key(key: str) -> str:
@@ -134,6 +137,25 @@ class ModelConfig:
         else:
             for k in _FIELDS:
                 data.setdefault(k, "" if k != "headers" else {})
+        # 多模型编排：角色引用与回退链白名单化，删掉供应商后旧引用自动失效。
+        provider_ids = {p["id"] for p in providers}
+        raw_roles = data.get("roles") if isinstance(data.get("roles"), dict) else {}
+        roles: dict[str, str] = {}
+        for role in ROLE_KEYS:
+            if role == "main":
+                roles[role] = active_id
+                continue
+            pid = str(raw_roles.get(role, "") or "").strip()
+            roles[role] = pid if pid in provider_ids else ""
+        raw_fallback = data.get("fallback_ids")
+        fallback_ids: list[str] = []
+        if isinstance(raw_fallback, list):
+            for item in raw_fallback:
+                pid = str(item or "").strip()
+                if pid and pid in provider_ids and pid != active_id and pid not in fallback_ids:
+                    fallback_ids.append(pid)
+        data["roles"] = roles
+        data["fallback_ids"] = fallback_ids
         return data
 
     @staticmethod
@@ -153,8 +175,12 @@ class ModelConfig:
             for k in _FIELDS:
                 data[k] = {} if k == "headers" else ""
             data["name"] = ""
+            if isinstance(data.get("roles"), dict):
+                data["roles"]["main"] = ""
             return
         data["active_id"] = active["id"]
+        if isinstance(data.get("roles"), dict):
+            data["roles"]["main"] = active["id"]
         for k in _FIELDS:
             data[k] = active.get(k, {} if k == "headers" else "")
         data["name"] = active.get("name", "")
@@ -264,6 +290,10 @@ class ModelConfig:
             if target is None:
                 raise ValueError("供应商不存在")
             data["providers"] = [p for p in data["providers"] if p["id"] != pid]
+            for role in _ROUTED_ROLES:
+                if data["roles"].get(role) == pid:
+                    data["roles"][role] = ""
+            data["fallback_ids"] = [x for x in data["fallback_ids"] if x != pid]
             if data["active_id"] == pid:
                 next_active = data["providers"][0] if data["providers"] else None
                 self._sync_active(data, next_active)
@@ -272,6 +302,76 @@ class ModelConfig:
                 self._sync_active(data, active)
             self._write(data)
             return data
+
+    # ---- 多模型编排：角色分工 + 回退链 --------------------------------
+
+    def save_routing(self, roles: dict[str, Any] | None = None,
+                     fallback_ids: list[Any] | None = None) -> dict[str, Any]:
+        """保存角色分工与主模型故障回退顺序。
+
+        roles 只需传 compaction/subagent/vision；main 恒等于 active_id。
+        fallback_ids 只保留存在、已配置且不是当前主供应商的档案，顺序即尝试顺序。
+        """
+        with _LOCK:
+            data = self._normalized()
+            provider_ids = {p["id"] for p in data["providers"]}
+            if isinstance(roles, dict):
+                for role in _ROUTED_ROLES:
+                    if role in roles:
+                        pid = str(roles.get(role, "") or "").strip()
+                        data["roles"][role] = pid if pid in provider_ids else ""
+            data["roles"]["main"] = data["active_id"]
+            if fallback_ids is not None:
+                ordered: list[str] = []
+                if isinstance(fallback_ids, (list, tuple)):
+                    for item in fallback_ids:
+                        pid = str(item or "").strip()
+                        if (pid and pid in provider_ids and pid != data["active_id"]
+                                and pid not in ordered):
+                            ordered.append(pid)
+                data["fallback_ids"] = ordered
+            self._write(data)
+            return data
+
+    def routing(self) -> dict[str, Any]:
+        """运行时用的路由表：每个角色 → 按尝试顺序排列的 provider id 列表。"""
+        data = self._normalized()
+        valid = [p["id"] for p in data["providers"] if _configured(p)]
+        valid_set = set(valid)
+        active = data["active_id"] if data["active_id"] in valid_set else ""
+        fallback = [pid for pid in data["fallback_ids"]
+                    if pid in valid_set and pid != active]
+        routes: dict[str, list[str]] = {}
+        for role in ROLE_KEYS:
+            first = data["roles"].get(role, "")
+            if role == "vision":
+                if not first:
+                    routes[role] = []
+                    continue
+            if role == "main":
+                routes[role] = ([active] if active else []) + [
+                    pid for pid in fallback if pid != active
+                ]
+                continue
+            chain: list[str] = []
+            if first in valid_set:
+                chain.append(first)
+            elif active:
+                chain.append(active)
+            for pid in fallback + ([active] if active else []):
+                if pid in valid_set and pid not in chain:
+                    chain.append(pid)
+            routes[role] = chain
+        return {
+            "roles": dict(data["roles"]),
+            "fallback_ids": list(data["fallback_ids"]),
+            "routes": routes,
+            "providers": data["providers"],
+            "active_id": active,
+        }
+
+    def route_for_role(self, role: str) -> list[str]:
+        return list(self.routing().get("routes", {}).get(str(role or "main"), []))
 
     def resolve_key(self, provider_id: str | None, api_key: str = "") -> str:
         """测试连接用：把空串 / 脱敏串还原成 provider 已保存的真 key。
@@ -331,6 +431,8 @@ class ModelConfig:
         out["active_id"] = data["active_id"]
         out["providers"] = [self._public_provider(p, data["active_id"])
                             for p in data["providers"]]
+        out["roles"] = dict(data["roles"])
+        out["fallback_ids"] = list(data["fallback_ids"])
         return out
 
     def apply_to_env(self) -> None:
@@ -342,9 +444,25 @@ class ModelConfig:
                 for k in ("YOAI_BASE_URL", "YOAI_API_KEY", "YOAI_MODEL",
                           "YOAI_RESPONSES_BASE_URL", "YOAI_RESPONSES_API_KEY",
                           "YOAI_RESPONSES_MODEL", "YOAI_RESPONSES_HEADERS",
-                          "YOAI_MODEL_BACKEND", "YOAI_MODEL_CONTEXT_WINDOW"):
+                          "YOAI_MODEL_BACKEND", "YOAI_MODEL_CONTEXT_WINDOW",
+                          "YOAI_VISION_BASE_URL", "YOAI_VISION_API_KEY",
+                          "YOAI_VISION_MODEL"):
                     os.environ.pop(k, None)
             return
+        # 角色「视觉」单独注入 YOAI_VISION_*，供 computer_agent 的视觉通道使用。
+        vision_id = data["roles"].get("vision", "")
+        vision = self._find(data["providers"], vision_id) if vision_id else None
+        v_base = str((vision or {}).get("base_url", "")).strip()
+        v_key = str((vision or {}).get("api_key", "")).strip()
+        v_model = str((vision or {}).get("model", "")).strip()
+        if vision is not None and _configured(vision):
+            os.environ["YOAI_VISION_BASE_URL"] = v_base
+            os.environ["YOAI_VISION_API_KEY"] = v_key
+            os.environ["YOAI_VISION_MODEL"] = v_model
+        else:
+            for k in ("YOAI_VISION_BASE_URL", "YOAI_VISION_API_KEY",
+                      "YOAI_VISION_MODEL"):
+                os.environ.pop(k, None)
         backend = str(active.get("backend", "openai")).strip().lower() or "openai"
         base = str(active.get("base_url", "")).strip()
         key = str(active.get("api_key", "")).strip()
@@ -369,8 +487,13 @@ class ModelConfig:
             else:
                 os.environ.pop("YOAI_RESPONSES_HEADERS", None)
             os.environ["YOAI_MODEL_BACKEND"] = "responses"
+            for k in ("YOAI_BASE_URL", "YOAI_API_KEY", "YOAI_MODEL"):
+                os.environ.pop(k, None)
         else:
             os.environ["YOAI_BASE_URL"] = base
             os.environ["YOAI_API_KEY"] = key
             os.environ["YOAI_MODEL"] = model
             os.environ.pop("YOAI_MODEL_BACKEND", None)
+            for k in ("YOAI_RESPONSES_BASE_URL", "YOAI_RESPONSES_API_KEY",
+                      "YOAI_RESPONSES_MODEL", "YOAI_RESPONSES_HEADERS"):
+                os.environ.pop(k, None)

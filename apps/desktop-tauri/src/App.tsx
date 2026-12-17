@@ -218,6 +218,20 @@ function ChatRun({ run, revealing, finish, follow, canRegenerate, onApproval, on
           </div>
         ))}
 
+      {/* 多模型编排：自动故障转移时在对话里直接给出提示 */}
+      {run.events.filter((e) => e.name === "model_failover").map((e) => {
+        const d = e.data;
+        const role = String(d.role_label ?? "主对话");
+        const from = String(d.from_name ?? d.from_id ?? "主供应商");
+        const to = String(d.to_name ?? d.to_id ?? "备用供应商");
+        const reason = String(d.reason ?? d.status ?? "");
+        return (
+          <div key={`failover-${e.seq}`} className="run-failover" role="status">
+            ↪ {role}：{from} 调用失败，已自动切到 {to}{reason ? `（${reason}）` : ""}
+          </div>
+        );
+      })}
+
       {run.finalText && <FinalAnswer text={run.finalText} revealing={revealing} finish={finish} follow={follow} />}
       {!revealing && run.finalText && (
         <MessageActions role="assistant" onCopy={() => onCopy(run.finalText)}

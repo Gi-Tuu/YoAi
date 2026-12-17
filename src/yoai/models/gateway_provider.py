@@ -35,6 +35,10 @@ class GatewayModelProvider:
         self.reask_on_stall = bool(reask_on_stall)
         self.calls = 0
         self.tool_mode = "tool_calls" in adapter.capabilities()
+        # 最近一次 achat 的失败信息（供多模型故障转移判断是否换供应商）。
+        # 只在最终返回失败响应时非空；stall 重试失败仍回原成功响应时保持 None。
+        self.last_error: dict[str, Any] | None = None
+        self._attempt_error: dict[str, Any] | None = None
         # 真实 token 用量累计：Core 的 DONE 只在配置 Budget 时带 usage，
         # 未配置时宿主可从这里读（来自真实 ModelResponse.usage，不臆造）。
         self.total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
@@ -53,6 +57,7 @@ class GatewayModelProvider:
     ) -> tuple[ModelResponse, bool]:
         """发一次请求。返回 (响应, 网关是否出错)。"""
         self.calls += 1
+        self._attempt_error = None
         if self.tool_mode:
             # 工具模式：透传完整对话与工具 schema，保留 tool 结果轮次
             result = await asyncio.to_thread(
@@ -73,7 +78,41 @@ class GatewayModelProvider:
         self.accumulate_usage(usage)
 
         if not result.ok:
-            return ModelResponse(content=f"[模型网关错误] {result.detail}", usage=usage), True
+            detail = str(result.detail or "")
+            meta = result.meta if isinstance(result.meta, dict) else {}
+            raw_status = meta.get("http_status")
+            try:
+                http_status = int(raw_status) if raw_status is not None else None
+            except (TypeError, ValueError):
+                http_status = None
+            adapter_status = str(getattr(self.adapter, "last_status", "") or "")
+            if http_status is None and adapter_status.startswith("http_"):
+                try:
+                    http_status = int(adapter_status.split("_", 1)[1])
+                except (TypeError, ValueError):
+                    http_status = None
+            if http_status is not None:
+                status = f"http_{http_status}"
+                kind = "http"
+            elif adapter_status:
+                status = adapter_status
+                kind = "transport" if ("transport" in adapter_status or "timeout" in adapter_status) else "error"
+            else:
+                low = detail.lower()
+                if any(w in low for w in ("连接失败", "传输失败", "超时", "timeout",
+                                           "transport", "timed out", "connection")):
+                    status, kind = "transport", "transport"
+                elif "空文本" in detail or "empty" in low:
+                    status, kind = "empty", "empty"
+                else:
+                    status, kind = "error", "error"
+            self._attempt_error = {
+                "detail": detail[:300],
+                "status": status,
+                "http_status": http_status,
+                "kind": kind,
+            }
+            return ModelResponse(content=f"[模型网关错误] {detail}", usage=usage), True
 
         tool_calls = [
             ToolCallRequest(
@@ -93,8 +132,14 @@ class GatewayModelProvider:
         *,
         tier: str = "standard",
     ) -> ModelResponse:
+        self.last_error = None
         response, failed = await self._ask_once(messages, tools)
-        if failed or not self.reask_on_stall or not tools or response.tool_calls:
+        if failed:
+            self.last_error = dict(self._attempt_error or {
+                "detail": "网关调用失败", "status": "error", "http_status": None, "kind": "error",
+            })
+            return response
+        if not self.reask_on_stall or not tools or response.tool_calls:
             return response
 
         # 纯文本 + 有工具 + 是"我去查一下"这类过渡语 → Core 会当最终答案结束，
