@@ -966,7 +966,7 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 .inline-attachment-remove:hover { color: var(--ink); background: var(--rule); border: 0; }
 
 .message-actions {
-  display: flex; gap: 2px; margin-top: 4px; opacity: 0;
+  display: flex; gap: 2px; margin-top: 4px; opacity: 1;
   transition: opacity var(--fast) var(--ease);
 }
 .chat-run:hover .message-actions, .user-turn:hover .message-actions,
