@@ -11,9 +11,9 @@ $pkg.version = $Version
 [System.IO.File]::WriteAllText($pkgPath, ($pkg | ConvertTo-Json -Depth 20) + "`n", [System.Text.UTF8Encoding]::new($false))
 
 $lockPath = Join-Path $appDir "package-lock.json"
-$lock = Get-Content $lockPath -Raw | ConvertFrom-Json
+$lock = Get-Content $lockPath -Raw | ConvertFrom-Json -AsHashtable
 $lock.version = $Version
-if ($lock.packages -and $lock.packages.'') { $lock.packages.''.version = $Version }
+if ($lock.packages -and $lock.packages.ContainsKey('')) { $lock.packages[''].version = $Version }
 [System.IO.File]::WriteAllText($lockPath, ($lock | ConvertTo-Json -Depth 30) + "`n", [System.Text.UTF8Encoding]::new($false))
 
 $confPath = Join-Path $appDir "src-tauri\tauri.conf.json"
