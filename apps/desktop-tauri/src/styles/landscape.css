@@ -233,24 +233,31 @@
 .chat-viewport .chat-scroll { height: 100%; scrollbar-width: none; }
 .chat-viewport .chat-scroll::-webkit-scrollbar { display: none; }
 .chat-content { display: flow-root; }
-.chat-jump-bottom {
-  position: absolute; right: 30px; bottom: 14px; z-index: 4;
-  width: 34px; height: 34px; display: grid; place-items: center; padding: 0;
-  border: 1px solid var(--rule); border-radius: 50%;
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
-  color: var(--dim); box-shadow: 0 4px 14px #0003;
-  backdrop-filter: blur(6px); cursor: pointer;
-  transition: color .16s var(--ease), border-color .16s var(--ease), transform .16s var(--ease);
-  animation: jump-bottom-in .18s var(--ease);
+/* 回到底部：挂在输入框下沿，像向下垂的页签。 */
+.composer-bottom-tab {
+  position: absolute; top: calc(100% + 1px); right: 22px; z-index: 4;
+  height: 24px; min-width: 38px; padding: 0 12px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--card-line); border-top: 0; border-radius: 0 0 9px 9px;
+  background: color-mix(in srgb, var(--surface-2) 70%, var(--surface));
+  color: var(--dim); cursor: pointer; transform-origin: center top;
+  box-shadow: 0 4px 9px -4px #16130f45, inset 0 5px 6px -5px #16130f50;
+  transition: height 160ms var(--ease), color var(--fast) var(--ease), background var(--fast) var(--ease);
+  animation: bottom-tab-in 180ms var(--ease);
 }
-.chat-jump-bottom:hover { color: var(--accent); border-color: var(--accent); transform: translateY(-1px); }
-.chat-jump-bottom svg { width: 15px; height: 15px; }
-@keyframes jump-bottom-in {
-  from { opacity: 0; transform: translateY(5px); }
+[data-theme="dark"] .composer-bottom-tab {
+  box-shadow: 0 4px 12px #0006, inset 0 6px 7px -5px #000a;
+}
+.composer-bottom-tab:is(:hover, :focus-visible) {
+  height: 29px; color: var(--accent); background: var(--surface);
+}
+.composer-bottom-tab svg { width: 14px; height: 14px; }
+@keyframes bottom-tab-in {
+  from { opacity: 0; transform: translateY(-4px); }
   to { opacity: 1; transform: translateY(0); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .chat-jump-bottom { animation: none; transition: none; }
+  .composer-bottom-tab { animation: none; transition: none; }
 }
 .orbit-track {
   position: absolute; inset: 17px -3px 5px auto; width: 22px;

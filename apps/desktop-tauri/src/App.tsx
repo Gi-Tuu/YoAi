@@ -1091,15 +1091,6 @@ export default function App() {
                 </div>
               </div>
               <OrbitScroll viewport={chatScrollRef} />
-              {showJumpBottom && (
-                <button type="button" className="chat-jump-bottom" title="回到底部" aria-label="回到底部"
-                        onClick={() => scrollToBottom(true)}>
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M12 4v13m0 0l-5-5m5 5l5-5M5 21h14" fill="none" stroke="currentColor"
-                          strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                </button>
-              )}
               </div>
 
               <InterruptedBanner
@@ -1296,6 +1287,15 @@ export default function App() {
                     onStop={cancel}
                   />
                 </div>
+                {showJumpBottom && (
+                  <button type="button" className="composer-bottom-tab" title="回到底部" aria-label="回到底部"
+                          onClick={() => scrollToBottom(true)}>
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M12 4v13m0 0l-5-5m5 5l5-5M5 21h14" fill="none" stroke="currentColor"
+                            strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </button>
+                )}
               </div>
             </div>
             <div className="right-rail">
