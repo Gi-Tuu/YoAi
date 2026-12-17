@@ -30,6 +30,7 @@ TARGETS = (
 )
 FILES = ("protocol.py", "yoai_runtime.py", "yai_core_sidecar_channel.py", "workbench_bridge.py")
 CRLF_FILES = ("yoai_runtime.py",)
+BUNDLE_DIR = "workbench_bundle"
 
 
 def digest(data: bytes) -> str:
@@ -68,6 +69,34 @@ def main(argv: list[str]) -> int:
             else:
                 shutil.copyfile(src, dst)
                 print(f"  → 已同步 {dst.relative_to(ROOT)}")
+    # 内置私人工作台整包（app.py / ui/index.html / tools）同步到各副本目录
+    src_bundle = SOURCE / BUNDLE_DIR
+    bundle_files = [p for p in src_bundle.rglob("*") if p.is_file()]
+    print(f"{BUNDLE_DIR}: 源码 {len(bundle_files)} 个文件")
+    for target in TARGETS:
+        if not target.is_dir():
+            continue
+        for src in bundle_files:
+            rel = src.relative_to(src_bundle)
+            dst = target / BUNDLE_DIR / rel
+            same = dst.exists() and digest(dst.read_bytes()) == digest(src.read_bytes())
+            if same:
+                continue
+            drift += 1
+            if not check_only:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, dst)
+        if check_only and any(
+            not (target / BUNDLE_DIR / src.relative_to(src_bundle)).exists()
+            or digest((target / BUNDLE_DIR / src.relative_to(src_bundle)).read_bytes()) != digest(src.read_bytes())
+            for src in bundle_files
+        ):
+            print(f"  ✗ {target.relative_to(ROOT)} / {BUNDLE_DIR} 不一致")
+        elif not check_only:
+            print(f"  → 已同步 {target.relative_to(ROOT)} / {BUNDLE_DIR}")
+        else:
+            print(f"  ✓ {target.relative_to(ROOT)} / {BUNDLE_DIR}")
+
     if check_only and drift:
         print(f"\n有 {drift} 个副本与源码不一致，运行不带 --check 的命令同步。")
         return 1

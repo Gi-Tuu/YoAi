@@ -9,9 +9,9 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import socket
 import sys
-import threading
 import types
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -26,8 +26,10 @@ except Exception:  # noqa: BLE001
 
 
 def find_workbench() -> Path:
+    """优先用 YoAi 自带的内置包；外部目录只作为旧版开发回退。"""
     candidates = [
         os.environ.get("YOAI_WORKBENCH_DIR", ""),
+        Path(__file__).resolve().parent / "workbench_bundle",
         r"E:\daily\小工具\Workbench",
         r"D:\Codex-Projects\Workbench",
     ]
@@ -37,7 +39,51 @@ def find_workbench() -> Path:
         path = Path(item)
         if (path / "app.py").is_file() and (path / "ui" / "index.html").is_file():
             return path
-    raise SystemExit("找不到私人工作台目录（可用 YOAI_WORKBENCH_DIR 指定）")
+    raise SystemExit("找不到内置私人工作台模块（workbench_bundle）")
+
+
+def legacy_data_dir() -> Path | None:
+    for item in (
+        os.environ.get("YOAI_WORKBENCH_LEGACY_DATA", ""),
+        r"E:\daily\小工具\Workbench\data",
+        r"D:\Codex-Projects\Workbench\data",
+    ):
+        if item and Path(item).is_dir():
+            return Path(item)
+    return None
+
+
+def prepare_data_dir() -> Path:
+    """数据放到 YoAi 自己的用户目录；首次启动时把旧工作台数据迁过来。"""
+    custom = os.environ.get("YOAI_WORKBENCH_DATA")
+    local = os.environ.get("LOCALAPPDATA")
+    if custom:
+        target = Path(custom)
+    elif local:
+        target = Path(local) / "YoAi" / "workbench-data"
+    else:
+        target = Path.home() / ".local" / "share" / "yoai" / "workbench-data"
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "memos").mkdir(exist_ok=True)
+    marker = target / ".migrated-from-workbench"
+    legacy = legacy_data_dir()
+    if legacy and legacy.resolve() != target.resolve() and not marker.exists():
+        for item in legacy.iterdir():
+            dest = target / item.name
+            if dest.exists():
+                continue
+            try:
+                if item.is_dir():
+                    shutil.copytree(item, dest)
+                elif item.name != "wb-url.txt":
+                    shutil.copy2(item, dest)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            marker.write_text("migrated", encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+    return target
 
 
 def load_workbench(wb_dir: Path):
@@ -113,6 +159,7 @@ def make_handler(mod):
 
 
 def main() -> None:
+    os.environ["YOAI_WORKBENCH_DATA"] = str(prepare_data_dir())
     wb_dir = find_workbench()
     mod = load_workbench(wb_dir)
     with socket.socket() as sock:
