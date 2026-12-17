@@ -61,7 +61,7 @@ export async function downloadAndInstallUpdate(
       } else if (event.event === "Finished") {
         onProgress?.({ phase: "installing", percent: 100 });
       }
-    }, { timeout: 120000, restartAfterInstall: true });
+    }, { timeout: 900000, restartAfterInstall: true }); // 15 分钟：GitHub 在部分网络下较慢
   } finally {
     await update.close().catch(() => {});
   }

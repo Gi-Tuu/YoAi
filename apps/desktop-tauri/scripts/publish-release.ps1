@@ -12,7 +12,8 @@ param(
   [string]$NotesFile = "",
   [string]$Repo = "Gi-Tuu/YoAi",
   [switch]$SkipBuild,
-  [switch]$AllowDirty
+  [switch]$AllowDirty,
+  [switch]$MoveTag
 )
 $ErrorActionPreference = "Stop"
 $appDir = Split-Path -Parent $PSScriptRoot
@@ -103,14 +104,26 @@ Push-Location $repoRoot
 try {
   git rev-parse -q --verify "refs/tags/$tag" *> $null
   $localTag = ($LASTEXITCODE -eq 0)
-  if (-not $localTag) {
-    git tag $tag HEAD
+  $head = (git rev-parse HEAD).Trim()
+  if ($localTag) {
+    $tagCommit = (git rev-list -n 1 $tag).Trim()
+    if ($tagCommit -ne $head -and -not $MoveTag) {
+      throw "Tag $tag already exists at $tagCommit, not HEAD ($head). Bump version or pass -MoveTag."
+    }
+  }
+  if (-not $localTag -or $MoveTag) {
+    if ($MoveTag) { git tag -f $tag HEAD } else { git tag $tag HEAD }
     if ($LASTEXITCODE -ne 0) { throw "git tag failed" }
   }
-  $remoteTag = git ls-remote --tags origin "refs/tags/$tag" 2>$null
-  if (-not $remoteTag) {
-    git push origin "refs/tags/$tag"
-    if ($LASTEXITCODE -ne 0) { throw "git push tag failed" }
+  if ($MoveTag) {
+    git push -f origin "refs/tags/$tag"
+    if ($LASTEXITCODE -ne 0) { throw "git force-push tag failed" }
+  } else {
+    $remoteTag = git ls-remote --tags origin "refs/tags/$tag" 2>$null
+    if (-not $remoteTag) {
+      git push origin "refs/tags/$tag"
+      if ($LASTEXITCODE -ne 0) { throw "git push tag failed" }
+    }
   }
 } finally { Pop-Location }
 
