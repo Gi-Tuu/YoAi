@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -34,11 +34,8 @@ impl Drop for WorkbenchState {
 }
 
 fn find_script(app: &AppHandle) -> Option<PathBuf> {
-    if let Ok(dir) = app.path().resource_dir() {
-        let candidate = dir.join("runtime").join("workbench_bridge.py");
-        if candidate.exists() {
-            return Some(candidate);
-        }
+    if let Some(candidate) = crate::find_resource(app, &["runtime", "workbench_bridge.py"]) {
+        return Some(candidate);
     }
     let here = std::env::current_dir().ok()?;
     for ancestor in here.ancestors() {
@@ -51,11 +48,8 @@ fn find_script(app: &AppHandle) -> Option<PathBuf> {
 }
 
 fn find_python(app: &AppHandle) -> String {
-    if let Ok(dir) = app.path().resource_dir() {
-        let embedded = dir.join("python").join("python.exe");
-        if embedded.exists() {
-            return embedded.to_string_lossy().into_owned();
-        }
+    if let Some(embedded) = crate::find_resource(app, &["python", "python.exe"]) {
+        return embedded.to_string_lossy().into_owned();
     }
     std::env::var("YOAI_PYTHON").unwrap_or_else(|_| "python".into())
 }

@@ -34,13 +34,14 @@ Core 负责"一次任务怎么完成"（规划、工具执行、权限、事件�
 | 多智能体通讯 | 能用 | 群聊、外部智能体分级接入（能自动回答的 / 只能唤起的，诚实标注） |
 | 长期记忆层（temporal memory） | 实验 | LongMemEval 自测成绩见下文"评测" |
 | RSI 自我进化 | 实验 | R0–R5 全链接通，自动触发默认关闭，晋升必须人工批准；收益仍在观察期 |
+| Windows 正式安装包 | 能用（未签名） | NSIS / MSI 内置可移植 Python 3.13 与依赖，目标机无需预装 Python；会话数据写入用户 AppData |
 | 窗口关闭后托盘常驻 | 能用 | 点关闭只收进托盘，对话、定时任务和事件监听继续运行；托盘可唤回或真正退出 |
 | 系统重启后继续跑、弱网适配、手机端 | 未做 | 见文末"已知限制" |
 
 ## 快速开始
 
-> 目前**没有现成安装包**：正式安装包需要内置 Python，这一步还没做（见 [`WINDOWS-BUILD.md`](apps/desktop-tauri/docs/WINDOWS-BUILD.md)）。
-> 下面是从源码运行的方式，主要在 Windows 上验证过。
+> 已有内置 Python 的 Windows 安装包（NSIS / MSI，尚未代码签名），可直接安装到未预装 Python 的机器；
+> 打包步骤见 [`WINDOWS-BUILD.md`](apps/desktop-tauri/docs/WINDOWS-BUILD.md)。下面是从源码运行的方式。
 
 ### 1. 准备
 
@@ -258,7 +259,7 @@ Core 源码不需要私有补丁。
 
 - 定时任务只在应用打开时运行；关闭期间错过的任务，下次打开时补跑一次。
 - "上次被中断"的对话只能用原输入**重新发送**——Core 没有断点续跑接口，YoAi 不假装能从中间继续。
-- 正式安装包还没有内置 Python，暂时只能在装好 Python 与 Core 的机器上运行；未做代码签名。
+- Windows 正式安装包已内置 Python，但尚未做代码签名；安装包内的纯 Python 运行依赖需与 Core 的 `.venv` 同步更新（见 `WINDOWS-BUILD.md`）。
 - MCP 未支持 OAuth；技能市场不会下载未登记的地址。
 - 长期记忆的语义召回、时间版本与冲突解决还没做。
 - 进化树正在从"补工具 / 补标签"转向"按能力偏好选节点"的新设计，见 [`RSI-TREE-V2-DESIGN.md`](docs/RSI-TREE-V2-DESIGN.md)。

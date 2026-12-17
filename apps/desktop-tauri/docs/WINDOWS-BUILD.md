@@ -33,17 +33,15 @@ Tauri 会拉起 Python runtime 子进程，握手 `hello`/`ready` 后即可发�
 
 **关键**：正式包必须自带 Python，否则目标机器跑不起来。
 
-1. 准备嵌入式 Python：把 CPython 3.13 的 `python.exe` + `Lib` + `DLLs` +
-   依赖的 `yoai` / `yai_core` 源码放到
-   `apps/desktop-tauri/src-tauri/resources/python/`。
-   推荐用 `python-build-standalone`（免安装、可再分发）避免系统 Python 依赖。
-2. 把 runtime 脚本与依赖一起放进 `src-tauri/resources/runtime/`
-   （当前 `runtime/yoai_runtime.py` + `protocol.py` + `yai_core_sidecar_channel.py`）。
-3. 在 `tauri.conf.json` 的 `bundle.resources` 注册上述目录（当前未注册——
-   **打包前必须补**，否则 resources 不进安装包）：
-   ```json
-   "resources": ["resources/python", "resources/runtime"]
+1. 准备内嵌运行资源（CPython 3.13 可移植版 + yoai / yai_core 源码 + 运行依赖）：
+   ```powershell
+   cd apps/desktop-tauri
+   .\scripts\prepare-python.ps1 -CoreRoot "<YAI Agent Core 根目录>"
    ```
+   脚本默认用 `uv python find 3.13` 找可移植 Python，把运行所需部分放进
+   `src-tauri/resources/python/`（约 64 MB，不含 PySide6/PyInstaller/pytest）。
+   `bundle.resources` 已注册 `resources/runtime` 与 `resources/python`，安装后
+   Tauri 资源位于 `<安装目录>/resources/`，Rust 会自动兼容开发态与安装态两种布局。
 4. **MSVC 环境（关键，否则 `link: extra operand`）**：Windows 上 Git Bash 自带 GNU
    `link.exe`（coreutils），会抢占 PATH 让 rustc 调错链接器。必须用 PowerShell 先注入
    VC 环境：
@@ -87,7 +85,8 @@ Rust `runtime_paths()` 自动判定：资源目录有内置版本就用内置，
 
 ## 6. 未完成项（诚实标注）
 
-- **嵌入式 Python 未准备**：当前安装包只能在预装 Python 的机器运行（已在上文说明步骤）
-- `bundle.resources` 尚未注册（见第 3 节第 3 步），打包前必须补
+- **嵌入式 Python 需随源码更新**：`prepare-python.ps1` 会把当前 yoai / yai_core 源码复制进资源目录，改了 Python 代码或依赖后要重新跑一次再打包
+- 安装版数据目录为 `%APPDATA%\com.yoai.desktop\data`（便携版仍用 exe 同级 `output/`）
 - 未做代码签名（正式分发需要 EV 证书）
 - 多显示器/DPI 缩放未显式处理
+- 未做自动更新与系统重启后的自启动/恢复

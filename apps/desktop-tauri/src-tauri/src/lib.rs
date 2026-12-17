@@ -30,22 +30,31 @@ impl RuntimeState {
     }
 }
 
+/// 在 Tauri 资源目录中查找随包文件。
+/// NSIS/MSI 安装后资源通常在 `<安装目录>/resources/...`，而开发态 `dist/` 直接在根，
+/// 两种布局都要兼容。
+pub(crate) fn find_resource(app: &tauri::AppHandle, parts: &[&str]) -> Option<PathBuf> {
+    let dir = app.path().resource_dir().ok()?;
+    for base in [dir.clone(), dir.join("resources")] {
+        let mut candidate = base;
+        for part in parts {
+            candidate = candidate.join(part);
+        }
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 /// 定位 Python runtime 脚本与解释器。
 /// 开发模式：用配置/环境变量指定的 Python；打包模式：随包附带的嵌入式 Python。
 fn runtime_paths(app: &tauri::AppHandle) -> (PathBuf, PathBuf) {
-    let resource = app.path().resource_dir().ok();
-    let script = if let Some(dir) = &resource {
-        let bundled = dir.join("runtime").join("yoai_runtime.py");
-        if bundled.exists() { bundled } else { dev_root().join("runtime").join("yoai_runtime.py") }
-    } else {
-        dev_root().join("runtime").join("yoai_runtime.py")
-    };
-    let python = if let Some(dir) = &resource {
-        let embedded = dir.join("python").join("python.exe");
-        if embedded.exists() { embedded } else { std::env::var("YOAI_PYTHON").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("python")) }
-    } else {
-        std::env::var("YOAI_PYTHON").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("python"))
-    };
+    let script = find_resource(app, &["runtime", "yoai_runtime.py"])
+        .unwrap_or_else(|| dev_root().join("runtime").join("yoai_runtime.py"));
+    let python = find_resource(app, &["python", "python.exe"])
+        .or_else(|| std::env::var("YOAI_PYTHON").ok().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("python"));
     (python, script)
 }
 
@@ -69,8 +78,7 @@ fn resolve_overlay_dir(app: &tauri::AppHandle) -> PathBuf {
             return PathBuf::from(trimmed).join("overlay");
         }
     }
-    if let Ok(res) = app.path().resource_dir() {
-        let out = res.join("output");
+    if let Some(out) = find_resource(app, &["output"]) {
         if out.is_dir() {
             return out.join("overlay");
         }
@@ -189,11 +197,19 @@ fn spawn_runtime(app: &tauri::AppHandle, state: &RuntimeState) -> Result<(), Str
     let mut cmd = Command::new(&python);
     cmd.arg(&script)
         .current_dir(script.parent().unwrap_or(std::path::Path::new(".")))
-        // 数据目录由 runtime 自举（dist/runtime → dist/output，保留旧端会话数据）；
-        // 不再注入 Tauri AppData，否则新旧端数据分家。
         .env("PYTHONUNBUFFERED", "1")
-        .env("YOAI_OVERLAY_DIR", overlay_dir)
-        .stdin(Stdio::piped())
+        .env("YOAI_OVERLAY_DIR", overlay_dir);
+    // 便携版（dist/runtime 同级有 output）继续用旧数据目录；
+    // 正式安装版资源目录可能只读，数据改存用户 AppData，保证会话/记忆可写且升级不丢。
+    let portable_output = find_resource(app, &["output"]).filter(|dir| dir.is_dir());
+    if std::env::var_os("YOAI_DATA_DIR").is_none() && portable_output.is_none() {
+        if let Ok(dir) = app.path().app_data_dir() {
+            let data_dir = dir.join("data");
+            let _ = std::fs::create_dir_all(&data_dir);
+            cmd.env("YOAI_DATA_DIR", data_dir);
+        }
+    }
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     hide_console(&mut cmd);
