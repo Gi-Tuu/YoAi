@@ -7,7 +7,7 @@
  *  平滑加速一小段时间再回到原速；任务完成时由按钮内部播放过渡动画。
  */
 import { useEffect, useId, useRef, useState } from "react";
-import type { CSSProperties, RefObject } from "react";
+import type { CSSProperties, Ref, RefObject } from "react";
 
 interface Props {
   dark: boolean;
@@ -177,37 +177,144 @@ function SendArtwork({ dark }: { dark: boolean }) {
 }
 
 const BLACK_HOLE_PARTICLES = [
-  { angle: 8, delay: -0.2, size: 1.05, tone: "warm" },
-  { angle: 52, delay: -1.4, size: 0.8, tone: "cool" },
-  { angle: 96, delay: -2.6, size: 0.9, tone: "warm" },
-  { angle: 144, delay: -0.8, size: 0.7, tone: "amber" },
-  { angle: 188, delay: -2.1, size: 1.0, tone: "warm" },
-  { angle: 232, delay: -1.1, size: 0.75, tone: "cool" },
-  { angle: 278, delay: -2.9, size: 0.85, tone: "amber" },
-  { angle: 322, delay: -0.5, size: 0.65, tone: "warm" },
+  { angle: 4, delay: -0.1, size: 1.15, tone: "warm" },
+  { angle: 33, delay: -1.8, size: 0.75, tone: "cool" },
+  { angle: 61, delay: -2.8, size: 1.0, tone: "amber" },
+  { angle: 94, delay: -0.9, size: 0.8, tone: "warm" },
+  { angle: 127, delay: -2.1, size: 1.05, tone: "cool" },
+  { angle: 156, delay: -3.2, size: 0.7, tone: "amber" },
+  { angle: 190, delay: -0.5, size: 1.1, tone: "warm" },
+  { angle: 222, delay: -1.3, size: 0.8, tone: "amber" },
+  { angle: 253, delay: -2.5, size: 0.95, tone: "cool" },
+  { angle: 287, delay: -1.0, size: 1.2, tone: "warm" },
+  { angle: 318, delay: -3.0, size: 0.72, tone: "amber" },
+  { angle: 344, delay: -1.7, size: 0.88, tone: "cool" },
 ];
 
 const BLACK_HOLE_BURST_PARTICLES = [
-  { angle: 20, delay: -0.04, size: 1.15 },
-  { angle: 61, delay: -0.12, size: 0.85 },
-  { angle: 107, delay: -0.09, size: 1.0 },
-  { angle: 151, delay: -0.18, size: 0.8 },
-  { angle: 197, delay: -0.02, size: 1.05 },
-  { angle: 243, delay: -0.15, size: 0.9 },
-  { angle: 286, delay: -0.07, size: 0.8 },
-  { angle: 331, delay: -0.2, size: 1.1 },
+  { angle: 20, delay: -0.04, size: 1.25 },
+  { angle: 61, delay: -0.12, size: 0.95 },
+  { angle: 107, delay: -0.09, size: 1.1 },
+  { angle: 151, delay: -0.18, size: 0.9 },
+  { angle: 197, delay: -0.02, size: 1.15 },
+  { angle: 243, delay: -0.15, size: 1.0 },
+  { angle: 286, delay: -0.07, size: 0.9 },
+  { angle: 331, delay: -0.2, size: 1.2 },
 ];
 
-function BlackHoleBurstLayer() {
+function BlackHoleDefs({ uid }: { uid: string }) {
+  return (
+    <defs>
+      <radialGradient id={`${uid}-halo`} cx="50%" cy="48%" r="52%">
+        <stop offset="0%" stopColor="#ff9b5c" stopOpacity=".34" />
+        <stop offset="42%" stopColor="#b8582f" stopOpacity=".14" />
+        <stop offset="100%" stopColor="#000000" stopOpacity="0" />
+      </radialGradient>
+      <radialGradient id={`${uid}-disk`} cx="46%" cy="50%" r="52%">
+        <stop offset="0%" stopColor="#000000" stopOpacity="0" />
+        <stop offset="38%" stopColor="#000000" stopOpacity="0" />
+        <stop offset="56%" stopColor="#ff8a4d" stopOpacity=".1" />
+        <stop offset="70%" stopColor="#ffc28d" stopOpacity=".4" />
+        <stop offset="82%" stopColor="#d86735" stopOpacity=".17" />
+        <stop offset="93%" stopColor="#8a3a20" stopOpacity=".04" />
+        <stop offset="100%" stopColor="#000000" stopOpacity="0" />
+      </radialGradient>
+      <linearGradient id={`${uid}-disk-side`} x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0%" stopColor="#ff6f2b" stopOpacity=".38" />
+        <stop offset="46%" stopColor="#ffb074" stopOpacity=".14" />
+        <stop offset="100%" stopColor="#fff5e9" stopOpacity="0" />
+      </linearGradient>
+      <radialGradient id={`${uid}-rim`} cx="46%" cy="48%" r="54%">
+        <stop offset="0%" stopColor="#000000" stopOpacity="0" />
+        <stop offset="52%" stopColor="#000000" stopOpacity="0" />
+        <stop offset="64%" stopColor="#ffbf8d" stopOpacity=".15" />
+        <stop offset="74%" stopColor="#ffb27d" stopOpacity=".3" />
+        <stop offset="83%" stopColor="#c46a42" stopOpacity=".14" />
+        <stop offset="92%" stopColor="#6b3322" stopOpacity=".04" />
+        <stop offset="100%" stopColor="#000000" stopOpacity="0" />
+      </radialGradient>
+      <linearGradient id={`${uid}-arc`} x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stopColor="#ffe0c2" stopOpacity=".85" />
+        <stop offset="48%" stopColor="#ffa766" stopOpacity=".35" />
+        <stop offset="100%" stopColor="#ff8d4a" stopOpacity="0" />
+      </linearGradient>
+      <radialGradient id={`${uid}-burst-aura`} cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stopColor="#000000" stopOpacity="0" />
+        <stop offset="58%" stopColor="#ffb27d" stopOpacity=".06" />
+        <stop offset="82%" stopColor="#ff9b60" stopOpacity=".24" />
+        <stop offset="100%" stopColor="#ff8a4d" stopOpacity="0" />
+      </radialGradient>
+      <filter id={`${uid}-soft`} x="-35%" y="-35%" width="170%" height="170%">
+        <feGaussianBlur stdDeviation="1.7" />
+      </filter>
+      <filter id={`${uid}-micro`} x="-30%" y="-30%" width="160%" height="160%">
+        <feGaussianBlur stdDeviation=".55" />
+      </filter>
+      <filter id={`${uid}-star`} x="-120%" y="-120%" width="340%" height="340%">
+        <feGaussianBlur stdDeviation=".85" />
+      </filter>
+    </defs>
+  );
+}
+
+function BlackHoleBody({
+  uid, orbitRef,
+}: { uid: string; orbitRef?: Ref<SVGGElement> }) {
+  return (
+    <>
+      <circle className="bh-halo" cx="22" cy="22" r="22" fill={`url(#${uid}-halo)`} />
+      <g ref={orbitRef} className="bh-orbit">
+        <g transform="rotate(-24 22 22)">
+          <ellipse className="bh-disk-glow" cx="22" cy="22" rx="19.5" ry="7.4"
+                   fill={`url(#${uid}-disk)`} filter={`url(#${uid}-soft)`} />
+          <ellipse className="bh-disk-side" cx="22" cy="22" rx="18" ry="6.3"
+                   fill={`url(#${uid}-disk-side)`} filter={`url(#${uid}-soft)`} />
+          <ellipse cx="22" cy="22" rx="18.4" ry="6.6" fill="none"
+                   stroke={`url(#${uid}-arc)`} strokeWidth=".75" strokeLinecap="round"
+                   strokeDasharray="24 15 8 38" opacity=".52" />
+        </g>
+        <g transform="rotate(42 22 22)">
+          <ellipse cx="22" cy="22" rx="15.2" ry="4.8" fill="none"
+                   stroke={`url(#${uid}-arc)`} strokeWidth=".55" strokeLinecap="round"
+                   strokeDasharray="10 18" opacity=".34" />
+        </g>
+        <path d="M5.2 25.8 C7.2 16 16 9 28 8.8" fill="none" stroke={`url(#${uid}-arc)`}
+              strokeWidth="1" strokeLinecap="round" opacity=".32" filter={`url(#${uid}-micro)`} />
+      </g>
+
+      <g className="bh-particles">
+        {BLACK_HOLE_PARTICLES.map((p, i) => (
+          <g key={i} className={`bh-particle tone-${p.tone}`}
+             style={{ "--angle": `${p.angle}deg`, "--delay": `${p.delay}s` } as CSSProperties}>
+            <circle className="bh-particle-glow" cx="22" cy="2.5" r={p.size * 2.2}
+                    fill="currentColor" filter={`url(#${uid}-star)`} />
+            <circle className="bh-particle-core" cx="22" cy="2.5" r={p.size} fill="currentColor" />
+          </g>
+        ))}
+      </g>
+
+      <g className="bh-core">
+        <circle className="bh-core-rim" cx="22" cy="22" r="14.2" fill={`url(#${uid}-rim)`} />
+        <circle cx="22" cy="22" r="8.7" fill="#050303" />
+        <circle className="bh-core-sheen" cx="22" cy="22" r="9.2" fill="none"
+                stroke={`url(#${uid}-arc)`} strokeWidth=".65" strokeLinecap="round"
+                strokeDasharray="22 42" opacity=".38" />
+      </g>
+    </>
+  );
+}
+
+function BlackHoleBurstLayer({ uid }: { uid: string }) {
   return (
     <g className="bh-burst-layer">
-      <circle className="bh-burst-aura" cx="22" cy="22" r="16.8" fill="none"
-              stroke="#ffd5ac" strokeOpacity=".55" strokeWidth="1.2" strokeDasharray="5 11" />
+      <circle className="bh-burst-aura" cx="22" cy="22" r="22" fill={`url(#${uid}-burst-aura)`} />
       <g className="bh-burst-particles">
         {BLACK_HOLE_BURST_PARTICLES.map((p, i) => (
           <g key={i} className="bh-burst-particle"
              style={{ "--angle": `${p.angle}deg`, "--delay": `${p.delay}s` } as CSSProperties}>
-            <circle cx="22" cy="3.1" r={p.size} />
+            <circle className="bh-burst-glow" cx="22" cy="2.4" r={p.size * 2}
+                    fill="#ffd8ae" filter={`url(#${uid}-star)`} />
+            <circle className="bh-burst-core" cx="22" cy="2.4" r={p.size} fill="#ffe3bf" />
           </g>
         ))}
       </g>
@@ -223,56 +330,9 @@ function BlackHoleGlyph({ bursting, burstKey }: { bursting: boolean; burstKey: n
 
   return (
     <svg className="action-svg stop-art blackhole-art" viewBox="0 0 44 44" aria-hidden="true">
-      <defs>
-        <radialGradient id={`${uid}-halo`} cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="#ffb07a" stopOpacity=".58" />
-          <stop offset="42%" stopColor="#b45f3e" stopOpacity=".22" />
-          <stop offset="100%" stopColor="#000000" stopOpacity="0" />
-        </radialGradient>
-        <linearGradient id={`${uid}-ring`} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#f5b991" stopOpacity=".92" />
-          <stop offset="55%" stopColor="#8d4e39" stopOpacity=".56" />
-          <stop offset="100%" stopColor="#f0d2b3" stopOpacity=".2" />
-        </linearGradient>
-        <radialGradient id={`${uid}-rim`} cx="50%" cy="50%" r="50%">
-          <stop offset="62%" stopColor="#000000" stopOpacity="0" />
-          <stop offset="78%" stopColor="#ffd5ac" stopOpacity=".92" />
-          <stop offset="100%" stopColor="#9c4f38" stopOpacity="0" />
-        </radialGradient>
-      </defs>
-
-      <circle className="bh-halo" cx="22" cy="22" r="21" fill={`url(#${uid}-halo)`} />
-
-      <g ref={orbitRef} className="bh-orbit">
-        <ellipse className="bh-ring r1" cx="22" cy="22" rx="17.5" ry="6.6"
-                 transform="rotate(-22 22 22)" fill="none" stroke={`url(#${uid}-ring)`}
-                 strokeWidth="1.5" strokeDasharray="24 12 8 12" />
-        <ellipse className="bh-ring r2" cx="22" cy="22" rx="15.2" ry="4.7"
-                 transform="rotate(38 22 22)" fill="none" stroke="#f0b68e"
-                 strokeOpacity=".52" strokeWidth=".9" strokeDasharray="10 7" />
-        <path className="bh-arc r3" d="M4.5 21.5 C6.8 12.8 15.1 7.2 24 7.4"
-              fill="none" stroke="#f4c3a0" strokeOpacity=".5" strokeWidth="1.1" strokeLinecap="round" />
-        <path className="bh-arc r4" d="M39.2 22.8 C37.6 30.9 29.2 36.2 21.3 36.2"
-              fill="none" stroke="#b56b4a" strokeOpacity=".55" strokeWidth="1" strokeLinecap="round" />
-      </g>
-
-      <g className="bh-particles">
-        {BLACK_HOLE_PARTICLES.map((p, i) => (
-          <g key={i} className={`bh-particle tone-${p.tone}`}
-             style={{ "--angle": `${p.angle}deg`, "--delay": `${p.delay}s` } as CSSProperties}>
-            <circle cx="22" cy="3.2" r={p.size} />
-          </g>
-        ))}
-      </g>
-
-      <g className="bh-core">
-        <circle className="bh-core-rim" cx="22" cy="22" r="12.2" fill={`url(#${uid}-rim)`} />
-        <circle cx="22" cy="22" r="9.2" fill="#030202" />
-        <circle className="bh-core-sheen" cx="22" cy="22" r="9.6" fill="none"
-                stroke="#f7d7b8" strokeOpacity=".24" strokeWidth=".7" strokeDasharray="20 34" />
-      </g>
-
-      {bursting && <BlackHoleBurstLayer key={burstKey} />}
+      <BlackHoleDefs uid={uid} />
+      <BlackHoleBody uid={uid} orbitRef={orbitRef} />
+      {bursting && <BlackHoleBurstLayer uid={uid} key={burstKey} />}
     </svg>
   );
 }
@@ -399,10 +459,19 @@ function BlackHoleFinishGlyph() {
   return (
     <svg className="action-svg finish-art finish-art-dark" viewBox="0 0 44 44" aria-hidden="true">
       <DarkTriangleDefs uid={uid} />
+      <defs>
+        <radialGradient id={`${uid}-finish-rim`} cx="46%" cy="48%" r="54%">
+          <stop offset="0%" stopColor="#000000" stopOpacity="0" />
+          <stop offset="54%" stopColor="#000000" stopOpacity="0" />
+          <stop offset="74%" stopColor="#ffd2aa" stopOpacity=".45" />
+          <stop offset="90%" stopColor="#b85a35" stopOpacity=".12" />
+          <stop offset="100%" stopColor="#000000" stopOpacity="0" />
+        </radialGradient>
+      </defs>
       <circle className="finish-flash" cx="22" cy="22" r="1.5" />
       <g className="finish-collapse">
-        <circle cx="22" cy="22" r="10.5" fill="none" stroke="#ffd5ac" strokeOpacity=".7" strokeWidth="1.1" />
-        <circle cx="22" cy="22" r="8.8" fill="#030202" />
+        <circle cx="22" cy="22" r="13.5" fill={`url(#${uid}-finish-rim)`} />
+        <circle cx="22" cy="22" r="8.7" fill="#050303" />
       </g>
       <g className="finish-particles">
         {MORPH_PARTICLES.map((p, i) => (
@@ -462,29 +531,12 @@ function EnterDarkGlyph() {
   return (
     <svg className="action-svg enter-art enter-art-dark" viewBox="0 0 44 44" aria-hidden="true">
       <DarkTriangleDefs uid={uid} />
-      <defs>
-        <radialGradient id={`${uid}-bh-halo`} cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="#ffb07a" stopOpacity=".58" />
-          <stop offset="42%" stopColor="#b45f3e" stopOpacity=".22" />
-          <stop offset="100%" stopColor="#000000" stopOpacity="0" />
-        </radialGradient>
-        <linearGradient id={`${uid}-bh-ring`} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#f5b991" stopOpacity=".92" />
-          <stop offset="55%" stopColor="#8d4e39" stopOpacity=".56" />
-          <stop offset="100%" stopColor="#f0d2b3" stopOpacity=".2" />
-        </linearGradient>
-      </defs>
+      <BlackHoleDefs uid={uid} />
       <g className="enter-triangle">
         <DarkTriangleShape uid={uid} />
       </g>
       <g className="enter-blackhole">
-        <circle cx="22" cy="22" r="21" fill={`url(#${uid}-bh-halo)`} />
-        <ellipse cx="22" cy="22" rx="17.5" ry="6.6" transform="rotate(-22 22 22)"
-                 fill="none" stroke={`url(#${uid}-bh-ring)`} strokeWidth="1.5" strokeDasharray="24 12 8 12" />
-        <ellipse cx="22" cy="22" rx="15.2" ry="4.7" transform="rotate(38 22 22)"
-                 fill="none" stroke="#f0b68e" strokeOpacity=".52" strokeWidth=".9" strokeDasharray="10 7" />
-        <circle cx="22" cy="22" r="12.2" fill="none" stroke="#e8b48f" strokeOpacity=".55" strokeWidth="1.1" />
-        <circle cx="22" cy="22" r="9.2" fill="#030202" />
+        <BlackHoleBody uid={uid} />
       </g>
     </svg>
   );
