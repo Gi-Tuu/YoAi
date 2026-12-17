@@ -148,7 +148,7 @@ describe("App snapshot 消费", () => {
     await waitFor(() => expect(document.querySelectorAll("[data-turn]")).toHaveLength(1));
     const run1 = document.querySelector<HTMLElement>("[data-turn]")!.dataset.turn!;
     emit({ v: 1, type: "status", task_id: "t1", run_id: run1, state: "running", seq: 0 });
-    expect(await screen.findByText("■ 停止")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "停止" })).toBeTruthy();
 
     editor.textContent = "第二问";
     fireEvent.input(editor);
@@ -249,7 +249,7 @@ describe("App snapshot 消费", () => {
     await waitFor(() => expect(document.querySelectorAll("[data-turn]")).toHaveLength(1));
     const run1 = document.querySelector<HTMLElement>("[data-turn]")!.dataset.turn!;
     emit({ v: 1, type: "status", task_id: "t1", run_id: run1, state: "running", seq: 0 });
-    await screen.findByText("■ 停止");
+    await screen.findByRole("button", { name: "停止" });
     editor.textContent = "插队消息";
     fireEvent.input(editor);
     fireEvent.keyDown(editor, { key: "Enter" });

@@ -1242,11 +1242,20 @@ export default function App() {
                                     }
                                   }} />
                   <div className="composer-actions">
-                    {busy && <button type="button" className="stop" onClick={cancel}>■ 停止</button>}
+                    {busy && (
+                      <button type="button" className="stop" onClick={cancel}
+                              aria-label="停止" title="停止当前任务">
+                        <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                          <rect x="2" y="2" width="10" height="10" rx="1.5" fill="currentColor" />
+                        </svg>
+                      </button>
+                    )}
                     {(!busy || !!input.trim()) && (
                       <button type="button" className="send" onClick={send} disabled={!ready || !input.trim()}
                               aria-label="发送" title={busy ? "加入消息队列，当前任务结束后自动发送" : "发送"}>
-                        <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M10 2 19 17.59H1Z" /></svg>
+                        <svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true">
+                          <path fill="currentColor" d="M10 2.5 18.5 17H1.5Z" />
+                        </svg>
                       </button>
                     )}
                   </div>

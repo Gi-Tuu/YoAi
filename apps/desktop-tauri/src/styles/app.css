@@ -569,9 +569,27 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   font-family: var(--mono); font-size: var(--fs-cap); color: var(--dim);
   padding: 4px 0 8px;
 }
-.send { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 600; }
-.send:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.stop { background: var(--bad); color: var(--on-accent); border-color: var(--bad); }
+/* 发送 / 停止共用同一枚方形墨块，只换图标与语义色，避免状态切换时按钮突然膨胀。 */
+.send, .stop {
+  width: 36px; height: 36px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 10px;
+  transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease),
+              color var(--fast) var(--ease), transform var(--fast) var(--ease);
+}
+.send svg, .stop svg { display: block; }
+.send:active:not(:disabled), .stop:active { transform: scale(0.94); }
+.send { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.send:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.send:disabled, .send:disabled:hover {
+  opacity: 1; background: var(--surface-2); border-color: var(--rule); color: var(--dim);
+}
+.stop {
+  background: color-mix(in srgb, var(--bad) 12%, transparent);
+  color: var(--bad);
+  border-color: color-mix(in srgb, var(--bad) 48%, var(--rule));
+}
+.stop:hover { background: var(--bad); border-color: var(--bad); color: var(--on-accent); }
 
 /* 固定右下角，进度条和面板共享边框，展开不挤动输入区。 */
 .context-anchor {
