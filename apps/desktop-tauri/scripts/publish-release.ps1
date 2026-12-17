@@ -141,6 +141,13 @@ if ($LASTEXITCODE -eq 0 -and $existing) {
   Write-Host "[release] Release $tag exists; uploading assets (clobber)"
   & gh release upload $tag @assets --repo $Repo --clobber
   if ($LASTEXITCODE -ne 0) { throw "gh release upload failed ($LASTEXITCODE)" }
+  # 上传过程中断后重试可能留下 draft；draft 不能直接设为 latest，需先发布
+  $isDraft = (& gh release view $tag --repo $Repo --json isDraft --jq .isDraft 2>$null)
+  if ($isDraft -eq "true") {
+    Write-Host "[release] Release $tag is a draft; publishing before marking latest"
+    & gh release edit $tag --repo $Repo --draft=false
+    if ($LASTEXITCODE -ne 0) { throw "gh release publish draft failed ($LASTEXITCODE)" }
+  }
   & gh release edit $tag --repo $Repo --title "YoAi $tag" --notes-file $NoteFilePath --latest
   if ($LASTEXITCODE -ne 0) { throw "gh release edit failed ($LASTEXITCODE)" }
 } else {
