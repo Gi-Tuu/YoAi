@@ -266,8 +266,14 @@ class SessionManager:
         if not messages or session_id not in self._sessions:
             return []
         db = (self._history_dir / f"{session_id}.db").resolve()
+        # Tauri 以 \\?\E:\... 扩展路径启动 runtime 时，Path.as_uri() 会生成
+        # file://%3F/E%3A/... 这种非法 URI，导致 sqlite 报错后静默返回空时间戳。
+        raw = str(db)
+        if raw.startswith("\\\\?\\"):
+            raw = raw[4:]
+        db_uri = Path(raw).as_uri() + "?mode=ro"
         try:
-            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+            with closing(sqlite3.connect(db_uri, uri=True)) as conn:
                 rows = conn.execute(
                     "SELECT role, content, created_at FROM history WHERE scope = ? ORDER BY id",
                     (session_id,),

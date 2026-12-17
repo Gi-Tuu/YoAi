@@ -115,6 +115,24 @@ def test_shared_context_across_sessions(tmp_path):
     assert a2.context.recall("theme") == "dark"   # 共享
 
 
+def test_history_timestamps_with_windows_extended_path(tmp_path):
+    """Tauri 传入 Windows 扩展路径时，as_uri 不能生成非法 URI 并静默丢时间。"""
+    if sys.platform != "win32":
+        return
+    mgr = SessionManager(tmp_path, model_factory=_factory())
+    s = mgr.create("时间戳会话")
+
+    async def run(agent, task):
+        async for _ in agent.astream(task):
+            pass
+
+    asyncio.run(run(mgr.current_agent(), "带时间戳的历史"))
+    messages = mgr.agent_for(s.id).core.memory.history()
+    mgr._history_dir = Path("\\\\?\\" + str(mgr._history_dir))
+    stamps = mgr.history_timestamps(s.id, messages)
+    assert len(stamps) == len(messages) and all(stamps)
+
+
 def test_delete_session(tmp_path):
     mgr = SessionManager(tmp_path, model_factory=_factory())
     s1 = mgr.create("A")
