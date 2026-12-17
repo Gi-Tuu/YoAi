@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 
 const random = (min: number, max: number) => min + Math.random() * (max - min);
 
@@ -61,6 +62,31 @@ export function Settings({ dark, motion, toggle, setMotion, openModel }: {
   setMotion: (enabled: boolean) => void; openModel: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [autostart, setAutostart] = useState(false);
+  const [autostartBusy, setAutostartBusy] = useState(false);
+  const [autostartReady, setAutostartReady] = useState(false);
+  const [autostartError, setAutostartError] = useState("");
+
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    setAutostartReady(true);
+    invoke<boolean>("get_autostart").then(setAutostart).catch(() => {});
+  }, []);
+
+  const changeAutostart = async (enabled: boolean) => {
+    if (autostartBusy) return;
+    setAutostartBusy(true);
+    setAutostartError("");
+    try {
+      const actual = await invoke<boolean>("set_autostart", { enabled });
+      setAutostart(actual);
+    } catch (err) {
+      setAutostartError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAutostartBusy(false);
+    }
+  };
+
   return <>
     <button className="settings-gear" aria-label="设置" title="设置" onClick={() => dialog.current?.showModal()}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round" aria-hidden="true">
@@ -72,6 +98,12 @@ export function Settings({ dark, motion, toggle, setMotion, openModel }: {
       <header>设置<button aria-label="关闭设置" onClick={() => dialog.current?.close()}>×</button></header>
       <label>深色主题<input type="checkbox" checked={dark} onChange={toggle}/></label>
       <label>发送、回复与工作动效<input type="checkbox" checked={motion} onChange={e => setMotion(e.target.checked)}/></label>
+      <label title="开机后自动在托盘静默启动，不弹出主窗口；定时任务和事件监听随之上线">
+        开机自启（托盘后台）
+        <input type="checkbox" checked={autostart} disabled={!autostartReady || autostartBusy}
+          onChange={e => void changeAutostart(e.target.checked)}/>
+      </label>
+      {autostartError && <p className="settings-error" role="alert">{autostartError}</p>}
       <button onClick={() => { dialog.current?.close(); openModel(); }}>模型配置 →</button>
     </dialog>
   </>;

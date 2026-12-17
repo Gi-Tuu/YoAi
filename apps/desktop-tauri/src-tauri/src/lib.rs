@@ -268,6 +268,70 @@ fn runtime_status(state: State<'_, RuntimeState>) -> bool {
     state.child.lock().map(|g| g.as_ref().is_some_and(|c| c.id() > 0)).unwrap_or(false)
 }
 
+#[cfg(windows)]
+const AUTOSTART_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
+const AUTOSTART_VALUE: &str = "YoAi";
+
+/// 查询当前用户开机自启是否已登记（HKCU Run，无需管理员权限）。
+#[tauri::command]
+fn get_autostart() -> Result<bool, String> {
+    #[cfg(not(windows))]
+    {
+        return Ok(false);
+    }
+    #[cfg(windows)]
+    {
+        let out = Command::new("reg")
+            .args(["query", AUTOSTART_KEY, "/v", AUTOSTART_VALUE])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("查询开机自启失败：{e}"))?;
+        if !out.status.success() {
+            return Ok(false);
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        Ok(text.contains("--autostart"))
+    }
+}
+
+/// 开启/关闭开机自启：写当前用户的 HKCU Run，带 --autostart 参数静默进托盘。
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<bool, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        return Err("开机自启目前仅支持 Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| format!("无法定位 YoAi 程序：{e}"))?;
+            let command = format!("\"{}\" --autostart", exe.display());
+            let out = Command::new("reg")
+                .args(["add", AUTOSTART_KEY, "/v", AUTOSTART_VALUE, "/t", "REG_SZ",
+                       "/d", &command, "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("写入开机自启失败：{e}"))?;
+            if !out.status.success() {
+                return Err(format!("写入开机自启失败：{}", String::from_utf8_lossy(&out.stderr).trim()));
+            }
+        } else {
+            let out = Command::new("reg")
+                .args(["delete", AUTOSTART_KEY, "/v", AUTOSTART_VALUE, "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("关闭开机自启失败：{e}"))?;
+            // 本来就没有登记时 reg delete 返回非零，视为关闭成功。
+            if !out.status.success() && get_autostart()? {
+                return Err(format!("关闭开机自启失败：{}", String::from_utf8_lossy(&out.stderr).trim()));
+            }
+        }
+        Ok(enabled)
+    }
+}
+
 /// 仅托盘“退出 YoAi”或系统真正退出时置位；关闭主窗只是隐藏到托盘。
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
@@ -361,6 +425,10 @@ pub fn run() {
                 },
                 _ => eprintln!("[tray] 菜单项创建失败"),
             }
+            // 开机自启传入 --autostart：保持隐藏驻留托盘；正常启动才显示主窗。
+            if !std::env::args().any(|arg| arg == "--autostart") {
+                show_main_window(app.handle());
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -391,6 +459,8 @@ pub fn run() {
             workbench::workbench_url,
             ipc_send,
             runtime_status,
+            get_autostart,
+            set_autostart,
             overlay_read_state,
             overlay_control,
             overlay_set_interactive

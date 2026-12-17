@@ -221,6 +221,7 @@
 .chat-settings button { border-radius: 8px; }
 .chat-settings header button { background: transparent; border: none; font-size: 20px; }
 .chat-settings > button { width: 100%; padding: 9px; background: var(--surface); }
+.chat-settings .settings-error { margin: 0 0 10px; color: var(--accent); font-size: 12px; line-height: 1.5; }
 
 @media (prefers-reduced-motion: no-preference) {
   .user-turn .user-msg { animation: bubble-in .32s var(--ease) both; }
