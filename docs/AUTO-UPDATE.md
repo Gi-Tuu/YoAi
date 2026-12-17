@@ -12,7 +12,10 @@ YoAi 桌面端使用 Tauri 2 官方 updater 插件，从 GitHub Releases 检查�
 
 ## 签名密钥
 
-- 私钥默认位于 `%USERPROFILE%\.yoai\updater.key`（不进仓库、不要提交）。**丢失后旧版本将无法信任新更新**，请自行离线备份。
+- 私钥默认位于 `%USERPROFILE%\.yoai\updater.key`（不进主仓库、不要提交）。
+- 已建立私有备份仓库 `Gi-Tuu/YoAi-secrets`：里面只保存加密文件 `keys/updater.key.enc`（AES-256-CBC + HMAC-SHA256，PBKDF2 600k 次），不含明文私钥。恢复口令保存在本机 `%USERPROFILE%\.yoai\secrets-backup-passphrase.txt`，请尽快转入密码管理器并保留离线副本，不要提交到任何仓库。
+- 恢复方法见该私有仓库的 `README.md`（克隆后运行 `.\secrets.ps1 unprotect -In .\keys\updater.key.enc -Out .\updater.key`）。
+- **私钥丢失后旧版本将无法信任新更新**；请同时保留离线备份。
 - 公钥写在 `apps/desktop-tauri/src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey`。
 - `build-release.ps1` 默认读取 `%USERPROFILE%\.yoai\updater.key`；也可以显式设置 `TAURI_SIGNING_PRIVATE_KEY`（路径或密钥内容）和可选的 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。
 
