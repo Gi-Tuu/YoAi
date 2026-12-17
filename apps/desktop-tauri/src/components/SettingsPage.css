@@ -184,6 +184,17 @@
   transition: color 140ms var(--ease), background 140ms var(--ease);
 }
 .settings-link:hover { color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 65%, transparent); }
+.settings-link:disabled { opacity: .45; cursor: default; }
+.settings-inline-links { display: flex; align-items: center; gap: 2px; }
+.settings-data-control { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; min-width: 0; }
+.settings-path {
+  max-width: 260px;
+  overflow: hidden;
+  color: var(--weak);
+  font: 11px/1.5 var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .settings-switch {
   position: relative;

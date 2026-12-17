@@ -1333,6 +1333,12 @@ export default function App() {
           modelCount={modelOptions.filter(m => m.id !== "demo").length || modelOptions.length}
           offlineDemo={offlineDemo}
           schedulerOff={navFlags.schedulerOff}
+          permissionLevel={permission.level}
+          permissionDesc={permission.description}
+          onPermissionChange={(level) => {
+            setErr("");
+            void ipc.setPermission(level).catch(error => setErr(String(error)));
+          }}
         />
       )}
       {dialog?.kind === "edit" && (

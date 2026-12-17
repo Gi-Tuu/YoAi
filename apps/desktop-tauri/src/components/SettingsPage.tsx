@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { PageId } from "./PagePulse";
+import type { PermissionLevel } from "../types/ipc";
 import "./SettingsPage.css";
 
 type SettingsPageProps = {
@@ -10,6 +11,9 @@ type SettingsPageProps = {
   modelCount: number;
   offlineDemo: boolean;
   schedulerOff: boolean;
+  permissionLevel: PermissionLevel;
+  permissionDesc: string;
+  onPermissionChange: (level: PermissionLevel) => void;
 };
 
 type SettingRow = {
@@ -30,9 +34,11 @@ type SettingCategory = {
 const ICONS: Record<string, ReactNode> = {
   general: <><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="15" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></>,
   model: <><path d="M12 3l2.6 5.4L20.5 9l-4.2 4.1 1 5.9L12 16.2 6.7 19l1-5.9L3.5 9l5.9-.6Z" /></>,
+  permissions: <><path d="M12 3 4.5 6v5.4c0 4.6 3.2 7.6 7.5 9.1 4.3-1.5 7.5-4.5 7.5-9.1V6Z"/><path d="m9 12 2 2 4-4"/></>,
   automation: <><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3.2 2" /></>,
   extensions: <><path d="M9 3v4M15 3v4M7 7h10v5a5 5 0 0 1-10 0Z"/><path d="M12 17v4" /></>,
   experiments: <><path d="M9 3h6M10 3v6l-4.5 8.5A1.8 1.8 0 0 0 7.1 20h9.8a1.8 1.8 0 0 0 1.6-2.5L14 9V3"/><path d="M8.3 15h7.4"/></>,
+  data: <><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></>,
   about: <><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></>,
 };
 
@@ -63,12 +69,14 @@ function LinkButton({ children, onClick, disabled }: { children: ReactNode; onCl
   return <button type="button" className="settings-link" onClick={onClick} disabled={disabled}>{children}</button>;
 }
 
-export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offlineDemo, schedulerOff }: SettingsPageProps) {
+export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offlineDemo, schedulerOff,
+  permissionLevel, permissionDesc, onPermissionChange }: SettingsPageProps) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState("general");
   const [ready, setReady] = useState(false);
   const [autostart, setAutostart] = useState(false);
   const [closeToTray, setCloseToTray] = useState(true);
+  const [dataDir, setDataDir] = useState("");
   const [autostartBusy, setAutostartBusy] = useState(false);
   const [closeBusy, setCloseBusy] = useState(false);
   const [error, setError] = useState("");
@@ -98,8 +106,18 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
     }).finally(() => {
       if (alive) setReady(true);
     });
+    invoke<string>("data_directory").then(path => { if (alive) setDataDir(path); }).catch(() => {});
     return () => { alive = false; };
   }, [tauri]);
+
+  const openDataDir = async () => {
+    setError("");
+    try {
+      await invoke("open_data_directory");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const changeAutostart = async (next: boolean) => {
     if (autostartBusy) return;
@@ -178,6 +196,32 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
       ],
     },
     {
+      id: "permissions", label: "权限与工具", title: "权限与工具", subtitle: "工具调用与审批方式",
+      rows: [
+        {
+          title: "当前会话权限档位",
+          desc: `${permissionDesc || "控制当前会话中工具调用的审批方式"}；只影响当前会话，新会话沿用默认档位。`,
+          keywords: "permission policy 权限 审批 工具 readonly smart manual full",
+          control: <select className="settings-select" aria-label="当前会话权限档位"
+              value={permissionLevel} onChange={e => onPermissionChange(e.target.value as PermissionLevel)}>
+            <option value="readonly">只读访问</option>
+            <option value="smart">智能确认</option>
+            <option value="manual">手动确认</option>
+            <option value="full">完全访问</option>
+          </select>,
+        },
+        {
+          title: "工具与扩展",
+          desc: "MCP 外部工具和技能包在各自的管理页查看与配置。",
+          keywords: "tools mcp skill 工具 技能",
+          control: <div className="settings-inline-links">
+            <LinkButton onClick={() => onOpenPage("mcp")}>MCP →</LinkButton>
+            <LinkButton onClick={() => onOpenPage("skill")}>技能 →</LinkButton>
+          </div>,
+        },
+      ],
+    },
+    {
       id: "automation", label: "自动化", title: "自动化", subtitle: "定时任务与后台运行",
       rows: [
         {
@@ -231,6 +275,26 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
       ],
     },
     {
+      id: "data", label: "数据与隐私", title: "数据与隐私", subtitle: "本地存储位置",
+      rows: [
+        {
+          title: "数据目录",
+          desc: "会话、记忆、配置和定时任务记录都保存在本机此目录；升级应用不会清空。",
+          keywords: "data storage backup path 数据 目录 备份 存储",
+          control: <div className="settings-data-control">
+            <span className="settings-path" title={dataDir || undefined}>{dataDir || "读取中…"}</span>
+            <LinkButton onClick={() => void openDataDir()} disabled={!tauri}>打开文件夹 →</LinkButton>
+          </div>,
+        },
+        {
+          title: "云端与账号",
+          desc: "YoAi 是本地单用户桌面应用，不上传会话数据，也不需要登录账号。",
+          keywords: "cloud account privacy 云 账号 隐私",
+          control: <span className="settings-value">仅本机</span>,
+        },
+      ],
+    },
+    {
       id: "about", label: "关于", title: "关于", subtitle: "本地单用户桌面智能体",
       rows: [
         {
@@ -247,7 +311,8 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
         },
       ],
     },
-  ], [autostart, autostartBusy, closeToTray, closeBusy, offlineDemo, modelLabel, modelCount, schedulerOff, ready, tauri, onOpenPage]);
+  ], [autostart, autostartBusy, closeToTray, closeBusy, offlineDemo, modelLabel, modelCount, schedulerOff, ready, tauri, onOpenPage,
+      permissionLevel, permissionDesc, onPermissionChange, dataDir]);
 
   const q = query.trim().toLowerCase();
   const groups = useMemo(() => categories.map(category => ({

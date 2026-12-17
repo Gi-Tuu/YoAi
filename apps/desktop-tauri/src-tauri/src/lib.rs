@@ -184,6 +184,33 @@ fn overlay_control(action: String, app: tauri::AppHandle) -> Result<(), String> 
     std::fs::rename(&tmp, dir.join("overlay_control.json")).map_err(|e| e.to_string())
 }
 
+fn clean_display_path(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy().into_owned();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => p,
+    }
+}
+
+/// runtime 数据目录：环境变量优先；便携版用 exe/resources 同级 output；安装版落用户 AppData。
+fn resolve_data_dir(app: &tauri::AppHandle) -> PathBuf {
+    if let Ok(env) = std::env::var("YOAI_DATA_DIR") {
+        let trimmed = env.trim();
+        if !trimmed.is_empty() {
+            return clean_display_path(PathBuf::from(trimmed));
+        }
+    }
+    if let Some(out) = find_resource(app, &["output"]) {
+        if out.is_dir() {
+            return clean_display_path(out);
+        }
+    }
+    if let Ok(dir) = app.path().app_data_dir() {
+        return clean_display_path(dir.join("data"));
+    }
+    PathBuf::from("output")
+}
+
 fn spawn_runtime(app: &tauri::AppHandle, state: &RuntimeState) -> Result<(), String> {
     let (python, script) = runtime_paths(app);
     // Windows 隐藏 Python 子进程控制台；非 Windows 用空函数 no-op。
@@ -201,14 +228,9 @@ fn spawn_runtime(app: &tauri::AppHandle, state: &RuntimeState) -> Result<(), Str
         .env("YOAI_OVERLAY_DIR", overlay_dir);
     // 便携版（dist/runtime 同级有 output）继续用旧数据目录；
     // 正式安装版资源目录可能只读，数据改存用户 AppData，保证会话/记忆可写且升级不丢。
-    let portable_output = find_resource(app, &["output"]).filter(|dir| dir.is_dir());
-    if std::env::var_os("YOAI_DATA_DIR").is_none() && portable_output.is_none() {
-        if let Ok(dir) = app.path().app_data_dir() {
-            let data_dir = dir.join("data");
-            let _ = std::fs::create_dir_all(&data_dir);
-            cmd.env("YOAI_DATA_DIR", data_dir);
-        }
-    }
+    let data_dir = resolve_data_dir(app);
+    let _ = std::fs::create_dir_all(&data_dir);
+    cmd.env("YOAI_DATA_DIR", data_dir);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -387,6 +409,38 @@ fn get_close_behavior(prefs: State<'_, DesktopPrefs>) -> bool {
 }
 
 #[tauri::command]
+fn data_directory(app: tauri::AppHandle) -> Result<String, String> {
+    let dir = resolve_data_dir(&app);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建数据目录：{e}"))?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn open_data_directory(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = resolve_data_dir(&app);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建数据目录：{e}"))?;
+    #[cfg(windows)]
+    {
+        Command::new("explorer")
+            .arg(&dir)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("打开数据目录失败：{e}"))?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        let res = if cfg!(target_os = "macos") {
+            Command::new("open").arg(&dir).spawn()
+        } else {
+            Command::new("xdg-open").arg(&dir).spawn()
+        };
+        res.map_err(|e| format!("打开数据目录失败：{e}"))?;
+        Ok(())
+    }
+}
+
+#[tauri::command]
 fn set_close_behavior(app: tauri::AppHandle, prefs: State<'_, DesktopPrefs>, close_to_tray: bool) -> Result<bool, String> {
     prefs.close_to_tray.store(close_to_tray, Ordering::SeqCst);
     save_prefs(&app, &prefs)?;
@@ -522,6 +576,8 @@ pub fn run() {
             set_autostart,
             get_close_behavior,
             set_close_behavior,
+            data_directory,
+            open_data_directory,
             overlay_read_state,
             overlay_control,
             overlay_set_interactive

@@ -6,9 +6,11 @@ import { SettingsPage } from "../src/components/SettingsPage";
 function setup() {
   const onClose = vi.fn();
   const onOpenPage = vi.fn();
+  const onPermissionChange = vi.fn();
   render(<SettingsPage onClose={onClose} onOpenPage={onOpenPage} modelLabel="demo" modelCount={1}
-                      offlineDemo={false} schedulerOff={false} />);
-  return { onClose, onOpenPage };
+                      offlineDemo={false} schedulerOff={false} permissionLevel="smart"
+                      permissionDesc="智能确认" onPermissionChange={onPermissionChange} />);
+  return { onClose, onOpenPage, onPermissionChange };
 }
 
 afterEach(() => cleanup());
@@ -41,5 +43,13 @@ describe("设置中心", () => {
     fireEvent.click(screen.getByText("自动化"));
     fireEvent.click(screen.getByText("打开定时任务 →"));
     expect(onOpenPage).toHaveBeenCalledWith("schedule");
+  });
+
+  it("权限与工具：切换当前会话权限档位", () => {
+    const { onPermissionChange } = setup();
+    fireEvent.click(screen.getByText("权限与工具"));
+    const select = screen.getByLabelText("当前会话权限档位") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "manual" } });
+    expect(onPermissionChange).toHaveBeenCalledWith("manual");
   });
 });
