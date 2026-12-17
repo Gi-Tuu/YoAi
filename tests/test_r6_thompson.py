@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import random
-from pathlib import Path
 
 from yoai.evolution import (
     ExpertRouter,
@@ -102,13 +101,14 @@ def test_choose_falls_back_when_no_samples():
     assert picked is None and fell_back and "回退" in reason
 
 
-def test_router_thompson_mode_selects_sampled_and_audits():
+def test_router_thompson_mode_selects_sampled_and_audits(tmp_path):
     from yoai.evolution import EvolutionArchive
 
-    ar = EvolutionArchive(Path(__file__).parent / ".." / "dist" / "output" / "evolution" / "evolution.json")
-    if ar.root is None:
-        return
-    child = ar.create_child(ar.root.id, "记忆专精", ExpertSpec(capability_tags=("memory",)))
+    # 必须用临时档案：以前直接写 dist/output 的真实数据，每跑一次测试就往星图
+    # 里塞一个重复候选，久而久之星图被同名候选淹没。
+    ar = EvolutionArchive(tmp_path / "evolution.json")
+    root = ar.create_root("通用根", ExpertSpec())
+    child = ar.create_child(root.id, "记忆专精", ExpertSpec(capability_tags=("memory",)))
     ar.transition(child.id, "active")
     profiles = [
         _profile(ar.root.id, "memory", 2, 8),
