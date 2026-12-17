@@ -28,6 +28,37 @@ _SENSITIVE_ENV = re.compile(
     re.IGNORECASE,
 )
 
+# 常见 shell 语法：本工具默认不经过 shell，出现时给模型明确的可执行替代方案
+_SHELL_SYNTAX = re.compile(r"(^|\s)(&&|\|\||\||>|<|;)(\s|$)")
+# Windows 下常见 POSIX 别名（PowerShell 别名，不是独立可执行文件）
+_WINDOWS_POSIX_ALIASES = {
+    "pwd", "ls", "cat", "echo", "cd", "cp", "mv", "rm", "mkdir", "rmdir",
+    "which", "env", "grep", "head", "tail", "touch",
+}
+
+
+def _failure_hint(command: str, argv: list[str]) -> str:
+    """命令失败时给模型一条可直接照做的替代命令，避免误判 shell_run 不可用。"""
+    first = argv[0].lower() if argv else ""
+    has_shell_syntax = bool(_SHELL_SYNTAX.search(command))
+    if os.name == "nt":
+        if first in _WINDOWS_POSIX_ALIASES or has_shell_syntax:
+            prefix = ("检测到 && / | / > 等 shell 语法，本工具默认不走 shell；"
+                      if has_shell_syntax else "")
+            return (
+                f"{prefix}Windows 下 pwd / ls / cat 等是 PowerShell 别名而不是可执行文件。"
+                '请显式调用：powershell -NoProfile -NonInteractive -Command '
+                '"Get-Location; Get-ChildItem -Force" 或 cmd /c "dir /a"；'
+                "组合命令需要写在引号里的 PowerShell/CMD 命令中，或拆成多次 shell_run。"
+            )
+    elif first in {"cd", "pwd", "echo", "export", "source"} or has_shell_syntax:
+        return (
+            "本工具默认不经过 shell，管道 / 重定向 / && 不会生效。"
+            '请显式调用 sh -c "命令" 或把命令拆成多次 shell_run，'
+            "再把 command 改成可执行文件 + 参数。"
+        )
+    return ""
+
 
 def _split_command(command: str) -> list[str]:
     """把命令字符串切成 argv（无 shell 解释）。
@@ -52,7 +83,12 @@ def shell_tool_specs(root: str | Path) -> list[Any]:
         """在工作目录内执行一条命令并返回输出（受限，无 shell）。
 
         command 是可执行文件 + 参数（如 `python script.py --flag`），
-        **不支持**管道 |、重定向 >、&& 等 shell 语法——它们只会被当普通参数。
+        **不支持**管道 |、重定向 >、&&、||、; 等 shell 语法——它们不会被解释。
+        - Windows：pwd / ls / cat / dir 等是 PowerShell 别名而不是可执行文件。
+          查看当前目录和文件请用：
+          `powershell -NoProfile -NonInteractive -Command "Get-Location; Get-ChildItem -Force"`
+          或 `cmd /c "dir /a"`。
+        - Linux/macOS：需要 shell 语法时显式调用 `sh -c "命令"`，或拆成多次调用。
         timeout 秒数（1-60，默认15）；max_chars 限制返回长度（500-30000）。
 
         工作目录固定在宿主允许的 workspace 内，无法 cd 出去；凭据类环境变量
@@ -81,8 +117,15 @@ def shell_tool_specs(root: str | Path) -> list[Any]:
             return json.dumps({"ok": False, "error": f"命令超时（{timeout}秒）"},
                               ensure_ascii=False)
         except (OSError, ValueError) as exc:
-            return json.dumps({"ok": False, "error": f"执行失败：{type(exc).__name__}: {exc}"},
-                              ensure_ascii=False)
+            hint = _failure_hint(command, argv)
+            if isinstance(exc, FileNotFoundError):
+                error = f"执行失败：找不到可执行文件 {argv[0]}"
+            else:
+                error = f"执行失败：{type(exc).__name__}: {exc}"
+            payload: dict[str, Any] = {"ok": False, "error": error}
+            if hint:
+                payload["hint"] = hint
+            return json.dumps(payload, ensure_ascii=False)
         out = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
         truncated = len(out) > max_chars
         return json.dumps({

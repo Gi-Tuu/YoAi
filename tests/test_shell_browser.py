@@ -81,6 +81,29 @@ def test_shell_bad_command_reports_error(tmp_path):
     assert "执行失败" in result["error"]
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell 别名行为")
+def test_shell_windows_posix_command_gives_actionable_hint(tmp_path):
+    """模型在 Windows 上发 pwd && ls -a 时不再只报 FileNotFoundError，
+    要给出可直接照做的 PowerShell 替代命令，避免误判 shell_run 不可用。"""
+    handler = _shell(tmp_path)
+    result = json.loads(handler("pwd && ls -a", timeout=5))
+    assert result["ok"] is False
+    assert "找不到可执行文件" in result["error"]
+    assert "pwd" in result["error"]
+    hint = result["hint"]
+    assert "powershell" in hint and "Get-ChildItem" in hint and "cmd /c" in hint
+    assert "&&" in hint
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows 下验证显式 PowerShell 命令")
+def test_shell_windows_explicit_powershell_command_works(tmp_path):
+    handler = _shell(tmp_path)
+    result = json.loads(handler(
+        'powershell -NoProfile -NonInteractive -Command "Get-Location"', timeout=30))
+    assert result["ok"] is True
+    assert tmp_path.name in result["output"]
+
+
 def test_open_url_valid_and_invalid(monkeypatch):
     import yoai.tools_shell as ts
 
