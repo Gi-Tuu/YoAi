@@ -201,6 +201,78 @@ def test_thinking_store_records_duration_for_turns_without_thinking(tmp_path):
     assert rows[0]["text"] == ""
 
 
+@pytest.mark.asyncio
+async def test_task_queue_runs_serially_and_skips_cancelled(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import yoai_runtime as runtime_mod
+    from yoai_runtime import Runtime
+
+    rt = Runtime.__new__(Runtime)
+    rt.tasks = {}
+    rt.task_queue = __import__("collections").deque()
+    rt._active_chat_run = None
+    rt._queue_pumping = False
+    rt._active_task_id = ""
+    rt._active_run_id = ""
+    rt._user_cancelled = set()
+    rt.seq = Seq()
+    rt.stream_text = {}
+    rt.think_buffer = {}
+    rt.scheduler = None
+    rt.inflight = None
+    rt.evidence_store = None
+    rt.file_changes = None
+    rt.thinking_store = None
+    rt.sessions = None
+    rt._trial_for_task = lambda _input: None
+
+    sent = []
+    async def fake_send(msg):
+        sent.append(msg)
+    async def fake_snapshot():
+        return None
+    monkeypatch.setattr(rt, "send", fake_send)
+    monkeypatch.setattr(rt, "_push_snapshot", fake_snapshot)
+    monkeypatch.setattr(rt, "_ensure_agent", lambda: None)
+    monkeypatch.setattr(runtime_mod, "_claim_guard_enabled", lambda: False)
+
+    class FakeAgent:
+        change_context = {}
+        active = 0
+        peak = 0
+        order = []
+        async def astream(self, text):
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+            self.order.append(text)
+            try:
+                await asyncio.sleep(0.02)
+                yield SimpleNamespace(type=SimpleNamespace(value="done"),
+                                      data={"final_text": f"答:{text}"})
+            finally:
+                self.active -= 1
+
+    agent = FakeAgent()
+    rt.agent = agent
+    await rt.start_task("t1", "r1", "第一问")
+    await rt.start_task("t2", "r2", "第二问")
+    await rt.start_task("t3", "r3", "第三问")
+    assert [m["run_id"] for m in sent if m.get("type") == "status" and m.get("state") == "queued"] == ["r2", "r3"]
+    await rt.cancel_task("t3", "r3")
+    for _ in range(300):
+        if not rt.task_queue and rt._active_chat_run is None and not rt.tasks:
+            break
+        await asyncio.sleep(0.005)
+    assert rt.task_queue == type(rt.task_queue)()
+    assert rt._active_chat_run is None
+    assert agent.order == ["第一问", "第二问"]
+    assert agent.peak == 1
+    assert [m["run_id"] for m in sent if m.get("type") == "final"] == ["r1", "r2"]
+    assert any(m.get("type") == "status" and m.get("run_id") == "r3"
+               and m.get("state") == "cancelled" for m in sent)
+
+
 # ---- model.config 协议（2026-12-09 配置页） ----
 
 def test_model_config_message_carries_masked_config_only():

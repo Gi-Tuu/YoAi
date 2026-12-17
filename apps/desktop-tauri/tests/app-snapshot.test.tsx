@@ -135,7 +135,42 @@ describe("App snapshot 消费", () => {
     expect(buttons[0]?.closest(".chat-run")?.textContent).toContain("答二");
   });
 
-  it("收到 ready + snapshot 后显示会话、输入区和事实", async () => {
+  it("运行中继续发送进入消息队列，上一轮结束后自动执行", async () => {
+    render(<App />);
+    await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
+    emit({ v: 1, type: "ready", tools: [], sessions: [], config: {} });
+    emit(snap);
+    await waitFor(() => expect(document.querySelector(".boot-bar")).toBeNull());
+    const editor = screen.getByRole("textbox", { name: "输入任务" });
+    editor.textContent = "第一问";
+    fireEvent.input(editor);
+    fireEvent.keyDown(editor, { key: "Enter" });
+    await waitFor(() => expect(document.querySelectorAll("[data-turn]")).toHaveLength(1));
+    const run1 = document.querySelector<HTMLElement>("[data-turn]")!.dataset.turn!;
+    emit({ v: 1, type: "status", task_id: "t1", run_id: run1, state: "running", seq: 0 });
+    expect(await screen.findByText("■ 停止")).toBeTruthy();
+
+    editor.textContent = "第二问";
+    fireEvent.input(editor);
+    fireEvent.keyDown(editor, { key: "Enter" });
+    await waitFor(() => expect(document.querySelectorAll("[data-turn]")).toHaveLength(2));
+    const run2 = document.querySelectorAll<HTMLElement>("[data-turn]")[1]!.dataset.turn!;
+    expect(screen.getByText("排队中，等上一条完成后自动发送")).toBeTruthy();
+    emit({ v: 1, type: "status", task_id: "t2", run_id: run2, state: "queued", seq: 0 });
+
+    emit({ v: 1, type: "final", task_id: "t1", run_id: run1, seq: 1, text: "答一" });
+    emit({ v: 1, type: "status", task_id: "t1", run_id: run1, state: "done", seq: 2 });
+    await screen.findByText("答一");
+    expect(screen.getByText("排队中，等上一条完成后自动发送")).toBeTruthy();
+
+    emit({ v: 1, type: "status", task_id: "t2", run_id: run2, state: "running", seq: 0 });
+    await waitFor(() => expect(screen.queryByText("排队中，等上一条完成后自动发送")).toBeNull());
+    emit({ v: 1, type: "final", task_id: "t2", run_id: run2, seq: 1, text: "答二" });
+    emit({ v: 1, type: "status", task_id: "t2", run_id: run2, state: "done", seq: 2 });
+    await screen.findByText("答二");
+  });
+
+it("收到 ready + snapshot 后显示会话、输入区和事实", async () => {
     render(<App />);
     // 等 useEffect 注册 listener（listen 是异步 mock）
     await waitFor(() => expect(listeners.size).toBeGreaterThan(0));

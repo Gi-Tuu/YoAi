@@ -20,6 +20,7 @@ import json
 import os
 import sys
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -137,6 +138,10 @@ class Runtime:
         self.tasks: dict[str, asyncio.Task] = {}       # run_id -> task
         self.chat_tasks: dict[str, asyncio.Task] = {}  # target -> 投递任务
         self.running: dict[str, tuple[str, str]] = {}  # run_id -> (task_id, cancelled?)
+        # 对话消息队列：同一时间只跑一轮，其余按顺序等待（前端“排队中”气泡即来自这里）
+        self.task_queue: deque[tuple[str, str, str]] = deque()  # (task_id, run_id, input)
+        self._active_chat_run: str | None = None
+        self._queue_pumping = False
         self.pending_approvals: dict[str, asyncio.Future] = {}
         self.stream_text: dict[str, str] = {}  # run_id -> 累积流式文本（final 空时兜底）
         self.think_buffer: dict[str, str] = {}  # run_id -> 累积 thinking（落盘用）
@@ -1144,6 +1149,30 @@ class Runtime:
 
     # ---- 任务执行 ----
     async def start_task(self, task_id: str, run_id: str, user_input: str) -> None:
+        """入口：空闲就直接跑，否则排进对话队列，等当前轮结束后自动出队。"""
+        if self._active_chat_run is not None or self._queue_pumping or self.task_queue:
+            self.task_queue.append((task_id, run_id, user_input))
+            await self.send(status(task_id, run_id, 0, "queued"))
+            if self._active_chat_run is None and not self._queue_pumping:
+                asyncio.create_task(self._pump_task_queue())
+            return
+        await self._start_task_now(task_id, run_id, user_input)
+        if self._active_chat_run is None and self.task_queue and not self._queue_pumping:
+            asyncio.create_task(self._pump_task_queue())
+
+    async def _pump_task_queue(self) -> None:
+        """串行消费对话队列：前一轮完全结束后才启动下一轮。"""
+        if self._queue_pumping or self._active_chat_run is not None:
+            return
+        self._queue_pumping = True
+        try:
+            while self._active_chat_run is None and self.task_queue:
+                task_id, run_id, user_input = self.task_queue.popleft()
+                await self._start_task_now(task_id, run_id, user_input)
+        finally:
+            self._queue_pumping = False
+
+    async def _start_task_now(self, task_id: str, run_id: str, user_input: str) -> None:
         try:
             self._ensure_agent()
         except Exception as exc:  # noqa: BLE001
@@ -1435,11 +1464,26 @@ class Runtime:
                 except Exception as exc:  # noqa: BLE001
                     _log(f"evidence record failed: {exc}")
 
+        self._active_chat_run = run_id
         task = asyncio.create_task(_run())
         self.tasks[run_id] = task
-        task.add_done_callback(lambda _t: self.tasks.pop(run_id, None))
 
-    def cancel_task(self, task_id: str, run_id: str) -> None:
+        def _after_run(_task: asyncio.Task) -> None:
+            self.tasks.pop(run_id, None)
+            if self._active_chat_run == run_id:
+                self._active_chat_run = None
+                if self.task_queue and not self._queue_pumping:
+                    asyncio.create_task(self._pump_task_queue())
+
+        task.add_done_callback(_after_run)
+
+    async def cancel_task(self, task_id: str, run_id: str) -> None:
+        # 排队中的任务直接从队列摘掉并回 cancelled
+        for index, (_tid, queued_run_id, _inp) in enumerate(self.task_queue):
+            if queued_run_id == run_id:
+                del self.task_queue[index]
+                await self.send(status(task_id, run_id, 0, "cancelled"))
+                return
         task = self.tasks.get(run_id)
         if task and not task.done():
             self._user_cancelled.add(run_id)   # 用户点停止：正常结束，不算"被打断"
@@ -1476,7 +1520,7 @@ class Runtime:
         elif typ == "task.start":
             await self.start_task(task_id, run_id, str(cmd.get("input", "")))
         elif typ == "task.cancel":
-            self.cancel_task(task_id, run_id)
+            await self.cancel_task(task_id, run_id)
         elif typ == "approval.reply" or typ == "clarify.reply":
             # 找到最早的待回复 future（前端一次只交互一项）
             for key, fut in list(self.pending_approvals.items()):
@@ -2160,6 +2204,7 @@ class Runtime:
                     _log(f"scheduler shutdown failed: {exc}")
             for task in list(self.tasks.values()):
                 task.cancel()
+            self.task_queue.clear()
             for fut in self.pending_approvals.values():
                 if not fut.done():
                     fut.cancel()

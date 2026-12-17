@@ -55,15 +55,22 @@ export function useTaskStream(messages: RuntimeMsg[]) {
       const next = new Map(prev);
       for (const msg of batch) {
         if (msg.type === "snapshot") {
-          // 只接收本轮开始后新增的真实索引，同文重发不能误操作旧消息。
-          const latest = [...next.values()].pop();
-          const user = [...msg.history].reverse().find(h => h.role === "user" && latest && (
-            h.text === latest.input || (/^【当前处于 (Plan|Goal) 模式/.test(h.text) &&
-              h.text.endsWith("\n用户请求：\n" + latest.input))
-          ));
-          if (latest && latest.historyIndex === undefined && latest.afterIndex !== undefined &&
-              user?.idx !== undefined && user.idx > latest.afterIndex) {
-            next.set(latest.runId, { ...latest, historyIndex: user.idx });
+          // 只给已完成启动的 run 认领本轮新增的真实索引；排队中的气泡不碰历史。
+          // 从新到旧匹配，队列里同文重发也不会误绑到上一轮的历史行。
+          const candidates = [...next.values()].filter(run => run.state !== "queued");
+          for (let i = candidates.length - 1; i >= 0; i--) {
+            const run = candidates[i]!;
+            if (run.historyIndex !== undefined || run.afterIndex === undefined) continue;
+            const after = run.afterIndex;
+            const user = [...msg.history].reverse().find(h => h.role === "user" &&
+              h.idx !== undefined && h.idx > after && (
+                h.text === run.input || (/^【当前处于 (Plan|Goal) 模式/.test(h.text) &&
+                  h.text.endsWith("\n用户请求：\n" + run.input))
+              ));
+            if (user?.idx !== undefined) {
+              next.set(run.runId, { ...run, historyIndex: user.idx });
+              break;
+            }
           }
         } else if (msg.type === "message.updated" && msg.kind !== "regenerate") {
           for (const [id, run] of next) {

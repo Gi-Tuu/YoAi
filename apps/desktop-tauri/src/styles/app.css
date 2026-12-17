@@ -537,6 +537,11 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   content: attr(data-placeholder); color: var(--dim); pointer-events: none;
 }
 .composer-field > button { flex-shrink: 0; align-self: flex-end; }
+.composer-actions { display: flex; align-items: flex-end; gap: 6px; flex-shrink: 0; align-self: flex-end; }
+.queued-wait {
+  font-family: var(--mono); font-size: var(--fs-cap); color: var(--dim);
+  padding: 4px 0 8px;
+}
 .send { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 600; }
 .send:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .stop { background: var(--bad); color: var(--on-accent); border-color: var(--bad); }

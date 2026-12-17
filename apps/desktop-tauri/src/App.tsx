@@ -176,7 +176,8 @@ function ChatRun({ run, revealing, finish, follow, canRegenerate, onApproval, on
   // 静默失败修复（对齐旧端 _task_had_error）：报错后的"完成"必须标出来
   const hadError = run.events.some((e) =>
     e.name === "error" || e.name === "permission_denied" || e.name === "budget_exceeded");
-  const stateText = run.state === "done" && hadError ? "部分失败" : run.state;
+  const stateText = run.state === "done" && hadError ? "部分失败"
+    : run.state === "queued" ? "排队中" : run.state;
 
   return (
     <article className="chat-run">
@@ -191,9 +192,11 @@ function ChatRun({ run, revealing, finish, follow, canRegenerate, onApproval, on
         )}
       </header>
 
-      <ProcessPanel key={run.runId} events={run.events} thinking={run.thinking}
-                    live={run.endedAt == null && !run.finalText}
-                    elapsed={run.endedAt == null ? undefined : run.endedAt - run.startedAt} />
+      {run.state === "queued"
+        ? <div className="queued-wait">排队中，等上一条完成后自动发送</div>
+        : <ProcessPanel key={run.runId} events={run.events} thinking={run.thinking}
+                        live={run.endedAt == null && !run.finalText}
+                        elapsed={run.endedAt == null ? undefined : run.endedAt - run.startedAt} />}
 
       {/* 产物（新建文件）与文件改动（+X/-Y，可开展行级 diff）*/}
       <Artifacts records={run.fileChanges.filter((c) => c.action === "create")}
@@ -490,8 +493,7 @@ export default function App() {
 
   const send = useCallback(() => {
     const text = input.trim();
-    const state = runs.get(activeRunId)?.state;
-    if (!text || !ready || state === "running") return;
+    if (!text || !ready) return;
     setRevealId("");
     const fly = motion ? prepareFlight() : undefined;
     const dispatch = (taskId: string, runId: string, value: string) => {
@@ -532,7 +534,7 @@ export default function App() {
     composerRef.current?.clear();
     attachmentsRef.current = [];
     setInput("");
-  }, [input, ready, beginRun, scrollToBottom, motion, runs, activeRunId]);
+  }, [input, ready, beginRun, scrollToBottom, motion]);
 
   // 对话文本拖拽：选中文字后拖到输入区，插入到光标处（无光标时接在末尾）
   const onChatDragStart = useCallback((e: ReactDragEvent<HTMLDivElement>) => {
@@ -580,7 +582,9 @@ export default function App() {
     void ipc.startTask(taskId, runId, item.input).catch((e) => setErr(String(e)));
   }, [ready, beginRun, scrollToBottom]);
 
-  const active = runs.get(activeRunId);
+  const runList = useMemo(() => [...runs.values()], [runs]);
+  const runningRun = runList.find((run) => run.state === "running");
+  const active = runningRun ?? runs.get(activeRunId);
   useEffect(() => {
     const frame = requestAnimationFrame(() => scrollToBottom());
     return () => cancelAnimationFrame(frame);
@@ -672,8 +676,8 @@ export default function App() {
     void ipc.regenerate(index, input, taskId, runId).catch((e) => setErr(String(e)));
   }, [beginRun]);
 
-  const busy = active?.state === "running";
-  const working = busy || active?.state === "queued";
+  const busy = !!runningRun;
+  const working = busy || runList.some((run) => run.state === "queued");
   const usage = snap?.context_usage;
   const used = usage ? Math.min(usage.limit, usage.used + Array.from(input).length) : 0;
   const percent = usage ? Math.round(100 * used / usage.limit) : 0;
@@ -700,7 +704,6 @@ export default function App() {
     snap?.model_id === "demo" ||
     (!snap?.model_id && modelOptions.length > 0 && modelOptions.every((m) => m.id === "demo"))
   );
-  const runList = useMemo(() => [...runs.values()], [runs]);
   const history = useMemo(() => {
     const live = new Set(runList.map(r => r.historyIndex).filter(i => i !== undefined));
     let represented = false;
@@ -1135,11 +1138,15 @@ export default function App() {
                                       composerRef.current?.setTextAndFocus("");
                                     }
                                   }} />
-                  {busy
-                    ? <button className="stop" onClick={cancel}>■ 停止</button>
-                    : <button className="send" onClick={send} disabled={!ready || !input.trim()} aria-label="发送" title="发送">
+                  <div className="composer-actions">
+                    {busy && <button type="button" className="stop" onClick={cancel}>■ 停止</button>}
+                    {(!busy || !!input.trim()) && (
+                      <button type="button" className="send" onClick={send} disabled={!ready || !input.trim()}
+                              aria-label="发送" title={busy ? "加入消息队列，当前任务结束后自动发送" : "发送"}>
                         <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M10 2 19 17.59H1Z" /></svg>
-                      </button>}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>

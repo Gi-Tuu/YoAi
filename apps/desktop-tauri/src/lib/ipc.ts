@@ -54,7 +54,10 @@ export class IpcClient {
       return;
     }
     if (msg.task_id && msg.run_id && typeof msg.seq === "number" && msg.seq >= 0) {
-      const key = `${msg.task_id}:${msg.run_id}:${msg.seq}`;
+      // 排队状态与启动后的 running 都从 seq 0 起算，状态迁移不能当重复包丢掉。
+      const key = msg.type === "status"
+        ? `${msg.task_id}:${msg.run_id}:${msg.seq}:${msg.state}`
+        : `${msg.task_id}:${msg.run_id}:${msg.seq}`;
       if (this.seen.has(key)) return;
       this.seen.add(key);
       // 防止无限增长：每个 run 保留最近 20000 个 key 足够
