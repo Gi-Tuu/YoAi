@@ -276,6 +276,9 @@
   width: min(398px, calc(100vw - var(--rail-w) - 12px));
   border-radius: 14px; overflow: hidden; box-shadow: 0 12px 36px #0002;
 }
+/* 会话抽屉打开时抬高整个侧栏层级：否则输入区右侧的上下文竖条（z-index 20）
+   会从抽屉上面穿过去。 */
+.app-shell:has(.session-flyout) .toc { z-index: 25; }
 .session-flyout header { padding: 13px 14px; gap: 8px; }
 .session-flyout header strong { margin-right: auto; }
 .session-flyout header button, .folder-actions button {
