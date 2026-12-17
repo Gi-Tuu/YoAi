@@ -19,6 +19,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -1182,6 +1183,7 @@ class Runtime:
                                "running"))
 
         async def _run() -> None:
+            run_started = time.monotonic()
             keep_inflight = False   # 被关应用 / 进程退出打断时保留记录，下次启动提示
             # 让文件操作记录带上本轮 run_id（产物/改动卡片按轮次分组）
             ctx = getattr(self.agent, "change_context", None)
@@ -1281,15 +1283,17 @@ class Runtime:
                             text, done_data, done_seq = t2, (d2 or done_data), s2
 
                 if done_data:
-                    # thinking 落盘（历史消息也能展开查看）
+                    # thinking 与用时落盘（历史消息回放也能看到思考与用时）
                     think = self.think_buffer.get(run_id, "")
-                    if self.thinking_store is not None and think.strip():
+                    duration_ms = max(0, int((time.monotonic() - run_started) * 1000))
+                    if self.thinking_store is not None:
                         try:
                             sid = (self.sessions.current.id
                                    if self.sessions and self.sessions.current else "")
                             self.thinking_store.append(
                                 session_id=sid, run_id=run_id,
-                                text=think, user_input=user_input)
+                                text=think, user_input=user_input,
+                                duration_ms=duration_ms)
                         except Exception as exc:  # noqa: BLE001
                             _log(f"thinking persist failed: {exc}")
                     try:

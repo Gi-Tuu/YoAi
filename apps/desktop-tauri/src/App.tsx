@@ -18,7 +18,7 @@ import { flushSync } from "react-dom";
 import { ipc } from "./lib/ipc";
 import { CONVERSATION_DRAG_MIME, hasDroppableText, readDroppedText } from "./lib/dropText";
 import { useTaskStream, type RunState } from "./hooks/useTaskStream";
-import { ProcessPanel } from "./components/ProcessPanel";
+import { ProcessPanel, formatDuration } from "./components/ProcessPanel";
 import { ComposerEditor, type ComposerEditorHandle } from "./components/ComposerEditor";
 import { Markdown } from "./components/Markdown";
 import { usePanelHost } from "./lib/panels";
@@ -111,9 +111,30 @@ function UserMessage({ text, at, idx, onCopy, onShare, onEdit, onRetract, onFeed
 }
 
 /** 旧端 _clean_final_text 已在 runtime 完成；这里只兜底空文本。 */
-/** 历史消息：带可展开的 thinking（从 YoAi 侧持久化记录按提问文本对齐）。 */
-function HistoryRun({ text, thinking, at, idx, onCopy, onShare, onRegenerate, onFeedback }: {
-  text: string; thinking?: ThinkingRecord; at?: string; idx?: number;
+/** 从持久化记录里匹配本轮：优先按提问文本，再按完成时间取最接近的一条。 */
+function findThinkingRecord(log: ThinkingRecord[] | undefined, input?: string, at?: string) {
+  const needle = input?.trim();
+  if (!needle || !log?.length) return undefined;
+  const matches = log.filter(t => t.input && t.input.trim() === needle);
+  if (!matches.length) return undefined;
+  const target = at ? Date.parse(at) : NaN;
+  if (Number.isFinite(target)) {
+    let best = matches[matches.length - 1];
+    let diff = Infinity;
+    for (const row of matches) {
+      const ts = Date.parse(row.at);
+      if (!Number.isFinite(ts)) continue;
+      const gap = Math.abs(ts - target);
+      if (gap < diff) { diff = gap; best = row; }
+    }
+    return best;
+  }
+  return matches[matches.length - 1];
+}
+
+/** 历史消息：带可展开的 thinking 和用时（从 YoAi 侧持久化记录取回）。 */
+function HistoryRun({ text, thinking, durationMs, at, idx, onCopy, onShare, onRegenerate, onFeedback }: {
+  text: string; thinking?: ThinkingRecord; durationMs?: number; at?: string; idx?: number;
   onCopy: (text: string) => void; onShare: (text: string) => void;
   onRegenerate: (index: number, text: string) => void;
   onFeedback: (kind: string, text: string) => void;
@@ -122,12 +143,19 @@ function HistoryRun({ text, thinking, at, idx, onCopy, onShare, onRegenerate, on
   return (
     <article className="chat-run history-run">
       <header className="run-head"><span className="who">YoAi</span><MessageTime at={at} /></header>
-      {thinking?.text?.trim() && (
+      {(durationMs != null || thinking?.text?.trim()) && (
         <div className="history-think">
-          <button className="think-link" onClick={() => setOpen((v) => !v)}>
-            {open ? "▾ 收起思考过程" : `▸ 查看思考过程（${thinking.text.length} 字）`}
-          </button>
-          {open && <div className="think-block">[思考] {thinking.text}</div>}
+          <div className="process-head">
+            {durationMs != null && (
+              <span className="process-toggle">用时 {formatDuration(durationMs)} ›</span>
+            )}
+            {thinking?.text?.trim() && (
+              <button type="button" className="think-link" onClick={() => setOpen((v) => !v)}>
+                {open ? "▾ 收起思考过程" : `▸ 查看思考过程（${thinking.text.length} 字）`}
+              </button>
+            )}
+          </div>
+          {open && thinking?.text?.trim() && <div className="think-block">[思考] {thinking.text}</div>}
         </div>
       )}
       <div className="final-answer"><Markdown text={text} /></div>
@@ -905,9 +933,8 @@ export default function App() {
                     onEdit={latest ? startEdit : undefined} onRetract={latest ? retract : undefined} onFeedback={recordFeedback} />;
                   // 对齐 thinking：找最近一条用户提问匹配该记录的 input
                   const prevUser = [...arr.slice(0, i)].reverse().find((m) => m.role === "user");
-                  const think = (snap?.thinking_log ?? []).find(
-                    (t) => t.input && prevUser && t.input.trim() === prevUser.text.trim());
-                  return <HistoryRun key={`h${i}`} text={h.text} thinking={think} at={h.at}
+                  const think = findThinkingRecord(snap?.thinking_log, prevUser?.text, h.at);
+                  return <HistoryRun key={`h${i}`} text={h.text} thinking={think} durationMs={think?.duration_ms} at={h.at}
                     idx={h.idx} onCopy={copyText} onShare={shareSingle} onRegenerate={regenerate}
                     onFeedback={recordFeedback} />;
                 })}

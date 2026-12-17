@@ -33,8 +33,9 @@ class ThinkingStore:
         return self.dir / f"{safe}.jsonl"
 
     def append(self, *, session_id: str, run_id: str, text: str,
-               user_input: str = "") -> None:
-        if not session_id or not text.strip():
+               user_input: str = "", duration_ms: int | None = None) -> None:
+        # 没有思考内容也可以只记一轮的用时（历史消息回放用）。
+        if not session_id or (not text.strip() and duration_ms is None):
             return
         record = {
             "run_id": run_id,
@@ -43,6 +44,8 @@ class ThinkingStore:
             "text": text,
             "input": user_input[:200],
         }
+        if duration_ms is not None:
+            record["duration_ms"] = max(0, int(duration_ms))
         with self._lock:
             path = self._path(session_id)
             with path.open("a", encoding="utf-8") as fh:

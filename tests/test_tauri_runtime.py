@@ -190,6 +190,17 @@ def test_thinking_store_append_load_and_trim(tmp_path):
     assert store.load("s1")[-1]["text"] == f"t{MAX_RECORDS + 4}"
 
 
+def test_thinking_store_records_duration_for_turns_without_thinking(tmp_path):
+    from yoai.thinking_store import ThinkingStore
+    store = ThinkingStore(tmp_path)
+    store.append(session_id="s1", run_id="r1", text="", user_input="直接回答", duration_ms=27000)
+    rows = store.load("s1")
+    assert len(rows) == 1
+    assert rows[0]["input"] == "直接回答"
+    assert rows[0]["duration_ms"] == 27000
+    assert rows[0]["text"] == ""
+
+
 # ---- model.config 协议（2026-12-09 配置页） ----
 
 def test_model_config_message_carries_masked_config_only():

@@ -90,7 +90,7 @@ function LongProcessList({ events }: { events: ProcEvent[] }) {
   );
 }
 
-function duration(ms: number) {
+export function formatDuration(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   if (!seconds) return "不到 1 秒";
   return (seconds >= 60 ? Math.floor(seconds / 60) + " 分钟 " : "") + seconds % 60 + " 秒";
@@ -145,7 +145,7 @@ export function ProcessPanel({ events, thinking, live = false, elapsed }: Props)
       <div className="process-head">
         <button type="button" className="process-toggle" aria-expanded={expanded} title={summary}
                 onClick={() => live ? setFolded(v => !v) : setReview(v => !v)}>
-          {elapsed == null ? summary : "用时 " + duration(elapsed)} {expanded ? "⌄" : "›"}
+          {elapsed == null ? summary : "用时 " + formatDuration(elapsed)} {expanded ? "⌄" : "›"}
         </button>
         {thinking.trim() && (
           <button type="button" className="process-toggle think-link" aria-expanded={thinkOpen}

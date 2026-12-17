@@ -101,6 +101,7 @@ export interface ThinkingRecord {
   at: string;
   text: string;
   input?: string;
+  duration_ms?: number;
 }
 
 /** 会话全景（旧端主窗口侧栏数据源的等价物）。 */
