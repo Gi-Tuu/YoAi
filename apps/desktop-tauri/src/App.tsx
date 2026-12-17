@@ -362,7 +362,9 @@ export default function App() {
   const runningRun = runList.find((run) => run.state === "running");
   const active = runningRun ?? runs.get(activeRunId);
   const busy = !!runningRun;
-  const working = busy || runList.some((run) => run.state === "queued");
+  // 定稿揭字动画也是“仍在回复”的一部分：队列必须等它播完再发，
+  // 否则 startTurn 会清掉 revealId，让上一条回复瞬间整段结算。
+  const working = busy || !!revealId || runList.some((run) => run.state === "queued");
   // 快照增量消费 + 会话切换检测
   const procRef = useRef(0);
   const currentIdRef = useRef("");

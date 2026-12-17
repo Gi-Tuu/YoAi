@@ -187,6 +187,52 @@ describe("App snapshot 消费", () => {
     await screen.findByText("答改");
   });
 
+  it("排队消息会等上一条回复的揭字动画播完再发出", async () => {
+    const cw = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    const rgb = Object.getOwnPropertyDescriptor(Range.prototype, "getBoundingClientRect");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 320 });
+    Object.defineProperty(Range.prototype, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({ right: 10, left: 0, top: 0, bottom: 10, width: 10, height: 10, x: 0, y: 0, toJSON: () => ({}) }),
+    });
+    try {
+      render(<App />);
+      await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
+      emit({ v: 1, type: "ready", tools: [], sessions: [], config: {} });
+      emit(snap);
+      await waitFor(() => expect(document.querySelector(".boot-bar")).toBeNull());
+      const editor = screen.getByRole("textbox", { name: "输入任务" });
+      editor.textContent = "第一问";
+      fireEvent.input(editor);
+      fireEvent.keyDown(editor, { key: "Enter" });
+      await waitFor(() => expect(document.querySelectorAll("[data-turn]")).toHaveLength(1));
+      const run1 = document.querySelector<HTMLElement>("[data-turn]")!.dataset.turn!;
+      emit({ v: 1, type: "status", task_id: "t1", run_id: run1, state: "running", seq: 0 });
+      editor.textContent = "第二问";
+      fireEvent.input(editor);
+      fireEvent.keyDown(editor, { key: "Enter" });
+      await screen.findByText("第二问");
+      expect(document.querySelector(".queue-tab")).toBeTruthy();
+
+      emit({ v: 1, type: "final", task_id: "t1", run_id: run1, seq: 1, text: "答一" });
+      emit({ v: 1, type: "status", task_id: "t1", run_id: run1, state: "done", seq: 2 });
+      await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+      // 上一条还在播揭字动画，队列不能抢跑
+      expect(document.querySelector(".final-answer")?.getAttribute("data-revealing")).toBe("true");
+      expect(document.querySelectorAll("[data-turn]")).toHaveLength(1);
+      expect(document.querySelector(".queue-tab")).toBeTruthy();
+
+      fireEvent.click(document.querySelector(".final-answer")!);
+      await waitFor(() => expect(document.querySelectorAll("[data-turn]")).toHaveLength(2));
+      await waitFor(() => expect(document.querySelector(".queue-tabs")).toBeNull());
+    } finally {
+      if (cw) Object.defineProperty(HTMLElement.prototype, "clientWidth", cw);
+      else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+      if (rgb) Object.defineProperty(Range.prototype, "getBoundingClientRect", rgb);
+      else delete (Range.prototype as { getBoundingClientRect?: unknown }).getBoundingClientRect;
+    }
+  });
+
   it("待发送页签的立马发送会取消当前任务并立即发出", async () => {
     const { invoke } = await import("@tauri-apps/api/core");
     const inv = vi.mocked(invoke);
