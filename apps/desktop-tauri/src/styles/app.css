@@ -274,6 +274,15 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   padding-right: var(--window-control-width);
 }
 
+/* ══ 内嵌私人工作台（流量/便利贴/额度/钥匙/备忘） ══════ */
+.workbench-page { flex: 1; min-height: 0; min-width: 0; display: flex; background: var(--bg); }
+.workbench-frame { width: 100%; height: 100%; border: 0; display: block; background: var(--bg); }
+.workbench-state {
+  flex: 1; display: grid; place-items: center; padding: var(--sp-5);
+  font-family: var(--mono); font-size: var(--fs-note); color: var(--dim);
+}
+.workbench-state.error { color: var(--bad); }
+
 /* ══ 顶部状态条 ════════════════════════════════════════ */
 .error-bar, .boot-bar {
   padding: 6px var(--sp-5); font-size: var(--fs-note);

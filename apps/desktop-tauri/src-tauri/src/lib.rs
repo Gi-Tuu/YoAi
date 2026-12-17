@@ -2,6 +2,7 @@
 //! 不碰 Agent Core 语义——只是 JSONL 管道 + 生命周期管理。
 
 mod panels;
+mod workbench;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -269,6 +270,7 @@ pub fn run() {
             show_main_window(app);
         }))
         .manage(RuntimeState::new())
+        .manage(workbench::WorkbenchState::new())
         .setup(|app| {
             let state = app.state::<RuntimeState>();
             if let Err(e) = spawn_runtime(app.handle(), &state) {
@@ -348,6 +350,7 @@ pub fn run() {
             panels::panel_open,
             panels::panel_move,
             panels::panel_return,
+            workbench::workbench_url,
             ipc_send,
             runtime_status,
             overlay_read_state,

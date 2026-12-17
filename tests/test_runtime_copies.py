@@ -16,7 +16,7 @@ TARGETS = (
     ROOT / "apps" / "desktop-tauri" / "src-tauri" / "target" / "release" / "runtime",
     ROOT / "dist" / "runtime",
 )
-FILES = ("protocol.py", "yoai_runtime.py", "yai_core_sidecar_channel.py")
+FILES = ("protocol.py", "yoai_runtime.py", "yai_core_sidecar_channel.py", "workbench_bridge.py")
 
 
 def _digest(path: Path) -> str:
@@ -27,7 +27,9 @@ def test_runtime_copies_match_source():
     for name in FILES:
         expected = _digest(SOURCE / name)
         for target in TARGETS:
+            if not target.is_dir():
+                continue
             candidate = target / name
-            if candidate.exists():
-                assert _digest(candidate) == expected, (
-                    f"runtime 副本漂移：{candidate} != {SOURCE / name}")
+            assert candidate.exists(), f"runtime 副本缺失：{candidate}"
+            assert _digest(candidate) == expected, (
+                f"runtime 副本漂移：{candidate} != {SOURCE / name}")

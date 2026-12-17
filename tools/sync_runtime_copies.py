@@ -28,7 +28,7 @@ TARGETS = (
     ROOT / "apps" / "desktop-tauri" / "src-tauri" / "target" / "release" / "runtime",
     ROOT / "dist" / "runtime",
 )
-FILES = ("protocol.py", "yoai_runtime.py", "yai_core_sidecar_channel.py")
+FILES = ("protocol.py", "yoai_runtime.py", "yai_core_sidecar_channel.py", "workbench_bridge.py")
 CRLF_FILES = ("yoai_runtime.py",)
 
 
@@ -55,10 +55,10 @@ def main(argv: list[str]) -> int:
         expected = digest(data)
         print(f"{name}: 源码 {expected}")
         for target in TARGETS:
-            dst = target / name
-            if not dst.exists():
+            if not target.is_dir():
                 continue
-            current = digest(dst.read_bytes())
+            dst = target / name
+            current = digest(dst.read_bytes()) if dst.exists() else "缺失"
             if current == expected:
                 print(f"  ✓ {dst.relative_to(ROOT)}")
                 continue
