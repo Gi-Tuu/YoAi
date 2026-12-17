@@ -12,7 +12,7 @@ import { Landscape } from "./components/Landscape";
  *  模型 chip、纸墨主题切换、通讯页、星球系页。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent as ReactDragEvent } from "react";
 import { flushSync } from "react-dom";
 import { ipc } from "./lib/ipc";
@@ -375,6 +375,8 @@ export default function App() {
   const composerRef = useRef<ComposerEditorHandle | null>(null);
   const commandMatches = matchSlashCommands(input);
   const stickBottomRef = useRef(true);   // 用户是否在底部（主动上滚则暂停自动跟随）
+  // 每个会话离开时的滚动位置：切回会话/从别的页面回到对话时原样恢复
+  const scrollMemoryRef = useRef<Record<string, { top: number; atBottom: boolean }>>({});
 
   // 内联附件：以编辑器 DOM 中的胶囊为准；删掉胶囊时同步移除 runtime 附件。
   const onComposerChange = useCallback((text: string, activeAttachmentIds: string[]) => {
@@ -390,11 +392,29 @@ export default function App() {
   }, []);
 
   // 滚动跟随：内容变化/切会话/发消息时滚底；用户主动上滚时不打扰
+  const saveChatScroll = useCallback((sessionId = currentIdRef.current) => {
+    const el = chatScrollRef.current;
+    if (!el || !sessionId) return;
+    scrollMemoryRef.current[sessionId] = { top: el.scrollTop, atBottom: stickBottomRef.current };
+  }, []);
   const scrollToBottom = useCallback((force = false) => {
     const el = chatScrollRef.current;
     if (!el || (!force && !stickBottomRef.current)) return;
     el.scrollTop = el.scrollHeight;
     stickBottomRef.current = true;
+    saveChatScroll();
+  }, [saveChatScroll]);
+  const restoreChatScroll = useCallback(() => {
+    const el = chatScrollRef.current;
+    if (!el) return;
+    const saved = scrollMemoryRef.current[currentIdRef.current];
+    if (!saved || saved.atBottom) {
+      el.scrollTop = el.scrollHeight;
+      stickBottomRef.current = true;
+    } else {
+      el.scrollTop = saved.top;
+      stickBottomRef.current = false;
+    }
   }, []);
   const finishReveal = useCallback(() => {
     setRevealId("");
@@ -407,7 +427,8 @@ export default function App() {
     const el = chatScrollRef.current;
     if (!el) return;
     stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 2;
-  }, []);
+    saveChatScroll();
+  }, [saveChatScroll]);
 
   useEffect(() => {
     const off = ipc.onMessage((m) => {
@@ -497,6 +518,7 @@ export default function App() {
       if (m.type !== "snapshot") continue;
       if (m.current_id !== currentIdRef.current) {
         if (currentIdRef.current) {
+          saveChatScroll(currentIdRef.current);
           setRevealId("");
           resetRuns();
           setPending([]);
@@ -504,13 +526,18 @@ export default function App() {
           setEditingQueuedText("");
         }
         currentIdRef.current = m.current_id;
-        stickBottomRef.current = true;
-        requestAnimationFrame(() => scrollToBottom(true));  // 切会话回到最新消息
+        // 位置由 layout effect 在 DOM 更新后恢复（底部或上次离开时的位置）
       }
       setSnap(m);
       requestAnimationFrame(() => scrollToBottom());
     }
-  }, [msgs, resetRuns]);
+  }, [msgs, resetRuns, saveChatScroll, scrollToBottom]);
+
+  // 切换会话 / 从其他页面或胶囊模式回到对话：DOM 提交后立刻恢复该会话的滚动位置
+  useLayoutEffect(() => {
+    if (page !== "chat" || floating || !currentIdRef.current) return;
+    restoreChatScroll();
+  }, [page, floating, snap?.current_id, restoreChatScroll]);
 
   const startTurn = useCallback((value: string, animate = true) => {
     setRevealId("");
@@ -780,6 +807,7 @@ export default function App() {
   const currentProject = projectName(sessions.find(s => s.id === snap?.current_id)?.project_id);
 
   const navigate = (next: PageId, source?: HTMLElement) => {
+    if (page === "chat" && next !== "chat") saveChatScroll();
     if (page !== next) pulse(next, source);
     setPage(next);
   };
@@ -809,13 +837,14 @@ export default function App() {
         await restoreWindow(savedWindow.current);
         savedWindow.current = null;
       }
+      if (enabled) saveChatScroll();
       setFloating(enabled);
     } catch (error) {
       setErr(`窗口切换失败：${String(error)}`);
     } finally {
       changingWindow.current = false;
     }
-  }, []);
+  }, [saveChatScroll]);
 
   usePanelHost({snap,ready,theme,runs,run:runTerminalCommand,clear:clearApproval,error:setErr,
     returned:()=>{ setPage("chat"); if(floating) void setCapsuleMode(false); }});
