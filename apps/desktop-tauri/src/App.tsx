@@ -1,7 +1,8 @@
 import { usePagePulse, type PageId } from "./components/PagePulse";
 import { FinalAnswer } from "./components/FinalAnswer";
 import { OrbitScroll } from "./components/OrbitScroll";
-import { Settings, WorkScene } from "./components/ChatDetails";
+import { WorkScene } from "./components/ChatDetails";
+import { SettingsGear, SettingsPage } from "./components/SettingsPage";
 import { prepareFlight } from "./lib/letterFlight";
 import dayLogo from "./assets/yoai-day.png";
 import nightLogo from "./assets/yoai-night.png";
@@ -296,7 +297,7 @@ interface QueuedMessage {
 export default function App() {
   const [msgs, setMsgs] = useState<RuntimeMsg[]>([]);
   const [revealId, setRevealId] = useState("");
-  const [motion, setMotion] = useState(() => localStorage.getItem("yoai-chat-motion") !== "off");
+  const [motion] = useState(() => localStorage.getItem("yoai-chat-motion") !== "off");
   const [input, setInput] = useState("");
   const [pending, setPending] = useState<QueuedMessage[]>([]);
   const [queueBurst, setQueueBurst] = useState(0);
@@ -313,6 +314,7 @@ export default function App() {
   const savedWindow = useRef<Awaited<ReturnType<typeof shrinkWindow>> | null>(null);
   const changingWindow = useRef(false);
   const [page, setPage] = useState<PageId>("chat");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const { begin: pulse, layer: pulseLayer } = usePagePulse();
   const [folded, toggleFold] = useFold();
   const [snap, setSnap] = useState<SnapshotMsg | null>(null);
@@ -791,6 +793,7 @@ export default function App() {
   const errIsRaw = /TypeError|transformCallback|__TAURI|Cannot read/i.test(err);
   const friendlyErr = errIsRaw ? "本地服务未连接，应用可能尚未完全启动，请稍候或重启应用。" : err;
   const modelOptions = snap?.model_options ?? [];
+  const currentModelLabel = modelOptions.find(m => m.id === snap?.model_id)?.label ?? snap?.model ?? "";
   // 没配真实网关时 runtime 会静默降级到 DemoModel —— 必须让用户看见，别误以为是真 AI。
   // model_id 缺失时（旧版本 runtime）若只有 demo 选项，同样提示。
   const offlineDemo = ready && (
@@ -978,13 +981,7 @@ export default function App() {
           })}
         </div>
 
-        <Settings dark={theme === "dark"} motion={motion}
-          toggle={() => applyTheme(theme === "dark" ? "light" : "dark")}
-          setMotion={enabled => {
-            setMotion(enabled);
-            localStorage.setItem("yoai-chat-motion", enabled ? "on" : "off");
-          }}
-          openModel={() => navigate("model")} />
+        <SettingsGear onClick={() => setSettingsOpen(true)} />
         <div className="toc-colophon">
           <div aria-hidden="true" className={theme === "dark" ? "horizon-stars" : "horizon-clouds"}>
             {theme === "dark"
@@ -1327,6 +1324,16 @@ export default function App() {
                      detail="本地历史文件会保留。" okLabel="删除"
                      onCancel={() => setDialog(null)}
                      onOk={() => { void ipc.deleteSession(dialog.sessionId); setDialog(null); }} />
+      )}
+      {settingsOpen && (
+        <SettingsPage
+          onClose={() => setSettingsOpen(false)}
+          onOpenPage={(next) => { setSettingsOpen(false); navigate(next); }}
+          modelLabel={currentModelLabel}
+          modelCount={modelOptions.filter(m => m.id !== "demo").length || modelOptions.length}
+          offlineDemo={offlineDemo}
+          schedulerOff={navFlags.schedulerOff}
+        />
       )}
       {dialog?.kind === "edit" && (
         <ModalInput title="编辑提问" placeholder="修改后的提问" initial={dialog.initial}

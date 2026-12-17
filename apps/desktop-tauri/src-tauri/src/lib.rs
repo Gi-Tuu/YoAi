@@ -332,6 +332,40 @@ fn set_autostart(enabled: bool) -> Result<bool, String> {
     }
 }
 
+/// 桌面偏好（跨启动持久化）：目前只有关闭主窗口时的行为。
+pub struct DesktopPrefs {
+    close_to_tray: AtomicBool,
+}
+
+impl DesktopPrefs {
+    fn new(close_to_tray: bool) -> Self {
+        Self { close_to_tray: AtomicBool::new(close_to_tray) }
+    }
+}
+
+fn prefs_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+    app.path().app_data_dir().ok().map(|dir| dir.join("ui-prefs.json"))
+}
+
+fn load_prefs(app: &tauri::AppHandle) -> DesktopPrefs {
+    let close_to_tray = prefs_path(app)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|json| json.get("close_to_tray").and_then(|v| v.as_bool()))
+        .unwrap_or(true);
+    DesktopPrefs::new(close_to_tray)
+}
+
+fn save_prefs(app: &tauri::AppHandle, prefs: &DesktopPrefs) -> Result<(), String> {
+    let dir = app.path().app_data_dir().map_err(|e| format!("无法定位应用数据目录：{e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建应用数据目录失败：{e}"))?;
+    let payload = serde_json::json!({
+        "close_to_tray": prefs.close_to_tray.load(Ordering::SeqCst)
+    });
+    std::fs::write(dir.join("ui-prefs.json"), payload.to_string())
+        .map_err(|e| format!("保存桌面偏好失败：{e}"))
+}
+
 /// 仅托盘“退出 YoAi”或系统真正退出时置位；关闭主窗只是隐藏到托盘。
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
@@ -345,6 +379,18 @@ fn shutdown_runtime(state: &RuntimeState) {
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+#[tauri::command]
+fn get_close_behavior(prefs: State<'_, DesktopPrefs>) -> bool {
+    prefs.close_to_tray.load(Ordering::SeqCst)
+}
+
+#[tauri::command]
+fn set_close_behavior(app: tauri::AppHandle, prefs: State<'_, DesktopPrefs>, close_to_tray: bool) -> Result<bool, String> {
+    prefs.close_to_tray.store(close_to_tray, Ordering::SeqCst);
+    save_prefs(&app, &prefs)?;
+    Ok(close_to_tray)
 }
 
 /// 从托盘/单实例唤回主窗：先取消最小化再显示并聚焦，隐藏到后台后可正常恢复。
@@ -368,6 +414,7 @@ pub fn run() {
         .manage(RuntimeState::new())
         .manage(workbench::WorkbenchState::new())
         .setup(|app| {
+            app.manage(load_prefs(app.handle()));
             let state = app.state::<RuntimeState>();
             if let Err(e) = spawn_runtime(app.handle(), &state) {
                 let _ = app.handle().emit("runtime://message", serde_json::json!({
@@ -438,7 +485,19 @@ pub fn run() {
                     if window.label() == "main" && !QUITTING.load(Ordering::SeqCst) =>
                 {
                     api.prevent_close();
-                    let _ = window.hide();
+                    let close_to_tray = window
+                        .try_state::<DesktopPrefs>()
+                        .map(|prefs| prefs.close_to_tray.load(Ordering::SeqCst))
+                        .unwrap_or(true);
+                    if close_to_tray {
+                        let _ = window.hide();
+                    } else {
+                        QUITTING.store(true, Ordering::SeqCst);
+                        if let Some(state) = window.try_state::<RuntimeState>() {
+                            shutdown_runtime(&state);
+                        }
+                        window.app_handle().exit(0);
+                    }
                 }
                 tauri::WindowEvent::Destroyed => {
                     if let Some(id) = window.label().strip_prefix("panel-") {
@@ -461,6 +520,8 @@ pub fn run() {
             runtime_status,
             get_autostart,
             set_autostart,
+            get_close_behavior,
+            set_close_behavior,
             overlay_read_state,
             overlay_control,
             overlay_set_interactive

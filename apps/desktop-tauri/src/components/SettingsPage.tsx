@@ -1,0 +1,335 @@
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import type { PageId } from "./PagePulse";
+import "./SettingsPage.css";
+
+type SettingsPageProps = {
+  onClose: () => void;
+  onOpenPage: (page: PageId) => void;
+  modelLabel: string;
+  modelCount: number;
+  offlineDemo: boolean;
+  schedulerOff: boolean;
+};
+
+type SettingRow = {
+  title: string;
+  desc: string;
+  control: ReactNode;
+  keywords?: string;
+};
+
+type SettingCategory = {
+  id: string;
+  label: string;
+  title: string;
+  subtitle: string;
+  rows: SettingRow[];
+};
+
+const ICONS: Record<string, ReactNode> = {
+  general: <><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="15" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></>,
+  model: <><path d="M12 3l2.6 5.4L20.5 9l-4.2 4.1 1 5.9L12 16.2 6.7 19l1-5.9L3.5 9l5.9-.6Z" /></>,
+  automation: <><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3.2 2" /></>,
+  extensions: <><path d="M9 3v4M15 3v4M7 7h10v5a5 5 0 0 1-10 0Z"/><path d="M12 17v4" /></>,
+  experiments: <><path d="M9 3h6M10 3v6l-4.5 8.5A1.8 1.8 0 0 0 7.1 20h9.8a1.8 1.8 0 0 0 1.6-2.5L14 9V3"/><path d="M8.3 15h7.4"/></>,
+  about: <><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></>,
+};
+
+export function SettingsGear({ onClick }: { onClick: () => void }) {
+  return (
+    <button className="settings-gear" aria-label="设置" title="设置" onClick={onClick}>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round" aria-hidden="true">
+        <path d="M10 2h4l.7 2.6 2.1 1.2 2.6-.6 2 3.5-1.9 2V13l1.9 2.2-2 3.5-2.6-.6-2.1 1.2L14 22h-4l-.7-2.7-2.1-1.2-2.6.6-2-3.5L4.5 13v-2.3l-1.9-2 2-3.5 2.6.6 2.1-1.2Z"/>
+        <circle cx="12" cy="12" r="3.6"/>
+      </svg>
+    </button>
+  );
+}
+
+function Switch({ checked, disabled, label, onChange }: {
+  checked: boolean; disabled?: boolean; label: string; onChange: (next: boolean) => void;
+}) {
+  return (
+    <button type="button" role="switch" aria-label={label} aria-checked={checked}
+            disabled={disabled} className={`settings-switch${checked ? " is-on" : ""}`}
+            onClick={() => onChange(!checked)}>
+      <span aria-hidden="true" />
+    </button>
+  );
+}
+
+function LinkButton({ children, onClick, disabled }: { children: ReactNode; onClick: () => void; disabled?: boolean }) {
+  return <button type="button" className="settings-link" onClick={onClick} disabled={disabled}>{children}</button>;
+}
+
+export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offlineDemo, schedulerOff }: SettingsPageProps) {
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState("general");
+  const [ready, setReady] = useState(false);
+  const [autostart, setAutostart] = useState(false);
+  const [closeToTray, setCloseToTray] = useState(true);
+  const [autostartBusy, setAutostartBusy] = useState(false);
+  const [closeBusy, setCloseBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const tauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!tauri) return;
+    let alive = true;
+    Promise.all([
+      invoke<boolean>("get_autostart"),
+      invoke<boolean>("get_close_behavior"),
+    ]).then(([auto, close]) => {
+      if (!alive) return;
+      setAutostart(auto);
+      setCloseToTray(close);
+    }).catch((err) => {
+      if (alive) setError(err instanceof Error ? err.message : String(err));
+    }).finally(() => {
+      if (alive) setReady(true);
+    });
+    return () => { alive = false; };
+  }, [tauri]);
+
+  const changeAutostart = async (next: boolean) => {
+    if (autostartBusy) return;
+    setAutostartBusy(true);
+    setError("");
+    try {
+      const actual = await invoke<boolean>("set_autostart", { enabled: next });
+      setAutostart(actual);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAutostartBusy(false);
+    }
+  };
+
+  const changeCloseBehavior = async (next: boolean) => {
+    if (closeBusy) return;
+    setCloseBusy(true);
+    setError("");
+    try {
+      const actual = await invoke<boolean>("set_close_behavior", { closeToTray: next });
+      setCloseToTray(actual);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCloseBusy(false);
+    }
+  };
+
+  const categories: SettingCategory[] = useMemo(() => [
+    {
+      id: "general", label: "通用", title: "通用", subtitle: "启动方式与窗口行为",
+      rows: [
+        {
+          title: "开机自启（托盘后台）",
+          desc: "登录 Windows 后自动静默启动到托盘，不弹出主窗口；定时任务和事件监听随之上线。",
+          keywords: "startup autostart 自启动",
+          control: <Switch checked={autostart} disabled={!tauri || !ready || autostartBusy}
+                           label="开机自启" onChange={next => void changeAutostart(next)} />,
+        },
+        {
+          title: "关闭主窗口时",
+          desc: closeToTray
+            ? "收进托盘继续运行：对话、定时任务和事件监听不会中断；托盘菜单可唤回或退出。"
+            : "直接退出 YoAi：进行中的任务会中断，下次启动会提示被打断的内容。",
+          keywords: "close tray exit 关闭 托盘 退出",
+          control: <select className="settings-select" aria-label="关闭主窗口时的行为"
+              value={String(closeToTray)} disabled={!tauri || !ready || closeBusy}
+              onChange={e => void changeCloseBehavior(e.target.value === "true")}>
+            <option value="true">收进托盘继续运行</option>
+            <option value="false">直接退出 YoAi</option>
+          </select>,
+        },
+      ],
+    },
+    {
+      id: "model", label: "模型", title: "模型", subtitle: "当前模型与供应商配置",
+      rows: [
+        {
+          title: "当前模型",
+          desc: offlineDemo
+            ? "还没有配置真实模型，当前使用离线演示模型；回答会比较简单。"
+            : "默认使用的模型；也可以在输入框上方随时切换。",
+          keywords: "model 默认 模型 供应商",
+          control: <span className="settings-value">
+            {offlineDemo && <i className="settings-dot warn" aria-hidden="true" />}
+            {modelLabel || "尚未配置"}
+          </span>,
+        },
+        {
+          title: "供应商与模型配置",
+          desc: `已保存 ${modelCount} 个可用模型；在这里管理多个供应商、密钥和默认模型。`,
+          keywords: "provider api key 供应商 密钥",
+          control: <LinkButton onClick={() => onOpenPage("model")}>打开模型配置 →</LinkButton>,
+        },
+      ],
+    },
+    {
+      id: "automation", label: "自动化", title: "自动化", subtitle: "定时任务与后台运行",
+      rows: [
+        {
+          title: "定时任务",
+          desc: schedulerOff
+            ? "定时任务当前被环境变量 YOAI_SCHEDULER=0 关闭。"
+            : "应用在托盘后台时会按计划执行；关机期间错过的任务，下次启动时补跑一次。",
+          keywords: "schedule cron timer 定时 任务 补跑",
+          control: <LinkButton onClick={() => onOpenPage("schedule")}>打开定时任务 →</LinkButton>,
+        },
+      ],
+    },
+    {
+      id: "extensions", label: "扩展与通讯", title: "扩展与通讯", subtitle: "MCP、技能包与外部智能体",
+      rows: [
+        {
+          title: "MCP 扩展",
+          desc: "管理 stdio / Streamable HTTP / SSE 外部工具；当前暂不支持 OAuth。",
+          keywords: "mcp tools 工具 扩展",
+          control: <LinkButton onClick={() => onOpenPage("mcp")}>打开 MCP →</LinkButton>,
+        },
+        {
+          title: "技能包",
+          desc: "安装和管理本地或远程技能包，按需启用脚本和资源。",
+          keywords: "skill 技能 插件",
+          control: <LinkButton onClick={() => onOpenPage("skill")}>打开技能 →</LinkButton>,
+        },
+        {
+          title: "外部智能体通讯",
+          desc: "管理群聊与外部智能体接入，区分可自动回答和只能唤起的连接。",
+          keywords: "comms agent 通讯 外部智能体",
+          control: <LinkButton onClick={() => onOpenPage("comms")}>打开通讯 →</LinkButton>,
+        },
+      ],
+    },
+    {
+      id: "experiments", label: "实验功能", title: "实验功能", subtitle: "尚未作为稳定能力承诺的实验项",
+      rows: [
+        {
+          title: "元策略与自我进化",
+          desc: "RSI 自我进化链路；自动触发默认关闭，晋升必须人工批准。",
+          keywords: "rsi meta evolution 进化 元策略",
+          control: <LinkButton onClick={() => onOpenPage("meta")}>打开元策略 →</LinkButton>,
+        },
+        {
+          title: "进化谱系与能力边界",
+          desc: "查看星球谱系、候选分支和能力边界看板。",
+          keywords: "galaxy boundary 星球 边界 进化",
+          control: <LinkButton onClick={() => onOpenPage("galaxy")}>打开星球 →</LinkButton>,
+        },
+      ],
+    },
+    {
+      id: "about", label: "关于", title: "关于", subtitle: "本地单用户桌面智能体",
+      rows: [
+        {
+          title: "YoAi Desktop",
+          desc: "运行在本机的个人智能体工作台；会话、记忆和配置默认保存在本机，不需要云端服务。",
+          keywords: "version 版本 关于",
+          control: <span className="settings-value">0.1.0</span>,
+        },
+        {
+          title: "许可证",
+          desc: "可学习、研究、个人使用，不可商用。",
+          keywords: "license 许可 协议",
+          control: <span className="settings-value">PolyForm Noncommercial 1.0.0</span>,
+        },
+      ],
+    },
+  ], [autostart, autostartBusy, closeToTray, closeBusy, offlineDemo, modelLabel, modelCount, schedulerOff, ready, tauri, onOpenPage]);
+
+  const q = query.trim().toLowerCase();
+  const groups = useMemo(() => categories.map(category => ({
+    ...category,
+    rows: q
+      ? category.rows.filter(row => [row.title, row.desc, row.keywords ?? ""].join(" ").toLowerCase().includes(q))
+      : category.rows,
+  })).filter(category => category.rows.length > 0), [categories, q]);
+
+  const activeCategory: SettingCategory = categories.find(category => category.id === active) ?? categories[0]!;
+  const navCategories: SettingCategory[] = q ? groups : categories;
+  const showing: SettingCategory[] = q ? groups : [activeCategory];
+
+  return (
+    <div className="settings-page" role="dialog" aria-modal="true" aria-label="设置">
+      <aside className="settings-nav">
+        <button type="button" className="settings-back" onClick={onClose}>← 返回应用</button>
+        <label className="settings-search">
+          <span className="settings-search-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5" /></svg>
+          </span>
+          <input value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索设置" aria-label="搜索设置" />
+        </label>
+        <nav aria-label="设置分类">
+          {navCategories.map(category => (
+            <button key={category.id} type="button"
+                    className={`settings-nav-item${!q && category.id === activeCategory.id ? " is-active" : ""}`}
+                    aria-current={!q && category.id === activeCategory.id ? "page" : undefined}
+                    onClick={() => { setQuery(""); setActive(category.id); }}>
+              <span className="settings-nav-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                  {ICONS[category.id]}
+                </svg>
+              </span>
+              <span>{category.label}</span>
+              {q && <span className="settings-nav-count">{category.rows.length}</span>}
+            </button>
+          ))}
+        </nav>
+        <div className="settings-nav-foot" aria-hidden="true">YoAi · 本地设置</div>
+      </aside>
+
+      <main className="settings-content">
+        <div className="settings-content-inner">
+          {error && <p className="settings-page-error" role="alert">{error}</p>}
+          {q && showing.length > 0 && (
+            <header className="settings-head settings-search-head">
+              <h1>搜索设置 · {groups.reduce((n, g) => n + g.rows.length, 0)} 项</h1>
+              <p>关键词「{query.trim()}」匹配到的设置</p>
+            </header>
+          )}
+          {showing.map((category) => (
+            <section key={category.id} className={`settings-section${q ? " is-search-group" : ""}`}>
+              {q ? (
+                <div className="settings-group-label">{category.label}</div>
+              ) : (
+                <header className="settings-head">
+                  <h1>{category.title}</h1>
+                  <p>{category.subtitle}</p>
+                </header>
+              )}
+              <div className="settings-card">
+                {category.rows.map((row) => (
+                  <div key={row.title} className="settings-row">
+                    <div className="settings-row-copy">
+                      <div className="settings-row-title">{row.title}</div>
+                      <div className="settings-row-desc">{row.desc}</div>
+                    </div>
+                    <div className="settings-row-control">{row.control}</div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ))}
+          {showing.length === 0 && (
+            <div className="settings-empty">
+              <div>没有找到匹配的设置</div>
+              <button type="button" onClick={() => setQuery("")}>清空搜索</button>
+            </div>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}
