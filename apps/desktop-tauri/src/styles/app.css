@@ -358,13 +358,11 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 }
 .run-head .who::before { content: "§ "; color: var(--accent); }
 .run-head .state { font-family: var(--mono); font-size: var(--fs-cap); color: var(--weak); }
-/* 时间戳：平时不显形，读到这条时才出现——省掉满屏数字 */
+/* 时间戳常驻，并贴着各自消息的一侧：助手靠左，用户靠右 */
 .run-time {
   font-family: var(--mono); font-size: var(--fs-cap); color: var(--weak);
-  margin-left: auto; opacity: 0; transition: opacity var(--fast) var(--ease);
+  margin-left: 0; opacity: 1; transition: opacity var(--fast) var(--ease);
 }
-.chat-run:hover .run-time, .user-turn:hover .run-time,
-.run-head:focus-within .run-time { opacity: 1; }
 .state[data-state="done"], .state[data-state="ready"] { color: var(--ok); }
 .evidence-mark { font-family: var(--mono); font-size: var(--fs-cap); color: var(--ok); }
 .state[data-state="failed"], .state[data-state="cancelled"] { color: var(--bad); }
