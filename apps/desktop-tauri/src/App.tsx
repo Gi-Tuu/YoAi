@@ -307,6 +307,7 @@ export default function App() {
   const [ready, setReady] = useState(false);
   const [err, setErr] = useState("");
   const [toast, setToast] = useState("");   // 成功类提示：输入区上方 2.5s 自动消失，不占 error-bar
+  const [showJumpBottom, setShowJumpBottom] = useState(false);
   const [navFlags, setNavFlags] = useState({ weak: 0, schedulerOff: false });   // 导航徽标：薄弱边界数 / 定时是否被关闭
   const [floating, setFloating] = useState(false);
   const savedWindow = useRef<Awaited<ReturnType<typeof shrinkWindow>> | null>(null);
@@ -402,6 +403,7 @@ export default function App() {
     if (!el || (!force && !stickBottomRef.current)) return;
     el.scrollTop = el.scrollHeight;
     stickBottomRef.current = true;
+    setShowJumpBottom(false);
     saveChatScroll();
   }, [saveChatScroll]);
   const restoreChatScroll = useCallback(() => {
@@ -415,6 +417,7 @@ export default function App() {
       el.scrollTop = saved.top;
       stickBottomRef.current = false;
     }
+    setShowJumpBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 80);
   }, []);
   const finishReveal = useCallback(() => {
     setRevealId("");
@@ -426,7 +429,9 @@ export default function App() {
   const onChatScroll = useCallback(() => {
     const el = chatScrollRef.current;
     if (!el) return;
-    stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 2;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickBottomRef.current = distance < 2;
+    setShowJumpBottom(distance > 80);
     saveChatScroll();
   }, [saveChatScroll]);
 
@@ -1086,6 +1091,15 @@ export default function App() {
                 </div>
               </div>
               <OrbitScroll viewport={chatScrollRef} />
+              {showJumpBottom && (
+                <button type="button" className="chat-jump-bottom" title="回到底部" aria-label="回到底部"
+                        onClick={() => scrollToBottom(true)}>
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 4v13m0 0l-5-5m5 5l5-5M5 21h14" fill="none" stroke="currentColor"
+                          strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </button>
+              )}
               </div>
 
               <InterruptedBanner

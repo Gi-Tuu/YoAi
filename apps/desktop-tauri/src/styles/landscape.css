@@ -233,6 +233,25 @@
 .chat-viewport .chat-scroll { height: 100%; scrollbar-width: none; }
 .chat-viewport .chat-scroll::-webkit-scrollbar { display: none; }
 .chat-content { display: flow-root; }
+.chat-jump-bottom {
+  position: absolute; right: 30px; bottom: 14px; z-index: 4;
+  width: 34px; height: 34px; display: grid; place-items: center; padding: 0;
+  border: 1px solid var(--rule); border-radius: 50%;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  color: var(--dim); box-shadow: 0 4px 14px #0003;
+  backdrop-filter: blur(6px); cursor: pointer;
+  transition: color .16s var(--ease), border-color .16s var(--ease), transform .16s var(--ease);
+  animation: jump-bottom-in .18s var(--ease);
+}
+.chat-jump-bottom:hover { color: var(--accent); border-color: var(--accent); transform: translateY(-1px); }
+.chat-jump-bottom svg { width: 15px; height: 15px; }
+@keyframes jump-bottom-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-jump-bottom { animation: none; transition: none; }
+}
 .orbit-track {
   position: absolute; inset: 17px -3px 5px auto; width: 22px;
   touch-action: none; user-select: none; cursor: grab; overflow: hidden;
