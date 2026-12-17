@@ -10,6 +10,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { panelId, answerFromPanel, usePanelField } from "../lib/panels";
 import { SideCards } from "./SideCards";
+import { useOpenCard } from "./Workspace";
+import { WorkbenchEmbed, type WorkbenchView } from "./WorkbenchPage";
 import { ipc } from "../lib/ipc";
 import type { FileEntry, RuntimeMsg, SnapshotMsg } from "../types/ipc";
 import type { RunState } from "../hooks/useTaskStream";
@@ -25,6 +27,29 @@ interface Props {
   ready: boolean;
   onRunCommand: (command: string) => string;
   onError?: (message: string) => void;
+  dark?: boolean;
+}
+
+const WORKBENCH_TOOLS: { id: string; view: WorkbenchView; title: string; hint: string; icon: string; width: number; height: number }[] = [
+  { id: "wb-traffic", view: "traffic", title: "流量", hint: "四仓流量监控", icon: "⇅", width: 460, height: 500 },
+  { id: "wb-notes", view: "notes", title: "便利贴", hint: "待办与提醒", icon: "▤", width: 460, height: 540 },
+  { id: "wb-quota", view: "quota", title: "额度", hint: "套餐剩余额度", icon: "◔", width: 420, height: 430 },
+  { id: "wb-keys", view: "keys", title: "钥匙", hint: "API 钥匙库", icon: "⚿", width: 460, height: 520 },
+  { id: "wb-memos", view: "memos", title: "备忘", hint: "随手记下的备忘", icon: "✎", width: 440, height: 520 },
+];
+
+function ToolsLauncher() {
+  const openCard = useOpenCard();
+  return <div className="tool-launcher">
+    <div className="tool-launcher-head">工作工具</div>
+    {WORKBENCH_TOOLS.map(tool => (
+      <button key={tool.id} type="button" className="tool-launcher-item" onClick={() => openCard(tool.id)}>
+        <span className="tool-launcher-icon" aria-hidden="true">{tool.icon}</span>
+        <span className="tool-launcher-text"><strong>{tool.title}</strong><small>{tool.hint}</small></span>
+        <span className="tool-launcher-arrow" aria-hidden="true">↗</span>
+      </button>
+    ))}
+  </div>;
 }
 
 const TERMINAL_HINT = "请在当前工作区用 shell_run 执行下面这条命令，并把命令输出原样报告（不要改写）：\n";
@@ -48,7 +73,7 @@ function safeUrl(raw: string): string | null {
   }
 }
 
-export function ToolDock({ snap = null, runs, ready, onRunCommand, onError }: Props) {
+export function ToolDock({ snap = null, runs, ready, onRunCommand, onError, dark = false }: Props) {
   const [filesOpen, setFilesOpen] = useState(false);
   const [notice, setNotice] = useState("");
 
@@ -124,6 +149,11 @@ export function ToolDock({ snap = null, runs, ready, onRunCommand, onError }: Pr
   const crumbs = path ? path.split("/").filter(Boolean) : [];
 
   const toolCards = [
+    { id: "tools", title: "工具", panelTitle: "工具", icon: "⚒", width: 286, height: 332, body: <ToolsLauncher /> },
+    ...WORKBENCH_TOOLS.map(tool => ({
+      id: tool.id, title: tool.title, icon: tool.icon, width: tool.width, height: tool.height,
+      dockHidden: true, body: <WorkbenchEmbed view={tool.view} dark={dark} />,
+    })),
     { id: "browser", title: "浏览器", panelTitle: "内置浏览器", icon: "◎", width: 400, height: 368, body: (
       <div className="tool-browser">
         <div className="tool-urlbar">

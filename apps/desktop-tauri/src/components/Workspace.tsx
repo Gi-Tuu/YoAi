@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PointerEvent, ReactNode } from "react";
 import { nativePanels, popOut, useDetached } from "../lib/panels";
 import "./Workspace.css";
@@ -13,7 +13,11 @@ type Gesture = {
 export interface Card {
   id: string; title: string; panelTitle?: string; count?: number;
   icon?: string; width?: number; height?: number; body: ReactNode;
+  /** 不在右侧图版栏单独占格（由「工具」小窗里的入口打开）。 */
+  dockHidden?: boolean;
 }
+const OpenCardContext = createContext<(id: string) => void>(() => {});
+export const useOpenCard = () => useContext(OpenCardContext);
 const key = "yoai.workspace.v1";
 const clamp = (n: number, max: number, min = 0) => Math.min(max, Math.max(min, n));
 const symbols: Record<string,string> = { facts: "◇", goals: "⚑", memory: "✧" };
@@ -255,13 +259,20 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
   const proposed = stack.filter(p=>p.id!==moving?.id);
   if (moving) proposed.splice(insert,0,{...moving,weight:drag.current?.original.weight});
   const ghost = target==="split" && stackBoxes(proposed,H)[insert];
-  return <aside ref={root} className="workspace" aria-label="会话资料与工具"
+  const openCard = (id: string) => {
+    const c = cards.find(item => item.id === id);
+    if (!c) return;
+    setHidden(false);
+    pin(panels.find(item => item.id === id) ?? initial(c));
+  };
+  return <OpenCardContext.Provider value={openCard}>
+  <aside ref={root} className="workspace" aria-label="会话资料与工具"
     data-drag={!!moving || adjusting} onPointerMove={move} onPointerUp={e=>end(e)}
     onPointerCancel={e=>end(e,true)} onLostPointerCapture={e=>end(e,true)}
     onPointerDownCapture={()=>{skipClick.current=false;}}
     onClickCapture={e=>{if(skipClick.current && e.detail){e.stopPropagation();skipClick.current=false;}}}>
     <div className="ws-dock" data-drop={target==="return"}>
-      {cards.map(c => {
+      {cards.filter(c => !c.dockHidden).map(c => {
         const external = detached.includes(c.id);
         const active = visible.find(p=>p.id===c.id);
         return <button key={c.id} data-tile={c.id} data-external={external} aria-expanded={external || !!active || preview===c.id}
@@ -333,5 +344,6 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
           style={{cursor:edge+"-resize"}} onPointerDown={e=>start(e,p,edge)}/>)}
       </section>;
     })}
-  </aside>;
+  </aside>
+  </OpenCardContext.Provider>;
 }

@@ -38,7 +38,6 @@ import { MetaPage } from "./components/MetaPage";
 import { SchedulerPage } from "./components/SchedulerPage";
 import { ModelConfigPage } from "./components/ModelConfigPage";
 import { InterruptedBanner } from "./components/InterruptedBanner";
-import { WorkbenchPage, type WorkbenchView } from "./components/WorkbenchPage";
 import { ModalConfirm, ModalInput } from "./components/Dialog";
 import { MessageActions } from "./components/MessageActions";
 import { matchSlashCommands } from "./lib/commands";
@@ -220,18 +219,10 @@ const VOLUMES: { id: string; name: string; items: { id: PageId; label: string; h
     { id: "schedule", label: "定时", hint: "定时任务" },
     { id: "comms", label: "通讯", hint: "通讯" },
   ] },
-  { id: "wb", name: "私人工作台", items: [
-    { id: "traffic", label: "流量", hint: "四仓流量监控" },
-    { id: "notes", label: "便利贴", hint: "微信通知面板" },
-    { id: "quota", label: "额度", hint: "套餐额度" },
-    { id: "keys", label: "钥匙", hint: "API 钥匙库" },
-    { id: "memos", label: "备忘", hint: "备忘录" },
-  ] },
 ];
 
 /** 默认只展开「卷一」，其余折叠成一行索引（条目仍在、仍可点）。 */
-const DEFAULT_FOLD: Record<string, boolean> = { ji: true, qi: true, xu: true, wb: true };
-const WORKBENCH_VIEWS: WorkbenchView[] = ["traffic", "notes", "quota", "keys", "memos"];
+const DEFAULT_FOLD: Record<string, boolean> = { ji: true, qi: true, xu: true };
 
 function useFold() {
   const [folded, setFolded] = useState<Record<string, boolean>>(() => {
@@ -1102,7 +1093,7 @@ export default function App() {
               </div>
             </div>
             <div className="right-rail">
-              <ToolDock snap={snap} runs={runs} ready={ready} onRunCommand={runTerminalCommand} onError={setErr} />
+              <ToolDock snap={snap} runs={runs} ready={ready} onRunCommand={runTerminalCommand} onError={setErr} dark={theme === "dark"} />
             </div>
           </main>
         )}
@@ -1116,9 +1107,6 @@ export default function App() {
         {page === "model" && <ModelConfigPage />}
         {page === "schedule" && (
           <SchedulerPage onOpenSession={sid => enterSession(sid)} />
-        )}
-        {WORKBENCH_VIEWS.includes(page as WorkbenchView) && (
-          <WorkbenchPage view={page as WorkbenchView} dark={theme === "dark"} />
         )}
         {pulseLayer}
       </div>

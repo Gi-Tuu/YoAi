@@ -11,8 +11,8 @@ const LABELS: Record<WorkbenchView, string> = {
   memos: "备忘",
 };
 
-/** 私人工作台内嵌页：复用工作台本地服务，只显示 流量/便利贴/额度/钥匙/备忘 五个模块。 */
-export function WorkbenchPage({ view, dark }: { view: WorkbenchView; dark: boolean }) {
+/** 私人工作台内嵌页主体，可放进全页或右侧小窗里。 */
+export function WorkbenchEmbed({ view, dark }: { view: WorkbenchView; dark: boolean }) {
   const [base, setBase] = useState("");
   const [error, setError] = useState("");
   const frameRef = useRef<HTMLIFrameElement>(null);
@@ -41,7 +41,7 @@ export function WorkbenchPage({ view, dark }: { view: WorkbenchView; dark: boole
   const src = base ? `${base}/embed?theme=${theme}&view=${view}#/${view}` : "";
 
   return (
-    <section className="workbench-page" aria-label={`私人工作台 · ${LABELS[view]}`}>
+    <div className="workbench-embed" aria-label={`私人工作台 · ${LABELS[view]}`}>
       {error ? (
         <div className="workbench-state error" role="alert">{error}</div>
       ) : !base ? (
@@ -50,6 +50,15 @@ export function WorkbenchPage({ view, dark }: { view: WorkbenchView; dark: boole
         <iframe key={view} ref={frameRef} className="workbench-frame"
                 title={`私人工作台 · ${LABELS[view]}`} src={src} onLoad={pushTheme} />
       )}
+    </div>
+  );
+}
+
+/** 整页形态（保留给独立页面使用）。 */
+export function WorkbenchPage({ view, dark }: { view: WorkbenchView; dark: boolean }) {
+  return (
+    <section className="workbench-page" aria-label={`私人工作台 · ${LABELS[view]}`}>
+      <WorkbenchEmbed view={view} dark={dark} />
     </section>
   );
 }

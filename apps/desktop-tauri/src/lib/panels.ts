@@ -5,7 +5,7 @@ import type { RunState } from "../hooks/useTaskStream";
 import type { SnapshotMsg } from "../types/ipc";
 import { ipc } from "./ipc";
 
-const ids = ["facts","goals","memory","browser","terminal","files"];
+const ids = ["facts","goals","memory","browser","terminal","files","tools","wb-traffic","wb-notes","wb-quota","wb-keys","wb-memos"];
 const query = new URLSearchParams(location.search).get("panel") ?? "";
 export const panelId = ids.includes(query) ? query : "";
 export const nativePanels = "__TAURI_INTERNALS__" in window && typeof BroadcastChannel !== "undefined";
