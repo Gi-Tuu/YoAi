@@ -219,6 +219,8 @@ export interface PermissionStateMsg extends BaseMsg {
   type: "permission.state";
   level: PermissionLevel;
   description: string;
+  /** 新会话默认档位（v1 追加） */
+  default_level?: PermissionLevel;
 }
 
 export interface StatusMsg extends BaseMsg {
@@ -728,6 +730,7 @@ export type Command =
   | { v: 1; type: "archive.get" }
   | { v: 1; type: "permission.get" }
   | { v: 1; type: "permission.set"; level: PermissionLevel }
+  | { v: 1; type: "permission.set_default"; level: PermissionLevel }
   | { v: 1; type: "project.create"; name: string; path: string; session_name?: string }
   | { v: 1; type: "project.list" }
   | { v: 1; type: "project.delete"; project_id: string }

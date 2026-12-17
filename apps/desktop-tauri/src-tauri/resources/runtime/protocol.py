@@ -155,12 +155,18 @@ def archive_state(*, nodes: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def permission_state(*, level: str, description: str) -> dict[str, Any]:
-    """当前权限档位（四档：full/smart/manual/readonly，readonly 为追加值）。"""
-    return {
+def permission_state(*, level: str, description: str, default_level: str = "") -> dict[str, Any]:
+    """当前权限档位（四档：full/smart/manual/readonly，readonly 为追加值）。
+
+    default_level 是新会话默认档位（v1 追加字段，旧端可忽略）。
+    """
+    msg: dict[str, Any] = {
         "v": PROTOCOL_VERSION, "type": "permission.state",
         "level": level, "description": description,
     }
+    if default_level:
+        msg["default_level"] = default_level
+    return msg
 
 
 # ---- v1 扩展（右侧工具面板：浏览器 / 查看文件）----

@@ -320,8 +320,8 @@ export default function App() {
   const [snap, setSnap] = useState<SnapshotMsg | null>(null);
   const [interrupted, setInterrupted] = useState<InterruptedTurn[]>([]);   // S5-2 上次被打断的轮次
   const [permission, setPermission] = useState<{
-    level: PermissionLevel; description: string;
-  }>({ level: "smart", description: "" });
+    level: PermissionLevel; description: string; defaultLevel: PermissionLevel;
+  }>({ level: "smart", description: "", defaultLevel: "smart" });
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [commandPulse, setCommandPulse] = useState(0);
   const [commandTabPulling, setCommandTabPulling] = useState(false);
@@ -469,7 +469,11 @@ export default function App() {
         setErr(m.message);
       }
       if (m.type === "permission.state") {
-        setPermission({ level: m.level, description: m.description });
+        setPermission(prev => ({
+          level: m.level,
+          description: m.description,
+          defaultLevel: m.default_level ?? prev.defaultLevel,
+        }));
       }
       if (m.type === "task.interrupted") setInterrupted(m.items);
     });
@@ -1335,9 +1339,14 @@ export default function App() {
           schedulerOff={navFlags.schedulerOff}
           permissionLevel={permission.level}
           permissionDesc={permission.description}
+          permissionDefault={permission.defaultLevel}
           onPermissionChange={(level) => {
             setErr("");
             void ipc.setPermission(level).catch(error => setErr(String(error)));
+          }}
+          onPermissionDefaultChange={(level) => {
+            setErr("");
+            void ipc.setPermissionDefault(level).catch(error => setErr(String(error)));
           }}
         />
       )}

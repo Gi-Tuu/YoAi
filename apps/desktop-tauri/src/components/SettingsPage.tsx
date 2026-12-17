@@ -13,7 +13,9 @@ type SettingsPageProps = {
   schedulerOff: boolean;
   permissionLevel: PermissionLevel;
   permissionDesc: string;
+  permissionDefault: PermissionLevel;
   onPermissionChange: (level: PermissionLevel) => void;
+  onPermissionDefaultChange: (level: PermissionLevel) => void;
 };
 
 type SettingRow = {
@@ -70,7 +72,7 @@ function LinkButton({ children, onClick, disabled }: { children: ReactNode; onCl
 }
 
 export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offlineDemo, schedulerOff,
-  permissionLevel, permissionDesc, onPermissionChange }: SettingsPageProps) {
+  permissionLevel, permissionDesc, permissionDefault, onPermissionChange, onPermissionDefaultChange }: SettingsPageProps) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState("general");
   const [ready, setReady] = useState(false);
@@ -211,6 +213,18 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
           </select>,
         },
         {
+          title: "新会话默认档位",
+          desc: "新开会话的初始权限档位；已有会话保持各自保存的档位，不受影响。",
+          keywords: "default permission policy 默认 权限 新会话 初始",
+          control: <select className="settings-select" aria-label="新会话默认权限档位"
+              value={permissionDefault} onChange={e => onPermissionDefaultChange(e.target.value as PermissionLevel)}>
+            <option value="readonly">只读访问</option>
+            <option value="smart">智能确认</option>
+            <option value="manual">手动确认</option>
+            <option value="full">完全访问</option>
+          </select>,
+        },
+        {
           title: "工具与扩展",
           desc: "MCP 外部工具和技能包在各自的管理页查看与配置。",
           keywords: "tools mcp skill 工具 技能",
@@ -312,7 +326,7 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
       ],
     },
   ], [autostart, autostartBusy, closeToTray, closeBusy, offlineDemo, modelLabel, modelCount, schedulerOff, ready, tauri, onOpenPage,
-      permissionLevel, permissionDesc, onPermissionChange, dataDir]);
+      permissionLevel, permissionDesc, permissionDefault, onPermissionChange, onPermissionDefaultChange, dataDir]);
 
   const q = query.trim().toLowerCase();
   const groups = useMemo(() => categories.map(category => ({

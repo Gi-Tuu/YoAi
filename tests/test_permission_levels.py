@@ -141,6 +141,9 @@ def test_permission_state_protocol_contract():
     assert msg["type"] == "permission.state"
     assert {"level", "description"} <= set(msg)
     assert msg["level"] in PERMISSION_LEVELS
+    assert "default_level" not in msg
+    with_default = permission_state(level="smart", description="", default_level="readonly")
+    assert with_default["default_level"] == "readonly"
 
 
 def test_policy_copy_prevents_shared_template_pollution():

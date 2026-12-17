@@ -165,6 +165,10 @@ export class IpcClient {
     await this.send({ v: PROTOCOL_VERSION, type: "permission.set", level });
   }
 
+  async setPermissionDefault(level: "full" | "smart" | "manual" | "readonly"): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "permission.set_default", level });
+  }
+
   // ---- 项目模式 ----
   async createProject(name: string, path: string, sessionName?: string): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "project.create", name, path, session_name: sessionName });

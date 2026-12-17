@@ -7,10 +7,12 @@ function setup() {
   const onClose = vi.fn();
   const onOpenPage = vi.fn();
   const onPermissionChange = vi.fn();
+  const onPermissionDefaultChange = vi.fn();
   render(<SettingsPage onClose={onClose} onOpenPage={onOpenPage} modelLabel="demo" modelCount={1}
                       offlineDemo={false} schedulerOff={false} permissionLevel="smart"
-                      permissionDesc="智能确认" onPermissionChange={onPermissionChange} />);
-  return { onClose, onOpenPage, onPermissionChange };
+                      permissionDesc="智能确认" permissionDefault="smart"
+                      onPermissionChange={onPermissionChange} onPermissionDefaultChange={onPermissionDefaultChange} />);
+  return { onClose, onOpenPage, onPermissionChange, onPermissionDefaultChange };
 }
 
 afterEach(() => cleanup());
@@ -51,5 +53,13 @@ describe("设置中心", () => {
     const select = screen.getByLabelText("当前会话权限档位") as HTMLSelectElement;
     fireEvent.change(select, { target: { value: "manual" } });
     expect(onPermissionChange).toHaveBeenCalledWith("manual");
+  });
+
+  it("权限与工具：切换新会话默认档位", () => {
+    const { onPermissionDefaultChange } = setup();
+    fireEvent.click(screen.getByText("权限与工具"));
+    const select = screen.getByLabelText("新会话默认权限档位") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "readonly" } });
+    expect(onPermissionDefaultChange).toHaveBeenCalledWith("readonly");
   });
 });

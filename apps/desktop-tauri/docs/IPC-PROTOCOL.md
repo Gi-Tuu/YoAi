@@ -297,7 +297,8 @@
 | 命令 / 消息 | 参数 | 说明 |
 |---|---|---|
 | `permission.set` | `level="readonly"` | 切到只读访问：白名单外工具一律直接拒绝（`deny_all`），不弹窗、不可批准绕过 |
-| `permission.state` | `level="readonly"` | 回推当前档位与说明「只读访问：只放行只读工具，写操作直接拒绝（不弹窗）」 |
+| `permission.set_default` | `level="smart"` | 设置新会话默认档位（`permission_default`），不影响已存在会话 |
+| `permission.state` | `level="readonly"`, `default_level="smart"` | 回推当前档位与说明，追加新会话默认档位字段 `default_level`（旧客户端忽略即可） |
 
 语义：`readonly` 白名单只含纯只读工具（查记忆/目标/文件/项目/定时任务、联网检索、只读挂载）；记忆与目标写入、文件与项目写、删除、执行命令、定时变更、`open_url` 均不在内。档位仍按会话独立持久化（`config.json`）；定时任务会话的权限仍由调度器锁定，不跟随档位（既有行为不变）。
 
@@ -327,7 +328,7 @@
 |---|---|
 | 握手/任务 | `hello`、`task.start`、`task.cancel`、`task.regenerate`、`task.interrupted_list`、`task.interrupted_dismiss` |
 | 会话 | `session.list`、`session.switch`、`session.state`、`session.create`、`session.rename`、`session.delete` |
-| 配置/模型/权限 | `config.get`、`config.set`、`model.select`、`model.config_get`、`model.config_test`、`permission.get`、`permission.set` |
+| 配置/模型/权限 | `config.get`、`config.set`、`model.select`、`model.config_get`、`model.config_test`、`permission.get`、`permission.set`、`permission.set_default` |
 | 审批答复 | `approval.reply`、`clarify.reply` |
 | 通讯 | `chat.state`、`chat.history`、`chat.send`、`chat.new_group`、`chat.add_member`、`chat.add_external` |
 | 文件/浏览器/消息 | `archive.get`、`boundary.get`、`feedback.record`、`browser.open`、`fs.list`、`fs.read`、`message.retract`、`message.edit` |

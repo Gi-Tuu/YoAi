@@ -754,16 +754,19 @@ class Runtime:
             "manual": "手批访问：每个工具调用都弹窗确认",
             "readonly": "只读访问：只放行只读工具，写操作直接拒绝（不弹窗）",
         }
+        env_mode = os.environ.get("YOAI_PERMISSION_MODE", "").strip().lower()
+        default_level = UserConfig(_data_dir()).default_level() or (
+            "full" if env_mode == "allow_all" else "smart")
         if self.scheduler is not None and self.scheduler.is_session(self._session_id()):
             await self.send(permission_state(
-                level="smart",
+                level="smart", default_level=default_level,
                 description="定时任务会话：固定为无人值守白名单（只读 + 记忆类），其他工具需要你手动确认"))
             return
         if mode == "plan":
             level = "readonly"
             descriptions = {**descriptions, "readonly": "Plan 模式：本轮强制只读（只调研并输出计划），退出 Plan 后恢复原权限档位"}
         await self.send(permission_state(
-            level=level, description=descriptions.get(level, "")))
+            level=level, description=descriptions.get(level, ""), default_level=default_level))
 
     async def _push_snapshot(self) -> None:
         await self.send(self._snapshot())
@@ -1685,6 +1688,16 @@ class Runtime:
                     # 只改当前会话；全局默认不变（新会话仍沿用原默认）
                     cfg.set_permission(sid, level)
                     await self._push_permission_state()
+        elif typ == "permission.set_default":
+            level = str(cmd.get("level", "")).strip().lower()
+            from yoai.bootstrap import PERMISSION_LEVELS
+            from yoai.user_config import UserConfig
+            if level not in PERMISSION_LEVELS:
+                await self.send(error("protocol", f"未知权限档位: {level}"))
+            else:
+                # 只改新会话初始档位，不改当前已有会话的档位
+                UserConfig(_data_dir()).set_permission("", level)
+                await self._push_permission_state()
         elif typ == "project.create":
             # 建项目（绑定宿主机文件夹）+ 在该项目内建一条项目模式会话。
             # 聊天模式会话不受影响；已有会话不自动归类。
