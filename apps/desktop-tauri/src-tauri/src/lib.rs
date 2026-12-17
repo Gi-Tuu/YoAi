@@ -716,6 +716,11 @@ fn count_tree(dir: &Path) -> (u64, u64) {
 }
 
 #[tauri::command]
+fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
 fn export_diagnostics(
     app: tauri::AppHandle,
     state: State<'_, RuntimeState>,
@@ -781,6 +786,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         // 单实例守卫（对齐旧端 QLocalSocket 语义）：第二实例把已运行的窗口唤到前台
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
@@ -900,6 +907,7 @@ pub fn run() {
             get_close_behavior,
             set_close_behavior,
             data_directory,
+            app_version,
             open_data_directory,
             backup_data,
             list_backups,

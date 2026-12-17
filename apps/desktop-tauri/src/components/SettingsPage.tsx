@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { PageId } from "./PagePulse";
 import type { PermissionLevel } from "../types/ipc";
+import type { UpdateState } from "../lib/updater";
 import "./SettingsPage.css";
 
 type SettingsPageProps = {
@@ -16,6 +17,9 @@ type SettingsPageProps = {
   permissionDefault: PermissionLevel;
   onPermissionChange: (level: PermissionLevel) => void;
   onPermissionDefaultChange: (level: PermissionLevel) => void;
+  updateState?: UpdateState;
+  onCheckUpdate?: () => void;
+  onInstallUpdate?: () => void;
 };
 
 type SettingRow = {
@@ -95,7 +99,8 @@ function LinkButton({ children, onClick, disabled }: { children: ReactNode; onCl
 }
 
 export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offlineDemo, schedulerOff,
-  permissionLevel, permissionDesc, permissionDefault, onPermissionChange, onPermissionDefaultChange }: SettingsPageProps) {
+  permissionLevel, permissionDesc, permissionDefault, onPermissionChange, onPermissionDefaultChange,
+  updateState = { phase: "idle" }, onCheckUpdate = () => {}, onInstallUpdate = () => {} }: SettingsPageProps) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState("general");
   const [ready, setReady] = useState(false);
@@ -108,6 +113,7 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
   const [confirmRestore, setConfirmRestore] = useState("");
   const [autostartBusy, setAutostartBusy] = useState(false);
   const [closeBusy, setCloseBusy] = useState(false);
+  const [appVersion, setAppVersion] = useState("");
   const [error, setError] = useState("");
 
   const tauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -136,6 +142,7 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
       if (alive) setReady(true);
     });
     invoke<string>("data_directory").then(path => { if (alive) setDataDir(path); }).catch(() => {});
+    invoke<string>("app_version").then(v => { if (alive) setAppVersion(v); }).catch(() => {});
     invoke<BackupInfo[]>("list_backups").then(list => { if (alive) setBackups(list); }).catch(() => {});
     return () => { alive = false; };
   }, [tauri]);
@@ -441,13 +448,44 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
       ],
     },
     {
-      id: "about", label: "关于", title: "关于", subtitle: "本地单用户桌面智能体",
+      id: "about", label: "关于", title: "关于", subtitle: "版本、自动更新与许可",
       rows: [
         {
           title: "YoAi Desktop",
           desc: "运行在本机的个人智能体工作台；会话、记忆和配置默认保存在本机，不需要云端服务。",
           keywords: "version 版本 关于",
-          control: <span className="settings-value">0.1.0</span>,
+          control: <span className="settings-value">v{appVersion || "—"}</span>,
+        },
+        {
+          title: "自动更新",
+          desc:
+            updateState.phase === "checking" ? "正在从 GitHub Releases 检查新版本…"
+            : updateState.phase === "latest" ? `当前已是最新版本${appVersion ? `（v${appVersion}）` : ""}。`
+            : updateState.phase === "available" ? `发现新版本 v${updateState.info?.version}（当前 v${updateState.info?.currentVersion}）。${updateState.info?.body || "下载并校验签名后自动安装。"}`
+            : updateState.phase === "downloading" ? `正在下载 v${updateState.info?.version ?? ""}${typeof updateState.percent === "number" ? ` · ${updateState.percent}%` : "…"}，请保持应用打开。`
+            : updateState.phase === "installing" ? `正在安装 v${updateState.info?.version ?? ""}，完成后会自动重启应用。`
+            : updateState.phase === "error" ? `更新失败：${updateState.error || "请检查网络连接"}` 
+            : "启动时自动检查 GitHub Releases 新版本，也可以手动检查；安装包通过签名校验后才会安装。",
+          keywords: "update upgrade 升级 更新 新版本 release",
+          control:
+            updateState.phase === "checking" ? <span className="settings-value">检查中…</span>
+            : updateState.phase === "downloading" ? <span className="settings-value">{updateState.percent ?? 0}%</span>
+            : updateState.phase === "installing" ? <span className="settings-value">安装中…</span>
+            : updateState.phase === "available" ? <LinkButton onClick={onInstallUpdate}>更新到 v{updateState.info?.version}</LinkButton>
+            : updateState.phase === "error" ? (
+              <LinkButton onClick={updateState.info ? onInstallUpdate : onCheckUpdate}>
+                {updateState.info ? "重试更新" : "重新检查"}
+              </LinkButton>
+            )
+            : <LinkButton onClick={onCheckUpdate}>{updateState.phase === "latest" ? "再检查一次" : "检查更新"}</LinkButton>,
+        },
+        {
+          title: "更新签名校验",
+          desc:
+            updateState.phase === "error" && updateState.error ? `最近一次错误：${updateState.error}`
+            : "更新包用 Tauri updater 的 minisign 公钥校验，未通过校验的包不会安装；不依赖付费代码签名证书。",
+          keywords: "signature minisign verify 签名 校验 安全",
+          control: <span className="settings-value">已启用</span>,
         },
         {
           title: "许可证",
@@ -459,7 +497,7 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
     },
   ], [autostart, autostartBusy, closeToTray, closeBusy, offlineDemo, modelLabel, modelCount, schedulerOff, ready, tauri, onOpenPage,
       permissionLevel, permissionDesc, permissionDefault, onPermissionChange, onPermissionDefaultChange, dataDir,
-      backups, dataBusy, dataMsg, confirmRestore]);
+      backups, dataBusy, dataMsg, confirmRestore, updateState, onCheckUpdate, onInstallUpdate, appVersion]);
 
   const q = query.trim().toLowerCase();
   const groups = useMemo(() => categories.map(category => ({

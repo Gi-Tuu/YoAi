@@ -3,7 +3,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { SettingsPage } from "../src/components/SettingsPage";
 
-function setup() {
+function setup(extra: Partial<Parameters<typeof SettingsPage>[0]> = {}) {
   const onClose = vi.fn();
   const onOpenPage = vi.fn();
   const onPermissionChange = vi.fn();
@@ -11,7 +11,8 @@ function setup() {
   render(<SettingsPage onClose={onClose} onOpenPage={onOpenPage} modelLabel="demo" modelCount={1}
                       offlineDemo={false} schedulerOff={false} permissionLevel="smart"
                       permissionDesc="智能确认" permissionDefault="smart"
-                      onPermissionChange={onPermissionChange} onPermissionDefaultChange={onPermissionDefaultChange} />);
+                      onPermissionChange={onPermissionChange} onPermissionDefaultChange={onPermissionDefaultChange}
+                      {...extra} />);
   return { onClose, onOpenPage, onPermissionChange, onPermissionDefaultChange };
 }
 
@@ -61,5 +62,33 @@ describe("设置中心", () => {
     const select = screen.getByLabelText("新会话默认权限档位") as HTMLSelectElement;
     fireEvent.change(select, { target: { value: "readonly" } });
     expect(onPermissionDefaultChange).toHaveBeenCalledWith("readonly");
+  });
+
+  it("关于页：手动检查更新与一键更新", () => {
+    const onCheckUpdate = vi.fn();
+    setup({ onCheckUpdate });
+    fireEvent.click(screen.getByText("关于"));
+    fireEvent.click(screen.getByText("检查更新"));
+    expect(onCheckUpdate).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    const install = vi.fn();
+    setup({
+      onInstallUpdate: install,
+      updateState: { phase: "available", info: { currentVersion: "0.1.0", version: "0.1.1", body: "新功能" } },
+    });
+    fireEvent.click(screen.getByText("关于"));
+    expect(screen.getByText(/发现新版本 v0.1.1/)).toBeTruthy();
+    fireEvent.click(screen.getByText("更新到 v0.1.1"));
+    expect(install).toHaveBeenCalledTimes(1);
+  });
+
+  it("关于页：显示更新失败原因并可重新检查", () => {
+    const onCheckUpdate = vi.fn();
+    setup({ onCheckUpdate, updateState: { phase: "error", error: "network down" } });
+    fireEvent.click(screen.getByText("关于"));
+    expect(screen.getByText(/更新失败：network down/)).toBeTruthy();
+    fireEvent.click(screen.getByText("重新检查"));
+    expect(onCheckUpdate).toHaveBeenCalledTimes(1);
   });
 });

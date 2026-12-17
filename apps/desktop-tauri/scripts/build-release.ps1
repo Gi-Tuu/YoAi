@@ -14,6 +14,12 @@ $appDir = Split-Path -Parent $PSScriptRoot
 $repo = Split-Path -Parent (Split-Path -Parent $appDir)
 
 if (-not $NoBuild) {
+  if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
+    $defaultUpdaterKey = Join-Path $env:USERPROFILE ".yoai\updater.key"
+    if (Test-Path $defaultUpdaterKey) {
+      $env:TAURI_SIGNING_PRIVATE_KEY = (Resolve-Path $defaultUpdaterKey).Path
+    }
+  }
   & (Join-Path $PSScriptRoot "build-env.ps1")
   Push-Location $appDir
   try {

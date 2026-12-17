@@ -1635,6 +1635,26 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 .interrupted-input { word-break: break-all; }
 .interrupted-actions { display: flex; gap: 6px; flex-shrink: 0; }
 
+/* 自动更新横幅 */
+.update-banner {
+  margin: 0 var(--sp-5) var(--sp-2); border: 1px solid var(--accent);
+  border-left-width: 3px; background: var(--surface);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 7px 10px; font-size: var(--fs-note);
+}
+.update-banner-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.update-banner-copy strong { color: var(--ink); font-weight: 600; }
+.update-banner-copy span { color: var(--dim); overflow-wrap: anywhere; }
+.update-banner-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.update-banner-actions button {
+  border: 1px solid var(--rule); background: transparent; color: var(--ink);
+  padding: 4px 10px; font-size: var(--fs-note); cursor: pointer;
+}
+.update-banner-actions button:hover { border-color: var(--accent); color: var(--accent); }
+.update-banner-busy { color: var(--dim); font-family: var(--mono); font-size: var(--fs-cap); }
+.update-progress { height: 3px; background: var(--rule); overflow: hidden; margin-top: 3px; }
+.update-progress span { display: block; height: 100%; background: var(--accent); transition: width .2s ease; }
+
 /* ══ 滚动条：墨点 / 星球 ═══════════════════════════════ */
 ::-webkit-scrollbar { width: 16px; height: 16px; }
 ::-webkit-scrollbar-track { background: transparent; }

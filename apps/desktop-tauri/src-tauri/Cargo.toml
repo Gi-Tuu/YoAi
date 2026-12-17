@@ -1,6 +1,6 @@
 [package]
 name = "yoai-desktop-tauri"
-version = "0.1.0"
+version = "0.1.1"
 description = "YoAi next-gen desktop client"
 authors = ["YoAi"]
 edition = "2021"
@@ -20,6 +20,8 @@ tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 
 [features]
 default = ["custom-protocol"]
