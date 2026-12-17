@@ -287,7 +287,7 @@
   border: 1px solid var(--rule); border-radius: 8px; font-size: 13px;
 }
 .session-flyout .project-current { margin: 0 14px 8px; font: 12px var(--font); }
-.session-groups { min-height: 0; overflow-y: auto; padding: 0 10px 12px; scrollbar-width: thin; }
+.session-groups { min-height: 0; overflow-y: auto; padding: 0 10px 12px; }
 .folder-caption { padding: 5px 8px; color: var(--dim); font-size: 12px; letter-spacing: .08em; }
 .session-group { position: relative; margin: 3px 0 8px; }
 .session-group summary {

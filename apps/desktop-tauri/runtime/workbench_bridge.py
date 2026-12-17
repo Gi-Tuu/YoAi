@@ -104,10 +104,23 @@ EMBED_CSS = """
   html, body { height: 100%; margin: 0; }
   body { width: 100vw; height: 100vh; overflow: hidden; background: var(--paper); }
   main { width: 100%; height: 100%; min-width: 0; }
-  .view { height: 100%; padding: 22px 28px 26px 30px !important; scrollbar-width: thin; }
-  .view::-webkit-scrollbar { width: 8px; height: 8px; }
-  .view::-webkit-scrollbar-thumb { background: var(--rule); }
-  .view::-webkit-scrollbar-track { background: transparent; }
+  .view { height: 100%; padding: 22px 28px 26px 30px !important; scrollbar-width: auto !important; }
+  #agDrawerBody { scrollbar-width: auto !important; }
+  *::-webkit-scrollbar { width: 16px; height: 16px; }
+  .view::-webkit-scrollbar, .chat::-webkit-scrollbar, #agDrawerBody::-webkit-scrollbar {
+    width: 16px !important; height: 16px !important;
+  }
+  *::-webkit-scrollbar-track { background: transparent; }
+  *::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+  *::-webkit-scrollbar-corner { background: transparent; }
+  *::-webkit-scrollbar-thumb {
+    background: transparent url("/embed/scroll-light.svg") center / 14px 14px no-repeat;
+    border: 0; border-radius: 0;
+  }
+  html[data-theme="dark"] *::-webkit-scrollbar-thumb {
+    background-image: url("/embed/scroll-dark.svg"); background-size: 16px 16px;
+  }
+  *::-webkit-scrollbar-thumb:hover { background-size: 16px 16px; }
 </style>
 """
 
@@ -129,6 +142,20 @@ def make_handler(mod):
     class EmbedHandler(mod.Handler):
         def do_GET(self):  # noqa: N802
             parsed = urlsplit(self.path)
+            scroll_asset = {
+                "/embed/scroll-light.svg": "scroll-light.svg",
+                "/embed/scroll-dark.svg": "scroll-dark.svg",
+            }.get(parsed.path)
+            if scroll_asset:
+                asset = mod.RES_DIR / "ui" / scroll_asset
+                body = asset.read_bytes() if asset.is_file() else b""
+                self.send_response(200 if body else 404)
+                self.send_header("Content-Type", "image/svg+xml")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if parsed.path in ("/embed", "/embed/"):
                 query = parse_qs(parsed.query)
                 theme = (query.get("theme") or [""])[0]
