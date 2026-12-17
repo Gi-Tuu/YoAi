@@ -133,8 +133,8 @@ function findThinkingRecord(log: ThinkingRecord[] | undefined, input?: string, a
 }
 
 /** 历史消息：带可展开的 thinking 和用时（从 YoAi 侧持久化记录取回）。 */
-function HistoryRun({ text, thinking, durationMs, at, idx, onCopy, onShare, onRegenerate, onFeedback }: {
-  text: string; thinking?: ThinkingRecord; durationMs?: number; at?: string; idx?: number;
+function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate, onCopy, onShare, onRegenerate, onFeedback }: {
+  text: string; thinking?: ThinkingRecord; durationMs?: number; at?: string; idx?: number; canRegenerate?: boolean;
   onCopy: (text: string) => void; onShare: (text: string) => void;
   onRegenerate: (index: number, text: string) => void;
   onFeedback: (kind: string, text: string) => void;
@@ -160,14 +160,14 @@ function HistoryRun({ text, thinking, durationMs, at, idx, onCopy, onShare, onRe
       )}
       <div className="final-answer"><Markdown text={text} /></div>
       <MessageActions role="assistant" onCopy={() => onCopy(text)} onShare={() => onShare(text)}
-        onRegenerate={idx === undefined ? undefined : () => onRegenerate(idx, text)}
+        onRegenerate={idx === undefined || !canRegenerate ? undefined : () => onRegenerate(idx, text)}
         onFeedback={(kind) => onFeedback(kind, text)} />
     </article>
   );
 }
 
-function ChatRun({ run, revealing, finish, follow, onApproval, onCopy, onShare, onRegenerate, onFeedback, onRevertChange }: {
-  run: RunState; revealing: boolean; finish: () => void; follow: () => void; onApproval: (runId: string, allow: boolean) => void;
+function ChatRun({ run, revealing, finish, follow, canRegenerate, onApproval, onCopy, onShare, onRegenerate, onFeedback, onRevertChange }: {
+  run: RunState; revealing: boolean; finish: () => void; follow: () => void; canRegenerate?: boolean; onApproval: (runId: string, allow: boolean) => void;
   onCopy: (text: string) => void; onShare: (text: string) => void;
   onRegenerate: (index: number, text: string) => void;
   onFeedback: (kind: string, text: string) => void;
@@ -213,7 +213,7 @@ function ChatRun({ run, revealing, finish, follow, onApproval, onCopy, onShare, 
       {!revealing && run.finalText && (
         <MessageActions role="assistant" onCopy={() => onCopy(run.finalText)}
           onShare={() => onShare(run.finalText)}
-          onRegenerate={() => onRegenerate(-1, run.input)}
+          onRegenerate={canRegenerate ? () => onRegenerate(-1, run.input) : undefined}
           onFeedback={(kind) => onFeedback(kind, run.input)} />
       )}
 
@@ -710,6 +710,7 @@ export default function App() {
     });
   }, [runList, snap]);
   const lastUser = [...history].reverse().find(row => row.role === "user");
+  const lastAssistantIdx = history.reduce((acc, row, i) => (row.role === "assistant" ? i : acc), -1);
   const sessions = snap?.sessions ?? [];
   const projectName = (id?: string) => snap?.projects?.find(p => p.id === id)?.name;
   const currentProject = projectName(sessions.find(s => s.id === snap?.current_id)?.project_id);
@@ -935,7 +936,8 @@ export default function App() {
                   const prevUser = [...arr.slice(0, i)].reverse().find((m) => m.role === "user");
                   const think = findThinkingRecord(snap?.thinking_log, prevUser?.text, h.at);
                   return <HistoryRun key={`h${i}`} text={h.text} thinking={think} durationMs={think?.duration_ms} at={h.at}
-                    idx={h.idx} onCopy={copyText} onShare={shareSingle} onRegenerate={regenerate}
+                    idx={h.idx} canRegenerate={!runList.length && i === lastAssistantIdx}
+                    onCopy={copyText} onShare={shareSingle} onRegenerate={regenerate}
                     onFeedback={recordFeedback} />;
                 })}
                 {runList.length === 0 && (snap?.history ?? []).length === 0 && (
@@ -965,7 +967,7 @@ export default function App() {
                     )}
                   </div>
                 )}
-                {runList.map((run) => (
+                {runList.map((run, ri) => (
                   <div key={run.runId} data-turn={run.runId}>
                     <UserMessage text={run.input} at={run.startedAt} idx={run.historyIndex}
                       onCopy={copyText} onShare={shareSingle}
@@ -974,6 +976,7 @@ export default function App() {
                       onFeedback={recordFeedback} />
                     <ChatRun run={run} revealing={motion && run.runId === revealId}
                              finish={finishReveal} follow={scrollToBottom}
+                             canRegenerate={ri === runList.length - 1}
                              onCopy={copyText} onShare={shareSingle} onRegenerate={regenerate}
                              onFeedback={recordFeedback}
                              onRevertChange={(changeId) => {

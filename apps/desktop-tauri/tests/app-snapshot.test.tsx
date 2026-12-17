@@ -119,6 +119,22 @@ describe("App snapshot 消费", () => {
     expect(screen.getByText("撤回")).toBeTruthy();
   });
 
+  it("历史消息仅最新一条 AI 回复显示重新生成", async () => {
+    render(<App />);
+    await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
+    emit({ v: 1, type: "ready", tools: [], sessions: [], config: {} });
+    emit({ ...snap, history: [
+      { idx: 1, role: "user", text: "问一" },
+      { idx: 2, role: "assistant", text: "答一" },
+      { idx: 3, role: "user", text: "问二" },
+      { idx: 4, role: "assistant", text: "答二" },
+    ] });
+    await screen.findByText("答二");
+    const buttons = screen.getAllByText("重新生成");
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]?.closest(".chat-run")?.textContent).toContain("答二");
+  });
+
   it("收到 ready + snapshot 后显示会话、输入区和事实", async () => {
     render(<App />);
     // 等 useEffect 注册 listener（listen 是异步 mock）
