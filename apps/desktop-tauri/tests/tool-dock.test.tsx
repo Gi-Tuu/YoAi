@@ -10,12 +10,12 @@ import { ipc } from "../src/lib/ipc";
 import type { RunState } from "../src/hooks/useTaskStream";
 import type { FileTreeMsg } from "../src/types/ipc";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); localStorage.removeItem("yoai.workspace.v1"); });
 
 const doneRun: RunState = {
   taskId: "t1", runId: "r1", input: "test", state: "done", detail: "",
   events: [{ seq: 0, name: "tool_result", data: { tool: "shell_run", result: "命令输出 ok" }, at: 0 }],
-  streamText: new Map(), thinking: "", finalText: "", approval: null,
+  thinking: "", finalText: "", approval: null,
   evidenceId: "", evidenceRecorded: false,
   fileChanges: [], startedAt: 0,
 };
@@ -95,4 +95,48 @@ describe("右侧工具方格", () => {
     fireEvent.click(screen.getByRole("button", { name: "系统打开" }));
     expect(openSpy).toHaveBeenCalledWith("https://example.com/");
   });
+});
+
+it("分屏恢复、临时清场不卸载浏览器、重置清除布局", () => {
+  const dock = <ToolDock runs={new Map()} ready onRunCommand={() => ""} />;
+  const mounted = render(dock);
+  fireEvent.click(tile("浏览器"));
+  fireEvent.change(screen.getByLabelText("网址"), {target:{value:"https://example.com"}});
+  fireEvent.click(screen.getByRole("button",{name:"打开"}));
+  const frame = screen.getByTitle("内置浏览器");
+  fireEvent.click(screen.getByTitle("右侧分屏"));
+  fireEvent.click(screen.getByLabelText("隐藏窗口"));
+  expect(screen.queryByRole("region",{name:"内置浏览器"})).toBeNull();
+  fireEvent.click(screen.getByLabelText("恢复窗口"));
+  expect(screen.getByTitle("内置浏览器")).toBe(frame);
+  mounted.unmount();
+  render(dock);
+  expect(screen.getByTitle("退出分屏")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("重置布局"));
+  expect(screen.queryByRole("region",{name:"内置浏览器"})).toBeNull();
+  expect(localStorage.getItem("yoai.workspace.v1")).toBe("[]");
+});
+
+it("右栏分屏共享宽度，调整高度后重载保留顺序和比例", () => {
+  const dock = <ToolDock runs={new Map()} ready onRunCommand={() => ""} />;
+  const mounted = render(dock);
+  for (const name of ["浏览器","终端"]) {
+    fireEvent.click(tile(name));
+    fireEvent.click(screen.getByTitle("右侧分屏"));
+  }
+  const panel = (name:string) => screen.getByRole("region",{name});
+  const browser = panel("内置浏览器"), terminal = panel("终端");
+  expect(browser.style.width).toBe(terminal.style.width);
+  const height = parseFloat(browser.style.height);
+  fireEvent.keyDown(screen.getByRole("separator"),{key:"ArrowDown"});
+  expect(parseFloat(browser.style.height)).toBe(height+12);
+  expect(parseFloat(terminal.style.height)).toBe(height-12);
+  fireEvent.click(browser);
+  mounted.unmount();
+  render(dock);
+  expect(panel("内置浏览器").style.top).toBe("0px");
+  expect(parseFloat(panel("终端").style.height)).toBe(height-12);
+  fireEvent.click(screen.getByLabelText("收起终端"));
+  expect(screen.queryByRole("separator")).toBeNull();
+  expect(parseFloat(panel("内置浏览器").style.height)).toBeGreaterThan(height+12);
 });

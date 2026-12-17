@@ -1,32 +1,21 @@
-/* 设计令牌 · 「活字校样」（2026-12-12 全新，替换原纸墨/星球系主题）
- *
- * 语言：界面是一张正在付印的校样。裁切线、套准十字、色标条、目录引导点、
- * 边注、页码、印章——都是真实印刷流程里的标记，不是装饰花纹。
- *
- * 硬约束：
- *  - 零圆角（--radius 恒为 0）、零阴影、零装饰性渐变
- *  - 单强调色：朱红只用于「当前 / 需注意」，其余全是墨色层级
- *  - CMYK 四色只出现在色标条与套准标记里（印刷语义），不做界面主色
- *  - 字体三角色：正文宋体（印刷感）· 标记等宽（仪器感）· 界面雅黑（操作感）
- */
-
+/* 云山与星夜 · 全局主题 */
 :root {
   /* ── 校样纸与墨 ───────────────────────────────── */
-  --bg: #f3f1ea;            /* 校样纸底（未漂白，略偏冷） */
-  --surface: #ebe8df;       /* 次底：凹版压痕区 / 目录栏纸 */
-  --surface-2: #e4e0d5;     /* 三级底：色块、代码版 */
-  --ink: #17150f;           /* 墨（正文） */
-  --dim: #5d584c;           /* 次墨（说明） */
-  --weak: #676254;          /* 弱墨（标记、页码、引导点）：纸底 5.38:1 / 目录底 4.97:1，达小字 4.5:1 */
-  --rule: #cfcabb;          /* 1px 铅线 */
-  --rule-ink: #17150f;      /* 重线：裁切线、当前行 */
+  --bg: #f9f8f2;            /* 校样纸底（未漂白，略偏冷） */
+  --surface: #f0f0e8;       /* 次底：凹版压痕区 / 目录栏纸 */
+  --surface-2: #e3e7df;     /* 三级底：色块、代码版 */
+  --ink: #202c2a;           /* 墨（正文） */
+  --dim: #53635f;           /* 次墨（说明） */
+  --weak: #5d6965;
+  --rule: #d5d9cf;          /* 1px 铅线 */
+  --rule-ink: #202c2a;      /* 重线：裁切线、当前行 */
 
   /* ── 唯一强调色：朱红（校样批注色） ───────────── */
-  --accent: #e03a12;
-  --brick: #e03a12;         /* 历史别名：主按钮底 */
-  --vermilion: #e03a12;
-  --accent-soft: #f6e4dc;   /* 朱红淡底 */
-  --on-accent: #fbfaf6;
+  --accent: #a33829;
+  --brick: #a33829;         /* 历史别名：主按钮底 */
+  --vermilion: #a33829;
+  --accent-soft: #f4e7df;   /* 朱红淡底 */
+  --on-accent: #fffbf6;
 
   /* ── 语义色（低饱和，靠近印刷专色） ───────────── */
   --ok: #3f6b46;
@@ -37,17 +26,17 @@
   --cmyk-c: #00a0c6;
   --cmyk-m: #d4006a;
   --cmyk-y: #f2c200;
-  --cmyk-k: #17150f;
+  --cmyk-k: #202c2a;
 
   /* ── 环图 / 生命周期（进化页）────────────────── */
-  --ring1: #17150f; --ring2: #4a453a; --ring3: #6f6959;
+  --ring1: #202c2a; --ring2: #4a453a; --ring3: #6f6959;
   --ring4: #9a9483; --ring5: #c4beae; --ring6: #ded9cb;
-  --lc-active: #e03a12;
+  --lc-active: #a33829;
   --lc-probation: #9a6412;
   --lc-candidate: #8b8576;
   --lc-retired: #4a453a;
   --star: #9a6412;
-  --meteor-head: #e03a12;
+  --meteor-head: #a33829;
   --meteor-tail: #f0a987;
   --retired: #4a453a;
 
@@ -73,7 +62,7 @@
   /* ── 校样专用度量 ────────────────────────────── */
   --crop: 9px;              /* 裁切线长度 */
   --crop-off: 5px;          /* 裁切线离边距离 */
-  --rail-w: 208px;          /* 目录栏宽 */
+  --rail-w: 196px;          /* 目录栏宽 */
   --gutter: 36px;           /* 边注栏宽 */
 
   color-scheme: light;
@@ -81,38 +70,38 @@
 
 :root[data-theme="dark"] {
   /* 墨纸档：纸变黑版，墨变白墨 */
-  --bg: #12110d;
-  --surface: #19180f;
-  --surface-2: #201e15;
-  --ink: #ece8dc;
-  --dim: #a7a08d;
-  --weak: #8f8876;          /* 墨纸档弱墨：底 5.35:1 / 次底 5.05:1 */
-  --rule: #2f2c21;
-  --rule-ink: #ece8dc;
+  --bg: #131110;
+  --surface: #1a1714;
+  --surface-2: #25211d;
+  --ink: #e9e1d4;
+  --dim: #a99d8d;
+  --weak: #a39685;
+  --rule: #302b24;
+  --rule-ink: #e9e1d4;
 
-  --accent: #ff5a2c;
-  --brick: #ff5a2c;
-  --vermilion: #ff5a2c;
-  --accent-soft: #2a1810;
-  --on-accent: #12110d;
+  --accent: #c9785f;
+  --brick: #c9785f;
+  --vermilion: #f0552f;
+  --accent-soft: #35231d;
+  --on-accent: #131110;
 
-  --ok: #7fb487;
-  --warn: #d49a3a;
-  --bad: #ff5a2c;
+  --ok: #8dbf95;
+  --warn: #d3924f;
+  --bad: #ef806b;
 
   --cmyk-c: #2bb8dc;
   --cmyk-m: #f0408f;
   --cmyk-y: #f7d23e;
-  --cmyk-k: #ece8dc;
+  --cmyk-k: #e9e1d4;
 
-  --ring1: #ece8dc; --ring2: #b5ae9b; --ring3: #8f8876;
-  --ring4: #6b6555; --ring5: #474338; --ring6: #2f2c21;
-  --lc-active: #ff5a2c;
-  --lc-probation: #d49a3a;
-  --lc-candidate: #756f5e;
+  --ring1: #c9785f; --ring2: #d98f6d; --ring3: #e5a882;
+  --ring4: #eec39f; --ring5: #f4d8bd; --ring6: #4f463d;
+  --lc-active: #c9785f;
+  --lc-probation: #d3924f;
+  --lc-candidate: #a99d8d;
   --lc-retired: #57523f;
-  --star: #d49a3a;
-  --meteor-head: #ff5a2c;
+  --star: #d3924f;
+  --meteor-head: #c9785f;
   --meteor-tail: #8a3a1e;
   --retired: #57523f;
 

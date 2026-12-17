@@ -1,0 +1,337 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { PointerEvent, ReactNode } from "react";
+import { nativePanels, popOut, useDetached } from "../lib/panels";
+import "./Workspace.css";
+
+type Box = { left: number; top: number; width: number; height: number };
+type Panel = Box & { id: string; split?: number; slot?: number; weight?: number; max?: boolean };
+type Target = "split" | "return" | "desktop" | null;
+type Gesture = {
+  pointer: number; x: number; y: number; edge: string; original: Panel;
+  start: Box; next?: Panel; target?: Target; fromTile: boolean;
+};
+export interface Card {
+  id: string; title: string; panelTitle?: string; count?: number;
+  icon?: string; width?: number; height?: number; body: ReactNode;
+}
+const key = "yoai.workspace.v1";
+const clamp = (n: number, max: number, min = 0) => Math.min(max, Math.max(min, n));
+const symbols: Record<string,string> = { facts: "◇", goals: "⚑", memory: "✧" };
+const gap = 10;
+const minHeight = 150;
+const weight = (p: Panel) => p.weight ?? 1;
+
+function stackBoxes(stack: Panel[], height: number) {
+  const extra = height - minHeight * stack.length - gap * (stack.length - 1);
+  const total = stack.reduce((sum,p)=>sum+weight(p),0);
+  let top = 0;
+  return stack.map(p => {
+    const h = minHeight + extra * (total ? weight(p)/total : 1/stack.length);
+    const box = {id:p.id,top,height:h};
+    top += h + gap;
+    return box;
+  });
+}
+const directions = ["n","ne","e","se","s","sw","w","nw"];
+
+function load(cards: Card[]): Panel[] {
+  try {
+    const list: Panel[] = JSON.parse(localStorage.getItem(key) ?? "[]");
+    return list.filter(p => cards.some(c => c.id === p.id) &&
+      [p.left,p.top,p.width,p.height,p.split ?? 0,p.slot ?? 0,p.weight ?? 1].every(Number.isFinite));
+  } catch { return []; }
+}
+
+function snap(n: number, stops: number[]) {
+  return stops.reduce((best, v) => Math.abs(v-n) <= 9 &&
+    (best === n || Math.abs(v-n) < Math.abs(best-n)) ? v : best, n);
+}
+
+export function Workspace({ cards, onFilesOpen, toolNotice }: {
+  cards: Card[]; onFilesOpen?: (opened: boolean) => void; toolNotice?: string;
+}) {
+  const root = useRef<HTMLElement>(null);
+  const drag = useRef<Gesture | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const skipClick = useRef(false);
+  const [size, setSize] = useState({ width: 1000, height: 640 });
+  const [panels, setPanels] = useState(() => load(cards));
+  const [hint,setHint] = useState<{ title:string; y:number }>();
+  const [preview, setPreview] = useState("");
+  const [hidden, setHidden] = useState(false);
+  const [moving, setMoving] = useState<Panel>();
+  const [target, setTarget] = useState<Target>(null);
+  const W = Math.max(1, size.width - 76), H = Math.max(1, size.height - 16);
+  const canSplit = W >= 684;
+  const detached = useDetached();
+  const [failure,setFailure] = useState("");
+  const local = panels.filter(p=>!detached.includes(p.id));
+  const visible = hidden ? [] : local;
+  function detach(p:Panel) {
+    clear(); setPreview(""); setHint(undefined); setFailure("");
+    if(!detached.includes(p.id)) pin(p);
+    void popOut(p.id,{width:p.width,height:p.height}).catch(e=>setFailure(String(e)));
+  }
+  function outside(e:PointerEvent) {
+    return nativePanels && (e.clientX<0 || e.clientY<0 || e.clientX>=window.innerWidth || e.clientY>=window.innerHeight);
+  }
+  const capacity = canSplit ? Math.floor((H+gap)/(minHeight+gap)) : 0;
+  const stack = visible.filter(p=>p.split && !p.max)
+    .sort((a,b)=>(a.slot??0)-(b.slot??0)).slice(0,capacity);
+  const [split] = stack;
+  const rows = stackBoxes(stack,H);
+  const [insert,setInsert] = useState(0);
+  const divider = useRef<{pointer:number; y:number; index:number; before:Panel[]} | null>(null);
+  const [adjusting,setAdjusting] = useState(false);
+  const share = (fraction: number) => clamp(Math.round(W * fraction), W - 380, 284);
+  const reserved = split ? share(moving?.split || split.split!) : 0;
+  const filesOpen = visible.some(p => p.id === "files") || preview === "files" || moving?.id === "files";
+  useEffect(() => onFilesOpen?.(filesOpen), [filesOpen, onFilesOpen]);
+  useEffect(() => {
+    if (adjusting) return;
+    try { localStorage.setItem(key, JSON.stringify(panels)); } catch { /* 临时布局 */ }
+  }, [panels,adjusting]);
+  useLayoutEffect(() => {
+    const el = root.current!;
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry?.contentRect.width) setSize(entry.contentRect);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const layout = root.current?.closest<HTMLElement>(".chat-layout");
+    if (!layout) return;
+    if (reserved) layout.style.setProperty("--split-space", reserved + 76 + "px");
+    return () => { layout.style.removeProperty("--split-space"); };
+  }, [reserved]);
+
+  function clear() { clearTimeout(timer.current); }
+  function toggle() { clear(); setPreview(""); setHidden(v => !v); }
+  useEffect(() => {
+    const keydown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { clear(); setPreview(""); }
+      if (e.ctrlKey && e.shiftKey && e.code === "Space" && !e.repeat && !drag.current) {
+        e.preventDefault(); toggle();
+      }
+    };
+    window.addEventListener("keydown", keydown);
+    return () => { clear(); window.removeEventListener("keydown", keydown); };
+  }, []);
+
+  function fit(p: Panel): Box {
+    if (p.max) return { left: 0, top: 0, width: W, height: H };
+    const row = p.split && rows.find(r=>r.id===p.id);
+    if (row) {
+      return { left: W-reserved, top: row.top, width: reserved, height: row.height };
+    }
+    const tool = cards.find(c => c.id === p.id)?.icon;
+    const width = clamp(p.width,W,tool ? 272 : 216);
+    const height = clamp(p.height,H,tool ? 174 : 96);
+    return { width, height, left: clamp(p.left,W-width), top: clamp(p.top,H-height) };
+  }
+  function initial(c: Card): Panel {
+    const width = c.width ?? 318, height = c.height ?? 192;
+    const tile = root.current?.querySelector<HTMLElement>('[data-tile="'+c.id+'"]');
+    const y = tile ? tile.getBoundingClientRect().top - root.current!.getBoundingClientRect().top : 80;
+    return { id:c.id, width, height, left:W-width, top:clamp(y-height/2+20,H-height) };
+  }
+  function pin(p: Panel, index?:number) {
+    clear(); setHint(undefined); setPreview(""); setHidden(false);
+    setPanels(old => {
+      const rest = old.filter(q=>q.id!==p.id);
+      if (!p.split) return [...rest,p];
+      const ordered = rest.filter(q=>q.split).sort((a,b)=>(a.slot??0)-(b.slot??0));
+      const prior = old.filter(q=>q.split).sort((a,b)=>(a.slot??0)-(b.slot??0)).findIndex(q=>q.id===p.id);
+      const slot = index ?? (prior<0 ? ordered.length : prior);
+      ordered.splice(slot,0,p);
+      return [...rest,p].map(q=>q.split ? {...q,slot:ordered.indexOf(q),split:p.split} : q);
+    });
+  }
+  function resizePair(index:number,dy:number,base:Panel[]) {
+    const a=stack[index], b=stack[index+1];
+    if (!a || !b) return;
+    const first=base.find(p=>p.id===a.id)!, second=base.find(p=>p.id===b.id)!;
+    const extra=H+gap-stack.length*(minHeight+gap);
+    if (extra<=0) return;
+    const total=base.reduce((n,p)=>n+(stack.some(q=>q.id===p.id)?weight(p):0),0);
+    const combined=weight(first)+weight(second);
+    const next=clamp(weight(first)+dy*total/extra,combined);
+    setPanels(base.map(p=>p===first ? {...p,weight:next} : p===second ? {...p,weight:combined-next} : p));
+  }
+  function finishDivider(e:PointerEvent,cancel=false) {
+    const d=divider.current;
+    if (!d || e.pointerId!==d.pointer) return;
+    if (cancel) setPanels(d.before);
+    divider.current=null;
+    setAdjusting(false);
+  }
+  function close(id: string) {
+    clear(); setPreview(""); setPanels(old => old.filter(q => q.id !== id));
+  }
+  function hover(id: string) {
+    clear();
+    if (drag.current || divider.current || hidden) return;
+    timer.current = setTimeout(() => { setHint(undefined); setPreview(id); }, id ? 340 : 230);
+  }
+  function start(e: PointerEvent, p: Panel, edge = "", fromTile = false) {
+    if (drag.current || divider.current || e.button !== 0 || (!fromTile && (e.target as Element).closest("button"))) return;
+    clear(); skipClick.current = false;
+    drag.current = { pointer:e.pointerId, x:e.clientX, y:e.clientY, original:p,
+      start:fit(p), edge, fromTile };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  }
+  function move(e: PointerEvent) {
+    const d=divider.current;
+    if (d && d.pointer===e.pointerId) { resizePair(d.index,e.clientY-d.y,d.before); return; }
+    const g = drag.current;
+    if (!g || g.pointer !== e.pointerId) return;
+    const dx=e.clientX-g.x, dy=e.clientY-g.y;
+    if (!g.next && Math.hypot(dx,dy)<5) return;
+    const r=root.current!.getBoundingClientRect();
+    const x=e.clientX-r.left-8, y=e.clientY-r.top-8;
+    const p=g.original, b=g.start, edge=g.edge;
+    let next: Panel = {id:p.id,...b};
+    let hit: Target = null;
+    if (!edge) {
+      const free = fit({...p,split:undefined,max:false});
+      const others = visible.filter(q=>q.id!==p.id).map(fit);
+      const left = g.fromTile || p.max || p.split ? x-free.width/2 : b.left+dx;
+      const top = g.fromTile || p.max || p.split ? y-18 : b.top+dy;
+      next = { id:p.id, ...free,
+        left:snap(left,[0,W-free.width,...others.flatMap(o=>[o.left,o.left+o.width+8,o.left-free.width-8])]),
+        top:snap(top,[0,H-free.height,...others.flatMap(o=>[o.top,o.top+o.height+8,o.top-free.height-8])]) };
+      if (outside(e)) hit="desktop";
+      else if (x>W+8 && !g.fromTile) hit="return";
+      else if (x>=W-44 && x<=W+8 && rows.filter(row=>row.id!==p.id).length<capacity) {
+        hit="split";
+        setInsert(rows.filter(row=>row.id!==p.id && y>row.top+row.height/2).length);
+      }
+    } else if (p.split && rows.some(row=>row.id===p.id)) {
+      next={...p,split:share((b.width-dx)/W)/W};
+    } else {
+      const min = fit({...next,width:0,height:0});
+      if (edge.includes("e")) next.width=clamp(b.width+dx,W-b.left,min.width);
+      if (edge.includes("s")) next.height=clamp(b.height+dy,H-b.top,min.height);
+      if (edge.includes("w")) {
+        next.left=clamp(b.left+dx,b.left+b.width-min.width);
+        next.width=b.left+b.width-next.left;
+      }
+      if (edge.includes("n")) {
+        next.top=clamp(b.top+dy,b.top+b.height-min.height);
+        next.height=b.top+b.height-next.top;
+      }
+    }
+    if (!next.split) Object.assign(next,fit(next));
+    g.next=next; g.target=hit;
+    setMoving(next); setTarget(hit); setPreview("");
+  }
+  function end(e: PointerEvent, cancel=false) {
+    finishDivider(e,cancel);
+    const g=drag.current;
+    if (!g || g.pointer!==e.pointerId) return;
+    drag.current=null;
+    if (!g.next) return;
+    skipClick.current=true;
+    if (!cancel) {
+      if (!g.edge && outside(e)) detach({...g.original,...fit({...g.original,max:false,split:undefined})});
+      else if (g.target==="return") close(g.original.id);
+      else if (g.target==="split") pin({...g.next,split:split?.split??.46,weight:g.original.weight},insert);
+      else pin(g.next);
+    }
+    setMoving(undefined); setTarget(null);
+  }
+  // 指针捕获期间不重排节点，否则 WebView 会中断拖动并重新加载 iframe。
+  const shown = local.map(p=>moving && p.id===moving.id ? moving : p);
+  if (moving && !shown.includes(moving)) shown.push(moving);
+  if (!moving && preview && !shown.some(p=>p.id===preview)) {
+    const c=cards.find(c=>c.id===preview);
+    if (c) shown.push(initial(c));
+  }
+  // 层次与 DOM 顺序分离，切换前台窗口时保留浏览器的页面状态。
+  const layers = new Map(shown.map((p,i)=>[p.id,i+1]));
+  shown.sort((a,b)=>a.id.localeCompare(b.id));
+  const proposed = stack.filter(p=>p.id!==moving?.id);
+  if (moving) proposed.splice(insert,0,{...moving,weight:drag.current?.original.weight});
+  const ghost = target==="split" && stackBoxes(proposed,H)[insert];
+  return <aside ref={root} className="workspace" aria-label="会话资料与工具"
+    data-drag={!!moving || adjusting} onPointerMove={move} onPointerUp={e=>end(e)}
+    onPointerCancel={e=>end(e,true)} onLostPointerCapture={e=>end(e,true)}
+    onPointerDownCapture={()=>{skipClick.current=false;}}
+    onClickCapture={e=>{if(skipClick.current && e.detail){e.stopPropagation();skipClick.current=false;}}}>
+    <div className="ws-dock" data-drop={target==="return"}>
+      {cards.map(c => {
+        const external = detached.includes(c.id);
+        const active = visible.find(p=>p.id===c.id);
+        return <button key={c.id} data-tile={c.id} data-external={external} aria-expanded={external || !!active || preview===c.id}
+          title={external?c.title+" · 显示独立窗口":c.title+" · 拖出应用可独立使用"} aria-label={c.title}
+          onPointerEnter={e=>{
+            if(e.pointerType==="touch" || drag.current) return;
+            const rect=e.currentTarget.getBoundingClientRect();
+            setHint({title:c.title,y:rect.top-root.current!.getBoundingClientRect().top+rect.height/2});
+            if(!active && !external) hover(c.id);
+          }}
+          onPointerLeave={()=>{setHint(undefined);hover("");}}
+          onPointerDown={e=>{if(!external)start(e,active??initial(c),"",true);}}
+          onClick={()=>external ? detach(initial(c)) : pin(active??panels.find(p=>p.id===c.id)??initial(c))}>
+          <span aria-hidden="true">{c.icon??symbols[c.id]}</span><span>{c.title}</span>
+          {!!c.count && <small>{c.count}</small>}
+        </button>;
+      })}
+      <button title="隐藏或恢复全部 · Ctrl+Shift+空格" aria-label={hidden?"恢复窗口":"隐藏窗口"} onClick={toggle}>{hidden?"◉":"◌"}</button>
+      <button title="重置布局" aria-label="重置布局" onClick={()=>{clear();setPanels(panels.filter(p=>detached.includes(p.id)));setPreview("");setHidden(false);}}>↺</button>
+    </div>
+    {hint && !preview && !moving && <span className="ws-hint" style={{top:hint.y}}>{hint.title}</span>}
+    {failure && <button className="ws-failure" onClick={()=>setFailure("")}>无法打开独立窗口 · {failure} ×</button>}
+    {target && <div className="ws-target" style={ghost ? {width:reserved||share(.46),top:ghost.top+8,height:ghost.height,bottom:"auto"} : {width:144}}>
+      {target==="desktop"?"松开独立到桌面":target==="split"?"松开右侧分屏":"松开收纳"}</div>}
+    {rows.slice(0,-1).map((row,index)=>
+      <div key={"divider-"+row.id} className="ws-divider" role="separator" tabIndex={0}
+        aria-orientation="horizontal" aria-label="调整上下窗口高度" aria-valuenow={Math.round((row.top+row.height)/H*100)}
+        style={{top:row.top+row.height+8,width:reserved,height:gap}}
+        onPointerDown={e=>{
+          if(e.button!==0 || drag.current || divider.current) return;
+          clear(); setPreview("");
+          divider.current={pointer:e.pointerId,y:e.clientY,index,before:panels};
+          setAdjusting(true);
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onKeyDown={e=>{
+          if(e.key==="ArrowUp" || e.key==="ArrowDown"){
+            e.preventDefault();resizePair(index,e.key==="ArrowUp"?-12:12,panels);
+          }
+        }}/>
+    )}
+    {shown.map(p=>{
+      const c=cards.find(item=>item.id===p.id)!;
+      const pinned=visible.some(q=>q.id===p.id);
+      const box=fit(p);
+      const concealed=hidden && p.id!==preview && p.id!==moving?.id;
+      const docked=!!p.split && rows.some(r=>r.id===p.id);
+      const maximize=()=>pin({...p,max:!p.max});
+      return <section key={p.id} hidden={concealed} aria-label={c.panelTitle??c.title} className="ws-panel"
+        data-split={docked} data-pinned={pinned} style={{...box,zIndex:moving?.id===p.id?18:layers.get(p.id)!+(docked?0:9)}}
+        onPointerEnter={clear} onPointerLeave={()=>{if(!pinned) hover("");}}
+        onClick={()=>pin(p)} onPointerDown={()=>{if(!drag.current) pin(p);}}
+        onFocus={()=>{clear(); if(!pinned) pin(p);}}>
+        <div className="side-card-surface">
+          <header onPointerDown={e=>start(e,p)} title="拖动移动 · 双击放大"
+            onDoubleClick={e=>{if(!(e.target as Element).closest("button")) maximize();}}>
+            <strong>{c.panelTitle??c.title} {c.count ?? ""}</strong>
+            <div onClick={e=>e.stopPropagation()} className="ws-buttons">
+              {nativePanels && <button title="独立到桌面" onClick={()=>detach(p)}>↗</button>}
+              {(docked || stack.length<capacity) && <button title={docked?"退出分屏":"右侧分屏"} onClick={()=>pin({...p,max:false,slot:docked?undefined:p.slot,split:docked?undefined:split?.split??.46})}>◫</button>}
+              <button title={p.max?"还原":"放大"} onClick={maximize}>{p.max?"❐":"□"}</button>
+              <button aria-label={"收起"+c.title} onClick={()=>close(p.id)}>×</button>
+            </div>
+          </header>
+          {c.icon ? <>{toolNotice && <div className="tool-notice">{toolNotice}</div>}{c.body}</> :
+            <div className="side-card-body" tabIndex={0}>{c.body}</div>}
+        </div>
+        {!p.max && (docked?["w"]:directions).map(edge=><div key={edge} className={"ws-grip "+edge}
+          style={{cursor:edge+"-resize"}} onPointerDown={e=>start(e,p,edge)}/>)}
+      </section>;
+    })}
+  </aside>;
+}

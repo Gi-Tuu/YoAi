@@ -19,6 +19,9 @@ const EVENT_LABELS: Record<string, string> = {
 function describe(e: ProcEvent): { label: string; text: string; kind: string } {
   const label = EVENT_LABELS[e.name] ?? e.name;
   const d = e.data;
+  if (e.name === "model_message" && typeof d.text === "string") {
+    return { label: "模型", text: "已生成回复", kind: "" };
+  }
   if (e.name === "strategy_selected") return { label, text: String(d.strategy ?? ""), kind: "" };
   if (e.name === "context_compacted") {
     return { label, kind: "step", text:
@@ -47,6 +50,8 @@ function formatValue(value: unknown): string {
 interface Props {
   events: ProcEvent[];
   thinking: string;
+  live?: boolean;
+  elapsed?: number;
 }
 
 const ROW_HEIGHT = 32;
@@ -85,17 +90,62 @@ function LongProcessList({ events }: { events: ProcEvent[] }) {
   );
 }
 
-export function ProcessPanel({ events, thinking }: Props) {
-  const [expanded, setExpanded] = useState(false);
-  const [thinkOpen, setThinkOpen] = useState(false);
-  const tools = useMemo(() => events.filter((event) => event.name === "tool_call").length, [events]);
+function duration(ms: number) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (!seconds) return "不到 1 秒";
+  return (seconds >= 60 ? Math.floor(seconds / 60) + " 分钟 " : "") + seconds % 60 + " 秒";
+}
 
+const actions: Record<string, string> = {
+  file_list: "列出目录", file_read: "读取文件", file_write: "写入文件",
+  list_tools: "查看可用工具", remember_fact: "记录事实", remember_event: "记录事件",
+  request_capability: "申请能力", file_patch: "修改文件",
+};
+
+function RecordList({ events }: { events: ProcEvent[] }) {
+  return events.length > VISIBLE_ROWS ? <LongProcessList events={events} /> :
+    <div className="process-list">{events.map(event => <ProcessRow key={event.seq} event={event} />)}</div>;
+}
+
+function ProgressFeed({ events, live }: { events: ProcEvent[]; live: boolean }) {
+  const [all, setAll] = useState(false);
+  const steps = events.filter(e => EVENT_LABELS[e.name] &&
+    !["strategy_selected", "tier_changed", "done"].includes(e.name));
+  return <div className="progress-feed">
+    {steps.length > VISIBLE_ROWS && !all &&
+      <button className="process-toggle" onClick={() => setAll(true)}>查看更早的 {steps.length - VISIBLE_ROWS} 条动态</button>}
+    {(all ? steps : steps.slice(-VISIBLE_ROWS)).map(e => {
+      const note = e.data.progressText;
+      const tool = String(e.data.tool ?? "");
+      const action = actions[tool] ?? tool;
+      const result = e.name === "tool_result";
+      const failed = result && (e.data.ok === false || !!e.data.error);
+      return <div key={e.seq}>
+        {e.name === "tool_call" && typeof note === "string" && <p>{note}</p>}
+        <div className="progress-action" title={tool}>
+          <span aria-hidden="true">{result ? failed ? "!" : "↳" : "›_"}</span>
+          {failed ? "工具出错" : EVENT_LABELS[e.name]} {action}
+        </div>
+      </div>;
+    })}
+    {live && <div className="progress-current">{steps[steps.length - 1]?.name === "tool_call" ? "正在执行…" : "处理中…"}</div>}
+  </div>;
+}
+
+export function ProcessPanel({ events, thinking, live = false, elapsed }: Props) {
+  const [folded, setFolded] = useState(false);
+  const [review, setReview] = useState(false);
+  const [thinkOpen, setThinkOpen] = useState(false);
+  const expanded = live ? !folded : review;
+  const tools = useMemo(() => events.filter((event) => event.name === "tool_call").length, [events]);
+  const summary = `执行过程 · ${events.length} 条记录${tools ? ` · ${tools} 步` : ""}`;
+  const [details, setDetails] = useState(false);
   return (
     <section className="process-panel" aria-label="Agent 过程">
       <div className="process-head">
-        <button type="button" className="process-toggle" aria-expanded={expanded}
-                onClick={() => setExpanded((v) => !v)}>
-          {expanded ? "▾" : "▸"} 执行过程 · {events.length} 条记录{tools ? ` · ${tools} 步` : ""}
+        <button type="button" className="process-toggle" aria-expanded={expanded} title={summary}
+                onClick={() => live ? setFolded(v => !v) : setReview(v => !v)}>
+          {elapsed == null ? summary : "用时 " + duration(elapsed)} {expanded ? "⌄" : "›"}
         </button>
         {thinking.trim() && (
           <button type="button" className="process-toggle think-link" aria-expanded={thinkOpen}
@@ -104,15 +154,15 @@ export function ProcessPanel({ events, thinking }: Props) {
           </button>
         )}
       </div>
-
       {thinkOpen && thinking.trim() && <div className="think-block">[思考] {thinking}</div>}
-
-      {expanded && (events.length > VISIBLE_ROWS ? <LongProcessList events={events} /> : (
-        <div className="process-list">
-          {events.length ? events.map((event) => <ProcessRow key={event.seq} event={event} />)
-            : <div className="proc-row">暂无执行记录</div>}
-        </div>
-      ))}
+      {expanded && (live || elapsed != null ? <>
+        <ProgressFeed events={events} live={live} />
+        {!!events.length && <div className="progress-details">
+          <button type="button" className="process-toggle" aria-expanded={details}
+                  onClick={() => setDetails(v => !v)}>技术明细 {details ? "⌄" : "›"}</button>
+          {details && <RecordList events={events} />}
+        </div>}
+      </> : <RecordList events={events} />)}
     </section>
   );
 }

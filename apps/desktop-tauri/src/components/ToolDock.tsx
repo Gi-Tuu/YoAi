@@ -8,6 +8,7 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
+import { panelId, answerFromPanel, usePanelField } from "../lib/panels";
 import { SideCards } from "./SideCards";
 import { ipc } from "../lib/ipc";
 import type { FileEntry, RuntimeMsg, SnapshotMsg } from "../types/ipc";
@@ -52,27 +53,27 @@ export function ToolDock({ snap = null, runs, ready, onRunCommand, onError }: Pr
   const [notice, setNotice] = useState("");
 
   // 浏览器
-  const [urlDraft, setUrlDraft] = useState("");
-  const [url, setUrl] = useState("");
+  const [urlDraft, setUrlDraft] = usePanelField("browser","draft","");
+  const [url, setUrl] = usePanelField("browser","url","");
   const [frameKey, setFrameKey] = useState(0);
 
   // 终端
-  const [command, setCommand] = useState("");
-  const [terminal, setTerminal] = useState<TerminalEntry[]>([]);
+  const [command, setCommand] = usePanelField("terminal","command","");
+  const [terminal, setTerminal] = usePanelField<TerminalEntry[]>("terminal","history",[]);
 
   // 查看文件
   const [root, setRoot] = useState("");
   const [label, setLabel] = useState("工作区");
-  const [path, setPath] = useState("");
+  const [path, setPath] = usePanelField("files","path","");
   const [entries, setEntries] = useState<FileEntry[]>([]);
-  const [content, setContent] = useState<{ path: string; text: string; truncated: boolean } | null>(null);
+  const [content, setContent] = usePanelField<{ path: string; text: string; truncated: boolean } | null>("files","content",null);
 
   useEffect(() => {
     const off = ipc.onMessage((msg: RuntimeMsg) => {
       if (msg.type === "file.tree") {
         setRoot(msg.root);
         setLabel(msg.label);
-        setPath(msg.path);
+        if(path!==msg.path) setPath(msg.path);
         setEntries(msg.entries);
       } else if (msg.type === "file.content") {
         setContent({ path: msg.path, text: msg.content, truncated: msg.truncated });
@@ -84,7 +85,7 @@ export function ToolDock({ snap = null, runs, ready, onRunCommand, onError }: Pr
       }
     });
     return off;
-  }, [onError]);
+  }, [onError,path]);
 
   useEffect(() => {
     if (filesOpen && ready) void ipc.listFiles(path).catch((e) => setNotice(String(e)));
@@ -102,7 +103,7 @@ export function ToolDock({ snap = null, runs, ready, onRunCommand, onError }: Pr
       .filter((e) => e.name === "error" || e.name === "permission_denied" || e.name === "budget_exceeded")
       .map((e) => String(e.data.error ?? e.data.reason ?? e.data.message ?? "执行出错"))
       .join("\n");
-    return { ...entry, state: run?.state ?? "queued", output: results || errors };
+    return { ...entry, approval:run?.approval, state: run?.state ?? "queued", output: results || errors };
   }), [terminal, runs]);
 
   function submitCommand() {
@@ -111,7 +112,7 @@ export function ToolDock({ snap = null, runs, ready, onRunCommand, onError }: Pr
     const runId = onRunCommand(TERMINAL_HINT + text);
     setTerminal((prev) => [...prev.slice(-19), { runId, command: text }]);
     setCommand("");
-    setNotice("已提交给 YoAi；如需审批请在对话区确认。");
+    setNotice(panelId ? "已提交给 YoAi" : "已提交给 YoAi；如需审批请在对话区确认。");
   }
 
   function goPath(next: string) {
@@ -159,10 +160,16 @@ export function ToolDock({ snap = null, runs, ready, onRunCommand, onError }: Pr
           <button type="button" disabled={!ready || !command.trim()} onClick={submitCommand}>执行</button>
         </div>
         <div className="tool-log">
-          {terminalLines.length === 0 && <div className="tool-empty">命令通过对话区审批后执行，输出会显示在这里。</div>}
+          {terminalLines.length === 0 && <div className="tool-empty">命令沿用当前权限设置，需要审批时会提示确认。</div>}
           {terminalLines.map((entry) => (
             <div key={entry.runId} className="tool-log-entry">
               <div className="tool-log-head">$ {entry.command} <span data-state={entry.state}>{entry.state}</span></div>
+              {panelId && entry.approval && <div className="approval-box">
+                <p>{entry.approval.question} <code>{entry.approval.tool}</code></p>
+                <pre className="approval-detail">{entry.approval.detail}</pre>
+                <button onClick={()=>answerFromPanel(entry.runId,true)}>允许执行</button>
+                <button onClick={()=>answerFromPanel(entry.runId,false)}>拒绝</button>
+              </div>}
               <pre>{entry.output || "等待执行结果…"}</pre>
             </div>
           ))}

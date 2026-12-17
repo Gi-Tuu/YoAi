@@ -1,3 +1,11 @@
+import { usePagePulse, type PageId } from "./components/PagePulse";
+import { FinalAnswer } from "./components/FinalAnswer";
+import { OrbitScroll } from "./components/OrbitScroll";
+import { Settings, WorkScene } from "./components/ChatDetails";
+import { prepareFlight } from "./lib/letterFlight";
+import dayLogo from "./assets/yoai-day.png";
+import nightLogo from "./assets/yoai-night.png";
+import { Landscape } from "./components/Landscape";
 /** YoAi 下一代桌面工作台（Tauri + React）。
  *  完整对齐旧 PySide6 端能力：会话管理（切换/新建/重命名/删除）、
  *  个人事实/长期目标/本轮记忆侧栏、错误可见（部分失败）、
@@ -13,6 +21,7 @@ import { useTaskStream, type RunState } from "./hooks/useTaskStream";
 import { ProcessPanel } from "./components/ProcessPanel";
 import { ComposerEditor, type ComposerEditorHandle } from "./components/ComposerEditor";
 import { Markdown } from "./components/Markdown";
+import { usePanelHost } from "./lib/panels";
 import { ToolDock } from "./components/ToolDock";
 import { ProjectPanel } from "./components/ProjectPanel";
 import { Artifacts, Changes } from "./components/FileChanges";
@@ -40,6 +49,23 @@ const newId = (p: string) => `${p}_${Date.now().toString(36)}_${Math.random().to
 const messageClock = new Intl.DateTimeFormat("zh-CN", {
   month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
 });
+
+function SidebarClock() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const tick = () => setNow(new Date());
+    const timer = window.setInterval(tick, 1000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, []);
+  const time = now.toTimeString().slice(0, 8);
+  return <time className="sidebar-clock" dateTime={time} title={now.toLocaleDateString("zh-CN")}>
+    {time.slice(0, 5)}<small>{time.slice(5)}</small>
+  </time>;
+}
 
 function MessageTime({ at }: { at?: string | number }) {
   if (at === undefined) return null;
@@ -94,14 +120,13 @@ function HistoryRun({ text, thinking, at, idx, onCopy, onShare, onRegenerate, on
   );
 }
 
-function ChatRun({ run, streaming, onApproval, onCopy, onShare, onRegenerate, onFeedback, onRevertChange }: {
-  run: RunState; streaming: boolean; onApproval: (runId: string, allow: boolean) => void;
+function ChatRun({ run, revealing, finish, follow, onApproval, onCopy, onShare, onRegenerate, onFeedback, onRevertChange }: {
+  run: RunState; revealing: boolean; finish: () => void; follow: () => void; onApproval: (runId: string, allow: boolean) => void;
   onCopy: (text: string) => void; onShare: (text: string) => void;
   onRegenerate: (index: number, text: string) => void;
   onFeedback: (kind: string, text: string) => void;
   onRevertChange?: (changeId: string) => void;
 }) {
-  const rounds = useMemo(() => [...run.streamText.entries()].sort((a, b) => a[0] - b[0]), [run.streamText]);
   // 静默失败修复（对齐旧端 _task_had_error）：报错后的"完成"必须标出来
   const hadError = run.events.some((e) =>
     e.name === "error" || e.name === "permission_denied" || e.name === "budget_exceeded");
@@ -120,7 +145,9 @@ function ChatRun({ run, streaming, onApproval, onCopy, onShare, onRegenerate, on
         )}
       </header>
 
-      <ProcessPanel events={run.events} thinking={run.thinking} />
+      <ProcessPanel key={run.runId} events={run.events} thinking={run.thinking}
+                    live={run.endedAt == null && !run.finalText}
+                    elapsed={run.endedAt == null ? undefined : run.endedAt - run.startedAt} />
 
       {/* 产物（新建文件）与文件改动（+X/-Y，可开展行级 diff）*/}
       <Artifacts records={run.fileChanges.filter((c) => c.action === "create")}
@@ -136,13 +163,8 @@ function ChatRun({ run, streaming, onApproval, onCopy, onShare, onRegenerate, on
           </div>
         ))}
 
-      {/* 流式文本：每轮一段；final 到了就隐藏，只留定稿，避免同一段显示两遍 */}
-      {streaming && !run.finalText && rounds.map(([round, text]) => text && (
-        <div key={round} className="stream-block"><Markdown text={text} streaming /></div>
-      ))}
-
-      {run.finalText && <div className="final-answer"><Markdown text={run.finalText} /></div>}
-      {!streaming && run.finalText && (
+      {run.finalText && <FinalAnswer text={run.finalText} revealing={revealing} finish={finish} follow={follow} />}
+      {!revealing && run.finalText && (
         <MessageActions role="assistant" onCopy={() => onCopy(run.finalText)}
           onShare={() => onShare(run.finalText)}
           onRegenerate={() => onRegenerate(-1, run.input)}
@@ -177,26 +199,25 @@ function useTheme() {
   return [theme, applyTheme] as const;
 }
 
-type PageId = "chat" | "comms" | "galaxy" | "boundary" | "mcp" | "skill" | "meta" | "schedule" | "model";
 
 /** 目录页：功能按「卷」归档，新功能进卷内，不再往侧栏加一条。 */
-const VOLUMES: { id: string; name: string; sub: string; items: { id: PageId; label: string; folio: string; hint: string }[] }[] = [
-  { id: "gao", name: "卷一 · 稿", sub: "会话与任务", items: [
-    { id: "chat", label: "对话", folio: "01", hint: "我的对话" },
+const VOLUMES: { id: string; name: string; items: { id: PageId; label: string; hint: string }[] }[] = [
+  { id: "gao", name: "会话与任务", items: [
+    { id: "chat", label: "对话", hint: "我的对话" },
   ] },
-  { id: "ji", name: "卷二 · 记", sub: "记忆与进化", items: [
-    { id: "galaxy", label: "星球", folio: "02", hint: "进化谱系" },
-    { id: "meta", label: "元策略", folio: "03", hint: "元策略" },
-    { id: "boundary", label: "边界", folio: "04", hint: "能力边界看板" },
+  { id: "ji", name: "记忆与进化", items: [
+    { id: "galaxy", label: "星球", hint: "进化谱系" },
+    { id: "meta", label: "元策略", hint: "元策略" },
+    { id: "boundary", label: "边界", hint: "能力边界看板" },
   ] },
-  { id: "qi", name: "卷三 · 器", sub: "工具与模型", items: [
-    { id: "mcp", label: "MCP", folio: "05", hint: "MCP 扩展" },
-    { id: "skill", label: "技能", folio: "06", hint: "技能包" },
-    { id: "model", label: "模型", folio: "07", hint: "模型配置" },
+  { id: "qi", name: "工具与模型", items: [
+    { id: "mcp", label: "MCP", hint: "MCP 扩展" },
+    { id: "skill", label: "技能", hint: "技能包" },
+    { id: "model", label: "模型", hint: "模型配置" },
   ] },
-  { id: "xu", name: "卷四 · 序", sub: "自动化与通讯", items: [
-    { id: "schedule", label: "定时", folio: "08", hint: "定时任务" },
-    { id: "comms", label: "通讯", folio: "09", hint: "通讯" },
+  { id: "xu", name: "自动化与通讯", items: [
+    { id: "schedule", label: "定时", hint: "定时任务" },
+    { id: "comms", label: "通讯", hint: "通讯" },
   ] },
 ];
 
@@ -218,6 +239,8 @@ function useFold() {
 
 export default function App() {
   const [msgs, setMsgs] = useState<RuntimeMsg[]>([]);
+  const [revealId, setRevealId] = useState("");
+  const [motion, setMotion] = useState(() => localStorage.getItem("yoai-chat-motion") !== "off");
   const [input, setInput] = useState("");
   const attachmentsRef = useRef<AttachmentInfo[]>([]);
   const [composerDropActive, setComposerDropActive] = useState(false);
@@ -229,6 +252,7 @@ export default function App() {
   const savedWindow = useRef<Awaited<ReturnType<typeof shrinkWindow>> | null>(null);
   const changingWindow = useRef(false);
   const [page, setPage] = useState<PageId>("chat");
+  const { begin: pulse, layer: pulseLayer } = usePagePulse();
   const [folded, toggleFold] = useFold();
   const [snap, setSnap] = useState<SnapshotMsg | null>(null);
   const [interrupted, setInterrupted] = useState<InterruptedTurn[]>([]);   // S5-2 上次被打断的轮次
@@ -280,7 +304,7 @@ export default function App() {
   const procRef = useRef(0);
   const currentIdRef = useRef("");
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
-  const composerBoxRef = useRef<HTMLDivElement | null>(null);
+  const contextBarRef = useRef<HTMLButtonElement>(null);
   const composerRef = useRef<ComposerEditorHandle | null>(null);
   const commandMatches = matchSlashCommands(input);
   const stickBottomRef = useRef(true);   // 用户是否在底部（主动上滚则暂停自动跟随）
@@ -305,15 +329,23 @@ export default function App() {
     el.scrollTop = el.scrollHeight;
     stickBottomRef.current = true;
   }, []);
+  const finishReveal = useCallback(() => {
+    setRevealId("");
+    requestAnimationFrame(() => scrollToBottom());
+  }, [scrollToBottom]);
+  useEffect(() => {
+    if (!motion || page !== "chat" || floating) setRevealId("");
+  }, [motion, page, floating, revealId]);
   const onChatScroll = useCallback(() => {
     const el = chatScrollRef.current;
     if (!el) return;
-    stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+    stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 2;
   }, []);
 
   useEffect(() => {
     const off = ipc.onMessage((m) => {
-      setMsgs((prev) => [...prev, m]);   // 所有 runtime 消息进入消费队列
+      if (m.type === "final" && m.text) setRevealId(m.run_id);
+      setMsgs((prev) => [...prev, m]);
       if (m.type === "ready") {
         setReady(true);
         // 导航徽标：握手后拉一次边界与定时状态，之后随 runtime 推送更新
@@ -338,7 +370,7 @@ export default function App() {
       if (m.type === "share.exported") {
         setToast(`已导出到 ${m.path}`);
       }
-      if (m.type === "error" && ["file", "message", "share", "browser"].includes(m.stage)) {
+      if (m.type === "error" && ["file", "message", "share", "browser", "project"].includes(m.stage)) {
         setErr(m.message);
       }
       if (m.type === "permission.state") {
@@ -366,10 +398,13 @@ export default function App() {
   useEffect(() => {
     if (!modelMenuOpen) return;
     const onPointerDown = (event: MouseEvent) => {
-      if (!composerBoxRef.current?.contains(event.target as Node)) setModelMenuOpen(false);
+      if (!contextBarRef.current?.parentElement?.contains(event.target as Node)) setModelMenuOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setModelMenuOpen(false);
+      if (event.key === "Escape") {
+        setModelMenuOpen(false);
+        contextBarRef.current?.focus();
+      }
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -394,8 +429,11 @@ export default function App() {
     for (const m of batch) {
       if (m.type !== "snapshot") continue;
       if (m.current_id !== currentIdRef.current) {
+        if (currentIdRef.current) {
+          setRevealId("");
+          resetRuns();
+        }
         currentIdRef.current = m.current_id;
-        resetRuns();
         stickBottomRef.current = true;
         requestAnimationFrame(() => scrollToBottom(true));  // 切会话回到最新消息
       }
@@ -406,15 +444,30 @@ export default function App() {
 
   const send = useCallback(() => {
     const text = input.trim();
-    if (!text || !ready) return;
+    const state = runs.get(activeRunId)?.state;
+    if (!text || !ready || state === "running") return;
+    setRevealId("");
+    const fly = motion ? prepareFlight() : undefined;
+    const dispatch = (taskId: string, runId: string, value: string) => {
+      void ipc.startTask(taskId, runId, value).catch(error => {
+        setErr(String(error));
+        setMsgs(prev => [...prev, { v: 1, type: "status", task_id: taskId, run_id: runId,
+          seq: -1, state: "failed", detail: String(error) }]);
+      });
+    };
+    const reveal = (id: string) => requestAnimationFrame(() => {
+      scrollToBottom(true);
+      const target = chatScrollRef.current?.querySelector<HTMLElement>(`[data-turn="${id}"] .user-msg`);
+      if (target) fly?.(target);
+    });
     // 斜杠指令走纯文本通道：不拼附件块，runtime 直接执行
     if (text.startsWith("/")) {
       const taskId = newId("t"); const runId = newId("r");
       beginRun(taskId, runId, text);
       setMsgs([]);
       stickBottomRef.current = true;
-      requestAnimationFrame(() => scrollToBottom(true));
-      void ipc.startTask(taskId, runId, text).catch((e) => setErr(String(e)));
+      reveal(runId);
+      dispatch(taskId, runId, text);
       composerRef.current?.clear();
       attachmentsRef.current = [];
       setInput("");
@@ -428,12 +481,12 @@ export default function App() {
     beginRun(taskId, runId, finalInput);
     setMsgs([]);   // 事件数组有界：新一轮从零开始（run 视图保留，历史由 snapshot 承担）
     stickBottomRef.current = true;
-    requestAnimationFrame(() => scrollToBottom(true));   // 发消息跳到底部
-    void ipc.startTask(taskId, runId, finalInput).catch((e) => setErr(String(e)));
+    reveal(runId);   // 发消息跳到底部
+    dispatch(taskId, runId, finalInput);
     composerRef.current?.clear();
     attachmentsRef.current = [];
     setInput("");
-  }, [input, ready, beginRun, scrollToBottom]);
+  }, [input, ready, beginRun, scrollToBottom, motion, runs, activeRunId]);
 
   // 对话文本拖拽：选中文字后拖到输入区，插入到光标处（无光标时接在末尾）
   const onChatDragStart = useCallback((e: ReactDragEvent<HTMLDivElement>) => {
@@ -481,10 +534,11 @@ export default function App() {
     void ipc.startTask(taskId, runId, item.input).catch((e) => setErr(String(e)));
   }, [ready, beginRun, scrollToBottom]);
 
-  // 流式 token 到达时跟随底部（用户在顶部看历史时不打扰）
-  const streamTick = [...runs.values()].map((r) =>
-    `${r.state}:${[...r.streamText.values()].reduce((n, t) => n + t.length, 0)}:${r.finalText.length}`).join("|");
-  useEffect(() => { requestAnimationFrame(() => scrollToBottom()); }, [streamTick, scrollToBottom]);
+  const active = runs.get(activeRunId);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => scrollToBottom());
+    return () => cancelAnimationFrame(frame);
+  }, [activeRunId, active?.state, active?.events.length, active?.finalText, scrollToBottom]);
 
   const cancel = useCallback(() => {
     const run = runs.get(activeRunId);
@@ -493,8 +547,8 @@ export default function App() {
 
   // 终端面板的命令走普通任务链：shell_run 仍由权限档位决定是否弹审批，
   // 终端方格本身不绕过安全机制，只负责提交与展示结果。
-  const runTerminalCommand = useCallback((input: string) => {
-    const taskId = newId("t"); const runId = newId("r");
+  const runTerminalCommand = useCallback((input: string, runId = newId("r")) => {
+    const taskId = newId("t");
     beginRun(taskId, runId, input);
     stickBottomRef.current = true;
     void ipc.startTask(taskId, runId, input).catch((e) => setErr(String(e)));
@@ -572,8 +626,8 @@ export default function App() {
     void ipc.regenerate(index, input, taskId, runId).catch((e) => setErr(String(e)));
   }, [beginRun]);
 
-  const active = runs.get(activeRunId);
   const busy = active?.state === "running";
+  const working = busy || active?.state === "queued";
   const usage = snap?.context_usage;
   const used = usage ? Math.min(usage.limit, usage.used + Array.from(input).length) : 0;
   const percent = usage ? Math.round(100 * used / usage.limit) : 0;
@@ -601,7 +655,30 @@ export default function App() {
     (!snap?.model_id && modelOptions.length > 0 && modelOptions.every((m) => m.id === "demo"))
   );
   const runList = useMemo(() => [...runs.values()], [runs]);
+  const history = useMemo(() => {
+    const live = new Set(runList.map(r => r.historyIndex).filter(i => i !== undefined));
+    let represented = false;
+    return (snap?.history ?? []).filter(row => {
+      if (row.role === "user") represented = row.idx !== undefined && live.has(row.idx);
+      return !represented;
+    });
+  }, [runList, snap]);
+  const lastUser = [...history].reverse().find(row => row.role === "user");
   const sessions = snap?.sessions ?? [];
+  const projectName = (id?: string) => snap?.projects?.find(p => p.id === id)?.name;
+  const currentProject = projectName(sessions.find(s => s.id === snap?.current_id)?.project_id);
+
+  const navigate = (next: PageId, source?: HTMLElement) => {
+    if (page !== next) pulse(next, source);
+    setPage(next);
+  };
+  const enterSession = (id: string, source?: HTMLElement, request = () => ipc.switchSession(id)) => {
+    setSessionsOpen(false);
+    if (id === snap?.current_id) { navigate("chat", source); return; }
+    const abort = pulse("chat", source?.isConnected ? source : undefined, id, snap?.current_id);
+    setPage("chat");
+    void request().catch(error => { abort(); setErr(String(error)); });
+  };
 
   const sessionLabel = useCallback((s: { name: string; created_at?: string }) => {
     if (!s.created_at) return s.name;
@@ -629,6 +706,8 @@ export default function App() {
     }
   }, []);
 
+  usePanelHost({snap,ready,theme,runs,run:runTerminalCommand,clear:clearApproval,error:setErr,
+    returned:()=>{ setPage("chat"); if(floating) void setCapsuleMode(false); }});
   const awaitingApproval = runList.some((run) => run.approval);
   useEffect(() => {
     if (floating && awaitingApproval) void setCapsuleMode(false);
@@ -658,10 +737,11 @@ export default function App() {
     <div className="app-shell">
       <nav className="toc" aria-label="目录">
         <div className="toc-masthead">
-          <div className="name">YoAi</div>
-          <div className="issue">校样 · 个人智能体</div>
+          <Landscape dark={theme === "dark"} />
+          <img className="brand-mark" src={theme === "dark" ? nightLogo : dayLogo}
+               width="48" height="48" alt="YoAi" draggable={false} />
+          <SidebarClock />
         </div>
-        <div className="colorbar" aria-hidden="true"><i /><i /><i /><i /><i /></div>
 
         <div className="toc-body">
           {VOLUMES.map((vol) => {
@@ -672,7 +752,6 @@ export default function App() {
                         onClick={() => toggleFold(vol.id)}>
                   <span className="vol-mark" aria-hidden="true">{isFolded ? "▸" : "▾"}</span>
                   <span className="vol-name">{vol.name}</span>
-                  <span className="vol-sub" aria-hidden="true">{vol.sub}</span>
                 </button>
                 <div className="toc-items">
                   {vol.items.map((item) => {
@@ -692,12 +771,10 @@ export default function App() {
                           ? `${item.hint} · 当前是离线演示模式`
                           : item.hint;
                     const entry = (
-                      <button type="button" className="toc-entry" title={tip}
+                      <button type="button" className="toc-entry" data-page={item.id} title={tip}
                               aria-current={active ? "page" : undefined}
-                              onClick={() => setPage(item.id)}>
+                              onClick={e => navigate(item.id, e.currentTarget)}>
                         <span className="entry-name">{item.label}</span>
-                        <span className="leader" aria-hidden="true" />
-                        <span className="folio" aria-hidden="true">{item.folio}</span>
                         {dot}
                       </button>
                     );
@@ -713,33 +790,26 @@ export default function App() {
                                setSessionsOpen(false);
                              }
                            }}>
-                        <button type="button" className="toc-entry" title="我的对话"
+                        <button type="button" className="toc-entry" data-page="chat" title={currentProject ? `当前项目：${currentProject}` : "我的对话"}
                                 aria-current={active ? "page" : undefined}
                                 aria-expanded={sessionsOpen} aria-controls="session-list-panel"
-                                onClick={() => { setPage("chat"); setSessionsOpen(true); }}>
+                                onClick={e => { navigate("chat", e.currentTarget); setSessionsOpen(true); }}>
                           <span className="entry-name">对话</span>
-                          <span className="leader" aria-hidden="true" />
-                          <span className="folio" aria-hidden="true">{item.folio}</span>
+                          {currentProject && <small className="nav-project">项目 · {currentProject}</small>}
                         </button>
                         {sessionsOpen && (
                           <section id="session-list-panel" className="session-flyout" aria-label="会话">
-                            <header>
-                              <strong>会话</strong>
-                              <button disabled={!ready || busy} onClick={() => {
-                                void ipc.createSession("新会话").catch((error) => setErr(String(error)));
-                                setPage("chat"); setSessionsOpen(false);
-                              }}>＋ 新建</button>
-                            </header>
-                            <ul className="session-list">
-                              {sessions.length === 0 && <li className="session-empty">暂无会话</li>}
-                              {sessions.map((session) => (
+                            <ProjectPanel projects={snap?.projects ?? []} sessions={sessions}
+                              currentSessionId={snap?.current_id ?? ""} ready={ready} busy={busy}
+                              onError={setErr} onNew={(source, request) => enterSession("new", source, request)}
+                              renderSession={session => (
                                 <li key={session.id}>
                                   <button className="session-pick" title={sessionLabel(session)}
                                           aria-current={session.id === snap?.current_id ? "true" : undefined}
-                                          disabled={busy} onClick={() => {
-                                            void ipc.switchSession(session.id).catch((error) => setErr(String(error)));
-                                            setPage("chat"); setSessionsOpen(false);
-                                          }}>{sessionLabel(session)}</button>
+                                          disabled={busy} onClick={e => enterSession(session.id, e.currentTarget)}>
+                                    <span>{session.name}</span>
+                                    {session.created_at && <small>{sessionLabel(session).slice(session.name.length + 3)}</small>}
+                                  </button>
                                   <button className="session-icon ghost" title="重命名"
                                           aria-label={`重命名 ${session.name}`} disabled={busy} onClick={() => {
                                             setSessionsOpen(false);
@@ -751,14 +821,7 @@ export default function App() {
                                             setDialog({ kind: "delete", sessionId: session.id, name: session.name });
                                           }}>🗑︎</button>
                                 </li>
-                              ))}
-                            </ul>
-                            <ProjectPanel
-                              projects={snap?.projects ?? []}
-                              sessions={sessions}
-                              currentSessionId={snap?.current_id ?? ""}
-                              ready={ready} busy={busy}
-                              onError={(message) => setErr(message)} />
+                              )} />
                           </section>
                         )}
                       </div>
@@ -770,7 +833,19 @@ export default function App() {
           })}
         </div>
 
+        <Settings dark={theme === "dark"} motion={motion}
+          toggle={() => applyTheme(theme === "dark" ? "light" : "dark")}
+          setMotion={enabled => {
+            setMotion(enabled);
+            localStorage.setItem("yoai-chat-motion", enabled ? "on" : "off");
+          }}
+          openModel={() => navigate("model")} />
         <div className="toc-colophon">
+          <div aria-hidden="true" className={theme === "dark" ? "horizon-stars" : "horizon-clouds"}>
+            {Array.from({ length: theme === "dark" ? 23 : 3 }, (_, i) =>
+              <i key={i} style={{ left: (i * 37 + 7) % 97 + "%", top: (i * 11 + 5) % 58 + "%",
+                animationDelay: -(i * 1.71) + "s" }} />)}
+          </div>
           <InkSun dark={theme === "dark"} onToggle={toggleThemeFromSun} />
         </div>
       </nav>
@@ -797,13 +872,16 @@ export default function App() {
         {page === "chat" && (
           <main className="chat-layout">
             <div className="chat-col">
-              <div className="chat-scroll" ref={chatScrollRef} onScroll={onChatScroll}
+              <div className="chat-viewport">
+              <div id="chat-log" className="chat-scroll" ref={chatScrollRef} onScroll={onChatScroll}
                    onDragStart={onChatDragStart}>
+                <div className="chat-content">
                 {/* 历史消息（当前会话持久化历史） */}
-                {(snap?.history ?? []).map((h, i, arr) => {
+                {history.map((h, i, arr) => {
+                  const latest = !runList.length && h === lastUser && h.idx !== undefined;
                   if (h.role === "user") return <UserMessage key={`h${i}`} text={h.text} at={h.at}
                     idx={h.idx} onCopy={copyText} onShare={shareSingle}
-                    onEdit={startEdit} onRetract={retract} onFeedback={recordFeedback} />;
+                    onEdit={latest ? startEdit : undefined} onRetract={latest ? retract : undefined} onFeedback={recordFeedback} />;
                   // 对齐 thinking：找最近一条用户提问匹配该记录的 input
                   const prevUser = [...arr.slice(0, i)].reverse().find((m) => m.role === "user");
                   const think = (snap?.thinking_log ?? []).find(
@@ -814,8 +892,9 @@ export default function App() {
                 })}
                 {runList.length === 0 && (snap?.history ?? []).length === 0 && (
                   <div className="empty">
-                    <p className="empty-title">开始与 YoAi 对话</p>
-                    <p className="empty-sub">输入一个任务，或从下面的例子开始 —— 点击只填入输入框，不会自动发送。</p>
+                    <Landscape dark={theme === "dark"} />
+                    <p className="empty-title">今天想做点什么？</p>
+                    <p className="empty-sub">选一个例子填入输入框，编辑后再发送。</p>
                     <div className="empty-examples">
                       {["查看你记住的关于我的事", "列出已有的定时任务", "帮我搜索一下今天值得关注的新闻"].map((example) => (
                         <button key={example} type="button" disabled={!ready}
@@ -829,7 +908,8 @@ export default function App() {
                         <span className="empty-recent-hint">最近会话</span>
                         {sessions.filter((s) => s.id !== snap?.current_id).slice(0, 3).map((session) => (
                           <button key={session.id} type="button" disabled={!ready || busy || page !== "chat"}
-                                  onClick={() => { void ipc.switchSession(session.id).catch((error) => setErr(String(error))); }}>
+                                  onClick={() => enterSession(session.id)}>
+                            {session.project_id && `〔${projectName(session.project_id) ?? "项目未关联"}〕`}
                             {sessionLabel(session)}
                           </button>
                         ))}
@@ -838,11 +918,14 @@ export default function App() {
                   </div>
                 )}
                 {runList.map((run) => (
-                  <div key={run.runId}>
-                    <UserMessage text={run.input} at={run.startedAt}
+                  <div key={run.runId} data-turn={run.runId}>
+                    <UserMessage text={run.input} at={run.startedAt} idx={run.historyIndex}
                       onCopy={copyText} onShare={shareSingle}
-                      onEdit={startEdit} onFeedback={recordFeedback} />
-                    <ChatRun run={run} streaming={run.runId === activeRunId}
+                      onEdit={run === runList[runList.length - 1] && !working && run.historyIndex !== undefined ? startEdit : undefined}
+                      onRetract={run === runList[runList.length - 1] && !working ? retract : undefined}
+                      onFeedback={recordFeedback} />
+                    <ChatRun run={run} revealing={motion && run.runId === revealId}
+                             finish={finishReveal} follow={scrollToBottom}
                              onCopy={copyText} onShare={shareSingle} onRegenerate={regenerate}
                              onFeedback={recordFeedback}
                              onRevertChange={(changeId) => {
@@ -856,6 +939,9 @@ export default function App() {
                              }} />
                   </div>
                 ))}
+                </div>
+              </div>
+              <OrbitScroll viewport={chatScrollRef} />
               </div>
 
               <InterruptedBanner
@@ -863,7 +949,7 @@ export default function App() {
                 currentSessionId={snap?.current_id ?? ""}
                 busy={runList.some((run) => run.state === "running" || run.state === "queued")}
                 onResend={resendInterrupted}
-                onSwitch={(sid) => { void ipc.switchSession(sid).catch((e) => setErr(String(e))); }}
+                onSwitch={sid => enterSession(sid)}
                 onDismiss={(runId) => { void ipc.dismissInterrupted(runId).catch((e) => setErr(String(e))); }}
               />
               {offlineDemo && (
@@ -873,10 +959,11 @@ export default function App() {
                 </div>
               )}
               {toast && <div className="toast" role="status" aria-label="操作提示">{toast}</div>}
-              <div ref={composerBoxRef} className={`composer${composerDropActive ? " drop-target" : ""}`}
+              <div className={`composer${composerDropActive ? " drop-target" : ""}`}
                    onDragOver={onComposerDragOver}
                    onDragLeave={onComposerDragLeave}
                    onDrop={onComposerDrop}>
+                {motion && <WorkScene working={working || !!revealId} dark={theme === "dark"} />}
                 <div className="composer-tabs" role="group" aria-label="输入区工具">
                   <button type="button" className="composer-tab" title="添加附件"
                           onClick={() => void pickAttachment()}>＋ 附件</button>
@@ -886,78 +973,80 @@ export default function App() {
                           title="斜杠指令（也可直接在输入框打 /）"
                           onClick={openCommandPalette}>指令 /</button>
                 </div>
-                {modelMenuOpen && (
-                  <div className="model-popover" role="dialog" aria-label="选择模型">
-                    <div className="model-popover-head">
-                      <strong>选择模型</strong>
-                      <span className="context-pct" title={contextLabel}>{usage ? `${percent}%` : "—"}</span>
-                    </div>
-                    <div className="model-popover-list">
-                      {modelOptions.length > 0 ? modelOptions.map((model) => {
-                        const selected = snap?.model_id === model.id;
-                        return (
-                          <button key={model.id} type="button" className="model-option"
-                                  aria-pressed={selected} disabled={!ready || busy}
-                                  onClick={() => {
-                                    setErr("");
-                                    setModelMenuOpen(false);
-                                    void ipc.send({ v: 1, type: "model.select", model_id: model.id })
-                                      .catch((error) => setErr(String(error)));
-                                  }}>
-                            <span>{model.label}</span>
-                            {selected && <span className="model-option-mark" aria-hidden="true">✓</span>}
-                          </button>
-                        );
-                      }) : (
-                        <div className="model-popover-empty" title={`当前模型：${snap?.model ?? "未连接"}`}>
-                          {snap?.model ?? (ready ? "未配置模型" : "未连接")}
-                        </div>
-                      )}
-                    </div>
-                    <div className="model-popover-settings">
-                      <label className="perm-control mode-control" title={currentModeInfo?.desc ?? ""}>
-                        <span>模式</span>
-                        <select value={agentMode}
-                                data-mode={agentMode}
-                                aria-label="工作模式"
-                                disabled={!ready || busy}
-                                onChange={(e) => {
-                                  setErr("");
-                                  void ipc.send({ v: 1, type: "session.set_mode", mode: e.target.value as typeof agentMode })
-                                    .catch((error) => setErr(String(error)));
-                                }}>
-                          {agentModes.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-                        </select>
-                      </label>
-                      <label className="perm-control" title={permission.description}>
-                        <span>权限</span>
-                        <select value={permission.level}
-                                aria-label="权限"
-                                data-level={permission.level}
-                                onChange={(e) => {
-                                  const level = e.target.value as PermissionLevel;
-                                  void ipc.setPermission(level).catch((err) => setErr(String(err)));
-                                }}>
-                          <option value="readonly">只读访问</option>
-                          <option value="full">允许完全访问</option>
-                          <option value="smart">智能访问</option>
-                          <option value="manual">手批访问</option>
-                        </select>
-                      </label>
-                    </div>
-                  </div>
-                )}
                 {composerDropActive && (
                   <div className="composer-drop-hint" role="status">松开放入输入框</div>
                 )}
                 <div className="composer-field">
-                  <button type="button" className="context-bar"
-                          aria-label={`上下文 ${percent}%，选择模型`}
-                          aria-haspopup="dialog" aria-expanded={modelMenuOpen}
-                          title={`${contextLabel} · ${snap?.model ?? "模型"} · 点击选择模型`}
-                          onClick={() => setModelMenuOpen((open) => !open)}>
-                    <span className="context-bar-fill" style={{ height: percent + "%" }} />
-                  </button>
+                  <div className="context-anchor">
+                    <div className="context-shell" data-open={modelMenuOpen}>
+                      <button ref={contextBarRef} type="button" className="context-bar"
+                              aria-label={`上下文 ${percent}%，选择模型`}
+                              aria-haspopup="dialog" aria-controls="model-panel" aria-expanded={modelMenuOpen}
+                              title={`${contextLabel} · ${snap?.model ?? "模型"} · 点击选择模型`}
+                              onClick={() => setModelMenuOpen((open) => !open)}>
+                        <span className="context-bar-fill" style={{ height: percent + "%" }} />
+                      </button>
+                      <div id="model-panel" aria-hidden={!modelMenuOpen} className="model-popover" role="dialog" aria-label="选择模型">
+                        <div className="model-popover-head">
+                          <strong>选择模型</strong>
+                          <span className="context-pct" title={contextLabel}>{usage ? `${percent}%` : "—"}</span>
+                        </div>
+                        <div className="model-popover-list">
+                          {modelOptions.length > 0 ? modelOptions.map((model) => {
+                            const selected = snap?.model_id === model.id;
+                            return (
+                              <button key={model.id} type="button" className="model-option"
+                                      aria-pressed={selected} disabled={!ready || busy}
+                                      onClick={() => {
+                                        setErr("");
+                                        setModelMenuOpen(false);
+                                        void ipc.send({ v: 1, type: "model.select", model_id: model.id })
+                                          .catch((error) => setErr(String(error)));
+                                      }}>
+                                <span>{model.label}</span>
+                                {selected && <span className="model-option-mark" aria-hidden="true">✓</span>}
+                              </button>
+                            );
+                          }) : (
+                            <div className="model-popover-empty" title={`当前模型：${snap?.model ?? "未连接"}`}>
+                              {snap?.model ?? (ready ? "未配置模型" : "未连接")}
+                            </div>
+                          )}
+                        </div>
+                        <div className="model-popover-settings">
+                          <label className="perm-control mode-control" title={currentModeInfo?.desc ?? ""}>
+                            <span>模式</span>
+                            <select value={agentMode}
+                                    data-mode={agentMode}
+                                    aria-label="工作模式"
+                                    disabled={!ready || busy}
+                                    onChange={(e) => {
+                                      setErr("");
+                                      void ipc.send({ v: 1, type: "session.set_mode", mode: e.target.value as typeof agentMode })
+                                        .catch((error) => setErr(String(error)));
+                                    }}>
+                              {agentModes.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                            </select>
+                          </label>
+                          <label className="perm-control" title={permission.description}>
+                            <span>权限</span>
+                            <select value={permission.level}
+                                    aria-label="权限"
+                                    data-level={permission.level}
+                                    onChange={(e) => {
+                                      const level = e.target.value as PermissionLevel;
+                                      void ipc.setPermission(level).catch((err) => setErr(String(err)));
+                                    }}>
+                              <option value="readonly">只读访问</option>
+                              <option value="full">允许完全访问</option>
+                              <option value="smart">智能访问</option>
+                              <option value="manual">手批访问</option>
+                            </select>
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                   {commandMatches.length > 0 && (
                     <div className="command-palette" role="listbox" aria-label="斜杠指令" key={`cmd-${commandPulse}`}>
                       {commandMatches.map((c) => (
@@ -974,7 +1063,7 @@ export default function App() {
                   )}
                   <ComposerEditor ref={composerRef}
                                   empty={!input}
-                                  placeholder="输入任务或 / 指令…（Enter 发送，Shift+Enter 换行；选中的对话文字可直接拖进来）"
+                                  placeholder="输入任务或/指令"
                                   onChange={onComposerChange}
                                   onKeyDown={(e) => {
                                     if (e.key === "Tab" && commandMatches.length > 0) {
@@ -997,7 +1086,9 @@ export default function App() {
                                   }} />
                   {busy
                     ? <button className="stop" onClick={cancel}>■ 停止</button>
-                    : <button className="send" onClick={send} disabled={!ready || !input.trim()}>发送 →</button>}
+                    : <button className="send" onClick={send} disabled={!ready || !input.trim()} aria-label="发送" title="发送">
+                        <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M10 2 19 17.59H1Z" /></svg>
+                      </button>}
                 </div>
               </div>
             </div>
@@ -1015,8 +1106,9 @@ export default function App() {
         {page === "meta" && <MetaPage />}
         {page === "model" && <ModelConfigPage />}
         {page === "schedule" && (
-          <SchedulerPage onOpenSession={(sid) => { void ipc.switchSession(sid); setPage("chat"); }} />
+          <SchedulerPage onOpenSession={sid => enterSession(sid)} />
         )}
+        {pulseLayer}
       </div>
 
       {dialog?.kind === "rename" && (

@@ -11,6 +11,7 @@ type Listener = (msg: RuntimeMsg) => void;
 export class IpcClient {
   private listeners = new Set<Listener>();
   private seen = new Set<string>();        // task_id:run_id:seq 去重
+  private drafts = new Map<string, { round: number; seq: number; text: string }>();
   private queue: RuntimeMsg[] = [];
   private flushScheduled = false;
   private unlisten: (() => void) | null = null;
@@ -31,6 +32,7 @@ export class IpcClient {
     this.unlisten = null;
     this.connected = false;
     this.queue = [];
+    this.drafts.clear();
   }
 
   onMessage(listener: Listener): () => void {
@@ -41,6 +43,16 @@ export class IpcClient {
   /** 入队 + 去重；requestAnimationFrame 批量 flush（降低高频状态更新成本，
    *  但下一帧必出，首个可见更新不被长时间缓存）。 */
   private enqueue(msg: RuntimeMsg): void {
+    // 仅在后续工具调用确认这一轮是中间步骤时才发布正文，不逐片刷新 React。
+    const id = JSON.stringify([msg.task_id, msg.run_id]);
+    if (msg.type === "event" && msg.event === "delta") {
+      const { round, text } = msg.data;
+      if (typeof round !== "number" || typeof text !== "string") return;
+      const prev = this.drafts.get(id);
+      if (prev && msg.seq <= prev.seq) return;
+      this.drafts.set(id, { round, seq: msg.seq, text: (prev?.round === round ? prev.text : "") + text });
+      return;
+    }
     if (msg.task_id && msg.run_id && typeof msg.seq === "number" && msg.seq >= 0) {
       const key = `${msg.task_id}:${msg.run_id}:${msg.seq}`;
       if (this.seen.has(key)) return;
@@ -48,16 +60,26 @@ export class IpcClient {
       // 防止无限增长：每个 run 保留最近 20000 个 key 足够
       if (this.seen.size > 100000) this.seen.clear();
     }
-    this.queue.push(msg);
-    // 流式 delta/thinking 立即上屏（逐 token 可见）；其他高频事件走 rAF 批量。
-    if ((msg as { type?: string; event?: string }).type === "event" &&
-        ["delta", "thinking"].includes((msg as { event?: string }).event ?? "")) {
-      this.flushNow();
-      return;
+    if (msg.type === "event" && msg.event === "tool_call") {
+      const note = this.drafts.get(id)?.text.trim();
+      this.drafts.delete(id);
+      if (note && !/<\/?(?:think|thinking|tool_call|arg_key)\b/i.test(note)) {
+        msg = { ...msg, data: { ...msg.data, progressText: note } };
+      }
+    } else if (msg.type === "final" ||
+      (msg.type === "status" && ["done", "cancelled", "failed"].includes(msg.state)) ||
+      (msg.type === "event" && ["model_message", "error", "permission_denied", "done"].includes(msg.event))) {
+      this.drafts.delete(id);
     }
+    this.queue.push(msg);
+    // 思考与工具事件跟随下一帧批量推送。
     if (this.flushScheduled) return;
     this.flushScheduled = true;
-    if (typeof requestAnimationFrame === "function") requestAnimationFrame(this.flushNow);
+    if (typeof requestAnimationFrame === "function" && !document.hidden) {
+      requestAnimationFrame(this.flushNow);
+      // 最小化可能挂起已排队的帧，不能让独立终端等不到审批。
+      setTimeout(() => { if (this.flushScheduled && document.hidden) this.flushNow(); }, 80);
+    }
     else setTimeout(this.flushNow, 0);
   }
 

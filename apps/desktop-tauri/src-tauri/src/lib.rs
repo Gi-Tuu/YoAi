@@ -1,6 +1,8 @@
 //! YoAi Desktop Tauri 桥：管理 Python runtime 子进程，转发命令与事件。
 //! 不碰 Agent Core 语义——只是 JSONL 管道 + 生命周期管理。
 
+mod panels;
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -304,7 +306,9 @@ pub fn run() {
                                     show_main_window(tray.app_handle());
                                 }
                             });
-                        if let Some(icon) = app.default_window_icon() {
+                        if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png")) {
+                            builder = builder.icon(icon);
+                        } else if let Some(icon) = app.default_window_icon() {
                             builder = builder.icon(icon.clone());
                         }
                         match builder.build(app) {
@@ -323,6 +327,10 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
+                if let Some(id) = window.label().strip_prefix("panel-") {
+                    let _ = window.emit_to("main", "workspace://closed", id);
+                }
+                if window.label() != "main" { return; }
                 if let Some(state) = window.try_state::<RuntimeState>() {
                     // 优雅退出：shutdown 后等待子进程，避免残留
                     if let Some(mut stdin) = state.stdin.lock().unwrap().take() {
@@ -337,6 +345,9 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            panels::panel_open,
+            panels::panel_move,
+            panels::panel_return,
             ipc_send,
             runtime_status,
             overlay_read_state,

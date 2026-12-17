@@ -33,6 +33,92 @@ function emit(m: unknown) { for (const l of listeners) l(m); }
 describe("App snapshot 消费", () => {
   beforeEach(() => { listeners.clear(); localStorage.clear(); });
 
+  it("目录题头只展示品牌图标和本地时钟", () => {
+    const { container } = render(<App />);
+    const header = container.querySelector(".toc-masthead")!;
+    expect(header.querySelector("img")?.alt).toBe("YoAi");
+    expect(header.textContent?.trim()).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+  });
+
+  it.each(["failed", "cancelled"])("任务 %s 无定稿时也自动收起，支持回看", async state => {
+    render(<App />);
+    await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
+    const base = { v: 1, task_id: "interrupt", run_id: "interrupt-" + state };
+    emit(snap);
+    emit({ ...base, type: "status", state: "running", seq: 0 });
+    emit({ ...base, type: "event", event: "tool_call", seq: 1, data: { tool: "file_read" } });
+    expect(await screen.findByText(/调用工具 读取文件/)).toBeTruthy();
+    emit({ ...base, type: "status", state, seq: 2 });
+    const closed = await screen.findByRole("button", { name: /用时/ });
+    expect(screen.queryByText(/调用工具 读取文件/)).toBeNull();
+    fireEvent.click(closed);
+    expect(screen.getByText(/调用工具 读取文件/)).toBeTruthy();
+  });
+
+  it("执行期间只显示进度，定稿一次排版并保留代码高亮", async () => {
+    render(<App />);
+    await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
+    const base = { v: 1, task_id: "text-task", run_id: "text-run" };
+    emit(snap);
+    emit({ ...base, type: "status", state: "running", seq: 0 });
+    emit({ ...base, type: "event", event: "delta", seq: 1, data: { text: "未完成草稿" } });
+    emit({ ...base, type: "event", event: "model_message", seq: 2, data: { text: "过程中的模型正文" } });
+    emit({ ...base, type: "event", event: "tool_call", seq: 3, data: { tool: "list_tools" } });
+    emit({ ...base, type: "event", event: "thinking", seq: 4, data: { text: "内部思考" } });
+    emit({ ...base, type: "event", event: "delta", seq: 5, data: { round: 1, text: "我先" } });
+    emit({ ...base, type: "event", event: "delta", seq: 6, data: { round: 1, text: "读取文件。" } });
+    emit({ ...base, type: "event", event: "tool_call", seq: 7, data: { tool: "file_read" } });
+    expect(await screen.findByText("我先读取文件。")).toBeTruthy();
+    expect(screen.getByText(/查看可用工具/)).toBeTruthy();
+    expect(screen.queryByText(/内部思考/)).toBeNull();
+    expect(document.body.textContent).not.toMatch(/未完成草稿|过程中的模型正文/);
+    expect(document.querySelector(".final-answer")).toBeNull();
+    emit({ ...base, type: "final", seq: 8, text: "**已完成**\n\n~~~js\nconst a = 42;\n~~~" });
+    emit({ ...base, type: "status", state: "done", seq: 9 });
+    const elapsed = await screen.findByRole("button", { name: /用时/ });
+    expect(screen.queryByText("我先读取文件。")).toBeNull();
+    fireEvent.click(elapsed);
+    expect(screen.getByText("我先读取文件。")).toBeTruthy();
+    expect(screen.queryByText(/内部思考/)).toBeNull();
+    expect((await screen.findByText("已完成")).tagName).toBe("STRONG");
+    expect(document.querySelector("pre code")?.textContent?.trim()).toBe("const a = 42;");
+    expect(document.querySelector("pre .hljs-keyword")).toBeTruthy();
+    expect(document.querySelectorAll(".chat-run .message-actions")).toHaveLength(1);
+  });
+
+  it.each(["", "Plan", "Goal"])("仅最新气泡可编辑、撤回，同文重发后按新索引合并快照 %s", async mode => {
+    render(<App />);
+    await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
+    const history = [
+      { idx: 3, role: "user", text: "重复提问" },
+      { idx: 4, role: "assistant", text: "旧回答" },
+    ];
+    emit({ v: 1, type: "ready", tools: [], sessions: [], config: {} });
+    emit({ ...snap, history });
+    await screen.findByText("旧回答");
+    const editor = screen.getByRole("textbox", { name: "输入任务" });
+    editor.textContent = "重复提问";
+    fireEvent.input(editor);
+    fireEvent.keyDown(editor, { key: "Enter" });
+    const turn = document.querySelector<HTMLElement>("[data-turn]")!;
+    expect(turn).toBeTruthy();
+    expect(document.querySelector(".work-scene")).toBeTruthy();
+    expect(screen.queryByText("撤回")).toBeNull();
+    const run_id = turn.dataset.turn;
+    emit({ v: 1, type: "status", run_id, task_id: "test", state: "done", seq: 1 });
+    const text = mode ? `【当前处于 ${mode} 模式】\n说明\n\n用户请求：\n重复提问` : "重复提问";
+    emit({ ...snap, history: [...history, { idx: 7, role: "user", text }] });
+    await waitFor(() => expect(turn.contains(screen.getByText("撤回"))).toBe(true));
+    expect(turn.contains(screen.getByText("编辑"))).toBe(true);
+    expect(screen.getAllByText("重复提问")).toHaveLength(2);
+    expect(document.querySelector('.work-scene[data-ending="true"]')).toBeTruthy();
+    emit({ ...snap, history });
+    emit({ v: 1, type: "message.updated", kind: "retract", index: 7 });
+    await waitFor(() => expect(document.querySelector("[data-turn]")).toBeNull());
+    expect(screen.getByText("重复提问")).toBeTruthy();
+    expect(screen.getByText("撤回")).toBeTruthy();
+  });
+
   it("收到 ready + snapshot 后显示会话、输入区和事实", async () => {
     render(<App />);
     // 等 useEffect 注册 listener（listen 是异步 mock）
@@ -278,6 +364,20 @@ describe("审批弹窗交互（hook 级）", () => {
 });
 
 describe("项目模式 UI", () => {
+  it("按项目 ID 分组，同名普通会话与项目会话互不混淆", async () => {
+    const { ProjectPanel } = await import("../src/components/ProjectPanel");
+    render(<ProjectPanel projects={[{ id: "p", name: "daily", path: "D:/daily", created_at: "" }]}
+      sessions={[{ id: "a", name: "同名" }, { id: "b", name: "同名", mode: "project", project_id: "p" },
+        { id: "c", name: "旧项目", mode: "project", project_id: "missing" }]}
+      currentSessionId="b" ready busy={false} onError={() => {}} />);
+    expect(screen.getByRole("region", { name: "daily" }).querySelectorAll("li")).toHaveLength(1);
+    expect(screen.getByRole("region", { name: "普通会话" }).querySelectorAll("li")).toHaveLength(1);
+    expect(screen.getByRole("region", { name: "项目未关联" }).textContent).toContain("旧项目");
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "daily" } });
+    expect(screen.getAllByText("同名")).toHaveLength(1);
+    expect(screen.queryByText("普通会话")).toBeNull();
+  });
+
   it("项目列表与创建入口渲染；项目会话显示当前项目", async () => {
     const { ProjectPanel } = await import("../src/components/ProjectPanel");
     const projects = [{ id: "p1", name: "我的项目", path: "<project-path>", created_at: "" }];

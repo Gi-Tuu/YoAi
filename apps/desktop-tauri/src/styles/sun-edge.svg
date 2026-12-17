@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <!-- 实心日面与沿弧线收尖的散锋分开，外缘只占约 4px。 -->
+  <path d="M4 103C3 57 35 17 78 7Q90 4 103 4.4C151 5 195 47 196 101A96 96 0 0 1 4 103Z"/>
+  <path d="M10 69Q23 29 64 12Q33 27 24 46L32 36Q18 49 10 69Z
+           M46 20Q73 0 110 4L92 5L103 6Q76 6 46 20Z
+           M96 5Q130 0 160 24L144 15L153 22Q127 7 96 5Z
+           M150 19Q181 36 193 72L185 55L188 65Q174 34 150 19Z"/>
+  <g fill="none" stroke="black" stroke-linecap="round">
+    <path d="M9 64Q18 38 46 19M54 15Q73 4 97 3M112 4Q154 9 176 42M177 42Q192 61 195 80"
+          stroke-width="1.1" stroke-dasharray="6 2 13 1 4 3 1 2 7 1"/>
+    <path d="M14 52Q38 8 89 2M98 1Q154 1 183 49M187 55L193 68"
+          stroke-width=".75" stroke-dasharray="3 5 8 2 1 4 2 3 11 9"/>
+    <path d="M23 35Q33 23 51 14M64 8Q78 3 87 3M122 4Q142 9 154 18M167 28Q180 40 184 50"
+          stroke-width=".55" stroke-dasharray="1 1 4 2 8 1"/>
+  </g>
+</svg>

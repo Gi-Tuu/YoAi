@@ -1,0 +1,101 @@
+.chat-layout { position:relative; }
+.chat-layout > .right-rail { position:static; }
+.chat-layout:has(.ws-panel[data-split=true])::before { flex:0 0 0; }
+.chat-layout:has(.ws-panel[data-split=true]) > .right-rail { flex:0 0 var(--split-space,76px); min-width:0; }
+.chat-layout:has(.ws-panel[data-split=true]) > .chat-col { flex:1; max-width:900px; margin-inline:auto; }
+.workspace { position:absolute; inset:0; pointer-events:none; z-index:12; }
+.ws-dock,.ws-panel,.ws-target {
+  position:absolute; pointer-events:auto; border-radius:15px;
+  box-shadow:0 12px 32px #0002,0 2px 5px #0001;
+}
+.ws-dock {
+  z-index:20; right:8px; top:50%; transform:translateY(-50%);
+  display:flex; flex-direction:column; width:50px; padding:5px; gap:3px;
+  background:var(--surface); border:1px solid var(--rule); max-height:calc(100% - 88px);
+  overflow:auto; scrollbar-width:none;
+}
+.ws-dock button,.ws-buttons button {
+  position:relative; background:transparent; border:0; padding:0;
+  display:grid; place-items:center; color:var(--dim); border-radius:9px;
+  min-height:25px; font:16px/1 var(--font);
+}
+.ws-dock [data-tile] { min-height:clamp(30px,6vh,44px); touch-action:none; cursor:grab; font-size:19px; }
+.ws-dock [data-tile=browser] { border-top:1px solid var(--rule); border-top-left-radius:0; border-top-right-radius:0; }
+.ws-dock [data-tile] span:nth-child(2) { position:absolute; clip-path:inset(100%); }
+.ws-dock small { position:absolute; right:0; top:0; color:var(--accent); font:10px var(--mono); }
+.ws-dock button:hover,.ws-buttons button:hover,.ws-dock [aria-expanded=true] { color:var(--accent); background:var(--accent-soft); }
+.ws-dock [aria-expanded=true]::before { content:""; position:absolute; left:0; height:14px; border-left:2px solid; }
+.ws-dock[data-drop=true] { outline:2px solid var(--accent); }
+.ws-panel { translate:8px 8px; container-type:size; }
+.ws-panel .side-card-surface { border:1px solid var(--rule); border-radius:inherit; animation:ws-arrive .16s ease-out; }
+.ws-panel header {
+  display:flex; align-items:center; justify-content:space-between; padding:6px 9px 6px 14px;
+  font-size:13px; background:var(--surface); border-bottom:1px solid var(--rule);
+  cursor:grab; user-select:none; touch-action:none;
+}
+.ws-panel header strong { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.ws-buttons { display:flex; }
+.ws-buttons button { width:26px; cursor:pointer; }
+.ws-panel .side-card-body { overflow-wrap:anywhere; }
+.ws-panel .side-key { max-width:38%; }
+.ws-panel .tool-frame { min-height:0; }
+.ws-panel .tool-urlbar,.ws-panel .tool-pathbar { flex-wrap:wrap; }
+.ws-panel .tool-file-head { overflow-wrap:anywhere; }
+.ws-panel .goal-state { margin-left:auto; white-space:nowrap; color:var(--dim); }
+.ws-grip { position:absolute; touch-action:none; }
+.ws-grip.n,.ws-grip.s { left:9px; right:9px; height:9px; }
+.ws-grip.e,.ws-grip.w { top:9px; bottom:9px; width:9px; }
+.ws-grip:not(.n,.s,.e,.w) { width:15px; height:15px; }
+.ws-grip:is(.n,.ne,.nw) { top:-4px; }
+.ws-grip:is(.s,.se,.sw) { bottom:-4px; }
+.ws-grip:is(.e,.ne,.se) { right:-4px; }
+.ws-grip:is(.w,.nw,.sw) { left:-4px; }
+.ws-grip.se::after { content:""; position:absolute; width:8px; height:8px; border:solid var(--dim); border-width:0 1px 1px 0; border-radius:0 0 7px; }
+.ws-panel[data-split=true] .w { border-left:2px solid var(--rule); }
+.ws-panel[data-split=true] .w:hover { border-color:var(--accent); }
+.ws-target {
+  z-index:19; pointer-events:none; right:68px; top:8px; bottom:8px;
+  background:var(--accent-soft); border:1px dashed var(--accent); text-align:center;
+  color:var(--accent); padding:14px; font-size:13px;
+}
+.workspace[data-drag=true] iframe { pointer-events:none; }
+.ws-hint {
+  position:absolute; z-index:21; right:66px; transform:translateY(-50%);
+  color:var(--ink); background:var(--surface); border:1px solid var(--rule);
+  border-radius:8px; padding:5px 10px; box-shadow:0 4px 14px #0002; font-size:12px;
+}
+.ws-panel[hidden] { display:none; }
+.ws-panel .goal-overview { display:none; }
+@container (width >= 380px) and (height >= 200px) {
+  .ws-panel .goal-overview { display:flex; align-items:center; gap:12px; color:var(--dim); font-size:12px; }
+  .ws-panel progress { flex:1; min-width:0; accent-color:var(--accent); height:6px; }
+}
+@container (width < 300px) or (height < 145px) {
+  .ws-panel .goal-state,.ws-panel .mem-src { display:none; }
+  .ws-panel .side-row { font-size:12px; }
+  .ws-panel .tool-urlbar button { padding:4px; font-size:12px; }
+}
+@container (width >= 480px) and (height >= 220px) {
+  .ws-panel .tool-files:has(.tool-file-content) { display:grid; grid-template-columns:32% minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); }
+  .ws-panel .tool-pathbar { grid-column:1/-1; }
+  .ws-panel .side-row { padding:9px 0; font-size:15px; border-bottom:1px solid var(--rule); }
+  .ws-panel .side-key { min-width:26%; }
+}
+@keyframes ws-arrive { from { opacity:0; transform:translateX(7px) scale(.98); } }
+@media (prefers-reduced-motion:reduce) { .ws-panel .side-card-surface { animation:none; } }
+.ws-divider {
+  position:absolute; right:68px; z-index:8; pointer-events:auto; cursor:row-resize;
+  touch-action:none; display:grid; place-items:center; outline:none;
+}
+.ws-divider::after {
+  content:""; width:42px; height:3px; border-radius:3px; background:var(--weak);
+  transition:width .16s, background .16s;
+}
+.ws-divider:is(:hover,:focus-visible,:active)::after { width:76px; background:var(--accent); }
+.ws-panel.desktop-panel { position:fixed; inset:0; translate:none; border-radius:0; }
+.desktop-panel .side-card-surface { animation:none; }
+.desktop-panel header { padding-block:9px; }
+.desktop-panel .ws-buttons [aria-pressed=true] { background:var(--accent-soft); color:var(--accent); }
+.desktop-panel .tool-notice { max-height:20%; overflow:auto; }
+.ws-dock button[data-external=true]::after { content:"↗"; position:absolute; bottom:1px; right:1px; font-size:11px; }
+.ws-failure { position:absolute; right:68px; top:20px; pointer-events:auto; z-index:22; background:var(--surface); color:var(--bad); }
