@@ -559,6 +559,24 @@ export interface TaskInterruptedMsg extends BaseMsg {
   items: InterruptedTurn[];
 }
 
+export interface CheckpointItem {
+  run_id: string;
+  task_id: string;
+  session_id: string;
+  session_name: string;
+  reason: string;
+  error: string;
+  input_preview: string;
+  input_truncated: boolean;
+  tools: string[];
+  created_at: string;
+}
+
+export interface TaskCheckpointsMsg extends BaseMsg {
+  type: "task.checkpoints";
+  items: CheckpointItem[];
+}
+
 export interface RsiRolledBackMsg extends BaseMsg {
   type: "rsi.rolled_back";
   decision: {
@@ -707,7 +725,8 @@ export type RuntimeMsg =
   | SkillAckMsg | SkillCtResultMsg | SkillMarketStateMsg
   | RsiMetaStateMsg | RsiMetaAckMsg
   | ScheduleStateMsg | ScheduleAckMsg | ScheduleRunEventMsg | ScheduleJobDisabledMsg | ScheduleRunsMsg
-  | TaskInterruptedMsg;
+  | TaskInterruptedMsg
+  | TaskCheckpointsMsg;
 
 // ---- 命令（前端 → Python）----
 export type Command =
@@ -779,6 +798,9 @@ export type Command =
   | { v: 1; type: "skill.ct_anchor"; name: string }
   | { v: 1; type: "task.interrupted_list" }
   | { v: 1; type: "task.interrupted_dismiss"; run_id: string }
+  | { v: 1; type: "task.checkpoints_list" }
+  | { v: 1; type: "task.checkpoints_dismiss"; checkpoint_id: string }
+  | { v: 1; type: "task.checkpoints_resume"; checkpoint_id: string; task_id: string; run_id: string }
   | { v: 1; type: "schedule.list" }
   | { v: 1; type: "schedule.save"; job: ScheduleJobDraft }
   | { v: 1; type: "schedule.delete"; job_id: string }

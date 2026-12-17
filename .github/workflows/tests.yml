@@ -42,3 +42,6 @@ jobs:
 
       - name: 跑全量测试
         run: pytest tests/ -q --tb=short
+
+      - name: 评测回归门禁（离线套件对比基线）
+        run: python tools/eval_suite.py --suite offline --check

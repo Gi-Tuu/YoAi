@@ -195,6 +195,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.settings-backup-list { display: flex; flex-direction: column; gap: 4px; align-items: flex-end; }
+.settings-backup-item { display: flex; align-items: center; gap: 2px; }
+.settings-backup-meta { color: var(--weak); font: 11px/1.5 var(--mono); white-space: nowrap; }
 
 .settings-switch {
   position: relative;

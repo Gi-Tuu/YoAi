@@ -351,3 +351,56 @@ def test_runtime_slash_commands_help_compact_clear_and_unknown(tmp_path, monkeyp
     assert "模型：m1" in out["final"]["text"]
     out = asyncio.run(run("/model"))
     assert "m2" in out["final"]["text"]
+
+
+@pytest.mark.asyncio
+async def test_task_timeout_saves_checkpoint_and_usage(monkeypatch, tmp_path):
+    """超过总时长上限：中止任务、保存断点、推给前端并记录用量日志。"""
+    import asyncio
+    from types import SimpleNamespace
+    import yoai_runtime as runtime_mod
+    from yoai.run_checkpoints import RunCheckpoints
+
+    monkeypatch.setattr(runtime_mod, "_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(runtime_mod, "_task_timeout_s", lambda: 0.35)
+    monkeypatch.setattr(runtime_mod, "_claim_guard_enabled", lambda: False)
+    data = tmp_path / "data"
+    rt = runtime_mod.Runtime()
+    rt.sessions = SimpleNamespace(current=SimpleNamespace(id="s1", name="会话一", mode="chat", agent_mode="normal"))
+    rt._trial_for_task = lambda _input: None
+    rt.checkpoints = RunCheckpoints(data)
+    sent = []
+    async def fake_send(msg):
+        sent.append(msg)
+    async def fake_snapshot():
+        return None
+    monkeypatch.setattr(rt, "send", fake_send)
+    monkeypatch.setattr(rt, "_push_snapshot", fake_snapshot)
+
+    class SlowAgent:
+        change_context = {}
+        async def astream(self, _text):
+            yield SimpleNamespace(type=SimpleNamespace(value="tool_call"),
+                                  data={"tool": "grep_search", "args": {"q": "x"}})
+            await asyncio.sleep(5)
+            yield SimpleNamespace(type=SimpleNamespace(value="done"), data={"final_text": "晚了"})
+
+    rt.agent = SlowAgent()
+    await rt.start_task("t1", "r1", "把测试修好")
+    for _ in range(800):
+        if not rt.tasks and rt._active_chat_run is None:
+            break
+        await asyncio.sleep(0.01)
+
+    cp = rt.checkpoints.get("r1")
+    assert cp is not None and cp["reason"] == "timeout"
+    assert cp["tools"] == ["grep_search"] and cp["session_id"] == "s1"
+    assert any(m.get("type") == "task.checkpoints" and any(i["run_id"] == "r1" for i in m["items"])
+               for m in sent)
+    assert any(m.get("type") == "status" and m.get("state") == "failed" and "断点" in m.get("detail", "")
+               for m in sent)
+    usage = tmp_path / "runs" / "usage.jsonl"
+    assert usage.exists()
+    import json
+    row = json.loads(usage.read_text(encoding="utf-8").splitlines()[-1])
+    assert row["run_id"] == "r1" and row["status"] == "timeout"

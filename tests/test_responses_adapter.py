@@ -180,7 +180,7 @@ def test_no_retry_on_auth_error(monkeypatch):
     assert "认证被拒" in r.detail
 
 
-def test_no_retry_on_429(monkeypatch):
+def test_retry_on_429(monkeypatch):
     a = _adapter(monkeypatch)
     from yoai.models.http_base import ModelHTTPError
     calls = []
@@ -192,7 +192,8 @@ def test_no_retry_on_429(monkeypatch):
     monkeypatch.setattr("yoai.models.responses_adapter.post_json", fake_post)
     monkeypatch.setattr("yoai.models.responses_adapter.time.sleep", lambda _s: None)
     r = a.send("hi")
-    assert not r.ok and len(calls) == 1
+    # 429 是限流瞬态错误：默认 retries=2 → 共尝试 3 次
+    assert not r.ok and len(calls) == 3 and r.meta["http_status"] == 429
 
 
 def test_no_codex_config_reader_in_product_code():

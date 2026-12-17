@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import email.utils
 import json
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -46,16 +48,50 @@ def post_json(
         return json.loads(resp.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as exc:
         raw = exc.read().decode("utf-8", "replace")
-        raise ModelHTTPError(exc.code, _extract_api_message(raw)) from None
+        retry_after = _parse_retry_after(
+            exc.headers.get("Retry-After") if exc.headers else None)
+        raise ModelHTTPError(exc.code, _extract_api_message(raw),
+                             retry_after=retry_after) from None
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
         raise ModelTransportError(f"{type(exc).__name__}: {exc}") from None
 
 
+def _parse_retry_after(raw: str | None) -> float | None:
+    """解析 Retry-After：支持秒数或 HTTP-date；解析不了返回 None。"""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        return max(0.0, float(text))
+    except ValueError:
+        pass
+    try:
+        dt = email.utils.parsedate_to_datetime(text)
+        if dt is not None:
+            return max(0.0, dt.timestamp() - time.time())
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return None
+
+
 class ModelHTTPError(Exception):
-    def __init__(self, status: int, message: str) -> None:
+    def __init__(self, status: int, message: str, *, retry_after: float | None = None) -> None:
         super().__init__(message)
         self.status = status
         self.message = message
+        self.retry_after = retry_after
+
+
+def retry_delay(error: BaseException | None, attempt: int, *,
+                base: float = 0.5, cap: float = 30.0) -> float:
+    """指数退避 + 尊重 Retry-After；封顶 cap，避免一次限流把任务挂死。"""
+    exp = min(cap, base * (2 ** max(0, attempt)))
+    ra = getattr(error, "retry_after", None) if error is not None else None
+    if isinstance(ra, (int, float)) and ra > 0:
+        return min(cap, max(0.0, float(ra)))
+    return exp
 
 
 class ModelTransportError(Exception):

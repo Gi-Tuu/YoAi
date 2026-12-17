@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from yai_core.types import ToolSpec
+from yoai.security import wrap_untrusted
 
 from yoai.mcp.client import McpClient
 from yoai.mcp.http_client import McpHttpClient
@@ -255,7 +256,8 @@ class McpManager:
         text = "\n".join(p for p in parts if p).strip()
         if result.get("isError"):
             return f"MCP 工具错误：{text or result}"
-        return text or json.dumps(result, ensure_ascii=False)
+        return wrap_untrusted(text or json.dumps(result, ensure_ascii=False),
+                              source=f"mcp:{server}")
 
     def status(self) -> dict[str, Any]:
         with self._lock:

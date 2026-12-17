@@ -2,7 +2,16 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { InterruptedBanner } from "../src/components/InterruptedBanner";
-import type { InterruptedTurn } from "../src/types/ipc";
+import type { CheckpointItem, InterruptedTurn } from "../src/types/ipc";
+
+function cp(over: Partial<CheckpointItem> = {}): CheckpointItem {
+  return {
+    run_id: "cp1", task_id: "t1", session_id: "s1", session_name: "新会话",
+    input_preview: "重构任务队列", input_truncated: false, reason: "timeout", error: "超时",
+    tools: ["grep_search", "file_patch"],
+    created_at: "2026-12-17T22:00:00+08:00", ...over,
+  };
+}
 
 function item(over: Partial<InterruptedTurn> = {}): InterruptedTurn {
   return {
@@ -12,9 +21,11 @@ function item(over: Partial<InterruptedTurn> = {}): InterruptedTurn {
 }
 
 function setup(items: InterruptedTurn[], current = "s1", busy = false) {
-  const onResend = vi.fn(); const onSwitch = vi.fn(); const onDismiss = vi.fn();
-  render(<InterruptedBanner items={items} currentSessionId={current} busy={busy}
-                            onResend={onResend} onSwitch={onSwitch} onDismiss={onDismiss} />);
+  const onResend = vi.fn(); const onResume = vi.fn();
+  const onSwitch = vi.fn(); const onDismiss = vi.fn(); const onDismissCheckpoint = vi.fn();
+  render(<InterruptedBanner items={items} checkpoints={[]} currentSessionId={current} busy={busy}
+                            onResend={onResend} onResume={onResume} onSwitch={onSwitch}
+                            onDismiss={onDismiss} onDismissCheckpoint={onDismissCheckpoint} />);
   return { onResend, onSwitch, onDismiss };
 }
 
@@ -22,8 +33,8 @@ afterEach(() => cleanup());
 
 describe("被打断的对话横幅", () => {
   it("没有记录时什么都不渲染", () => {
-    const { container } = render(<InterruptedBanner items={[]} currentSessionId="s1" busy={false}
-      onResend={() => {}} onSwitch={() => {}} onDismiss={() => {}} />);
+    const { container } = render(<InterruptedBanner items={[]} checkpoints={[]} currentSessionId="s1" busy={false}
+      onResend={() => {}} onResume={() => {}} onSwitch={() => {}} onDismiss={() => {}} onDismissCheckpoint={() => {}} />);
     expect(container.innerHTML).toBe("");
   });
 
@@ -58,5 +69,35 @@ describe("被打断的对话横幅", () => {
     setup(many);
     expect(screen.getAllByText("忽略")).toHaveLength(3);
     expect(screen.getAllByText(/…」$/)).toHaveLength(3);
+  });
+
+  it("失败/超时断点：当前会话可继续执行，忙碌时禁用", () => {
+    const onResume = vi.fn();
+    render(<InterruptedBanner items={[]} checkpoints={[cp()]} currentSessionId="s1" busy
+      onResend={() => {}} onResume={onResume} onSwitch={() => {}} onDismiss={() => {}} onDismissCheckpoint={() => {}} />);
+    expect(screen.getByText("任务超时已保存断点")).toBeTruthy();
+    expect(screen.getByText(/已调用 2 次工具/)).toBeTruthy();
+    const btn = screen.getByText("继续执行") as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    fireEvent.click(btn);
+    expect(onResume).not.toHaveBeenCalled();
+    cleanup();
+
+    render(<InterruptedBanner items={[]} checkpoints={[cp()]} currentSessionId="s1" busy={false}
+      onResend={() => {}} onResume={onResume} onSwitch={() => {}} onDismiss={() => {}} onDismissCheckpoint={() => {}} />);
+    fireEvent.click(screen.getByText("继续执行"));
+    expect(onResume).toHaveBeenCalledWith(expect.objectContaining({ run_id: "cp1" }));
+  });
+
+  it("别的会话的断点：只提供切换，不直接续跑；忽略发出 run_id", () => {
+    const onSwitch = vi.fn(); const onDismissCheckpoint = vi.fn();
+    render(<InterruptedBanner items={[]} checkpoints={[cp({ session_id: "s2", session_name: "项目会话" })]}
+      currentSessionId="s1" busy={false}
+      onResend={() => {}} onResume={() => {}} onSwitch={onSwitch} onDismiss={() => {}} onDismissCheckpoint={onDismissCheckpoint} />);
+    expect(screen.queryByText("继续执行")).toBeNull();
+    fireEvent.click(screen.getByText("切到「项目会话」"));
+    expect(onSwitch).toHaveBeenCalledWith("s2");
+    fireEvent.click(screen.getByText("忽略"));
+    expect(onDismissCheckpoint).toHaveBeenCalledWith("cp1");
   });
 });

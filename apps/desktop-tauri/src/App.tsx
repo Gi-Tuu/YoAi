@@ -44,7 +44,7 @@ import { MessageActions } from "./components/MessageActions";
 import { SendStopControls } from "./components/SendStopControls";
 import { matchSlashCommands } from "./lib/commands";
 import { open as openFile, save as saveFile } from "@tauri-apps/plugin-dialog";
-import type { AttachmentInfo, InterruptedTurn, RuntimeMsg, SnapshotMsg, ThinkingRecord, PermissionLevel } from "./types/ipc";
+import type { AttachmentInfo, CheckpointItem, InterruptedTurn, RuntimeMsg, SnapshotMsg, ThinkingRecord, PermissionLevel } from "./types/ipc";
 
 const newId = (p: string) => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
@@ -319,6 +319,7 @@ export default function App() {
   const [folded, toggleFold] = useFold();
   const [snap, setSnap] = useState<SnapshotMsg | null>(null);
   const [interrupted, setInterrupted] = useState<InterruptedTurn[]>([]);   // S5-2 上次被打断的轮次
+  const [checkpoints, setCheckpoints] = useState<CheckpointItem[]>([]);   // 失败/超时断点，可继续执行
   const [permission, setPermission] = useState<{
     level: PermissionLevel; description: string; defaultLevel: PermissionLevel;
   }>({ level: "smart", description: "", defaultLevel: "smart" });
@@ -476,6 +477,7 @@ export default function App() {
         }));
       }
       if (m.type === "task.interrupted") setInterrupted(m.items);
+      if (m.type === "task.checkpoints") setCheckpoints(m.items);
     });
     void ipc.connect().catch((e) => setErr(String(e)));
     return () => { off(); void ipc.shutdown().catch(() => {}); };
@@ -684,6 +686,16 @@ export default function App() {
     stickBottomRef.current = true;
     requestAnimationFrame(() => scrollToBottom(true));
     void ipc.startTask(taskId, runId, item.input).catch((e) => setErr(String(e)));
+  }, [ready, beginRun, scrollToBottom]);
+
+  const resumeCheckpoint = useCallback((cp: CheckpointItem) => {
+    if (!ready) return;
+    const taskId = newId("t"); const runId = newId("r");
+    beginRun(taskId, runId, `继续执行：${cp.input_preview}`);
+    setMsgs([]);
+    stickBottomRef.current = true;
+    requestAnimationFrame(() => scrollToBottom(true));
+    void ipc.resumeCheckpoint(taskId, runId, cp.run_id).catch((e) => setErr(String(e)));
   }, [ready, beginRun, scrollToBottom]);
 
   useEffect(() => {
@@ -1096,11 +1108,14 @@ export default function App() {
 
               <InterruptedBanner
                 items={interrupted}
+                checkpoints={checkpoints}
                 currentSessionId={snap?.current_id ?? ""}
                 busy={runList.some((run) => run.state === "running" || run.state === "queued")}
                 onResend={resendInterrupted}
+                onResume={resumeCheckpoint}
                 onSwitch={sid => enterSession(sid)}
                 onDismiss={(runId) => { void ipc.dismissInterrupted(runId).catch((e) => setErr(String(e))); }}
+                onDismissCheckpoint={(id) => { void ipc.dismissCheckpoint(id).catch((e) => setErr(String(e))); }}
               />
               {offlineDemo && (
                 <div className="offline-demo-banner" role="status" aria-label="模型配置提示">

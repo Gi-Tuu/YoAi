@@ -5,10 +5,11 @@ mod panels;
 mod workbench;
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -230,7 +231,7 @@ fn spawn_runtime(app: &tauri::AppHandle, state: &RuntimeState) -> Result<(), Str
     // 正式安装版资源目录可能只读，数据改存用户 AppData，保证会话/记忆可写且升级不丢。
     let data_dir = resolve_data_dir(app);
     let _ = std::fs::create_dir_all(&data_dir);
-    cmd.env("YOAI_DATA_DIR", data_dir);
+    cmd.env("YOAI_DATA_DIR", &data_dir);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -241,9 +242,36 @@ fn spawn_runtime(app: &tauri::AppHandle, state: &RuntimeState) -> Result<(), Str
 
     let stdin = child.stdin.take().ok_or("无法取得 runtime stdin")?;
     let stdout = child.stdout.take().ok_or("无法取得 runtime stdout")?;
+    let stderr = child.stderr.take();
 
     *state.stdin.lock().unwrap() = Some(stdin);
     *state.child.lock().unwrap() = Some(child);
+
+    // stderr 读线程：追加到 <data>/logs/runtime.log（>2MB 轮转一份 .1），
+    // 既避免管道写满阻塞子进程，也给崩溃诊断包留下现场。
+    if let Some(stderr) = stderr {
+        let log_dir = data_dir.join("logs");
+        let _ = std::fs::create_dir_all(&log_dir);
+        let log_path = log_dir.join("runtime.log");
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                if let Ok(meta) = std::fs::metadata(&log_path) {
+                    if meta.len() > 2 * 1024 * 1024 {
+                        let rotated = log_dir.join("runtime.log.1");
+                        let _ = std::fs::remove_file(&rotated);
+                        let _ = std::fs::rename(&log_path, &rotated);
+                    }
+                }
+                if let Ok(mut fh) = std::fs::OpenOptions::new()
+                    .create(true).append(true).open(&log_path)
+                {
+                    let _ = writeln!(fh, "{line}");
+                }
+            }
+        });
+    }
 
     // stdout 读线程：每行 JSON → emit 到前端（后台接收与前台渲染分离）
     let emitter = app.clone();
@@ -447,6 +475,298 @@ fn set_close_behavior(app: tauri::AppHandle, prefs: State<'_, DesktopPrefs>, clo
     Ok(close_to_tray)
 }
 
+// ---- 数据备份 / 恢复 / schema 迁移 / 诊断包 ----
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn backups_dir(app: &tauri::AppHandle) -> PathBuf {
+    let data = resolve_data_dir(app);
+    data.parent()
+        .map(|p| p.join("backups"))
+        .unwrap_or_else(|| data.join("backups"))
+}
+
+fn sanitize_label(label: &str) -> String {
+    let clean: String = label
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(28)
+        .collect();
+    if clean.is_empty() { "manual".to_string() } else { clean }
+}
+
+fn copy_tree(src: &Path, dst: &Path, skip_root_manifest: bool) -> Result<(u64, u64), String> {
+    std::fs::create_dir_all(dst).map_err(|e| format!("创建目录失败（{}）：{e}", dst.display()))?;
+    let mut files = 0u64;
+    let mut bytes = 0u64;
+    let entries = std::fs::read_dir(src).map_err(|e| format!("读取目录失败（{}）：{e}", src.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("遍历目录失败：{e}"))?;
+        let name = entry.file_name();
+        if skip_root_manifest && name == "manifest.json" {
+            continue;
+        }
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("读取文件信息失败：{e}"))?;
+        let target = dst.join(&name);
+        if meta.is_dir() {
+            let (f, b) = copy_tree(&path, &target, false)?;
+            files += f;
+            bytes += b;
+        } else if meta.is_file() {
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("创建父目录失败：{e}"))?;
+            }
+            std::fs::copy(&path, &target)
+                .map_err(|e| format!("复制失败（{}）：{e}", path.display()))?;
+            files += 1;
+            bytes += meta.len();
+        }
+    }
+    Ok((files, bytes))
+}
+
+fn clear_dir_contents(dir: &Path) -> Result<(), String> {
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("读取数据目录失败：{e}"))? {
+        let entry = entry.map_err(|e| format!("遍历数据目录失败：{e}"))?;
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("读取条目失败：{e}"))?;
+        let res = if meta.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        res.map_err(|e| format!("清理旧数据失败（{}）：{e}；请先退出占用文件的程序后重试", path.display()))?;
+    }
+    Ok(())
+}
+
+fn backup_data_inner(app: &tauri::AppHandle, label: &str) -> Result<serde_json::Value, String> {
+    let data = resolve_data_dir(app);
+    std::fs::create_dir_all(&data).map_err(|e| format!("无法创建数据目录：{e}"))?;
+    let base = backups_dir(app);
+    std::fs::create_dir_all(&base).map_err(|e| format!("无法创建备份目录：{e}"))?;
+    let clean = sanitize_label(label);
+    let mut stamp = now_ms();
+    let mut name = format!("{clean}-{stamp}");
+    let mut dest = base.join(&name);
+    let mut tries = 0;
+    while dest.exists() && tries < 20 {
+        stamp += 1;
+        name = format!("{clean}-{stamp}");
+        dest = base.join(&name);
+        tries += 1;
+    }
+    let (files, bytes) = copy_tree(&data, &dest, false)?;
+    let manifest = serde_json::json!({
+        "name": name,
+        "kind": clean,
+        "created_at": stamp,
+        "files": files,
+        "bytes": bytes,
+        "app_version": env!("CARGO_PKG_VERSION"),
+        "schema": 1,
+    });
+    std::fs::write(dest.join("manifest.json"), manifest.to_string())
+        .map_err(|e| format!("写入备份清单失败：{e}"))?;
+    Ok(manifest)
+}
+
+#[tauri::command]
+fn backup_data(app: tauri::AppHandle, label: Option<String>) -> Result<serde_json::Value, String> {
+    backup_data_inner(&app, label.as_deref().unwrap_or("manual"))
+}
+
+fn list_backups_inner(app: &tauri::AppHandle) -> Vec<serde_json::Value> {
+    let base = backups_dir(app);
+    let mut items: Vec<serde_json::Value> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(&base) else { return items };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() { continue; }
+        let manifest = path.join("manifest.json");
+        let mut value = std::fs::read_to_string(&manifest)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .unwrap_or_else(|| {
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+                serde_json::json!({ "name": name, "kind": "manual", "created_at": 0, "files": 0, "bytes": 0 })
+            });
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("path".to_string(), serde_json::Value::String(path.to_string_lossy().into_owned()));
+        }
+        items.push(value);
+    }
+    items.sort_by(|a, b| {
+        let ta = a.get("created_at").and_then(|v| v.as_u64()).unwrap_or(0);
+        let tb = b.get("created_at").and_then(|v| v.as_u64()).unwrap_or(0);
+        tb.cmp(&ta)
+    });
+    items
+}
+
+#[tauri::command]
+fn list_backups(app: tauri::AppHandle) -> Vec<serde_json::Value> {
+    list_backups_inner(&app)
+}
+
+fn restore_backup_inner(app: &tauri::AppHandle, name: &str) -> Result<String, String> {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+        return Err("备份名称不合法".to_string());
+    }
+    let base = backups_dir(app);
+    let src = base.join(name);
+    if !src.is_dir() || !src.join("manifest.json").is_file() {
+        return Err(format!("找不到有效备份：{name}"));
+    }
+    // 恢复前自动把当前数据再备份一份，误点也能回滚
+    backup_data_inner(app, "pre-restore")?;
+    let data = resolve_data_dir(app);
+    std::fs::create_dir_all(&data).map_err(|e| format!("无法创建数据目录：{e}"))?;
+    clear_dir_contents(&data)?;
+    copy_tree(&src, &data, true)?;
+    Ok(name.to_string())
+}
+
+#[tauri::command]
+fn restore_backup(
+    app: tauri::AppHandle,
+    state: State<'_, RuntimeState>,
+    name: String,
+) -> Result<String, String> {
+    // 先停 runtime 释放文件，再恢复并从恢复后的数据目录重启
+    shutdown_runtime(state.inner());
+    let result = restore_backup_inner(&app, &name);
+    let restart = spawn_runtime(&app, state.inner());
+    match result {
+        Ok(done) => {
+            restart?;
+            Ok(done)
+        }
+        Err(err) => {
+            let _ = restart;
+            Err(err)
+        }
+    }
+}
+
+fn read_schema_version(dir: &Path) -> u64 {
+    let path = dir.join("schema.json");
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.get("schema").and_then(|n| n.as_u64()))
+        .unwrap_or(0)
+}
+
+/// 数据目录 schema 版本：首次启用或从旧版升级时先自动备份再写版本标记。
+fn ensure_data_schema(app: &tauri::AppHandle) -> Result<u64, String> {
+    const CURRENT_SCHEMA: u64 = 1;
+    let data = resolve_data_dir(app);
+    std::fs::create_dir_all(&data).map_err(|e| format!("无法创建数据目录：{e}"))?;
+    let existing = read_schema_version(&data);
+    if existing == CURRENT_SCHEMA {
+        return Ok(existing);
+    }
+    let has_old_data = std::fs::read_dir(&data)
+        .map(|mut it| it.next().is_some())
+        .unwrap_or(false);
+    if has_old_data {
+        let _ = backup_data_inner(app, &format!("pre-migration-v{}", existing));
+    }
+    let marker = serde_json::json!({
+        "schema": CURRENT_SCHEMA,
+        "previous": existing,
+        "updated_at": now_ms(),
+    });
+    std::fs::write(data.join("schema.json"), marker.to_string())
+        .map_err(|e| format!("写入 schema 标记失败：{e}"))?;
+    let log_dir = data.join("logs");
+    let _ = std::fs::create_dir_all(&log_dir);
+    if let Ok(mut fh) = std::fs::OpenOptions::new()
+        .create(true).append(true).open(log_dir.join("migrations.log"))
+    {
+        let _ = writeln!(fh, "{{{} schema: {} -> {}}}", now_ms(), existing, CURRENT_SCHEMA);
+    }
+    Ok(CURRENT_SCHEMA)
+}
+
+fn count_tree(dir: &Path) -> (u64, u64) {
+    let mut files = 0u64;
+    let mut bytes = 0u64;
+    let Ok(entries) = std::fs::read_dir(dir) else { return (0, 0) };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if meta.is_dir() {
+            let (f, b) = count_tree(&path);
+            files += f;
+            bytes += b;
+        } else if meta.is_file() {
+            files += 1;
+            bytes += meta.len();
+        }
+    }
+    (files, bytes)
+}
+
+#[tauri::command]
+fn export_diagnostics(
+    app: tauri::AppHandle,
+    state: State<'_, RuntimeState>,
+) -> Result<String, String> {
+    let data = resolve_data_dir(&app);
+    let (files, bytes) = count_tree(&data);
+    let backups = list_backups_inner(&app);
+    let latest_backup = backups.first().cloned().unwrap_or(serde_json::Value::Null);
+    let log_path = data.join("logs").join("runtime.log");
+    let log_tail = std::fs::read(&log_path)
+        .ok()
+        .map(|b| {
+            let text = String::from_utf8_lossy(&b);
+            let tail: String = text.chars().rev().take(8000).collect::<Vec<_>>()
+                .into_iter().rev().collect();
+            tail
+        })
+        .unwrap_or_default();
+    let running = state
+        .child
+        .lock()
+        .map(|g| g.as_ref().is_some_and(|c| c.id() > 0))
+        .unwrap_or(false);
+    let report = serde_json::json!({
+        "schema": 1,
+        "generated_at": now_ms(),
+        "app_version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "data_dir": data.to_string_lossy(),
+        "schema_version": read_schema_version(&data),
+        "data_files": files,
+        "data_bytes": bytes,
+        "runtime_running": running,
+        "backup_count": backups.len(),
+        "latest_backup": latest_backup,
+        "env": {
+            "task_timeout_s": std::env::var("YOAI_TASK_TIMEOUT_S").ok(),
+            "task_budget_tokens": std::env::var("YOAI_TASK_BUDGET_TOKENS").ok(),
+            "model_retries": std::env::var("YOAI_MODEL_RETRIES").ok(),
+        },
+        "runtime_log_tail": log_tail,
+    });
+    let dir = data.join("diagnostics");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建诊断目录：{e}"))?;
+    let path = dir.join(format!("yoai-diagnostics-{}.json", now_ms()));
+    std::fs::write(&path, serde_json::to_string_pretty(&report).unwrap_or_else(|_| report.to_string()))
+        .map_err(|e| format!("写入诊断包失败：{e}"))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 /// 从托盘/单实例唤回主窗：先取消最小化再显示并聚焦，隐藏到后台后可正常恢复。
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -469,6 +789,9 @@ pub fn run() {
         .manage(workbench::WorkbenchState::new())
         .setup(|app| {
             app.manage(load_prefs(app.handle()));
+            if let Err(e) = ensure_data_schema(app.handle()) {
+                eprintln!("[data] schema migration failed: {e}");
+            }
             let state = app.state::<RuntimeState>();
             if let Err(e) = spawn_runtime(app.handle(), &state) {
                 let _ = app.handle().emit("runtime://message", serde_json::json!({
@@ -578,6 +901,10 @@ pub fn run() {
             set_close_behavior,
             data_directory,
             open_data_directory,
+            backup_data,
+            list_backups,
+            restore_backup,
+            export_diagnostics,
             overlay_read_state,
             overlay_control,
             overlay_set_interactive

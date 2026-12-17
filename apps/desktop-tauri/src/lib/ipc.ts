@@ -346,6 +346,15 @@ export class IpcClient {
     await this.send({ v: PROTOCOL_VERSION, type: "task.interrupted_dismiss", run_id: runId });
   }
 
+  async dismissCheckpoint(checkpointId: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "task.checkpoints_dismiss", checkpoint_id: checkpointId });
+  }
+
+  async resumeCheckpoint(taskId: string, runId: string, checkpointId: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "task.checkpoints_resume",
+      checkpoint_id: checkpointId, task_id: taskId, run_id: runId });
+  }
+
   // ---- 文件改动撤销（UI 按钮；runtime 按记录恢复/删除并推 file.changed(revert)) ----
   async revertFile(sessionId: string, changeId: string): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "file.revert",

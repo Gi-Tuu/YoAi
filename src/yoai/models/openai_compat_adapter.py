@@ -27,6 +27,7 @@ from yoai.models.http_base import (
     friendly_http_error,
     post_json,
     read_env_file,
+    retry_delay,
 )
 
 def _default_core_env() -> Path:
@@ -104,18 +105,30 @@ class OpenAICompatAdapter(PeerAdapter):
                   "cached_tokens", "reasoning_tokens"):
             cls.usage_stats[k] += int(usage.get(k, 0) or 0)
 
+    RETRYABLE_HTTP_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504, 524})
+
     def __init__(
         self,
         name: str = "OpenAI 兼容网关",
         *,
         env_path: str | Path = DEFAULT_CORE_ENV,
         enabled: bool = True,
-        timeout_s: float = 60.0,
+        timeout_s: float | None = None,
         max_tokens: int | None = None,   # None=读 YOAI_MAX_TOKENS，默认 32000
         temperature: float | None = None,
-        transport_retries: int = 2,
+        transport_retries: int | None = None,
     ) -> None:
+        if timeout_s is None:
+            try:
+                timeout_s = float(os.environ.get("YOAI_MODEL_TIMEOUT", "60").strip())
+            except ValueError:
+                timeout_s = 60.0
         super().__init__(name, enabled=enabled, timeout_s=timeout_s)
+        if transport_retries is None:
+            try:
+                transport_retries = int(os.environ.get("YOAI_MODEL_RETRIES", "2").strip())
+            except ValueError:
+                transport_retries = 2
         self.env_path = Path(env_path)
         # max_tokens 是单次模型输出上限（含 tool_calls 的 arguments JSON）。
         # 默认 1024 会让"把整份源码写进 proj_write(content=...)"这类调用被截断：
@@ -131,9 +144,8 @@ class OpenAICompatAdapter(PeerAdapter):
         # None=不传该字段（保持网关默认与既有行为）；显式值用于稳定抽取实验。
         # AMBRACE extractor.py:582 用 temperature=0.1 做记忆抽取，借鉴此思路。
         self.temperature = temperature
-        # 仅 transport 错误重试：网关负载高时连接超时是随机抖动（实测中午低价时段
-        # 连1路都会偶发 transport 错误），重试可避免评测/生产丢那条记忆。
-        # HTTP 错误（429/401/5xx）不重试，避免放大限流或配置问题。
+        # transport 错误 + 限流/瞬态网关错误（429/408/5xx）按退避重试；
+        # 401/402/403 等认证/额度错误绝不重试，避免放大问题。
         self.transport_retries = max(0, transport_retries)
         self.last_status = ""
         # 流式 outbox（2026-11-24）：OpenAI 兼容 SSE 增量暂存，
@@ -210,17 +222,25 @@ class OpenAICompatAdapter(PeerAdapter):
                     base + "/chat/completions", payload,
                     {"Authorization": "Bearer " + key}, self.timeout_s,
                 )
+                http_error = None
+                transport_error = None
                 break   # 成功，跳出重试
             except ModelHTTPError as exc:
-                http_error = exc   # HTTP 错误（429/401/5xx）不重试，避免放大限流/配置问题
-                break
+                http_error = exc
+                if exc.status not in self.RETRYABLE_HTTP_STATUS or attempt >= self.transport_retries:
+                    break
+                import sys as _sys
+                import time as _time
+                delay = retry_delay(exc, attempt)
+                print(f"[yoai-adapter] HTTP {exc.status} 限流/瞬态错误，第 {attempt + 1} 次重试前等待 {delay:.1f}s",
+                      file=_sys.stderr, flush=True)
+                _time.sleep(delay)
             except ModelTransportError as exc:
                 transport_error = exc
                 if attempt >= self.transport_retries:
                     break
-                # 指数退避：0.5s / 1s / 2s…，避免给高负载网关雪上加霜
                 import time as _time
-                _time.sleep(0.5 * (2 ** attempt))
+                _time.sleep(retry_delay(exc, attempt))
         if http_error is not None:
             self.last_status = f"http_{http_error.status}"
             return AdapterResult(False, level=self.level,
@@ -255,6 +275,7 @@ class OpenAICompatAdapter(PeerAdapter):
         """
         import json as _json
         import time as _time
+        import urllib.error as _urlerr
         import urllib.request as _urlreq
 
         self.stream_round += 1
@@ -322,20 +343,40 @@ class OpenAICompatAdapter(PeerAdapter):
                             if fn.get("arguments"):
                                 slot["function"]["arguments"] += fn["arguments"]
                 last_transport_error = None
+                last_http_error = None
                 break
+            except _urlerr.HTTPError as exc:
+                # 流式 urlopen 抛的是 HTTPError，之前误当成 transport 盲目重试。
+                raw = ""
+                try:
+                    raw = exc.read().decode("utf-8", "replace")[:200]
+                except Exception:  # noqa: BLE001
+                    pass
+                from yoai.models.http_base import _parse_retry_after
+                retry_after = _parse_retry_after(
+                    exc.headers.get("Retry-After") if exc.headers else None)
+                last_http_error = ModelHTTPError(exc.code, raw or f"HTTP {exc.code}",
+                                                 retry_after=retry_after)
+                last_transport_error = None
+                del self.text_outbox[outbox_mark[0]:]
+                del self.thinking_outbox[outbox_mark[1]:]
+                if last_http_error.status not in self.RETRYABLE_HTTP_STATUS or attempt >= self.transport_retries:
+                    break
+                _time.sleep(retry_delay(last_http_error, attempt))
             except ModelHTTPError as exc:
-                # HTTP 错误不重试，避免放大限流/配置问题（与非流式同语义）
                 last_http_error = exc
                 del self.text_outbox[outbox_mark[0]:]
                 del self.thinking_outbox[outbox_mark[1]:]
-                break
+                if exc.status not in self.RETRYABLE_HTTP_STATUS or attempt >= self.transport_retries:
+                    break
+                _time.sleep(retry_delay(exc, attempt))
             except (Exception,) as exc:  # noqa: BLE001 - 含 URLError/socket.timeout
                 last_transport_error = exc
                 del self.text_outbox[outbox_mark[0]:]
                 del self.thinking_outbox[outbox_mark[1]:]
                 if attempt >= self.transport_retries:
                     break
-                _time.sleep(0.5 * (2 ** attempt))
+                _time.sleep(retry_delay(exc, attempt))
 
         if last_http_error is not None:
             self.last_status = f"http_{last_http_error.status}"

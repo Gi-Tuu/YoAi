@@ -111,6 +111,41 @@ def _gate_blocked_tools(agent: Any) -> tuple[str, ...]:
         return ()
 
 
+_HIGH_RISK_TOOLS = frozenset({
+    "shell_run", "computer_batch", "computer_task",
+    "mouse_action", "key_action", "window_action",
+    "blender_run", "blender_render",
+    "file_create", "file_patch", "forget_fact", "forget_event",
+})
+
+
+def _task_timeout_s() -> float:
+    """单轮任务总时长上限（秒），默认 1800；YOAI_TASK_TIMEOUT_S=0 关闭。"""
+    try:
+        value = float(os.environ.get("YOAI_TASK_TIMEOUT_S", "1800").strip())
+    except ValueError:
+        value = 1800.0
+    return value if value > 0 else 0.0
+
+
+def _append_run_usage(rec: dict[str, Any]) -> None:
+    try:
+        base = _data_dir() / "runs"
+        base.mkdir(parents=True, exist_ok=True)
+        with open(base / "usage.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _usage_snapshot(provider: Any) -> dict[str, int]:
+    raw = getattr(provider, "total_usage", None)
+    if not isinstance(raw, dict):
+        return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    return {k: int(raw.get(k, 0) or 0) for k in
+            ("prompt_tokens", "completion_tokens", "total_tokens")}
+
+
 def _claim_guard_enabled() -> bool:
     """「宣称完成但无工具收据」护栏开关。默认开。
 
@@ -162,6 +197,8 @@ class Runtime:
         self.run_evidence: dict[str, str] = {}  # run_id -> evidence_id（反馈绑定用）
         self.scheduler: Any = None         # SchedulerHost（定时任务；YOAI_SCHEDULER=0 关闭）
         self.inflight: Any = None          # InflightTurns（S5-2：被打断的对话轮次）
+        self.checkpoints: Any = None       # RunCheckpoints（失败/超时断点续跑）
+        self._run_tools: dict[str, list[str]] = {}   # run_id -> 本轮调用过的工具名
         self._user_cancelled: set[str] = set()   # 用户主动停止的 run（不算"被打断"）
         self._write_lock = asyncio.Lock()
 
@@ -302,6 +339,12 @@ class Runtime:
         except Exception as exc:  # noqa: BLE001
             _log(f"inflight init failed: {exc}")
             self.inflight = None
+        try:
+            from yoai.run_checkpoints import RunCheckpoints
+            self.checkpoints = RunCheckpoints(data_dir)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"checkpoints init failed: {exc}")
+            self.checkpoints = None
 
     def _wrap_memory(self, session_id: str, memory: Any) -> Any:
         if self.scheduler is not None:
@@ -315,6 +358,26 @@ class Runtime:
         items = self.inflight.interrupted() if self.inflight is not None else []
         await self.send({"v": PROTOCOL_VERSION, "type": "task.interrupted", "items": items})
 
+    def _public_checkpoint(self, cp: dict[str, Any]) -> dict[str, Any]:
+        inp = str(cp.get("input") or "")
+        return {
+            "run_id": str(cp.get("run_id", "")),
+            "task_id": str(cp.get("task_id", "")),
+            "session_id": str(cp.get("session_id", "")),
+            "session_name": str(cp.get("session_name", "")),
+            "reason": str(cp.get("reason", "")),
+            "error": str(cp.get("error", ""))[:240],
+            "input_preview": inp[:160],
+            "input_truncated": len(inp) > 160,
+            "tools": list(cp.get("tools") or [])[-12:],
+            "created_at": str(cp.get("created_at", "")),
+        }
+
+    async def _push_checkpoints(self) -> None:
+        items = ([self._public_checkpoint(c) for c in self.checkpoints.list()]
+                 if self.checkpoints is not None else [])
+        await self.send({"v": PROTOCOL_VERSION, "type": "task.checkpoints", "items": items})
+
     async def _request_host(self, kind: str, payload: dict[str, Any]) -> Any:
         """SidecarChannel 回调：把审批/澄清发到前端并等待回答。"""
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
@@ -326,6 +389,9 @@ class Runtime:
             seq = self.seq.for_run(task_id, run_id)
             tool = str(payload.get("tool", ""))
             reason = str(payload.get("prompt", "") or payload.get("reason", ""))
+            if (tool in _HIGH_RISK_TOOLS or tool.startswith("mcp__")) and not reason.startswith("⚠"):
+                reason = ("⚠ 高风险操作：可能执行代码、控制系统或访问外部服务，请核对参数。"
+                          + (reason or "确认执行？"))
             await self.send(approval_request(
                 task_id, run_id, seq, tool,
                 reason or "确认执行该操作？",
@@ -339,7 +405,19 @@ class Runtime:
                 "clarify_requested", payload,
             ))
         try:
-            return await fut
+            result = await fut
+            if kind == "approval/request":
+                try:
+                    from yoai.security import audit_security
+                    audit_security(_data_dir(), "approval",
+                                   tool=str(payload.get("tool", "")),
+                                   args=payload.get("arguments") or payload.get("args") or {},
+                                   decision=bool(result),
+                                   task_id=self._current_task_id(),
+                                   run_id=self._current_run_id())
+                except Exception:  # noqa: BLE001
+                    pass
+            return result
         finally:
             self.pending_approvals.pop(key, None)
 
@@ -1255,7 +1333,31 @@ class Runtime:
 
         async def _run() -> None:
             run_started = time.monotonic()
+            task_timeout = _task_timeout_s()
+            deadline = (run_started + task_timeout) if task_timeout > 0 else 0.0
             keep_inflight = False   # 被关应用 / 进程退出打断时保留记录，下次启动提示
+            run_status = "failed"
+            run_final_text = ""
+            usage_start = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+            usage_provider: Any = None
+            self._run_tools = getattr(self, "_run_tools", {})
+            self._run_tools.setdefault(run_id, [])
+
+            def _save_checkpoint(reason: str, err: str) -> None:
+                if getattr(self, "checkpoints", None) is None:
+                    return
+                try:
+                    current = self.sessions.current if self.sessions is not None else None
+                    self.checkpoints.save(
+                        run_id=run_id, task_id=task_id,
+                        session_id=self._session_id(),
+                        session_name=getattr(current, "name", ""),
+                        input=user_input, reason=reason, error=err,
+                        tools=self._run_tools.get(run_id, []),
+                        partial_text=self.stream_text.get(run_id, ""),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"checkpoint save failed: {exc}")
             # 让文件操作记录带上本轮 run_id（产物/改动卡片按轮次分组）
             ctx = getattr(self.agent, "change_context", None)
             if isinstance(ctx, dict):
@@ -1302,13 +1404,12 @@ class Runtime:
                 except Exception as exc:  # noqa: BLE001
                     _log(f"apply agent mode failed: {exc}")
                 run_input = self._mode_prompt_input(agent, user_input)
+                usage_provider = getattr(agent, "model", None)
+                usage_start = _usage_snapshot(usage_provider)
 
-                async def _consume(text_in: str) -> tuple[int, str, dict[str, Any], int]:
-                    """跑一轮对话，返回 (工具收据数, 最终文本, DONE 事件数据, DONE 的 seq)。
-
-                    护栏可能要求重跑一次，所以 DONE 的收尾（final / status / snapshot）
-                    统一由外层做一次——不能发两条 final。
-                    """
+                async def _consume_impl(text_in: str) -> tuple[int, str, dict[str, Any], int]:
+                    """跑一轮对话，返回 (工具收据数, 最终文本, DONE 事件数据, DONE 的 seq)。"""
+                    from yoai.security import audit_security
                     receipts = 0
                     text_out = ""
                     done_data: dict[str, Any] = {}
@@ -1317,8 +1418,21 @@ class Runtime:
                         name = getattr(ev.type, "value", str(ev.type))
                         data = dict(getattr(ev, "data", {}) or {})
                         seq = self.seq.for_run(task_id, run_id)
+                        if name == "tool_call":
+                            tool_name = str(data.get("tool") or data.get("name")
+                                            or data.get("tool_name") or "")
+                            if tool_name:
+                                self._run_tools.setdefault(run_id, []).append(tool_name)
+                            audit_security(_data_dir(), "tool_call",
+                                           task_id=task_id, run_id=run_id,
+                                           tool=tool_name,
+                                           args=data.get("arguments") or data.get("args") or {})
                         if name == "tool_result":
                             receipts += 1
+                            audit_security(_data_dir(), "tool_result",
+                                           task_id=task_id, run_id=run_id,
+                                           tool=str(data.get("tool") or data.get("name") or ""),
+                                           status=str(data.get("status", "")))
                         if collector is not None:
                             collector.observe(ev)
                         if name == "delta":
@@ -1337,6 +1451,16 @@ class Runtime:
                         # final 空但流式有内容（异常收尾/网关差异）→ 流式兜底
                         text_out = self.stream_text.get(run_id, "")
                     return receipts, text_out, done_data, done_seq
+
+                async def _consume(text_in: str) -> tuple[int, str, dict[str, Any], int]:
+                    coro = _consume_impl(text_in)
+                    if deadline <= 0:
+                        return await coro
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        coro.close()
+                        raise asyncio.TimeoutError()
+                    return await asyncio.wait_for(coro, timeout=remaining)
 
                 receipts, text, done_data, done_seq = await _consume(run_input)
 
@@ -1385,27 +1509,64 @@ class Runtime:
                         except Exception as exc:  # noqa: BLE001
                             _log(f"file.changed push failed: {exc}")
                     await self.send(final(task_id, run_id, done_seq, text))
+                    run_final_text = text
+                    run_status = "done"
                     await self.send(status(task_id, run_id,
                                            self.seq.for_run(task_id, run_id),
                                            "done"))
                     await self._push_snapshot()   # 刷新侧栏（记忆/事实/目标）
+                    if self.checkpoints is not None:
+                        self.checkpoints.remove(run_id)
             except asyncio.CancelledError:
                 keep_inflight = run_id not in self._user_cancelled
                 self._user_cancelled.discard(run_id)
+                run_status = "cancelled"
                 await self.send(status(task_id, run_id,
                                        self.seq.for_run(task_id, run_id),
                                        "cancelled"))
                 return
+            except asyncio.TimeoutError:
+                run_status = "timeout"
+                msg = (f"任务超过 {task_timeout:g} 秒仍未完成，已中止并保存断点；"
+                       "可以点「继续执行」从当前进度接着跑。")
+                _save_checkpoint("timeout", msg)
+                await self._push_checkpoints()
+                await self.send(error("runtime", msg, task_id=task_id, run_id=run_id))
+                await self.send(status(task_id, run_id,
+                                       self.seq.for_run(task_id, run_id),
+                                       "failed", msg))
+                return
             except Exception as exc:  # noqa: BLE001
-                await self.send(error("runtime", f"{type(exc).__name__}: {exc}",
+                run_status = "failed"
+                err_text = f"{type(exc).__name__}: {exc}"
+                _save_checkpoint("failed", err_text)
+                await self._push_checkpoints()
+                await self.send(error("runtime", err_text,
                                       task_id=task_id, run_id=run_id))
                 await self.send(status(task_id, run_id,
                                        self.seq.for_run(task_id, run_id),
-                                       "failed", str(exc)))
+                                       "failed", err_text))
                 return
             finally:
                 self.stream_text.pop(run_id, None)
                 self.think_buffer.pop(run_id, None)
+                self._run_tools.pop(run_id, None)
+                try:
+                    usage_end = _usage_snapshot(usage_provider)
+                    _append_run_usage({
+                        "run_id": run_id, "task_id": task_id,
+                        "session_id": self._session_id(),
+                        "model_id": self.model_id,
+                        "status": run_status,
+                        "duration_ms": max(0, int((time.monotonic() - run_started) * 1000)),
+                        "prompt_tokens": usage_end["prompt_tokens"] - usage_start["prompt_tokens"],
+                        "completion_tokens": usage_end["completion_tokens"] - usage_start["completion_tokens"],
+                        "total_tokens": usage_end["total_tokens"] - usage_start["total_tokens"],
+                        "final_chars": len(run_final_text),
+                        "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                    })
+                except Exception:  # noqa: BLE001
+                    pass
                 if self.inflight is not None and not keep_inflight:
                     try:
                         self.inflight.finish(run_id)
@@ -1551,9 +1712,43 @@ class Runtime:
                 except Exception as exc:  # noqa: BLE001
                     _log(f"scheduler start failed: {exc}")
             await self._push_interrupted()
+            await self._push_checkpoints()
         elif typ == "task.interrupted_list":
             self._ensure_agent()
             await self._push_interrupted()
+        elif typ == "task.checkpoints_list":
+            self._ensure_agent()
+            await self._push_checkpoints()
+        elif typ == "task.checkpoints_dismiss":
+            self._ensure_agent()
+            if self.checkpoints is not None:
+                self.checkpoints.remove(str(cmd.get("checkpoint_id")
+                                            or cmd.get("run_id") or ""))
+            await self._push_checkpoints()
+        elif typ == "task.checkpoints_resume":
+            self._ensure_agent()
+            cp_id = str(cmd.get("checkpoint_id") or cmd.get("run_id") or "")
+            cp = self.checkpoints.get(cp_id) if self.checkpoints is not None else None
+            if cp is None:
+                await self.send(error("protocol", "断点不存在或已被清理"))
+            else:
+                target_sid = str(cp.get("session_id") or "")
+                if target_sid and target_sid != self._session_id():
+                    try:
+                        self.sessions.switch(target_sid)
+                        self.agent = self.sessions.current_agent()
+                        self._sync_permission_for_session(self.agent)
+                        await self._push_snapshot()
+                        await self._push_permission_state()
+                    except Exception as exc:  # noqa: BLE001
+                        await self.send(error("protocol", f"切回原会话失败：{exc}"))
+                        await self._push_checkpoints()
+                        return True
+                from yoai.run_checkpoints import build_resume_input
+                resume_prompt = build_resume_input(cp)
+                self.checkpoints.remove(cp_id)
+                await self._push_checkpoints()
+                await self.start_task(task_id, run_id, resume_prompt)
         elif typ == "task.interrupted_dismiss":
             self._ensure_agent()
             if self.inflight is not None:

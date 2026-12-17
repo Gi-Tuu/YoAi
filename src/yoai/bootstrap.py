@@ -109,6 +109,27 @@ def agent_kwargs(data_dir=None, *, channel=None, auto_approve: bool = False) -> 
     """
     enable = os.environ.get("YOAI_BUILTIN_TOOLS", "1") != "0"
     kwargs = {"builtin_tools": enable}
+
+    # 任务级硬预算（默认给保守上限，环境变量设为 0 可关闭；防失控循环烧 token/工具）
+    def _env_int(name: str, default: int) -> int:
+        try:
+            return max(0, int(os.environ.get(name, str(default)).strip()))
+        except ValueError:
+            return default
+
+    from yai_core.kernel.budget import Budget
+    _max_tokens = _env_int("YOAI_TASK_BUDGET_TOKENS", 200_000)
+    _max_tool_calls = _env_int("YOAI_TASK_MAX_TOOL_CALLS", 80)
+    _max_model_calls = _env_int("YOAI_TASK_MAX_MODEL_CALLS", 60)
+    if _max_tokens or _max_tool_calls or _max_model_calls:
+        kwargs["budget"] = Budget(
+            max_model_calls=_max_model_calls or None,
+            max_tool_calls=_max_tool_calls or None,
+            max_tokens=_max_tokens or None,
+        )
+    _tool_timeout = _env_int("YOAI_TOOL_TIMEOUT_S", 0)
+    if _tool_timeout > 0:
+        kwargs["tool_timeout"] = float(_tool_timeout)
     if data_dir is not None and enable:
         kwargs["workspace_root"] = Path(data_dir) / "workspace"
     # 只读挂载扩展目录（AI 调试宿主项目用）：YOAI_READONLY_ROOTS，路径分隔符

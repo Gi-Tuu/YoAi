@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "suite": "offline",
+  "model": "offline-tests",
+  "created_at": "2026-12-17T22:39:23",
+  "passed": 8,
+  "total": 8,
+  "score": 1.0,
+  "secs": 13.19,
+  "tokens": 0,
+  "cost": 0.0,
+  "tasks": [
+    {
+      "name": "test_permission_levels",
+      "ok": true,
+      "secs": 0.74,
+      "detail": "10 passed",
+      "error": "",
+      "final_preview": "",
+      "tools": [],
+      "tokens": 0,
+      "cost": 0.0
+    },
+    {
+      "name": "test_context_compaction",
+      "ok": true,
+      "secs": 0.71,
+      "detail": "7 passed",
+      "error": "",
+      "final_preview": "",
+      "tools": [],
+      "tokens": 0,
+      "cost": 0.0
+    },
+    {
+      "name": "test_model_adapters",
+      "ok": true,
+      "secs": 5.27,
+      "detail": "13 passed",
+      "error": "",
+      "final_preview": "",
+      "tools": [],
+      "tokens": 0,
+      "cost": 0.0
+    },
+    {
+      "name": "test_responses_adapter",
+      "ok": true,
+      "secs": 0.7,
+      "detail": "15 passed",
+      "error": "",
+      "final_preview": "",
+      "tools": [],
+      "tokens": 0,
+      "cost": 0.0
+    },
+    {
+      "name": "test_run_checkpoints",
+      "ok": true,
+      "secs": 0.63,
+      "detail": "2 passed",
+      "error": "",
+      "final_preview": "",
+      "tools": [],
+      "tokens": 0,
+      "cost": 0.0
+    },
+    {
+      "name": "test_security_guards",
+      "ok": true,
+      "secs": 0.68,
+      "detail": "4 passed",
+      "error": "",
+      "final_preview": "",
+      "tools": [],
+      "tokens": 0,
+      "cost": 0.0
+    },
+    {
+      "name": "test_eval_ledger",
+      "ok": true,
+      "secs": 0.68,
+      "detail": "5 passed",
+      "error": "",
+      "final_preview": "",
+      "tools": [],
+      "tokens": 0,
+      "cost": 0.0
+    },
+    {
+      "name": "test_tauri_runtime",
+      "ok": true,
+      "secs": 3.78,
+      "detail": "19 passed",
+      "error": "",
+      "final_preview": "",
+      "tools": [],
+      "tokens": 0,
+      "cost": 0.0
+    }
+  ],
+  "failures": [],
+  "meta": {}
+}

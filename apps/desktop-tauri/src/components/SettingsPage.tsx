@@ -33,6 +33,29 @@ type SettingCategory = {
   rows: SettingRow[];
 };
 
+type BackupInfo = {
+  name: string;
+  kind?: string;
+  created_at?: number;
+  files?: number;
+  bytes?: number;
+};
+
+function fmtBytes(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0 B";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function fmtWhen(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "";
+  const p = (v: number) => String(v).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
 const ICONS: Record<string, ReactNode> = {
   general: <><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="15" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></>,
   model: <><path d="M12 3l2.6 5.4L20.5 9l-4.2 4.1 1 5.9L12 16.2 6.7 19l1-5.9L3.5 9l5.9-.6Z" /></>,
@@ -79,6 +102,10 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
   const [autostart, setAutostart] = useState(false);
   const [closeToTray, setCloseToTray] = useState(true);
   const [dataDir, setDataDir] = useState("");
+  const [backups, setBackups] = useState<BackupInfo[]>([]);
+  const [dataBusy, setDataBusy] = useState("");
+  const [dataMsg, setDataMsg] = useState("");
+  const [confirmRestore, setConfirmRestore] = useState("");
   const [autostartBusy, setAutostartBusy] = useState(false);
   const [closeBusy, setCloseBusy] = useState(false);
   const [error, setError] = useState("");
@@ -109,8 +136,69 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
       if (alive) setReady(true);
     });
     invoke<string>("data_directory").then(path => { if (alive) setDataDir(path); }).catch(() => {});
+    invoke<BackupInfo[]>("list_backups").then(list => { if (alive) setBackups(list); }).catch(() => {});
     return () => { alive = false; };
   }, [tauri]);
+
+  const refreshBackups = async () => {
+    if (!tauri) return;
+    try {
+      const list = await invoke<BackupInfo[]>("list_backups");
+      setBackups(list);
+    } catch { /* 保持旧列表 */ }
+  };
+
+  const createBackup = async () => {
+    if (!tauri || dataBusy) return;
+    setError("");
+    setDataMsg("");
+    setDataBusy("backup");
+    try {
+      const info = await invoke<BackupInfo>("backup_data", { label: "manual" });
+      setDataMsg(`已创建备份「${info.name}」`);
+      await refreshBackups();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDataBusy("");
+    }
+  };
+
+  const restoreBackup = async (name: string) => {
+    if (!tauri || dataBusy) return;
+    if (confirmRestore !== name) {
+      setConfirmRestore(name);
+      return;
+    }
+    setError("");
+    setDataMsg("");
+    setDataBusy("restore");
+    setConfirmRestore("");
+    try {
+      await invoke<string>("restore_backup", { name });
+      setDataMsg(`已恢复备份「${name}」，后台运行时已重启`);
+      await refreshBackups();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDataBusy("");
+    }
+  };
+
+  const exportDiagnostics = async () => {
+    if (!tauri || dataBusy) return;
+    setError("");
+    setDataMsg("");
+    setDataBusy("diag");
+    try {
+      const path = await invoke<string>("export_diagnostics");
+      setDataMsg(`诊断包已导出：${path}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDataBusy("");
+    }
+  };
 
   const openDataDir = async () => {
     setError("");
@@ -301,6 +389,50 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
           </div>,
         },
         {
+          title: "备份与恢复",
+          desc: "会话、记忆、配置和任务记录打包快照保存在数据目录旁的 backups 中；恢复前会自动再备份当前数据。",
+          keywords: "backup restore snapshot 备份 恢复 回滚",
+          control: <LinkButton onClick={() => void createBackup()} disabled={!tauri || !!dataBusy}>
+            {dataBusy === "backup" ? "备份中…" : "立即备份 →"}
+          </LinkButton>,
+        },
+        {
+          title: "最近备份",
+          desc: backups.length > 0 ? `共 ${backups.length} 份；恢复会重启后台运行时。` : "还没有备份，建议在升级或改配置前先点一次「立即备份」。",
+          keywords: "backup restore history 备份 记录 恢复",
+          control: backups.length === 0
+            ? <span className="settings-value">暂无</span>
+            : <div className="settings-backup-list">
+              {backups.slice(0, 3).map((b) => (
+                <div key={b.name} className="settings-backup-item">
+                  <span className="settings-backup-meta" title={b.name}>
+                    {fmtWhen(b.created_at ?? 0)} · {fmtBytes(b.bytes ?? 0)}
+                  </span>
+                  <LinkButton onClick={() => void restoreBackup(b.name)} disabled={!tauri || !!dataBusy}>
+                    {confirmRestore === b.name ? "确认恢复" : "恢复"}
+                  </LinkButton>
+                  {confirmRestore === b.name && (
+                    <LinkButton onClick={() => setConfirmRestore("")}>取消</LinkButton>
+                  )}
+                </div>
+              ))}
+            </div>,
+        },
+        {
+          title: "诊断包",
+          desc: "导出一份本地 JSON：版本、数据目录统计、备份数量、runtime 最近日志；不包含会话正文和模型密钥。",
+          keywords: "diagnostics log crash 诊断 日志 崩溃",
+          control: <LinkButton onClick={() => void exportDiagnostics()} disabled={!tauri || !!dataBusy}>
+            {dataBusy === "diag" ? "导出中…" : "导出诊断包 →"}
+          </LinkButton>,
+        },
+        ...(dataMsg ? [{
+          title: "最近操作",
+          desc: dataMsg,
+          keywords: "backup restore diagnostics 最近操作",
+          control: <span className="settings-value">完成</span>,
+        }] : []),
+        {
           title: "云端与账号",
           desc: "YoAi 是本地单用户桌面应用，不上传会话数据，也不需要登录账号。",
           keywords: "cloud account privacy 云 账号 隐私",
@@ -326,7 +458,8 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
       ],
     },
   ], [autostart, autostartBusy, closeToTray, closeBusy, offlineDemo, modelLabel, modelCount, schedulerOff, ready, tauri, onOpenPage,
-      permissionLevel, permissionDesc, permissionDefault, onPermissionChange, onPermissionDefaultChange, dataDir]);
+      permissionLevel, permissionDesc, permissionDefault, onPermissionChange, onPermissionDefaultChange, dataDir,
+      backups, dataBusy, dataMsg, confirmRestore]);
 
   const q = query.trim().toLowerCase();
   const groups = useMemo(() => categories.map(category => ({

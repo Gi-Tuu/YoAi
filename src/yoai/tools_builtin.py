@@ -23,6 +23,7 @@ from typing import Any
 from yai_core import build_spec
 from yai_core.batteries.filesystem import filesystem_capabilities, filesystem_gate
 from yai_core.governance import ToolGovernance
+from yoai.security import wrap_untrusted
 
 DEFAULT_WORKSPACE = Path(__file__).resolve().parents[1] / "workspace"
 
@@ -52,8 +53,11 @@ def web_search(q: str, size: int = 5) -> str:
         if isinstance(item, dict):
             slim.append({k: item.get(k) for k in ("title", "url", "snippet", "description")
                          if item.get(k)})
-    return json.dumps({"ok": bool(data.get("ok", True)), "count": len(slim),
-                       "results": slim}, ensure_ascii=False)
+    return wrap_untrusted(
+        json.dumps({"ok": bool(data.get("ok", True)), "count": len(slim),
+                    "results": slim}, ensure_ascii=False),
+        source="web_search",
+    )
 
 
 def web_fetch(url: str, max_chars: int = 12000) -> str:
@@ -75,7 +79,7 @@ def web_fetch(url: str, max_chars: int = 12000) -> str:
     text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", raw)
     text = re.sub(r"(?s)<[^>]+>", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
-    return text[:max_chars]
+    return wrap_untrusted(text[:max_chars], source="web_fetch")
 
 
 def builtin_tool_specs(root: str | Path | None = None) -> list[Any]:

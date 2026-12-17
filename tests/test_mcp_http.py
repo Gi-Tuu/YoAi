@@ -155,7 +155,10 @@ def test_manager_supports_http_transport(tmp_path):
         try:
             specs = manager.tool_specs()
             assert [s.name for s in specs] == ["mcp__http__echo"]
-            assert specs[0].handler(text="桥接") == "桥接"
+            from yoai.security import has_untrusted_boundary
+            out = specs[0].handler(text="桥接")
+            assert has_untrusted_boundary(out) and "桥接" in out
+            assert "source=mcp:http" in out
         finally:
             manager.close()
     finally:

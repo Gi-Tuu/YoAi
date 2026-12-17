@@ -48,7 +48,10 @@ def test_mcp_manager_registers_tool_spec(tmp_path):
         assert len(specs) == 1
         assert specs[0].name == "mcp__fake__echo"
         assert specs[0].source == "mcp"
-        assert specs[0].handler(text="桥接成功") == "桥接成功"
+        from yoai.security import has_untrusted_boundary
+        out = specs[0].handler(text="桥接成功")
+        assert has_untrusted_boundary(out) and "桥接成功" in out
+        assert "source=mcp:fake" in out
         status = manager.status()
         assert status["tools"] == ["mcp__fake__echo"]
         assert status["servers"]["fake"]["running"] is True

@@ -1,12 +1,10 @@
-/** 上次被打断的对话轮次（S5-2）。
+/** 上次被打断 / 失败超时的对话轮次。
  *
- *  Core 没有断点续跑，所以这里不假装"从中间继续"：只提供**用同样的输入重新发送**，或忽略。
- *  - 在原会话里：「重新发送」；
- *  - 在别的会话里：先「切到该会话」；
- *  - 输入太长（被截断）：只能手动重发。
+ *  - 进程意外退出：记住输入，提供「重新发送」；
+ *  - 失败/超时断点：runtime 保存进度，提供「继续执行」（带原请求与已完成工具提示）。
  */
 
-import type { InterruptedTurn } from "../types/ipc";
+import type { CheckpointItem, InterruptedTurn } from "../types/ipc";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -21,17 +19,47 @@ function preview(text: string): string {
   return one.length > 60 ? `${one.slice(0, 60)}…` : one;
 }
 
-export function InterruptedBanner({ items, currentSessionId, busy, onResend, onSwitch, onDismiss }: {
+export function InterruptedBanner({ items, checkpoints, currentSessionId, busy, onResend, onResume, onSwitch, onDismiss, onDismissCheckpoint }: {
   items: InterruptedTurn[];
+  checkpoints: CheckpointItem[];
   currentSessionId: string;
   busy: boolean;
   onResend: (item: InterruptedTurn) => void;
+  onResume: (item: CheckpointItem) => void;
   onSwitch: (sessionId: string) => void;
   onDismiss: (runId: string) => void;
+  onDismissCheckpoint: (runId: string) => void;
 }) {
-  if (items.length === 0) return null;
+  if (items.length === 0 && checkpoints.length === 0) return null;
   return (
     <div className="interrupted-banner" role="status" aria-label="上次被中断的对话">
+      {checkpoints.slice(0, 3).map((cp) => {
+        const here = cp.session_id === currentSessionId;
+        const label = cp.reason === "timeout" ? "任务超时已保存断点" : "任务中断已保存断点";
+        return (
+          <div key={`cp-${cp.run_id}`} className="interrupted-item">
+            <div className="interrupted-text">
+              <b>{label}</b>
+              <span className="interrupted-dim">
+                {when(cp.created_at)}{!here && cp.session_name ? ` · 「${cp.session_name}」` : ""}
+                {cp.tools.length > 0 ? ` · 已调用 ${cp.tools.length} 次工具` : ""}
+              </span>
+              <span className="interrupted-input">「{preview(cp.input_preview)}」</span>
+            </div>
+            <div className="interrupted-actions">
+              {here && (
+                <button type="button" disabled={busy} onClick={() => onResume(cp)}>继续执行</button>
+              )}
+              {!here && (
+                <button type="button" onClick={() => onSwitch(cp.session_id)}>
+                  切到「{cp.session_name || "原会话"}」
+                </button>
+              )}
+              <button type="button" onClick={() => onDismissCheckpoint(cp.run_id)}>忽略</button>
+            </div>
+          </div>
+        );
+      })}
       {items.slice(0, 3).map((item) => {
         const here = item.session_id === currentSessionId;
         return (

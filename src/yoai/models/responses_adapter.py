@@ -36,6 +36,7 @@ from yoai.models.http_base import (
     ModelTransportError,
     friendly_http_error,
     post_json,
+    retry_delay,
 )
 
 
@@ -52,9 +53,9 @@ class ResponsesAdapter(PeerAdapter):
     def reset_usage_stats(cls) -> None:
         cls.usage_stats = {k: 0 for k in cls.usage_stats}
 
-    # 瞬态网关错误：524（Cloudflare 源站超时）、502/503/504、408 请求超时。
-    # 这类是服务端抖动，重试有意义；401/403/402/429 不重试（认证/额度问题，重试只会放大）。
-    RETRYABLE_HTTP = frozenset({408, 502, 503, 504, 524})
+    # 瞬态网关错误：429 限流、524/500/502/503/504、408 请求超时都值得退避重试；
+    # 401/402/403 等认证/额度问题绝不重试。
+    RETRYABLE_HTTP = frozenset({408, 429, 500, 502, 503, 504, 524})
 
     def __init__(
         self,
@@ -251,7 +252,7 @@ class ResponsesAdapter(PeerAdapter):
                         detail=f"Responses API 传输失败：{exc}",
                         meta={"attempts": attempt + 1},
                     )
-            time.sleep(0.5 * (2 ** attempt))
+            time.sleep(retry_delay(last_error, attempt))
         if data is None:
             return AdapterResult(ok=False, detail=f"Responses API 请求失败：{last_error}")
 

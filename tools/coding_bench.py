@@ -164,6 +164,7 @@ def run_one(name: str, prompt: str, data_dir: Path, model_id: str, keep: bool) -
         lines = (repo / "src" / "alpha.py").read_text(encoding="utf-8").splitlines()
         want_line = next(i + 1 for i, ln in enumerate(lines) if ln.startswith("def target_score"))
         model, _archive = build_main_model(base / "data", model_id=model_id)
+        usage_before = dict(getattr(model, "total_usage", {}) or {})
         store = FileChangeStore(base / "data")
         agent = YoAiAgent(
             model=model, data_dir=base / "data", temporal_memory=False,
@@ -213,8 +214,14 @@ def run_one(name: str, prompt: str, data_dir: Path, model_id: str, keep: bool) -
             detail = "tests/test_util.py 全绿" if ok else "测试仍失败"
         print(f"[{'PASS' if ok else 'FAIL'}] {name}  ({secs:.0f}s, tools={sorted(set(tools_seen))}) {detail}")
         print(f"    final: {final_text[:160].replace(chr(10), ' ')}")
+        usage_after = dict(getattr(model, "total_usage", {}) or {})
+        tokens = max(0, int(usage_after.get("total_tokens", 0) or 0)
+                     - int(usage_before.get("total_tokens", 0) or 0))
         return {"task": name, "ok": ok, "secs": round(secs, 1),
-                "tools": sorted(set(tools_seen)), "dir": str(base) if keep else ""}
+                "detail": detail,
+                "final_preview": final_text[:500].replace("\n", " "),
+                "tools": sorted(set(tools_seen)), "tokens": tokens,
+                "dir": str(base) if keep else ""}
     finally:
         if not keep:
             shutil.rmtree(base, ignore_errors=True)
@@ -227,6 +234,7 @@ def main() -> int:
     ap.add_argument("--model-id", default="openai", help="openai=讯飞线（默认，用户指定不用 anthropic 线），anthropic=DeepSeek 线")
     ap.add_argument("--only", default="", help="只跑某个任务：locate/fix_bug/implement")
     ap.add_argument("--keep", action="store_true", help="保留种子仓库便于排查")
+    ap.add_argument("--json-out", default="", help="把结构化结果写到指定 JSON 文件")
     args = ap.parse_args()
 
     cfg_dir = Path(args.data_dir)
@@ -235,12 +243,27 @@ def main() -> int:
         ModelConfig(cfg_dir).apply_to_env()
 
     names = [args.only] if args.only else list(TASKS)
-    results = [run_one(n, TASKS[n], cfg_dir, args.model_id, args.keep) for n in names]
+    results: list[dict] = []
+    for n in names:
+        try:
+            results.append(run_one(n, TASKS[n], cfg_dir, args.model_id, args.keep))
+        except Exception as exc:  # noqa: BLE001 - 单个任务异常要落成失败轨迹，不能丢整份报告
+            results.append({"task": n, "ok": False, "secs": 0.0,
+                            "detail": f"异常：{type(exc).__name__}: {exc}",
+                            "error": f"{type(exc).__name__}: {exc}",
+                            "final_preview": "", "tools": [], "tokens": 0, "dir": ""})
     passed = sum(1 for r in results if r["ok"])
     print(f"\n== {passed}/{len(results)} passed (model_id={args.model_id}) ==")
     for r in results:
-        if r["dir"]:
+        if r.get("dir"):
             print(f"  {r['task']}: {r['dir']}")
+    if args.json_out:
+        import json
+        out = Path(args.json_out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps({"suite": "coding", "model_id": args.model_id,
+                                   "tasks": results}, ensure_ascii=False, indent=2),
+                       encoding="utf-8")
     return 0 if passed == len(results) else 1
 
 

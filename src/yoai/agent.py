@@ -83,6 +83,8 @@ class YoAiAgent:
         context_compaction: Any = "env",
         extra_tool_specs: Any = None,   # 宿主额外工具：ToolSpec 列表，或返回列表的 callable
         max_iters: int | None = None,   # 单轮工具循环上限；None=读 YOAI_MAX_ITERS，未设则用 Core 默认(6)
+        budget: Any = None,             # yai_core.kernel.budget.Budget：任务级硬预算
+        tool_timeout: float | None = None,  # 单工具超时（秒）；None 不限制
     ) -> None:
         """tool_filter: 可选 callable(task)->set[str]|None，在每次 astream 开始时按任务
         过滤可用工具（专家白名单接线）。None 或返回 None 表示不限制。默认不启用，
@@ -270,6 +272,10 @@ class YoAiAgent:
                         _iters = None
             if _iters is not None and "max_iters" in _core_params:
                 core_kwargs["max_iters"] = max(1, min(50, int(_iters)))
+            if budget is not None and "budget" in _core_params:
+                core_kwargs["budget"] = budget
+            if tool_timeout is not None and float(tool_timeout) > 0 and "tool_timeout" in _core_params:
+                core_kwargs["tool_timeout"] = float(tool_timeout)
         except (TypeError, ValueError):
             pass
         # 实操工具（文件/联网）：Core 公开 API 注册，内核零改动、升级兼容。

@@ -165,12 +165,13 @@ def test_transport_retry_then_success(monkeypatch, tmp_path):
             raise ModelTransportError("simulated timeout")
         return {"choices": [{"message": {"content": "ok"}}]}
     monkeypatch.setattr(mod, "post_json", flaky)
+    monkeypatch.setattr(mod, "retry_delay", lambda *a, **k: 0)
     adapter = SuanliAdapter(env_path=p, transport_retries=2)
     adapter.stream = False   # 本测试验证非流式重试（SSE 路径另测）
     r = adapter.send("hi")
     assert r.ok is True and len(calls) == 3
 
-    # HTTP 429 不应重试 → 只1次
+    # HTTP 429 属于限流瞬态错误：按次数退避重试；401 等认证错误不重试
     calls.clear()
     def rate_limited(url, payload, headers, timeout):
         calls.append(url)
@@ -179,7 +180,33 @@ def test_transport_retry_then_success(monkeypatch, tmp_path):
     limited = SuanliAdapter(env_path=p, transport_retries=3)
     limited.stream = False
     r2 = limited.send("hi")
-    assert r2.ok is False and "429" in r2.detail and len(calls) == 1
+    assert r2.ok is False and "429" in r2.detail and len(calls) == 4
+
+    # 401 认证错误不重试
+    calls.clear()
+    def unauthorized(url, payload, headers, timeout):
+        calls.append(url)
+        raise ModelHTTPError(401, "bad key")
+    monkeypatch.setattr(mod, "post_json", unauthorized)
+    denied = SuanliAdapter(env_path=p, transport_retries=3)
+    denied.stream = False
+    assert denied.send("hi").ok is False
+    assert len(calls) == 1
+
+    # Retry-After 优先级高于指数退避
+    delays = []
+    monkeypatch.setattr(mod, "retry_delay", lambda exc, attempt, **k: delays.append(getattr(exc, "retry_after", None)) or 0)
+    calls.clear()
+    def limited_then_ok(url, payload, headers, timeout):
+        calls.append(url)
+        if len(calls) == 1:
+            raise ModelHTTPError(429, "slow down", retry_after=7.0)
+        return {"choices": [{"message": {"content": "ok"}}]}
+    monkeypatch.setattr(mod, "post_json", limited_then_ok)
+    ra = SuanliAdapter(env_path=p, transport_retries=1)
+    ra.stream = False
+    assert ra.send("hi").ok is True and len(calls) == 2
+    assert delays and delays[0] == 7.0
 
 
 def test_missing_config_is_unavailable(tmp_path):
