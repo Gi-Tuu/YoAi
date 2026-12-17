@@ -569,27 +569,242 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   font-family: var(--mono); font-size: var(--fs-cap); color: var(--dim);
   padding: 4px 0 8px;
 }
-/* 发送 / 停止共用同一枚方形墨块，只换图标与语义色，避免状态切换时按钮突然膨胀。 */
-.send, .stop {
-  width: 36px; height: 36px; padding: 0;
+/* 发送 / 停止：同一块可点击画布，按状态在水墨三角、柔光三角、墨日与黑洞间过渡。 */
+.composer-actions.is-dark { color: #e9e1d4; }
+.composer-actions.is-light { color: #202c2a; }
+.action-square {
+  position: relative; width: 36px; height: 36px; padding: 0;
   display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 10px;
-  transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease),
-              color var(--fast) var(--ease), transform var(--fast) var(--ease);
+  background: transparent; border: 0; border-radius: 50%;
+  transition: transform 140ms var(--ease), background 140ms var(--ease), opacity 160ms var(--ease);
 }
-.send svg, .stop svg { display: block; }
-.send:active:not(:disabled), .stop:active { transform: scale(0.94); }
-.send { background: var(--ink); color: var(--bg); border-color: var(--ink); }
-.send:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.send:disabled, .send:disabled:hover {
-  opacity: 1; background: var(--surface-2); border-color: var(--rule); color: var(--dim);
+.action-square:hover { background: color-mix(in srgb, currentColor 7%, transparent); border-color: transparent; }
+.action-square:active { transform: scale(.93); }
+.action-square:disabled { cursor: default; }
+.action-square:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.action-square.send:disabled { opacity: .42; }
+.action-square.send:disabled:hover { background: transparent; }
+.action-ending { pointer-events: none; }
+.action-svg { width: 100%; height: 100%; display: block; overflow: visible; }
+
+/* ── 亮色：水墨三角 / 橘日祥云 ─────────────────────── */
+.send-art-light, .send-art-dark { transition: transform 180ms var(--ease), opacity 180ms var(--ease); }
+.action-square.send:not(:disabled):hover .send-art-light { transform: scale(1.045) rotate(-.4deg); }
+.action-square.send:not(:disabled):hover .send-art-dark { transform: scale(1.04); }
+.ink-tri-fill { opacity: .97; }
+.ink-brush-strokes { transition: opacity 160ms var(--ease); }
+.action-square.send:not(:disabled):hover .ink-brush-strokes { opacity: 1; }
+.ink-cloud path {
+  fill: none; stroke: currentColor; stroke-width: 1.05; stroke-linecap: round;
+  stroke-linejoin: round; opacity: .78;
 }
-.stop {
-  background: color-mix(in srgb, var(--bad) 12%, transparent);
-  color: var(--bad);
-  border-color: color-mix(in srgb, var(--bad) 48%, var(--rule));
+.ink-cloud path + path { stroke-width: .85; opacity: .62; }
+.ink-sun-body {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: sun-breathe 4.8s ease-in-out infinite;
 }
-.stop:hover { background: var(--bad); border-color: var(--bad); color: var(--on-accent); }
+.sun-burst-layer {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: burst-window 720ms ease-out both;
+}
+.sun-burst-ring {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: sun-ring-expand 720ms cubic-bezier(.2, .7, .3, 1) both;
+}
+.sun-burst-ring.second { animation-delay: 60ms; }
+@keyframes sun-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.035); }
+}
+@keyframes sun-ring-expand {
+  0% { transform: scale(.82) rotate(0deg); opacity: .92; }
+  100% { transform: scale(1.28) rotate(110deg); opacity: 0; }
+}
+
+/* ── 暗色：柔光三角 / 坍缩黑洞 ─────────────────────── */
+.send-art-dark { filter: drop-shadow(0 0 4px rgba(255, 232, 196, .25)); }
+.send-dark-stars .twinkle {
+  fill: #fff8e8; transform-box: fill-box; transform-origin: center;
+  animation: send-star-twinkle 2.8s ease-in-out infinite;
+}
+.send-dark-stars .s1 { animation-delay: -.2s; }
+.send-dark-stars .s2 { animation-delay: -1.35s; }
+.send-dark-stars .s3 { animation-delay: -.75s; }
+.send-dark-stars .s4 { animation-delay: -2.05s; }
+.send-dark-stars .s5 { animation-delay: -1.65s; }
+.send-dark-stars .star-dot { fill: #f8e7c8; animation: send-dot-twinkle 2.3s ease-in-out infinite; }
+.send-dark-stars .d1 { animation-delay: -1.1s; }
+.send-dark-stars .d2 { animation-delay: -.45s; }
+@keyframes send-star-twinkle {
+  0%, 100% { opacity: .22; transform: scale(.72); }
+  45% { opacity: 1; transform: scale(1.16); }
+  68% { opacity: .55; transform: scale(.9); }
+}
+@keyframes send-dot-twinkle {
+  0%, 100% { opacity: .25; }
+  50% { opacity: .95; }
+}
+.blackhole-art .bh-halo {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: bh-halo-breathe 3.4s ease-in-out infinite;
+}
+.blackhole-art .bh-core {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: bh-core-collapse 2.8s ease-in-out infinite;
+}
+.bh-core-sheen {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: bh-sheen-spin 6s linear infinite;
+}
+.bh-particle {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: bh-particle-infall 3.4s linear infinite;
+  animation-delay: var(--delay);
+}
+.bh-particle circle { fill: #ffe0ba; }
+.bh-particle.tone-cool circle { fill: #bcd6ff; }
+.bh-particle.tone-amber circle { fill: #efb071; }
+@keyframes bh-halo-breathe {
+  0%, 100% { opacity: .74; transform: scale(.96); }
+  50% { opacity: 1; transform: scale(1.04); }
+}
+@keyframes bh-core-collapse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(.94); }
+}
+@keyframes bh-sheen-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes bh-particle-infall {
+  0% { transform: rotate(var(--angle)) translateY(0) scale(1); opacity: 0; }
+  12% { opacity: .95; }
+  68% { opacity: .8; }
+  100% { transform: rotate(calc(var(--angle) + 150deg)) translateY(12.5px) scale(.18); opacity: 0; }
+}
+.bh-burst-layer {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: burst-window 720ms ease-out both;
+}
+.bh-burst-aura {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: bh-burst-ring 720ms cubic-bezier(.2, .7, .3, 1) both;
+}
+.bh-burst-particle {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: bh-burst-infall .5s linear infinite;
+  animation-delay: var(--delay);
+}
+.bh-burst-particle circle { fill: #ffe2bd; }
+@keyframes burst-window {
+  0% { opacity: 0; }
+  10% { opacity: 1; }
+  68% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes bh-burst-ring {
+  0% { transform: scale(.78) rotate(0deg); opacity: .9; }
+  55% { transform: scale(1.16) rotate(80deg); opacity: .7; }
+  100% { transform: scale(1.34) rotate(160deg); opacity: 0; }
+}
+@keyframes bh-burst-infall {
+  0% { transform: rotate(var(--angle)) translateY(0) scale(1.1); opacity: 0; }
+  10% { opacity: 1; }
+  100% { transform: rotate(calc(var(--angle) + 175deg)) translateY(13px) scale(.2); opacity: 0; }
+}
+
+/* ── 任务完成：黑洞爆炸重组三角 / 水墨聚点后展开三角 ── */
+.finish-flash {
+  fill: #fff6e5; transform-box: view-box; transform-origin: 22px 22px;
+  animation: bh-finish-flash 920ms ease-out both;
+}
+.finish-collapse {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: bh-finish-collapse 920ms cubic-bezier(.2, .7, .2, 1) both;
+}
+.finish-particle {
+  transform-box: view-box;
+  animation: bh-particle-reform 920ms cubic-bezier(.22, .7, .2, 1) both;
+}
+.finish-particle.tone-warm { fill: #ffe1bd; }
+.finish-particle.tone-cool { fill: #bcd6ff; }
+.finish-particle.tone-amber { fill: #efb071; }
+.finish-triangle-wrap {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: bh-triangle-form 920ms cubic-bezier(.2, .7, .2, 1) both;
+}
+@keyframes bh-finish-flash {
+  0%, 6% { transform: scale(.2); opacity: 0; }
+  14% { transform: scale(2.5); opacity: .95; }
+  38% { transform: scale(5); opacity: 0; }
+  100% { transform: scale(5); opacity: 0; }
+}
+@keyframes bh-finish-collapse {
+  0% { transform: scale(1); opacity: 1; }
+  15% { transform: scale(.22); opacity: .9; }
+  21%, 100% { transform: scale(0); opacity: 0; }
+}
+@keyframes bh-particle-reform {
+  0% { transform: translate(0, 0) scale(.2); opacity: 0; }
+  8% { opacity: 1; }
+  30% { transform: translate(var(--ex), var(--ey)) scale(1.15); opacity: 1; }
+  56% { transform: translate(var(--tx), var(--ty)) scale(.92); opacity: .95; }
+  82% { transform: translate(var(--tx), var(--ty)) scale(.55); opacity: .72; }
+  100% { transform: translate(var(--tx), var(--ty)) scale(.1); opacity: 0; }
+}
+@keyframes bh-triangle-form {
+  0%, 52% { opacity: 0; transform: scale(.82); }
+  68% { opacity: .55; transform: scale(.96); }
+  86% { opacity: 1; transform: scale(1.02); }
+  100% { opacity: 1; transform: scale(1); }
+}
+.finish-sun-shrink {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: ink-finish-sun-gather 920ms cubic-bezier(.3, .7, .2, 1) both;
+}
+.finish-ink-dot {
+  fill: currentColor; transform-box: view-box; transform-origin: 22px 22px;
+  animation: ink-dot-form 920ms cubic-bezier(.25, .7, .2, 1) both;
+}
+.finish-ink-bloom {
+  fill: currentColor; transform-box: view-box; transform-origin: 22px 22px; opacity: 0;
+}
+.finish-ink-bloom.b1 { animation: ink-bloom 920ms ease-out both; }
+.finish-ink-bloom.b2 { animation: ink-bloom 920ms 70ms ease-out both; fill-opacity: .5; }
+.finish-ink-triangle {
+  transform-box: view-box; transform-origin: 22px 22px;
+  animation: ink-triangle-unfold 920ms cubic-bezier(.22, .7, .2, 1) both;
+}
+@keyframes ink-finish-sun-gather {
+  0% { transform: scale(1) rotate(0deg); opacity: 1; }
+  26% { transform: scale(.18) rotate(-35deg); opacity: .38; }
+  37%, 100% { transform: scale(.04) rotate(-52deg); opacity: 0; }
+}
+@keyframes ink-dot-form {
+  0%, 16% { transform: scale(.1); opacity: 0; }
+  28% { transform: scale(1); opacity: 1; }
+  38% { transform: scale(1.18); opacity: 1; }
+  49% { transform: scale(.92); opacity: 1; }
+  58% { transform: scale(1.15); opacity: 1; }
+  76% { transform: scale(8.5); opacity: .32; }
+  100% { transform: scale(11); opacity: 0; }
+}
+@keyframes ink-bloom {
+  0%, 46% { transform: scale(.3); opacity: 0; }
+  56% { opacity: .17; }
+  78% { transform: scale(7); opacity: .08; }
+  100% { transform: scale(9); opacity: 0; }
+}
+@keyframes ink-triangle-unfold {
+  0%, 52% { opacity: 0; transform: scale(.08); }
+  68% { opacity: .75; transform: scale(.8); }
+  85% { opacity: 1; transform: scale(1.04); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .send-dark-stars .twinkle, .send-dark-stars .star-dot,
+  .bh-halo, .bh-core, .bh-core-sheen, .bh-particle, .ink-sun-body { animation: none; }
+  .bh-burst-layer, .sun-burst-layer { display: none; }
+}
 
 /* 固定右下角，进度条和面板共享边框，展开不挤动输入区。 */
 .context-anchor {
