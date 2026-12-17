@@ -82,8 +82,8 @@ Rust `runtime_paths()` 自动判定：资源目录有内置版本就用内置，
 
 - 启动失败（Python 缺失/脚本不存在）→ Rust emit `type:error,stage:startup` → React 顶部错误条
 - runtime stdout 非法 JSON → `type:error,stage:protocol`（stdout 被污染时可见）
-- 窗口销毁 → 发 `shutdown` 命令 + `child.kill()/wait()`，避免残留进程
-- 托盘“退出” → `app.exit(0)` → 触发同样的清理路径
+- 点主窗口关闭按钮 → 仅隐藏到托盘，进程与 Python runtime 继续运行（定时任务、事件监听、进行中的任务不中断）；再点一次程序或托盘“显示主窗口”可唤回
+- 托盘“退出 YoAi” → 发 `shutdown` 命令并兜底 `child.kill()/wait()`，避免残留进程；`RunEvent::Exit` 同样兜底清理
 
 ## 6. 未完成项（诚实标注）
 

@@ -7,6 +7,7 @@ mod workbench;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 #[cfg(windows)]
@@ -251,6 +252,21 @@ fn runtime_status(state: State<'_, RuntimeState>) -> bool {
     state.child.lock().map(|g| g.as_ref().is_some_and(|c| c.id() > 0)).unwrap_or(false)
 }
 
+/// 仅托盘“退出 YoAi”或系统真正退出时置位；关闭主窗只是隐藏到托盘。
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
+/// 优雅停止 Python runtime：先 shutdown 让其收尾，再兜底 kill，避免残留进程。
+fn shutdown_runtime(state: &RuntimeState) {
+    if let Some(mut stdin) = state.stdin.lock().unwrap().take() {
+        let _ = writeln!(stdin, "{}", r#"{"v":1,"type":"shutdown"}"#);
+        let _ = stdin.flush();
+    }
+    if let Some(mut child) = state.child.lock().unwrap().take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 /// 从托盘/单实例唤回主窗：先取消最小化再显示并聚焦，隐藏到后台后可正常恢复。
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -294,7 +310,11 @@ pub fn run() {
                             .menu(&menu)
                             .show_menu_on_left_click(false)
                             .on_menu_event(|app, event| match event.id().as_ref() {
-                                "quit" => app.exit(0),
+                                "quit" => {
+                                    QUITTING.store(true, Ordering::SeqCst);
+                                    shutdown_runtime(&app.state::<RuntimeState>());
+                                    app.exit(0);
+                                }
                                 "show" => show_main_window(app),
                                 _ => {}
                             })
@@ -328,22 +348,24 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Destroyed = event {
-                if let Some(id) = window.label().strip_prefix("panel-") {
-                    let _ = window.emit_to("main", "workspace://closed", id);
+            match event {
+                // 点关闭按钮 = 收进托盘继续跑：不中断进行中的对话、定时任务和事件监听。
+                tauri::WindowEvent::CloseRequested { api, .. }
+                    if window.label() == "main" && !QUITTING.load(Ordering::SeqCst) =>
+                {
+                    api.prevent_close();
+                    let _ = window.hide();
                 }
-                if window.label() != "main" { return; }
-                if let Some(state) = window.try_state::<RuntimeState>() {
-                    // 优雅退出：shutdown 后等待子进程，避免残留
-                    if let Some(mut stdin) = state.stdin.lock().unwrap().take() {
-                        let _ = writeln!(stdin, "{}", r#"{"v":1,"type":"shutdown"}"#);
-                        let _ = stdin.flush();
+                tauri::WindowEvent::Destroyed => {
+                    if let Some(id) = window.label().strip_prefix("panel-") {
+                        let _ = window.emit_to("main", "workspace://closed", id);
                     }
-                    if let Some(mut child) = state.child.lock().unwrap().take() {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                    if window.label() != "main" { return; }
+                    if let Some(state) = window.try_state::<RuntimeState>() {
+                        shutdown_runtime(&state);
                     }
                 }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -357,6 +379,13 @@ pub fn run() {
             overlay_control,
             overlay_set_interactive
         ])
-        .run(tauri::generate_context!())
-        .expect("YoAi Tauri 启动失败");
+        .build(tauri::generate_context!())
+        .expect("YoAi Tauri 启动失败")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app.try_state::<RuntimeState>() {
+                    shutdown_runtime(&state);
+                }
+            }
+        });
 }
