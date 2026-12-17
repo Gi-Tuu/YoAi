@@ -656,6 +656,19 @@ export interface FileContentMsg extends BaseMsg {
   truncated: boolean;
 }
 
+export interface ModelProviderInfo {
+  id: string;
+  name: string;
+  backend: string;        // openai | responses
+  base_url: string;
+  api_key: string;        // 脱敏视图：只留后 4 位
+  model: string;
+  context_window?: number | string;
+  headers?: Record<string, string>;
+  configured: boolean;
+  active: boolean;
+}
+
 export interface ModelConfigInfo {
   backend: string;        // openai | responses
   base_url: string;
@@ -664,6 +677,9 @@ export interface ModelConfigInfo {
   context_window?: number | string;
   headers?: Record<string, string>;
   configured: boolean;
+  name?: string;
+  active_id?: string;
+  providers?: ModelProviderInfo[];
 }
 
 export interface ModelConfigMsg extends BaseMsg {
@@ -769,9 +785,13 @@ export type Command =
   | { v: 1; type: "schedule.runs"; job_id?: string; limit?: number }
   | { v: 1; type: "model.config_get" }
   | { v: 1; type: "model.config_set"; backend: string; base_url: string; api_key: string;
-      model: string; headers: Record<string, string> }
+      model: string; headers: Record<string, string>; context_window?: number | string;
+      provider_id?: string; provider_name?: string }
   | { v: 1; type: "model.config_test"; backend: string; base_url: string; api_key: string;
-      model: string; headers: Record<string, string> }
+      model: string; headers: Record<string, string>; context_window?: number | string;
+      provider_id?: string }
+  | { v: 1; type: "model.provider_switch"; provider_id: string }
+  | { v: 1; type: "model.provider_delete"; provider_id: string }
   | { v: 1; type: "config.get" }
   | { v: 1; type: "config.set"; patch: Record<string, unknown> }
   | { v: 1; type: "approval.reply"; task_id: string; run_id: string; allow: boolean }

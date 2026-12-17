@@ -475,13 +475,55 @@ class Runtime:
         await self._push_snapshot()
         await self._push_permission_state()
 
+    async def _rebuild_main_model(self) -> bool:
+        """按当前环境变量重建主对话模型；有任务在跑时不打断。"""
+        if self.agent is None or any(not t.done() for t in self.tasks.values()):
+            return False
+        from yoai.bootstrap import available_main_models, build_main_model
+        from yoai.user_config import UserConfig
+        self.model_options = available_main_models()
+        data_dir = _data_dir()
+        saved = UserConfig(data_dir).load().get("desktop_model")
+        model_id = saved if isinstance(saved, str) and saved in self.model_options \
+            else next(iter(self.model_options))
+        provider, _archive = build_main_model(data_dir, model_id=model_id)
+        self.sessions.replace_model_factory(lambda: provider)
+        self.agent = self.sessions.current_agent()
+        self.model_id = model_id
+        await self._push_snapshot()
+        await self._push_permission_state()
+        return True
+
     async def _handle_model_config(self, typ: str, cmd: dict[str, Any]) -> None:
-        """模型网关配置：读取（脱敏）/ 保存并生效 / 测试连接。"""
+        """模型网关配置：读取（脱敏）/ 保存并生效 / 测试连接 / 多供应商切换与删除。"""
         from yoai.model_config import ModelConfig
         cfg = ModelConfig(_data_dir())
         try:
             if typ == "model.config_get":
                 await self.send(model_config(config=cfg.masked()))
+                return
+
+            if typ == "model.provider_switch":
+                pid = str(cmd.get("provider_id", "") or "")
+                data = cfg.switch_provider(pid)
+                cfg.apply_to_env()
+                await self._rebuild_main_model()
+                active = next((p for p in data["providers"] if p["id"] == data["active_id"]), None)
+                name = active.get("name", "") if active else ""
+                await self.send(model_config_ack(
+                    message=f"已切换到供应商：{name}" if name else "已切换供应商",
+                    config=cfg.masked(),
+                ))
+                return
+
+            if typ == "model.provider_delete":
+                pid = str(cmd.get("provider_id", "") or "")
+                cfg.delete_provider(pid)
+                cfg.apply_to_env()
+                await self._rebuild_main_model()
+                await self.send(model_config_ack(
+                    message="供应商已删除", config=cfg.masked(),
+                ))
                 return
 
             if typ == "model.config_test":
@@ -490,6 +532,10 @@ class Runtime:
                          ("backend", "base_url", "api_key", "model", "context_window")}
                 headers = cmd.get("headers") or {}
                 patch["headers"] = headers if isinstance(headers, dict) else {}
+                # 前端拿着脱敏 key 来测试：还原成该供应商已保存的真 key
+                pid: str | None = str(cmd.get("provider_id", "") or "") \
+                    if "provider_id" in cmd else None
+                patch["api_key"] = cfg.resolve_key(pid, patch["api_key"])
                 ok, detail = await asyncio.to_thread(self._test_model_config, patch)
                 await self.send(model_config_ack(
                     message=f"连接{'成功' if ok else '失败'}：{detail}",
@@ -502,23 +548,16 @@ class Runtime:
                      ("backend", "base_url", "api_key", "model", "context_window")}
             headers = cmd.get("headers") or {}
             patch["headers"] = headers if isinstance(headers, dict) else {}
-            cfg.save(patch)
+            if "provider_id" in cmd:
+                patch["name"] = str(cmd.get("provider_name", "") or "")
+                cfg.save_provider(patch, provider_id=str(cmd.get("provider_id", "") or ""),
+                                  activate=True)
+            else:
+                # 兼容旧调用：不带 provider_id 时保存当前生效供应商
+                cfg.save(patch)
             cfg.apply_to_env()
             # 重建主对话模型：有任务在跑时不打断（与 _select_model 同口径）
-            if self.agent is not None and not any(not t.done() for t in self.tasks.values()):
-                from yoai.bootstrap import available_main_models, build_main_model
-                from yoai.user_config import UserConfig
-                self.model_options = available_main_models()
-                data_dir = _data_dir()
-                saved = UserConfig(data_dir).load().get("desktop_model")
-                model_id = saved if isinstance(saved, str) and saved in self.model_options \
-                    else next(iter(self.model_options))
-                provider, _archive = build_main_model(data_dir, model_id=model_id)
-                self.sessions.replace_model_factory(lambda: provider)
-                self.agent = self.sessions.current_agent()
-                self.model_id = model_id
-                await self._push_snapshot()
-                await self._push_permission_state()
+            await self._rebuild_main_model()
             await self.send(model_config_ack(
                 message="模型配置已保存并生效", config=cfg.masked(),
             ))
@@ -2072,7 +2111,8 @@ class Runtime:
                 self.mcp_manager.refresh()
                 await self.send(mcp_ack(message="MCP 已重新加载"))
                 await self.send(mcp_state(status=self.mcp_manager.status()))
-        elif typ in ("model.config_get", "model.config_set", "model.config_test"):
+        elif typ in ("model.config_get", "model.config_set", "model.config_test",
+                     "model.provider_switch", "model.provider_delete"):
             await self._handle_model_config(typ, cmd)
         elif typ == "rsi.meta_status":
             if self.meta_evolution is None:
