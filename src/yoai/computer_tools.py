@@ -66,6 +66,14 @@ _STATE: dict[str, Any] = {"last_capture": None, "estop": False, "out_dir": None}
 _LOCK = threading.Lock()
 # 宿主可选钩子：computer_batch 每步执行前调用（P3 叠加层高亮当前动作目标用）。
 _ACTION_HOOK: Callable[[dict[str, Any]], None] | None = None
+# 元素引用解析器（computer_task 每轮观察登记 e1/e2...，动作可用 ref 代替坐标）。
+_REF_RESOLVER: Callable[[str], dict[str, Any]] | None = None
+
+
+def set_ref_resolver(fn: Callable[[str], dict[str, Any]] | None) -> None:
+    """安装/清除元素引用解析器；解析器返回 {"x":..,"y":..}，失效时抛 ValueError。"""
+    global _REF_RESOLVER
+    _REF_RESOLVER = fn
 
 
 # ---------------------------------------------------------------------------
@@ -1000,16 +1008,120 @@ def window_action(action: str, handle: int = 0, title_contains: str = "") -> str
         return _err(f"{type(exc).__name__}: {exc}")
 
 
+def _resolve_step_xy(step: dict[str, Any]) -> tuple[float, float, str]:
+    """批处理步骤的落点：优先 ref（元素引用），否则用 x/y + coord。"""
+    ref = str(step.get("ref") or "").strip()
+    if ref:
+        resolver = _REF_RESOLVER
+        if not callable(resolver):
+            raise ValueError("ref 元素引用只在 computer_task 会话内有效；请改用屏幕坐标 coord='screen'")
+        point = resolver(ref) or {}
+        if "x" not in point or "y" not in point:
+            raise ValueError(f"元素引用 {ref} 解析失败")
+        return float(point["x"]), float(point["y"]), "screen"
+    return step.get("x", 0), step.get("y", 0), str(step.get("coord") or "norm")
+
+
+def _uia_has_text(needle: str, max_elements: int = 120) -> bool:
+    """当前前台窗口的 UI Automation 树里是否出现包含 needle 的控件名。"""
+    try:
+        import uiautomation as auto  # type: ignore[import-not-found]
+    except Exception:  # noqa: BLE001
+        return False
+    try:
+        root = auto.GetForegroundControl() or auto.GetRootControl()
+        nodes = _collect_uia_nodes(root, max_elements, max_depth=6)
+        low = needle.lower()
+        return any(low in str(n.get("name") or "").lower() for n in nodes)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _wait_until_step(step: dict[str, Any]) -> tuple[bool, str]:
+    """条件等待：直到窗口标题出现 / UIA 出现文本 / 画面稳定，或超时。"""
+    t0 = time.time()
+    try:
+        timeout = max(0.1, min(30.0, float(step.get("timeout_s", step.get("seconds", 5.0)))))
+    except (TypeError, ValueError):
+        timeout = 5.0
+    condition = str(step.get("condition") or "").strip().lower()
+    if not condition:
+        if step.get("title"):
+            condition = "window"
+        elif step.get("text"):
+            condition = "text"
+        else:
+            condition = "stable"
+
+    if condition == "stable":
+        from yoai import computer_perception as cp
+
+        try:
+            quiet_s = max(0.05, min(2.0, float(step.get("quiet_s", 0.35))))
+        except (TypeError, ValueError):
+            quiet_s = 0.35
+        res = cp.wait_for_stable(quiet_s=quiet_s, timeout_s=timeout)
+        waited = round(time.time() - t0, 3)
+        if not res.get("available"):
+            # 抓屏不可用（非 Windows 等）：诚实降级为短暂等待，不假装检测到了稳定
+            time.sleep(min(timeout, 0.2))
+            return True, _json({"ok": True, "tool": "wait_until", "condition": "stable",
+                                "satisfied": False, "degraded": True,
+                                "waited_s": round(time.time() - t0, 3)})
+        satisfied = bool(res.get("stable"))
+        return satisfied, _json({"ok": satisfied, "tool": "wait_until", "condition": "stable",
+                                 "satisfied": satisfied, "waited_s": waited,
+                                 "samples": res.get("samples")})
+
+    detail: dict[str, Any] = {}
+    if condition == "window":
+        needle = str(step.get("title") or "").strip()
+        if not needle:
+            return False, _err("wait_until window 需要 title（窗口标题片段）")
+        detail["title"] = needle
+        check: Callable[[], bool] = lambda: bool(_find_window(title_contains=needle))  # noqa: E731
+    elif condition == "text":
+        needle = str(step.get("text") or "").strip()
+        if not needle:
+            return False, _err("wait_until text 需要 text（控件文本片段）")
+        detail["text"] = needle
+        check = lambda: _uia_has_text(needle)  # noqa: E731
+    else:
+        return False, _err(f"未知 wait_until condition：{condition!r}（可用 window/text/stable）")
+
+    satisfied = False
+    while True:
+        if _check_estop():
+            return False, _err("wait_until 等待期间触发急停")
+        try:
+            if check():
+                satisfied = True
+                break
+        except Exception:  # noqa: BLE001
+            pass
+        if time.time() - t0 >= timeout:
+            break
+        time.sleep(0.15)
+    waited = round(time.time() - t0, 3)
+    return satisfied, _json({"ok": satisfied, "tool": "wait_until", "condition": condition,
+                             "satisfied": satisfied, "waited_s": waited, **detail})
+
+
 def _batch_step(step: dict[str, Any]) -> tuple[bool, str]:
     """执行批处理中的单步，返回 (ok, 结果JSON字符串)。"""
     tool = str(step.get("tool") or "").strip().lower()
-    coord = str(step.get("coord") or "norm")
     if tool == "wait":
         seconds = max(0.0, min(5.0, float(step.get("seconds", 0.5))))
         time.sleep(seconds)
         return True, _json({"ok": True, "tool": "wait", "seconds": seconds})
+    if tool == "wait_until":
+        return _wait_until_step(step)
     if tool in ("click", "right_click", "double_click", "move", "drag", "scroll"):
-        out = mouse_action(tool, int(step.get("x", 0)), int(step.get("y", 0)),
+        try:
+            x, y, coord = _resolve_step_xy(step)
+        except ValueError as exc:
+            return False, _err(str(exc))
+        out = mouse_action(tool, int(x), int(y),
                            int(step.get("x2", 0)), int(step.get("y2", 0)),
                            str(step.get("button", "left")), int(step.get("clicks", 1)),
                            int(step.get("amount", 0)), coord)

@@ -53,8 +53,13 @@ def _isolate(tmp_path, monkeypatch):
     ca._PAUSED = False
     ca._OVERLAY_STATE = {}
     ct._ACTION_HOOK = None
+    # 离线测试不抓真实屏幕指纹（新测试需要时会单独 monkeypatch 回假数据）
+    monkeypatch.setattr(ca, "_capture_signature", lambda: None)
+    ca._REF_STATE.clear()
+    ca._REF_STATE.update({"fg_handle": 0, "refs": {}, "ts": 0.0})
     yield
     ca.set_model_caller(None)
+    ct.set_ref_resolver(None)
     ct._STATE.clear()
     ct._STATE.update(old_state)
 

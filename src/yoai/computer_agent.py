@@ -14,12 +14,14 @@ P1（对标 Skydive 的闭环 MVP）：
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
 from pathlib import Path
 from typing import Any, Callable
 
+from yoai import computer_perception as cp
 from yoai import computer_tools as ct
 from yoai.tools_builtin import build_spec
 
@@ -32,7 +34,92 @@ _MAX_OBS_ELEMENTS = 45
 #: 连续多少轮「界面不变 + 同样的有副作用动作」判定为卡住并停止（防空烧步数/token）。
 _REPEAT_LIMIT = 3
 #: 无副作用的等待/移动类动作不计入卡死判定（等加载、滚过去看看是正常的）。
-_NOOP_TOOLS = ("wait", "move", "scroll")
+_NOOP_TOOLS = ("wait", "move", "scroll", "wait_until")
+#: 实时感知关键词：命中才启动后台低频 ScreenMonitor（4–10fps 本地采样，不调模型）。
+_REALTIME_HINTS = ("实时", "盯着", "盯住", "监控", "持续观察", "等到", "等待", "出现后",
+                   "出现时", "变化", "轮询", "跟随", "连续", "游戏", "拖拽", "拖动", "画图",
+                   "绘图", "画布", "播放", "滑动", "滚动找", "一直")
+#: 视觉关键词：命中才默认附图（其余任务优先文本/控件树，按需才看图省 token）。
+_VISUAL_HINTS = ("截图", "屏幕", "画面", "图像", "图片", "图标", "颜色", "画布", "图",
+                 "游戏", "视频", "拖拽", "拖动", "拖到", "拖进", "拖放", "视觉", "看看", "看一看")
+#: 元素引用状态：ref(e1/e2...) → 本窗口观察时的屏幕坐标；仅当轮任务有效。
+_REF_STATE: dict[str, Any] = {"fg_handle": 0, "refs": {}, "ts": 0.0}
+_REF_MAX_AGE_S = 30.0
+
+
+def classify_task(goal: str, perception: str = "auto") -> dict[str, Any]:
+    """根据任务判断是否需要实时观察：ondemand（默认，快照+按需）或 realtime（常驻低频感知）。
+
+    perception='auto' 按目标文本关键词判断；也可显式传 ondemand / realtime 覆盖。
+    """
+    text = str(goal or "").lower()
+    override = str(perception or "auto").strip().lower()
+    hits = [h for h in _REALTIME_HINTS if h.lower() in text]
+    if override in ("ondemand", "realtime"):
+        mode, source = override, "explicit"
+    else:
+        mode, source = ("realtime" if hits else "ondemand"), ("keyword" if hits else "default")
+    return {
+        "mode": mode,
+        "source": source,
+        "needs_vision": any(h.lower() in text for h in _VISUAL_HINTS),
+        "hits": hits,
+    }
+
+
+def _capture_signature() -> bytes | None:
+    """低分辨率屏幕指纹（本地采样，不调模型）；不可用时返回 None。测试可替换。"""
+    try:
+        return cp.capture_signature()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _make_monitor(interval_s: float = 0.12) -> Any:
+    """创建后台屏幕监视器（测试可替换为假监视器）。"""
+    return cp.ScreenMonitor(interval_s=interval_s)
+
+
+def _sig_digest(sig: bytes | None) -> str:
+    if not sig:
+        return ""
+    return hashlib.sha1(sig).hexdigest()[:16]
+
+
+def _resolve_ref(ref: str) -> dict[str, Any]:
+    """把元素引用（e1/e2...）解析成屏幕像素坐标；过期/窗口变了抛 ValueError。"""
+    key = str(ref or "").strip()
+    item = (_REF_STATE.get("refs") or {}).get(key)
+    if not item:
+        raise ValueError(f"元素引用 {key!r} 不存在或已失效，请根据最新观察重新选择（使用新观察里的 ref）")
+    ts = float(_REF_STATE.get("ts") or 0.0)
+    if ts and time.time() - ts > _REF_MAX_AGE_S:
+        raise ValueError(f"元素引用 {key!r} 已过期（观察已过去超过 {int(_REF_MAX_AGE_S)} 秒），请重新观察后再点")
+    observed_fg = int(_REF_STATE.get("fg_handle") or 0)
+    if observed_fg and ct.IS_WINDOWS:
+        fg = _current_foreground()
+        current = int(fg.get("handle") or 0)
+        if current and current != observed_fg:
+            raise ValueError("前台窗口已变化，元素引用失效：请根据最新观察重新选择目标")
+    return {"x": int(item["x"]), "y": int(item["y"]),
+            "name": str(item.get("name") or ""), "type": str(item.get("type") or "")}
+
+
+def _should_attach_vision(task_info: dict[str, Any], obs_meta: dict[str, Any],
+                          step: int, vision_escalate: bool, last_vision_sig: str) -> tuple[bool, str]:
+    """按需附图策略：默认纯文本/控件树；仅视觉任务、控件树缺失/为空、卡住升级时看图。"""
+    if _vision_settings() is None:
+        return False, "未配置视觉网关"
+    if vision_escalate:
+        return True, "连续无变化升级看图"
+    if not obs_meta.get("tree_available") or int(obs_meta.get("elements") or 0) == 0:
+        return True, "控件树不可用或为空"
+    if task_info.get("needs_vision"):
+        sig = str(obs_meta.get("screen_sig") or "")
+        if task_info.get("mode") == "realtime" and sig and sig == last_vision_sig:
+            return False, "画面与上次附图相同（省 token）"
+        return True, "任务需要视觉定位"
+    return False, "文本/控件树已足够（省 token）"
 
 # 测试/宿主可替换：fn(messages: list[dict]) -> str（模型原始文本）
 _MODEL_CALLER: Callable[[list[dict[str, Any]]], str] | None = None
@@ -43,23 +130,25 @@ _SYSTEM_PROMPT = """你是 YoAi 的 Windows 电脑操作代理。你要通过键
 你只能输出一个 JSON 对象，不要 markdown 代码块，不要输出 JSON 以外的任何文字：
 {"thought": "一句话判断当前界面与下一步", "actions": [动作...], "done": false, "summary": ""}
 
-可用动作（坐标单位物理像素；控件列表里的 @(x,y) 就是中心点，用 coord="screen"；若本轮附了带网格的截图，也可按 0-1000 网格估坐标并用 coord="norm"）：
-- {"tool":"click","x":100,"y":200,"coord":"screen"}   也支持 double_click / right_click / move
-- {"tool":"drag","x":..,"y":..,"x2":..,"y2":..,"coord":"screen"}
+可用动作（坐标单位物理像素；控件列表里的 @(x,y) 就是中心点，用 coord="screen"；也可直接用元素引用 ref，例如 {"tool":"click","ref":"e3"}；若本轮附了带网格的截图，也可按 0-1000 网格估坐标并用 coord="norm"）：
+- {"tool":"click","ref":"e3"} 或 {"tool":"click","x":100,"y":200,"coord":"screen"}   也支持 double_click / right_click / move
+- {"tool":"drag","x":..,"y":..,"x2":..,"y2":..,"coord":"screen"}（也可用 ref 作为起点）
 - {"tool":"scroll","amount":-5}                     正数向上滚，负数向下
 - {"tool":"type","text":"要输入的文字"}             输入到当前焦点控件（支持中文）
 - {"tool":"press","keys":"ctrl+s"}                  组合键：enter / esc / tab / ctrl+a / ctrl+s / alt+f4 / win+r 等
 - {"tool":"wait","seconds":0.5}
+- {"tool":"wait_until","condition":"window","title":"保存","timeout_s":5}   等窗口标题出现；condition="text" 配 text 等控件文本出现；condition="stable" 等画面稳定
 - {"tool":"activate_window","title":"窗口标题片段"}  也支持 minimize_window / maximize_window / close_window
 
 规则：
-1. 优先点控件列表里的坐标；能合并的动作放进同一轮 actions（最多 8 个），减少往返。
+1. 优先用控件列表里的 ref（[e1]、[e2]…）或坐标；能合并的动作放进同一轮 actions（最多 8 个），减少往返。
    截图网格是 0-1000 归一化坐标，若用截图估位置，动作里写 coord="norm"。
 2. 输入前先 click 到输入框；输入完再按快捷键或点按钮提交。
 3. 不要重复已经成功的动作；目标控件不在列表时，先激活窗口、按快捷键（如 ctrl+f 搜索、win 打开开始菜单）或滚动。
+   点击后界面可能异步加载：用 wait_until 等条件满足（比死等更省时间）。
 4. 任务完成时：actions 为空数组，done=true，summary 简短说明结果。
 5. 确实无法完成时：actions 为空数组，done=true，fail=true，summary 说明卡在哪。
-6. 只在 actions 里放上面列出的动作，不要发明新字段。"""
+6. 只在 actions 里放上面列出的动作，不要发明新字段；ref 只使用本轮观察里给出的编号。"""
 
 _TYPE_ZH = {
     "ButtonControl": "按钮",
@@ -291,8 +380,14 @@ def _format_elements(elements: list[dict[str, Any]]) -> str:
         x, y = el["center"]
         name = el["name"] or "（无名称）"
         extra = " [密码框:禁止输入]" if el.get("password") else ""
-        lines.append(f'- {label} "{name[:80]}" @({x},{y}) 尺寸{el["width"]}x{el["height"]}{extra}')
+        ref = f"[{el['ref']}] " if el.get("ref") else ""
+        lines.append(f'- {ref}{label} "{name[:80]}" @({x},{y}) 尺寸{el["width"]}x{el["height"]}{extra}')
     return "\n".join(lines)
+
+
+def _elements_signature(elements: list[dict[str, Any]]) -> str:
+    raw = "\n".join(f"{e.get('type','')}|{e.get('name','')}|{e.get('center')}" for e in elements)
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
 def _observe(goal: str, step: int, last_result: str = "",
@@ -312,6 +407,16 @@ def _observe(goal: str, step: int, last_result: str = "",
     tree = _jloads(ct.desktop_tree(max_elements=150))
     raw_elements = tree.get("elements") if tree.get("ok") else []
     elements = _filter_elements(raw_elements or [], fg_rect)
+
+    # 元素引用：每轮观察重新编号 [e1]/[e2]...，旧引用自动失效
+    refs: dict[str, dict[str, Any]] = {}
+    for i, el in enumerate(elements, start=1):
+        ref = f"e{i}"
+        el["ref"] = ref
+        refs[ref] = {"x": el["center"][0], "y": el["center"][1],
+                     "name": el["name"], "type": el["type"]}
+    _REF_STATE.clear()
+    _REF_STATE.update({"fg_handle": int(fg.get("handle") or 0), "refs": refs, "ts": time.time()})
 
     lines: list[str] = [f"【目标】{goal}", f"【第 {step} 轮观察】"]
     if fg_title or fg_proc:
@@ -337,7 +442,8 @@ def _observe(goal: str, step: int, last_result: str = "",
     lines.append("请输出下一步 JSON。")
     meta = {"fg_title": fg_title, "fg_process": fg_proc, "capture": cap_meta,
             "fg_handle": int(fg.get("handle") or 0),
-            "elements": len(elements), "tree_available": bool(tree.get("ok"))}
+            "elements": len(elements), "tree_available": bool(tree.get("ok")),
+            "elements_sig": _elements_signature(elements)}
     return "\n".join(lines), meta
 
 
@@ -454,6 +560,13 @@ def _target_of_step(step: dict[str, Any]) -> dict[str, int] | None:
     tool = str(step.get("tool", "")).strip().lower()
     if tool not in ("click", "double_click", "right_click", "move", "drag", "scroll"):
         return None
+    ref = str(step.get("ref") or "").strip()
+    if ref:
+        try:
+            p = _resolve_ref(ref)
+            return {"x": int(p["x"]), "y": int(p["y"])}
+        except Exception:  # noqa: BLE001
+            return None
     try:
         x, y = float(step.get("x", 0) or 0), float(step.get("y", 0) or 0)
     except (TypeError, ValueError):
@@ -486,16 +599,82 @@ def _on_action_step(step: dict[str, Any]) -> None:
     _overlay_write(**patch)
 
 
-def _run_loop(goal: str, max_steps: int, time_limit_s: float) -> dict[str, Any]:
+def _run_loop(goal: str, max_steps: int, time_limit_s: float,
+              perception: str = "auto") -> dict[str, Any]:
+    """外层：按任务决定是否启用常驻实时感知；负责安装/清理元素引用解析器与监视器。"""
+    task_info = classify_task(goal, perception)
+    monitor = None
+    if task_info["mode"] == "realtime" and ct.IS_WINDOWS:
+        try:
+            monitor = _make_monitor()
+            monitor.start()
+            task_info["monitor_interval_s"] = getattr(monitor, "interval_s", 0.12)
+        except Exception as exc:  # noqa: BLE001 - 实时感知起不来就退回按需模式，不拖垮任务
+            monitor = None
+            task_info["monitor_error"] = f"{type(exc).__name__}: {exc}"
+            task_info["mode"] = "ondemand"
+    ct.set_ref_resolver(_resolve_ref)
+    try:
+        return _run_loop_inner(goal, max_steps, time_limit_s, task_info=task_info, monitor=monitor)
+    finally:
+        ct.set_ref_resolver(None)
+        _REF_STATE.clear()
+        if monitor is not None:
+            try:
+                monitor.stop()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _post_action_verify(pre_sig: bytes | None, obs_meta: dict[str, Any],
+                        monitor: Any, time_budget_s: float) -> dict[str, Any]:
+    """动作后的本地闭环校验：等画面稳定 + 低分辨率前后差异 + 前台窗口比对。"""
+    settled: bool | None = None
+    if time_budget_s > 0.1:
+        if monitor is not None:
+            try:
+                settled = bool(monitor.wait_stable(quiet_s=0.3, timeout_s=min(1.2, time_budget_s)))
+            except Exception:  # noqa: BLE001
+                settled = None
+        else:
+            res = cp.wait_for_stable(quiet_s=0.3, timeout_s=min(1.0, time_budget_s),
+                                     sampler=_capture_signature)
+            settled = bool(res.get("stable")) if res.get("available") else None
+    post_sig = _capture_signature()
+    diff = cp.signature_diff(pre_sig, post_sig)
+    fg_changed = False
+    if ct.IS_WINDOWS and int(obs_meta.get("fg_handle") or 0):
+        try:
+            fg = _current_foreground()
+            cur = int(fg.get("handle") or 0)
+            fg_changed = bool(cur and cur != int(obs_meta.get("fg_handle") or 0))
+        except Exception:  # noqa: BLE001
+            fg_changed = False
+    if diff.get("available"):
+        changed: bool | None = bool(diff.get("changed")) or fg_changed
+    elif fg_changed:
+        changed = True
+    else:
+        changed = None  # 没有像素采样能力：不妄下结论
+    return {"changed": changed, "changed_pct": diff.get("changed_pct", 0.0),
+            "settled": settled, "fg_changed": fg_changed}
+
+
+def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
+                    task_info: dict[str, Any] | None = None,
+                    monitor: Any = None) -> dict[str, Any]:
     global _PAUSED, _OVERLAY_STATE
+    task_info = task_info or classify_task(goal)
     t0 = time.time()
     ct.reset_estop()
     _PAUSED = False
     _OVERLAY_STATE = {}
     _overlay_clear_control()
     _overlay_write(active=True, status="running", goal=goal[:300], step=0,
-                   max_steps=max_steps, thought="", action="", target=None, message="观察屏幕")
-    vision_on = _vision_settings() is not None
+                   max_steps=max_steps, thought="", action="", target=None,
+                   perception=task_info.get("mode", "ondemand"), message="观察屏幕")
+    vision_configured = _vision_settings() is not None
+    vision_attachments = 0
     messages: list[dict[str, Any]] = [{"role": "system", "content": _SYSTEM_PROMPT}]
     trace: list[dict[str, Any]] = []
     last_result = ""
@@ -506,6 +685,9 @@ def _run_loop(goal: str, max_steps: int, time_limit_s: float) -> dict[str, Any]:
     model_failures = 0
     repeat_sig = ""
     repeat_count = 0
+    vision_escalate = False
+    last_vision_sig = ""
+    no_change_streak = 0
 
     for step in range(1, max_steps + 1):
         if ct.is_estopped():
@@ -514,16 +696,48 @@ def _run_loop(goal: str, max_steps: int, time_limit_s: float) -> dict[str, Any]:
         if time.time() - t0 > time_limit_s:
             reason = f"超过时间上限 {int(time_limit_s)}s"
             break
-        obs, obs_meta = _observe(goal, step, last_result, vision=vision_on)
+        # 实时模式：先等界面稳定（本地采样，零模型调用），避免抓到半加载的画面
+        if monitor is not None and step > 1:
+            try:
+                monitor.wait_stable(quiet_s=0.25, timeout_s=min(0.8, max(0.1, time_limit_s - (time.time() - t0))))
+            except Exception:  # noqa: BLE001
+                pass
+        pre_sig = _capture_signature()
+        obs, obs_meta = _observe(goal, step, last_result, vision=False)
+        obs_meta["screen_sig"] = _sig_digest(pre_sig)
+        attach, attach_reason = _should_attach_vision(
+            task_info, obs_meta, step, vision_escalate, last_vision_sig)
+        if attach:
+            obs = obs.replace("（仅审计留档，你看不到图）",
+                              "（已附在本条消息末尾，0-1000 归一化坐标网格，小字刻度）")
+        elif vision_configured:
+            obs = obs.replace("（仅审计留档，你看不到图）",
+                              "（本轮无需看图，未发送图像以省 token；需要看细节可先点控件/用坐标）")
+        if monitor is not None:
+            try:
+                snap = monitor.snapshot()
+                age = snap.get("last_change_age_s")
+                age_txt = "未知" if age is None else f"{age:.2f}s"
+                obs += (f"\n【实时感知】模式=realtime（本机低分辨率采样，未额外调模型）："
+                        f"画面变化占比 {float(snap.get('changed_pct') or 0) * 100:.2f}%，"
+                        f"距上次变化 {age_txt}，刷新计数 {snap.get('revision', 0)}")
+            except Exception:  # noqa: BLE001
+                pass
+        obs_meta["vision_attached"] = bool(attach)
         messages.append({"role": "user", "content": obs})
         _overlay_write(step=step, status="running", message="思考下一步")
         call_messages = messages
-        if vision_on:
+        if attach:
             cap_path = (obs_meta.get("capture") or {}).get("path")
             if cap_path:
                 call_messages = _messages_with_image(messages, cap_path)
+                if call_messages is not messages:
+                    vision_attachments += 1
+                    last_vision_sig = str(obs_meta.get("screen_sig") or "")
+                    if vision_escalate:
+                        vision_escalate = False  # 已附图一次；若仍无变化会再次升级
         try:
-            raw = _call_model(call_messages, use_vision=vision_on)
+            raw = _call_model(call_messages, use_vision=bool(attach))
             model_failures = 0
         except Exception as exc:  # noqa: BLE001
             model_failures += 1
@@ -590,7 +804,9 @@ def _run_loop(goal: str, max_steps: int, time_limit_s: float) -> dict[str, Any]:
             side_effect = any(str(a.get("tool", "")).strip().lower() not in _NOOP_TOOLS
                               for a in valid_actions)
             if side_effect:
-                obs_fp = f"{obs_meta.get('fg_handle')}|{obs_meta.get('fg_title')}|{obs_meta.get('elements')}"
+                obs_fp = (f"{obs_meta.get('fg_handle')}|{obs_meta.get('fg_title')}|"
+                          f"{obs_meta.get('elements')}|{obs_meta.get('elements_sig')}|"
+                          f"{obs_meta.get('screen_sig')}")
                 sig = obs_fp + "|" + json.dumps(valid_actions, ensure_ascii=False, sort_keys=True)
                 if sig == repeat_sig:
                     repeat_count += 1
@@ -616,6 +832,20 @@ def _run_loop(goal: str, max_steps: int, time_limit_s: float) -> dict[str, Any]:
             step_record["executed"] = out.get("executed")
             last_result = (f"（已执行 {out.get('executed', 0)}/{out.get('total', len(valid_actions))} 步）\n"
                            + out_raw)
+            if side_effect and int(out.get("executed") or 0) > 0:
+                remaining = max(0.0, time_limit_s - (time.time() - t0))
+                verify = _post_action_verify(pre_sig, obs_meta, monitor, remaining)
+                step_record["verify"] = verify
+                if verify.get("changed") is False:
+                    no_change_streak += 1
+                    note = ("【动作后校验】执行动作后未检测到界面变化（可能没点中目标、控件无响应或正在后台处理）。"
+                            "请根据新观察确认；若确实无变化，请换入口/快捷键，或用 wait_until 等结果。")
+                    last_result += "\n" + note
+                    if no_change_streak >= 2:
+                        vision_escalate = True
+                        last_result += "\n已连续两轮动作无可见变化：下一轮将升级为附图观察并请重新定位目标。"
+                elif verify.get("changed") is True:
+                    no_change_streak = 0
         else:
             last_result = "上一轮没有执行动作。"
 
@@ -643,6 +873,16 @@ def _run_loop(goal: str, max_steps: int, time_limit_s: float) -> dict[str, Any]:
         "summary": summary,
         "steps": len(trace),
         "elapsed_s": elapsed,
+        "perception": {
+            "mode": task_info.get("mode", "ondemand"),
+            "source": task_info.get("source", "default"),
+            "needs_vision": bool(task_info.get("needs_vision")),
+            "vision_attachments": vision_attachments,
+            "monitor": monitor is not None,
+            "monitor_interval_s": task_info.get("monitor_interval_s"),
+            "monitor_error": task_info.get("monitor_error", ""),
+            "hits": task_info.get("hits") or [],
+        },
         "trace": trace,
     }
     ct._audit("computer_task", {"goal": goal[:300], "max_steps": max_steps}, ok,
@@ -655,12 +895,15 @@ def _run_loop(goal: str, max_steps: int, time_limit_s: float) -> dict[str, Any]:
 
 
 def computer_task(goal: str, max_steps: int = _DEFAULT_MAX_STEPS,
-                  time_limit_s: int = _DEFAULT_TIME_LIMIT_S) -> str:
+                  time_limit_s: int = _DEFAULT_TIME_LIMIT_S,
+                  perception: str = "auto") -> str:
     """自主完成一个 Windows 桌面 GUI 任务：循环观察前台窗口/控件树 → 模型决策 → 批量执行键鼠动作。
 
     goal：用自然语言描述要完成的桌面任务（如"在记事本写一段话并保存到 D:/tmp/a.txt"）。
+    perception：auto（默认，按任务判断是否需要实时观察）/ ondemand（按需快照，省算力）/
+    realtime（常驻 4–10fps 本地低清采样，适合盯进度、拖拽、游戏等实时任务）。
     会移动真实鼠标键盘并操作前台窗口，每次调用都需要用户确认；步数上限 1-30，时长上限 10-600 秒。
-    急停热键 Ctrl+Alt+Q。返回 JSON：ok/summary/steps/elapsed_s/trace。"""
+    急停热键 Ctrl+Alt+Q。返回 JSON：ok/summary/steps/elapsed_s/perception/trace。"""
     if not ct.IS_WINDOWS:
         return json.dumps({"ok": False, "error": "电脑操作工具目前仅支持 Windows"}, ensure_ascii=False)
     goal_text = str(goal or "").strip()
@@ -671,8 +914,11 @@ def computer_task(goal: str, max_steps: int = _DEFAULT_MAX_STEPS,
         limit_s = max(10, min(600, float(time_limit_s)))
     except (TypeError, ValueError):
         return json.dumps({"ok": False, "error": "max_steps/time_limit_s 必须是数字"}, ensure_ascii=False)
+    mode = str(perception or "auto").strip().lower()
+    if mode not in ("auto", "ondemand", "realtime"):
+        return json.dumps({"ok": False, "error": "perception 只能是 auto / ondemand / realtime"}, ensure_ascii=False)
     try:
-        result = _run_loop(goal_text, steps_n, limit_s)
+        result = _run_loop(goal_text, steps_n, limit_s, mode)
     except Exception as exc:  # noqa: BLE001
         _overlay_write(active=False, status="error", target=None, message=f"{type(exc).__name__}: {exc}"[:160])
         return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False)
