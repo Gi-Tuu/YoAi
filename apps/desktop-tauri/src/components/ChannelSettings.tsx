@@ -145,10 +145,7 @@ export function ChannelSettings() {
   return (
     <div className="channel-settings">
       <header className="channel-head">
-        <div>
-          <h3>消息通道</h3>
-          <p>把聊天工具接到 YoAi：在手机上派任务、看进度、点审批；群机器人用于推送桌面任务通知。</p>
-        </div>
+        <p>把聊天工具接到 YoAi：在手机上派任务、看进度、点审批；群机器人用于推送桌面任务通知。</p>
         <button type="button" className="channel-ghost" onClick={refresh}>↻ 刷新</button>
       </header>
 
@@ -157,7 +154,11 @@ export function ChannelSettings() {
       <div className="channel-global">
         <div className="channel-global-copy">
           <b>启用消息通道</b>
-          <small>{cfg.enabled ? "已启用：通道会随 YoAi 启动自动连接。" : "已关闭：所有通道停止收发与推送，配置保留。"}</small>
+          <small>{cfg.enabled
+            ? (ORDER.some(name => cfg.platforms[name]?.enabled)
+              ? "已启用：已启用的通道会随 YoAi 启动自动连接。"
+              : "已开启：在下面启用并配置任一平台后才会开始连接。")
+            : "已关闭：所有通道停止收发与推送，配置保留。"}</small>
         </div>
         <Switch checked={cfg.enabled} disabled={busy === "global"} label="启用消息通道" onChange={toggleGlobal} />
       </div>
