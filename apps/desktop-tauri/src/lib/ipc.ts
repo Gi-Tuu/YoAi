@@ -303,6 +303,10 @@ export class IpcClient {
     await this.send({ v: PROTOCOL_VERSION, type: "model.fingerprint_baseline",
       key, snapshot_id: snapshotId });
   }
+  async setModelFingerprintSchedule(cfg: {
+      enabled: boolean; interval_minutes: number; samples?: number }): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "model.fingerprint_schedule_set", ...cfg });
+  }
   async switchModelProvider(providerId: string): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "model.provider_switch", provider_id: providerId });
   }

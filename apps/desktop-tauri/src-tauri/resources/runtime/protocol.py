@@ -327,9 +327,10 @@ def model_config(*, config: dict[str, Any]) -> dict[str, Any]:
 
 def model_config_ack(*, message: str, config: dict[str, Any] | None = None,
                      drill: dict[str, Any] | None = None,
-                     fingerprint: dict[str, Any] | None = None) -> dict[str, Any]:
+                     fingerprint: dict[str, Any] | None = None,
+                     fingerprint_schedule: dict[str, Any] | None = None) -> dict[str, Any]:
     """模型配置保存/测试/演练/指纹完成；config 为脱敏视图，drill 为回退演练结果，
-    fingerprint 为模型指纹测量结果。"""
+    fingerprint 为模型指纹测量结果，fingerprint_schedule 为定时检测设置。"""
     out: dict[str, Any] = {"v": PROTOCOL_VERSION, "type": "model.config_ack", "message": message}
     if config is not None:
         out["config"] = config
@@ -337,6 +338,23 @@ def model_config_ack(*, message: str, config: dict[str, Any] | None = None,
         out["drill"] = drill
     if fingerprint is not None:
         out["fingerprint"] = fingerprint
+    if fingerprint_schedule is not None:
+        out["fingerprint_schedule"] = fingerprint_schedule
+    return out
+
+
+def model_fingerprint_event(*, fingerprint: dict[str, Any], schedule: dict[str, Any],
+                            alert: bool = False, trend: dict[str, Any] | None = None) -> dict[str, Any]:
+    """后台定时指纹检测完成时主动推送；alert=true 表示失败或出现明显漂移。"""
+    out: dict[str, Any] = {
+        "v": PROTOCOL_VERSION,
+        "type": "model.fingerprint_event",
+        "fingerprint": fingerprint,
+        "schedule": schedule,
+        "alert": bool(alert),
+    }
+    if trend is not None:
+        out["trend"] = trend
     return out
 
 

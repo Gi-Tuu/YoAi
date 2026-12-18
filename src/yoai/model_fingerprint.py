@@ -899,6 +899,61 @@ def run_fingerprint(
     }
 
 
+def fingerprint_history(data_dir: Path | str, key: str, limit: int = 12) -> dict[str, Any]:
+    """读取某个指纹 key 的最近趋势（最新在前），供前端趋势列表展示。
+
+    只返回摘要字段，不含探针答案、请求头或任何密钥。
+    """
+    key = str(key or "").strip()
+    out: dict[str, Any] = {
+        "key": key,
+        "baseline_id": "",
+        "baseline_at": "",
+        "history_count": 0,
+        "items": [],
+    }
+    if not key:
+        return out
+    store = _load_store(data_dir)
+    entry = store.get("stores", {}).get(key)
+    if not isinstance(entry, dict):
+        return out
+    baseline = entry.get("baseline") if isinstance(entry.get("baseline"), dict) else None
+    history = entry.get("history") if isinstance(entry.get("history"), list) else []
+    history = [item for item in history if isinstance(item, dict)]
+    out["history_count"] = len(history)
+    if baseline:
+        out["baseline_id"] = str(baseline.get("id") or "")
+        out["baseline_at"] = str(baseline.get("created_at") or "")
+    try:
+        limit = max(1, min(30, int(limit or 12)))
+    except (TypeError, ValueError):
+        limit = 12
+    for snap in reversed(history[-limit:]):
+        if baseline and snap.get("id") == baseline.get("id"):
+            comparison: dict[str, Any] = {"verdict": "baseline", "reasons": []}
+        elif baseline:
+            comparison = compare_snapshots(snap, baseline)
+        else:
+            comparison = {"verdict": "baseline", "reasons": []}
+        meta = snap.get("meta") if isinstance(snap.get("meta"), dict) else {}
+        out["items"].append({
+            "id": str(snap.get("id") or ""),
+            "created_at": str(snap.get("created_at") or ""),
+            "passed": int(snap.get("passed") or 0),
+            "total": int(snap.get("total") or 0),
+            "pass_rate": float(snap.get("pass_rate") or 0),
+            "samples_per_probe": int(snap.get("samples_per_probe") or 1),
+            "avg_latency_ms": int(snap.get("avg_latency_ms") or 0),
+            "avg_completion_tokens": float(snap.get("avg_completion_tokens") or 0),
+            "avg_reasoning_tokens": float(snap.get("avg_reasoning_tokens") or 0),
+            "returned_models": list(meta.get("returned_models") or []),
+            "verdict": str(comparison.get("verdict") or ""),
+            "reasons": list(comparison.get("reasons") or [])[:3],
+        })
+    return out
+
+
 def set_fingerprint_baseline(data_dir: Path | str, key: str, snapshot_id: str) -> dict[str, Any]:
     """把某次已保存的测量结果设为当前基线。"""
     key = str(key or "").strip()

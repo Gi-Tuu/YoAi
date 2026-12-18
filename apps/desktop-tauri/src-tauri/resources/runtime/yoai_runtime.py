@@ -67,7 +67,7 @@ from protocol import (  # noqa: E402  (自举后导入)
     attachment_ready, boundary_state, browser_opened, chat_msg, chat_state,
     encode, error, event, evidence_recorded, file_changed, file_content, file_tree, final,
     evolution_report, feedback_recorded, mcp_ack, mcp_config, mcp_state,
-    message_updated, model_config, model_config_ack,
+    message_updated, model_config, model_config_ack, model_fingerprint_event,
     permission_state, ready, rsi_meta_ack, rsi_meta_state,
     rsi_promoted, rsi_rolled_back, rsi_triggered, rsi_validated, share_exported,
     skill_ack, skill_config, skill_ct_result, skill_market_state, skill_state,
@@ -202,6 +202,8 @@ class Runtime:
         self._run_tools: dict[str, list[str]] = {}   # run_id -> 本轮调用过的工具名
         self._user_cancelled: set[str] = set()   # 用户主动停止的 run（不算"被打断"）
         self._write_lock = asyncio.Lock()
+        self._fingerprint_monitor_task: asyncio.Task | None = None
+        self._fingerprint_running = False         # 防止定时检测并发重入
 
     # ---- 输出 ----
     async def send(self, msg: dict[str, Any]) -> None:
@@ -550,7 +552,7 @@ class Runtime:
         return build_main_model(data_dir, model_id=model_id)
 
     def _model_config_view(self, cfg: Any) -> dict[str, Any]:
-        """模型配置页视图：脱敏配置 + 各供应商最近 7 天健康/熔断状态。"""
+        """模型配置页视图：脱敏配置 + 各供应商最近 7 天健康/熔断状态 + 指纹定时与趋势。"""
         view = cfg.masked()
         try:
             from yoai.model_failover import ModelHealthStore
@@ -561,6 +563,22 @@ class Runtime:
                 ids, days=7, cooldowns=cooldowns)
         except Exception:  # noqa: BLE001 - 健康统计失败不影响配置读取
             view["health"] = {}
+        try:
+            from yoai.model_fingerprint_schedule import load_schedule
+            view["fingerprint_schedule"] = load_schedule(_data_dir())
+        except Exception:  # noqa: BLE001
+            view["fingerprint_schedule"] = {}
+        try:
+            from yoai.model_fingerprint import fingerprint_history, fingerprint_key
+            if view.get("base_url") and view.get("model"):
+                key = fingerprint_key(
+                    str(view.get("active_id", "") or ""),
+                    str(view.get("base_url", "") or ""),
+                    str(view.get("model", "") or ""),
+                )
+                view["fingerprint_trend"] = fingerprint_history(_data_dir(), key, limit=12)
+        except Exception:  # noqa: BLE001 - 趋势读取失败不影响配置页
+            pass
         return view
 
     async def _select_model(self, model_id: str) -> None:
@@ -725,6 +743,22 @@ class Runtime:
                 ))
                 return
 
+            if typ == "model.fingerprint_schedule_set":
+                from yoai.model_fingerprint_schedule import schedule_message, set_schedule
+                sched = set_schedule(_data_dir(), {
+                    "enabled": bool(cmd.get("enabled", False)),
+                    "interval_minutes": cmd.get("interval_minutes", 24 * 60),
+                    "samples": cmd.get("samples", 1),
+                })
+                if sched.get("enabled"):
+                    self._ensure_fingerprint_monitor()
+                await self.send(model_config_ack(
+                    message=schedule_message(sched),
+                    config=self._model_config_view(cfg),
+                    fingerprint_schedule=sched,
+                ))
+                return
+
             # model.config_set
             patch = {k: cmd.get(k, "") for k in
                      ("backend", "base_url", "api_key", "model", "context_window")}
@@ -745,6 +779,93 @@ class Runtime:
             ))
         except (ValueError, OSError) as exc:
             await self.send(error("model", f"模型配置操作失败：{exc}"))
+
+    # ---- 指纹定时监控（后台轻量定时器，不经过对话 agent，不烧额外工具 token） ----
+
+    def _ensure_fingerprint_monitor(self) -> None:
+        """启动指纹定时监控协程；重复调用无副作用。"""
+        task = getattr(self, "_fingerprint_monitor_task", None)
+        if task is not None and not task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._fingerprint_monitor_task = loop.create_task(
+            self._fingerprint_monitor_loop(), name="yoai-fingerprint-monitor")
+
+    async def _stop_fingerprint_monitor(self) -> None:
+        task = getattr(self, "_fingerprint_monitor_task", None)
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        self._fingerprint_monitor_task = None
+
+    async def _fingerprint_monitor_loop(self) -> None:
+        # 30 秒检查一次是否到点；到点才发裸 API 探针，不会没有任务也产生 token。
+        while True:
+            try:
+                await self._run_scheduled_fingerprint_if_due()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 定时器异常不能拖垮 runtime
+                _log(f"fingerprint monitor error: {exc}")
+            await asyncio.sleep(30)
+
+    async def _run_scheduled_fingerprint_if_due(self, now: Any = None) -> dict[str, Any] | None:
+        """检查并执行一次到点的定时指纹检测；未开启/未到点返回 None。"""
+        from yoai.model_fingerprint_schedule import (
+            is_due, load_schedule, record_run, should_alert,
+        )
+        data_dir = _data_dir()
+        sched = load_schedule(data_dir)
+        if not is_due(sched, now):
+            return None
+        if getattr(self, "_fingerprint_running", False):
+            return None
+        self._fingerprint_running = True
+        try:
+            from yoai.model_config import ModelConfig
+            from yoai.model_fingerprint import fingerprint_history, run_fingerprint
+            try:
+                cfg = ModelConfig(data_dir)
+                view = cfg.masked()
+                patch = {k: view.get(k, "") for k in
+                         ("backend", "base_url", "model", "context_window")}
+                headers = view.get("headers") or {}
+                patch["headers"] = headers if isinstance(headers, dict) else {}
+                patch["api_key"] = cfg.resolve_key(None, "")
+                result = await asyncio.to_thread(
+                    run_fingerprint, patch, data_dir,
+                    provider_id=str(view.get("active_id", "") or ""),
+                    provider_name=str(view.get("name", "") or ""),
+                    samples=int(sched.get("samples") or 1),
+                )
+            except Exception as exc:  # noqa: BLE001 - 异常也记录并推进下次，避免反复重试
+                result = {
+                    "ok": False, "key": "", "provider": {},
+                    "message": f"定时指纹检测失败：{type(exc).__name__}: {str(exc)[:160]}",
+                    "error": str(exc)[:300], "snapshot": None, "comparison": None,
+                    "history_count": 0,
+                }
+            updated = record_run(data_dir, result, now=now)
+            trend = None
+            try:
+                key = str(result.get("key") or "")
+                if key:
+                    trend = fingerprint_history(data_dir, key, limit=12)
+            except Exception:  # noqa: BLE001
+                trend = None
+            try:
+                await self.send(model_fingerprint_event(
+                    fingerprint=result, schedule=updated,
+                    alert=should_alert(result), trend=trend,
+                ))
+            except Exception as exc:  # noqa: BLE001 - 输出断开时不拖垮后台循环
+                _log(f"fingerprint event send failed: {exc}")
+            return result
+        finally:
+            self._fingerprint_running = False
 
     @staticmethod
     def _test_model_config(patch: dict[str, Any]) -> tuple[bool, str]:
@@ -1861,6 +1982,7 @@ class Runtime:
                     await self.scheduler.start()
                 except Exception as exc:  # noqa: BLE001
                     _log(f"scheduler start failed: {exc}")
+            self._ensure_fingerprint_monitor()
             await self._push_interrupted()
             await self._push_checkpoints()
         elif typ == "task.interrupted_list":
@@ -2697,6 +2819,11 @@ async def amain() -> None:
             if not await rt.handle(cmd):
                 break
     finally:
+        if hasattr(rt, "_stop_fingerprint_monitor"):
+            try:
+                await rt._stop_fingerprint_monitor()
+            except Exception as exc:  # noqa: BLE001
+                _log(f"fingerprint monitor shutdown failed: {exc}")
         for task in list(rt.tasks.values()):
             task.cancel()
         if rt.tasks:

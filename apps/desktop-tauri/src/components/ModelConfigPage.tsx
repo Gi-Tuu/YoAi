@@ -7,6 +7,7 @@ import { Notice } from "./Notice";
 import type {
   ModelConfigInfo, ModelConfigAckMsg, ModelConfigMsg, ModelProviderInfo,
   ModelHealthInfo, ModelDrillResult, ModelFingerprintResult,
+  ModelFingerprintSchedule, ModelFingerprintTrend, ModelFingerprintEventMsg,
 } from "../types/ipc";
 
 const FP_VERDICT_LABEL: Record<string, string> = {
@@ -14,7 +15,26 @@ const FP_VERDICT_LABEL: Record<string, string> = {
   stable: "与基线一致",
   notice: "轻微偏移",
   suspicious: "明显偏移",
+  error: "检测失败",
 };
+
+const DEFAULT_SCHEDULE: ModelFingerprintSchedule = {
+  enabled: false,
+  interval_minutes: 24 * 60,
+  samples: 1,
+  next_run_at: "",
+  last_run_at: "",
+  last_attempt_at: "",
+  last_ok: null,
+  last_verdict: "",
+  last_message: "",
+};
+
+function intervalParts(minutes: number): { value: string; unit: "hour" | "day" } {
+  const m = Number.isFinite(minutes) && minutes > 0 ? minutes : 24 * 60;
+  if (m % (24 * 60) === 0) return { value: String(m / (24 * 60)), unit: "day" };
+  return { value: String(Math.max(1, Math.round(m / 60))), unit: "hour" };
+}
 
 function formatSnapshotTime(value: string): string {
   if (!value) return "";
@@ -117,8 +137,13 @@ export function ModelConfigPage() {
   const [drillResult, setDrillResult] = useState<ModelDrillResult | null>(null);
   const [fingerprintResult, setFingerprintResult] = useState<ModelFingerprintResult | null>(null);
   const [fingerprintSamples, setFingerprintSamples] = useState(3);
+  const [fpSchedule, setFpSchedule] = useState<ModelFingerprintSchedule>(DEFAULT_SCHEDULE);
+  const [fpTrend, setFpTrend] = useState<ModelFingerprintTrend | null>(null);
+  const [fpEnabled, setFpEnabled] = useState(false);
+  const [fpIntervalValue, setFpIntervalValue] = useState("1");
+  const [fpIntervalUnit, setFpIntervalUnit] = useState<"hour" | "day">("day");
   const pending = useRef<"" | "test" | "save" | "switch" | "delete" | "routing" | "drill"
-    | "fingerprint" | "fingerprint_baseline">("");
+    | "fingerprint" | "fingerprint_baseline" | "fingerprint_schedule">("");
 
   const hydrate = useCallback((config: ModelConfigInfo) => {
     const picked = pickActive(config);
@@ -126,6 +151,13 @@ export function ModelConfigPage() {
     setDraft(picked.draft);
     setRoles(rolesFromConfig(config));
     setFallbackIds([...(config.fallback_ids ?? [])]);
+    const sched = { ...DEFAULT_SCHEDULE, ...(config.fingerprint_schedule ?? {}) };
+    setFpSchedule(sched);
+    setFpEnabled(sched.enabled);
+    const parts = intervalParts(sched.interval_minutes);
+    setFpIntervalValue(parts.value);
+    setFpIntervalUnit(parts.unit);
+    setFpTrend(config.fingerprint_trend ?? null);
   }, []);
 
   const refresh = useCallback(() => {
@@ -139,12 +171,33 @@ export function ModelConfigPage() {
         setCfg(config);
         hydrate(config);
       }
+      if (m.type === "model.fingerprint_event") {
+        const ev = m as ModelFingerprintEventMsg;
+        setFingerprintResult(ev.fingerprint);
+        setFpSchedule({ ...DEFAULT_SCHEDULE, ...ev.schedule });
+        if (ev.trend) setFpTrend(ev.trend);
+        setNotice(ev.alert
+          ? `定时指纹检测提醒：${ev.fingerprint.message}`
+          : `定时指纹检测完成：${ev.fingerprint.message}`);
+        return;
+      }
       if (m.type === "model.config_ack") {
         const ack = m as ModelConfigAckMsg;
         const action = pending.current;
         setNotice(ack.message);
         if (ack.drill) setDrillResult(ack.drill);
         if (ack.fingerprint) setFingerprintResult(ack.fingerprint);
+        if (ack.config?.fingerprint_trend) setFpTrend(ack.config.fingerprint_trend);
+        if (ack.fingerprint_schedule) {
+          const sched = { ...DEFAULT_SCHEDULE, ...ack.fingerprint_schedule };
+          setFpSchedule(sched);
+          if (action === "fingerprint_schedule") {
+            setFpEnabled(sched.enabled);
+            const parts = intervalParts(sched.interval_minutes);
+            setFpIntervalValue(parts.value);
+            setFpIntervalUnit(parts.unit);
+          }
+        }
         if (action === "fingerprint_baseline") {
           setFingerprintResult((prev) => {
             if (!prev || !prev.snapshot) return prev;
@@ -285,6 +338,26 @@ export function ModelConfigPage() {
     setBusy(true);
     void ipc.setModelFingerprintBaseline(fingerprintResult.key, fingerprintResult.snapshot.id)
       .catch((e) => { pending.current = ""; setNotice(String(e)); setBusy(false); });
+  };
+  const saveFingerprintSchedule = () => {
+    const raw = Number(fpIntervalValue);
+    if (!Number.isFinite(raw) || raw <= 0) {
+      setNotice("请输入有效的定时间隔");
+      return;
+    }
+    const minutes = Math.round(fpIntervalUnit === "hour" ? raw * 60 : raw * 1440);
+    if (minutes < 60 || minutes > 30 * 24 * 60) {
+      setNotice("定时间隔需在 1 小时到 30 天之间");
+      return;
+    }
+    pending.current = "fingerprint_schedule";
+    setNotice("正在保存指纹定时设置…");
+    setBusy(true);
+    void ipc.setModelFingerprintSchedule({
+      enabled: fpEnabled,
+      interval_minutes: minutes,
+      samples: 1,
+    }).catch((e) => { pending.current = ""; setNotice(String(e)); setBusy(false); });
   };
   const toggleFallback = (id: string, checked: boolean) => {
     setFallbackIds((prev) => checked
@@ -472,6 +545,81 @@ export function ModelConfigPage() {
           </p>
         </section>
       </div>
+
+      <section className="fp-schedule-card" aria-label="指纹定时监控">
+        <div className="fp-schedule-head">
+          <h3>定时检测</h3>
+          <span className={`fp-badge ${fpSchedule.enabled ? "is-stable" : ""}`}>
+            {fpSchedule.enabled ? "已开启" : "已关闭"}
+          </span>
+          <span className="fp-target">
+            当前生效：{activeProvider ? `${activeProvider.name} · ${activeProvider.model}` : "未配置"}
+          </span>
+          {fpSchedule.last_attempt_at && (
+            <span className="fp-time">上次 {formatSnapshotTime(fpSchedule.last_attempt_at)}</span>
+          )}
+        </div>
+        <div className="fp-schedule-controls">
+          <label className="fp-schedule-toggle">
+            <input type="checkbox" checked={fpEnabled} disabled={busy}
+                   onChange={(e) => setFpEnabled(e.target.checked)} />
+            <span>启用定时检测</span>
+          </label>
+          <label className="fp-schedule-interval">
+            <span>间隔</span>
+            <input type="number" min={1} max={fpIntervalUnit === "hour" ? 720 : 30} step={1}
+                   aria-label="指纹检测间隔" value={fpIntervalValue} disabled={busy}
+                   onChange={(e) => setFpIntervalValue(e.target.value)} />
+            <select aria-label="指纹检测间隔单位" value={fpIntervalUnit} disabled={busy}
+                    onChange={(e) => setFpIntervalUnit(e.target.value as "hour" | "day")}>
+              <option value="hour">小时</option>
+              <option value="day">天</option>
+            </select>
+          </label>
+          <button type="button" onClick={saveFingerprintSchedule} disabled={busy}>
+            保存定时
+          </button>
+          <span className="fp-schedule-note">
+            定时每次 8 次短请求（每题 1 次，最省 token）；开启后从下一周期开始，不会立即消耗 token。
+          </span>
+        </div>
+        <p className="fp-schedule-status">
+          {fpSchedule.enabled && fpSchedule.next_run_at
+            ? `下次检测：${formatSnapshotTime(fpSchedule.next_run_at)}`
+            : "默认关闭；开启后只在到点时自动跑指纹，不会提交对话任务。"}
+          {fpSchedule.last_attempt_at && fpSchedule.last_verdict && (
+            <>
+              {" · "}上次结果：
+              <span className={`fp-schedule-verdict is-${fpSchedule.last_verdict}`}>
+                {FP_VERDICT_LABEL[fpSchedule.last_verdict] ?? fpSchedule.last_verdict}
+              </span>
+              {fpSchedule.last_message ? `（${fpSchedule.last_message}）` : ""}
+            </>
+          )}
+        </p>
+        {fpTrend && fpTrend.items.length > 0 && (
+          <details className="fp-trend">
+            <summary>最近 {fpTrend.items.length} 次指纹趋势</summary>
+            <div className="fp-trend-list">
+              {fpTrend.items.map((item) => (
+                <div key={item.id} className="fp-trend-row">
+                  <span className="fp-trend-time">{formatSnapshotTime(item.created_at)}</span>
+                  <span className={`fp-trend-verdict is-${item.verdict}`}>
+                    {FP_VERDICT_LABEL[item.verdict] ?? item.verdict}
+                  </span>
+                  <span className="fp-trend-bar-wrap" aria-hidden="true">
+                    <span className="fp-trend-bar"
+                          style={{ width: `${Math.max(0, Math.min(100, item.pass_rate))}%` }} />
+                  </span>
+                  <span className="fp-trend-num">{item.passed}/{item.total}</span>
+                  <span className="fp-trend-meta">{item.avg_latency_ms}ms</span>
+                  <span className="fp-trend-meta">{item.avg_completion_tokens} tok/次</span>
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
+      </section>
 
       {fingerprintResult && (
         <section className={`model-fingerprint-card verdict-${fingerprintResult.comparison?.verdict ?? "error"}`}

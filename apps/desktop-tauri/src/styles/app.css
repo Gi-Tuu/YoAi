@@ -1129,6 +1129,47 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 .fp-probe-answer { flex-basis: 100%; padding-left: 15px; color: var(--dim); font-family: var(--mono); word-break: break-word; line-height: 1.55; }
 .fp-foot { margin: 0; font-size: var(--fs-cap); color: var(--weak); line-height: 1.65; }
 
+/* 模型指纹定时监控 */
+.fp-schedule-card {
+  margin-top: var(--sp-4); padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--rule); background: var(--surface);
+  display: flex; flex-direction: column; gap: var(--sp-2);
+}
+.fp-schedule-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.fp-schedule-head h3 { margin: 0; font-size: var(--fs-body); color: var(--ink); }
+.fp-schedule-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; font-size: var(--fs-note); }
+.fp-schedule-toggle, .fp-schedule-interval { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); }
+.fp-schedule-interval input {
+  width: 64px; padding: 4px 6px; background: var(--bg); color: var(--ink);
+  border: 1px solid var(--rule); font-family: var(--mono); font-size: var(--fs-cap);
+}
+.fp-schedule-interval select {
+  padding: 4px 6px; background: var(--bg); color: var(--ink); border: 1px solid var(--rule);
+  font-family: var(--mono); font-size: var(--fs-cap);
+}
+.fp-schedule-interval input:focus, .fp-schedule-interval select:focus { border-color: var(--accent); outline: none; }
+.fp-schedule-note { font-size: var(--fs-cap); color: var(--weak); line-height: 1.6; }
+.fp-schedule-status { margin: 0; font-size: var(--fs-cap); color: var(--dim); line-height: 1.65; }
+.fp-schedule-verdict.is-stable, .fp-trend-verdict.is-stable { color: var(--ok); }
+.fp-schedule-verdict.is-notice, .fp-trend-verdict.is-notice { color: var(--accent); }
+.fp-schedule-verdict.is-suspicious, .fp-schedule-verdict.is-error,
+.fp-trend-verdict.is-suspicious, .fp-trend-verdict.is-error { color: var(--bad); }
+.fp-trend summary { cursor: pointer; font-size: var(--fs-cap); color: var(--dim); }
+.fp-trend-list { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.fp-trend-row {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px;
+  padding: 4px 7px; border: 1px solid var(--rule); background: var(--bg);
+  font-size: var(--fs-cap); color: var(--dim);
+}
+.fp-trend-time { font-family: var(--mono); }
+.fp-trend-verdict { min-width: 68px; }
+.fp-trend-bar-wrap { flex: 1 1 90px; height: 5px; background: var(--rule); overflow: hidden; }
+.fp-trend-bar { display: block; height: 100%; background: var(--ok); }
+.fp-trend-row:has(.fp-trend-verdict.is-suspicious) .fp-trend-bar,
+.fp-trend-row:has(.fp-trend-verdict.is-error) .fp-trend-bar { background: var(--bad); }
+.fp-trend-row:has(.fp-trend-verdict.is-notice) .fp-trend-bar { background: var(--accent); }
+.fp-trend-num, .fp-trend-meta { font-family: var(--mono); }
+
 /* 多模型编排 */
 .health-dot {
   display: inline-block; width: 7px; height: 7px; flex: 0 0 7px;
@@ -1387,6 +1428,13 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   font-size: var(--fs-note); display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px;
 }
 .offline-demo-banner strong { color: var(--warn); font-weight: 600; }
+.model-alert-bar {
+  margin: 0 var(--sp-5) var(--sp-2); padding: 7px 10px;
+  border: 1px solid var(--bad); border-left-width: 3px; background: var(--surface);
+  display: flex; align-items: center; gap: 10px; font-size: var(--fs-note);
+}
+.model-alert-bar span { flex: 1; min-width: 0; word-break: break-word; }
+.model-alert-bar button { padding: 2px 8px; font-size: var(--fs-cap); white-space: nowrap; }
 
 .interrupted-banner {
   margin: 0 var(--sp-5) var(--sp-2); border: 1px solid var(--warn); border-left-width: 3px;

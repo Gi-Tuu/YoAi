@@ -440,5 +440,107 @@ describe("模型配置页", () => {
     expect(within(result).getByText("备用回复：OK")).toBeTruthy();
     spy.mockRestore();
   });
+
+  it("指纹定时监控：默认关闭、可自定义间隔并显示趋势", async () => {
+    const spy = vi.spyOn(ipc, "send").mockImplementation(async (m: unknown) => { sent.push(m as Record<string, unknown>); });
+    const providers = [
+      { id: "p-a", name: "供应商A", backend: "openai", base_url: "https://a.example.test/v1",
+        api_key: "sk-***1111", model: "model-a", configured: true, active: true },
+    ];
+    const schedule = {
+      enabled: false, interval_minutes: 1440, samples: 1, next_run_at: "",
+      last_run_at: "", last_attempt_at: "", last_ok: null, last_verdict: "", last_message: "",
+    };
+    const config = { backend: "openai", base_url: "https://a.example.test/v1", api_key: "sk-***1111",
+      model: "model-a", configured: true, active_id: "p-a", providers,
+      roles: { main: "p-a", compaction: "", subagent: "", vision: "" }, fallback_ids: [], health: {},
+      fingerprint_schedule: schedule,
+      fingerprint_trend: {
+        key: "provider:p-a", baseline_id: "fp_1", baseline_at: "2026-12-17T08:00:00Z",
+        history_count: 2,
+        items: [
+          { id: "fp_2", created_at: "2026-12-18T08:00:00Z", passed: 8, total: 8,
+            pass_rate: 100, samples_per_probe: 1, avg_latency_ms: 420,
+            avg_completion_tokens: 34.4, avg_reasoning_tokens: 29.5,
+            returned_models: ["model-a"], verdict: "stable", reasons: [] },
+          { id: "fp_1", created_at: "2026-12-17T08:00:00Z", passed: 8, total: 8,
+            pass_rate: 100, samples_per_probe: 1, avg_latency_ms: 400,
+            avg_completion_tokens: 33, avg_reasoning_tokens: 28,
+            returned_models: ["model-a"], verdict: "baseline", reasons: [] },
+        ],
+      } };
+    await openModelPage();
+    await act(async () => {
+      emit({ v: 1, type: "model.config", config });
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    const section = screen.getByLabelText("指纹定时监控");
+    expect(within(section).getByText("已关闭")).toBeTruthy();
+    expect(within(section).getByText(/默认关闭/)).toBeTruthy();
+    expect(within(section).getByText(/最近 2 次指纹趋势/)).toBeTruthy();
+    expect(within(section).getByText("420ms")).toBeTruthy();
+
+    const toggle = within(section).getByRole("checkbox");
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(toggle);
+    const interval = screen.getByLabelText("指纹检测间隔") as HTMLInputElement;
+    expect(interval.value).toBe("1");
+    fireEvent.change(interval, { target: { value: "6" } });
+    fireEvent.change(screen.getByLabelText("指纹检测间隔单位"), { target: { value: "hour" } });
+    fireEvent.click(within(section).getByRole("button", { name: "保存定时" }));
+    await waitFor(() => expect(sent.some((s) => s.type === "model.fingerprint_schedule_set")).toBe(true));
+    expect(sent.find((s) => s.type === "model.fingerprint_schedule_set")).toMatchObject({
+      type: "model.fingerprint_schedule_set", enabled: true, interval_minutes: 360, samples: 1,
+    });
+
+    await act(async () => {
+      emit({ v: 1, type: "model.config_ack", message: "已开启定时指纹检测：每 6 小时一次",
+        config: { ...config, fingerprint_schedule: { ...schedule, enabled: true,
+          interval_minutes: 360, next_run_at: "2026-12-19T04:00:00Z" } },
+        fingerprint_schedule: { ...schedule, enabled: true,
+          interval_minutes: 360, next_run_at: "2026-12-19T04:00:00Z" } });
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(within(section).getByText("已开启")).toBeTruthy();
+    expect(within(section).getByText(/下次检测/)).toBeTruthy();
+    expect(interval.value).toBe("6");
+    spy.mockRestore();
+  });
+
+  it("定时指纹漂移/失败事件：更新指纹结果并在页面顶部提醒", async () => {
+    const providers = [
+      { id: "p-a", name: "供应商A", backend: "openai", base_url: "https://a.example.test/v1",
+        api_key: "sk-***1111", model: "model-a", configured: true, active: true },
+    ];
+    const config = { backend: "openai", base_url: "https://a.example.test/v1", api_key: "sk-***1111",
+      model: "model-a", configured: true, active_id: "p-a", providers,
+      roles: { main: "p-a", compaction: "", subagent: "", vision: "" }, fallback_ids: [], health: {} };
+    const schedule = {
+      enabled: true, interval_minutes: 360, samples: 1,
+      next_run_at: "2026-12-18T16:00:00Z", last_run_at: "2026-12-18T10:00:00Z",
+      last_attempt_at: "2026-12-18T10:00:00Z", last_ok: false, last_verdict: "error",
+      last_message: "指纹测量失败：HTTP 502",
+    };
+    await openModelPage();
+    await act(async () => {
+      emit({ v: 1, type: "model.config", config });
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    await act(async () => {
+      emit({ v: 1, type: "model.fingerprint_event", alert: true, schedule,
+        fingerprint: {
+          ok: false, key: "provider:p-a",
+          provider: { id: "p-a", name: "供应商A", host: "a.example.test", backend: "openai", model: "model-a" },
+          message: "指纹测量失败：HTTP 502", error: "HTTP 502",
+          snapshot: null, comparison: null, history_count: 0,
+        } });
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("定时指纹检测提醒：指纹测量失败：HTTP 502");
+    expect(within(alert).getByRole("button", { name: "查看模型" })).toBeTruthy();
+    const card = screen.getByLabelText("模型指纹结果");
+    expect(within(card).getByText(/HTTP 502/)).toBeTruthy();
+  });
 });
 

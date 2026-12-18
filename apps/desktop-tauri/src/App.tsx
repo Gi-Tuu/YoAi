@@ -45,7 +45,7 @@ import { MessageActions } from "./components/MessageActions";
 import { SendStopControls } from "./components/SendStopControls";
 import { matchSlashCommands } from "./lib/commands";
 import { open as openFile, save as saveFile } from "@tauri-apps/plugin-dialog";
-import type { AttachmentInfo, CheckpointItem, InterruptedTurn, RuntimeMsg, SnapshotMsg, ThinkingRecord, PermissionLevel } from "./types/ipc";
+import type { AttachmentInfo, CheckpointItem, InterruptedTurn, ModelFingerprintEventMsg, RuntimeMsg, SnapshotMsg, ThinkingRecord, PermissionLevel } from "./types/ipc";
 
 const newId = (p: string) => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
@@ -291,6 +291,7 @@ export default function App() {
   const [autoCheckUpdate, setAutoCheckUpdate] = useState(readAutoCheckUpdate);
   const [err, setErr] = useState("");
   const [toast, setToast] = useState("");   // 成功类提示：输入区上方 2.5s 自动消失，不占 error-bar
+  const [modelAlert, setModelAlert] = useState("");   // 定时指纹检测漂移/失败提醒（全页面可见）
   const [showJumpBottom, setShowJumpBottom] = useState(false);
   const [navFlags, setNavFlags] = useState({ weak: 0, schedulerOff: false });   // 导航徽标：薄弱边界数 / 定时是否被关闭
   const [floating, setFloating] = useState(false);
@@ -480,6 +481,11 @@ export default function App() {
       }
       if (m.type === "task.interrupted") setInterrupted(m.items);
       if (m.type === "task.checkpoints") setCheckpoints(m.items);
+      if (m.type === "model.fingerprint_event") {
+        const ev = m as ModelFingerprintEventMsg;
+        if (ev.alert) setModelAlert(`定时指纹检测提醒：${ev.fingerprint.message}`);
+        else setToast(`定时指纹检测完成：${ev.fingerprint.message}`);
+      }
     });
     void ipc.connect().catch((e) => setErr(String(e)));
     return () => { off(); void ipc.shutdown().catch(() => {}); };
@@ -985,6 +991,16 @@ export default function App() {
         ) : !ready ? (
           <div className="boot-bar">正在连接本地运行时…</div>
         ) : null}
+
+        {modelAlert && (
+          <div className="model-alert-bar" role="alert">
+            <span>⚠ {modelAlert}</span>
+            <button type="button" onClick={() => { setModelAlert(""); openSettings("model"); }}>
+              查看模型
+            </button>
+            <button type="button" aria-label="关闭模型提醒" onClick={() => setModelAlert("")}>×</button>
+          </div>
+        )}
 
         {page === "chat" && (
           <QueueContext.Provider value={{...queueView,act:queueAction,slot:queueSlot}}>

@@ -845,6 +845,10 @@ export interface ModelConfigInfo {
   fallback_ids?: string[];
   /** 各供应商最近 7 天健康状态（key 为 provider id） */
   health?: Record<string, ModelHealthInfo>;
+  /** 指纹定时监控设置（用户可设定间隔，默认关闭） */
+  fingerprint_schedule?: ModelFingerprintSchedule;
+  /** 当前模型最近的指纹趋势（最新在前） */
+  fingerprint_trend?: ModelFingerprintTrend;
 }
 
 export interface ModelDrillStep {
@@ -970,6 +974,45 @@ export interface ModelFingerprintResult {
   history_count: number;
 }
 
+export interface ModelFingerprintSchedule {
+  version?: number;
+  enabled: boolean;
+  interval_minutes: number;
+  samples?: number;
+  next_run_at: string;
+  last_run_at: string;
+  last_attempt_at: string;
+  last_ok: boolean | null;
+  last_verdict: string;
+  last_message: string;
+  last_key?: string;
+  last_error?: string;
+  updated_at?: string;
+}
+
+export interface ModelFingerprintTrendItem {
+  id: string;
+  created_at: string;
+  passed: number;
+  total: number;
+  pass_rate: number;
+  samples_per_probe: number;
+  avg_latency_ms: number;
+  avg_completion_tokens: number;
+  avg_reasoning_tokens: number;
+  returned_models: string[];
+  verdict: string;
+  reasons: string[];
+}
+
+export interface ModelFingerprintTrend {
+  key: string;
+  baseline_id: string;
+  baseline_at: string;
+  history_count: number;
+  items: ModelFingerprintTrendItem[];
+}
+
 export interface ModelConfigMsg extends BaseMsg {
   type: "model.config";
   config: ModelConfigInfo;
@@ -981,6 +1024,15 @@ export interface ModelConfigAckMsg extends BaseMsg {
   config?: ModelConfigInfo;
   drill?: ModelDrillResult;
   fingerprint?: ModelFingerprintResult;
+  fingerprint_schedule?: ModelFingerprintSchedule;
+}
+
+export interface ModelFingerprintEventMsg extends BaseMsg {
+  type: "model.fingerprint_event";
+  fingerprint: ModelFingerprintResult;
+  schedule: ModelFingerprintSchedule;
+  alert: boolean;
+  trend?: ModelFingerprintTrend;
 }
 
 export type RuntimeMsg =
@@ -991,7 +1043,7 @@ export type RuntimeMsg =
   | BoundaryStateMsg | RsiTriggeredMsg | RsiValidatedMsg | RsiPromotedMsg
   | UsageStateMsg
   | TrialStateMsg | TrialReportMsg | ApprovalRecordedMsg | RsiRolledBackMsg
-  | McpStateMsg | McpConfigMsg | McpAckMsg | ModelConfigMsg | ModelConfigAckMsg
+  | McpStateMsg | McpConfigMsg | McpAckMsg | ModelConfigMsg | ModelConfigAckMsg | ModelFingerprintEventMsg
   | SkillStateMsg | SkillConfigMsg
   | SkillAckMsg | SkillCtResultMsg | SkillMarketStateMsg
   | RsiMetaStateMsg | RsiMetaAckMsg
@@ -1096,6 +1148,8 @@ export type Command =
       model: string; headers: Record<string, string>; context_window?: number | string;
       provider_id?: string; provider_name?: string; samples?: number }
   | { v: 1; type: "model.fingerprint_baseline"; key: string; snapshot_id: string }
+  | { v: 1; type: "model.fingerprint_schedule_set"; enabled: boolean;
+      interval_minutes: number; samples?: number }
   | { v: 1; type: "config.get" }
   | { v: 1; type: "config.set"; patch: Record<string, unknown> }
   | { v: 1; type: "approval.reply"; task_id: string; run_id: string; allow: boolean }

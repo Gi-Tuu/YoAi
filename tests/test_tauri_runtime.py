@@ -18,7 +18,7 @@ sys.path.insert(0, str(_TAURI))
 from protocol import (  # noqa: E402
     PROTOCOL_VERSION, Seq, approval_request, archive_state, chat_msg,
     chat_state, encode, error, event, evidence_recorded, final, model_config,
-    model_config_ack, ready, snapshot, status,
+    model_config_ack, model_fingerprint_event, ready, snapshot, status,
 )
 from yoai.bootstrap import agent_kwargs, clean_final_text, resolve_model_name  # noqa: E402
 
@@ -449,3 +449,99 @@ async def test_usage_commands_report_and_budget(monkeypatch, tmp_path):
 
     await rt.handle({"type": "usage.set_budget", "daily_token_limit": 0})
     assert sent[-1]["report"]["budget"]["state"] == "off"
+
+
+# ---- 模型指纹定时监控（用户可设定间隔，默认关闭） ----
+
+def test_model_fingerprint_event_and_schedule_ack_fields():
+    a = model_config_ack(message="已保存", fingerprint_schedule={"enabled": True})
+    assert a["type"] == "model.config_ack"
+    assert a["fingerprint_schedule"]["enabled"] is True
+    ev = model_fingerprint_event(
+        fingerprint={"ok": True, "message": "ok"},
+        schedule={"enabled": True, "next_run_at": "2026-12-18T12:00:00Z"},
+        alert=False,
+        trend={"key": "provider:p1", "items": []},
+    )
+    assert ev["type"] == "model.fingerprint_event"
+    assert ev["alert"] is False
+    assert ev["trend"]["key"] == "provider:p1"
+
+
+@pytest.mark.asyncio
+async def test_runtime_scheduled_fingerprint_runs_only_when_due(monkeypatch, tmp_path):
+    from datetime import datetime, timedelta, timezone
+    import yoai_runtime as runtime_mod
+    from yoai import model_fingerprint as mf
+    from yoai import model_fingerprint_schedule as sched
+
+    monkeypatch.setattr(runtime_mod, "_data_dir", lambda: tmp_path)
+    rt = runtime_mod.Runtime()
+    sent = []
+    async def fake_send(msg):
+        sent.append(msg)
+    monkeypatch.setattr(rt, "send", fake_send)
+    base = datetime(2026, 12, 18, 10, 0, tzinfo=timezone.utc)
+    sched.set_schedule(tmp_path, {
+        "enabled": True, "interval_minutes": 60, "samples": 1,
+    }, now=base)
+    calls = []
+    def fake_run(patch, data_dir, *, provider_id="", provider_name="", samples=1, transport=None):
+        calls.append({"patch": patch, "samples": samples, "provider_id": provider_id})
+        return {
+            "ok": True, "key": "provider:p1", "provider": {},
+            "message": "指纹测量完成：8/8 通过，与基线一致", "error": "",
+            "snapshot": {"id": "fp1"}, "comparison": {"verdict": "stable", "reasons": []},
+            "history_count": 1,
+        }
+    monkeypatch.setattr(mf, "run_fingerprint", fake_run)
+    monkeypatch.setattr(mf, "fingerprint_history", lambda *a, **k: {
+        "key": "provider:p1", "baseline_id": "", "baseline_at": "",
+        "history_count": 1, "items": [],
+    })
+
+    assert await rt._run_scheduled_fingerprint_if_due(now=base + timedelta(minutes=30)) is None
+    assert calls == [] and sent == []
+
+    result = await rt._run_scheduled_fingerprint_if_due(now=base + timedelta(minutes=60))
+    assert result and result["ok"] is True
+    assert len(calls) == 1 and calls[0]["samples"] == 1
+    assert sent[-1]["type"] == "model.fingerprint_event"
+    ev = sent[-1]
+    assert ev["alert"] is False
+    assert ev["schedule"]["last_verdict"] == "stable"
+    assert ev["schedule"]["next_run_at"] == "2026-12-18T12:00:00Z"
+    assert "api_key" not in json.dumps(ev) and "sk-" not in json.dumps(ev)
+
+    # 下一次运行时间已推进，不会重复触发
+    assert await rt._run_scheduled_fingerprint_if_due(now=base + timedelta(minutes=61)) is None
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_runtime_fingerprint_schedule_set_validates_and_acks(monkeypatch, tmp_path):
+    import yoai_runtime as runtime_mod
+
+    monkeypatch.setattr(runtime_mod, "_data_dir", lambda: tmp_path)
+    rt = runtime_mod.Runtime()
+    sent = []
+    async def fake_send(msg):
+        sent.append(msg)
+    monkeypatch.setattr(rt, "send", fake_send)
+    monkeypatch.setattr(rt, "_ensure_fingerprint_monitor", lambda: None)
+
+    await rt._handle_model_config("model.fingerprint_schedule_set", {
+        "enabled": True, "interval_minutes": 360, "samples": 1,
+    })
+    ack = sent[-1]
+    assert ack["type"] == "model.config_ack"
+    assert ack["fingerprint_schedule"]["enabled"] is True
+    assert ack["fingerprint_schedule"]["interval_minutes"] == 360
+    assert ack["fingerprint_schedule"]["next_run_at"]
+    assert "启用" in ack["message"] or "开启" in ack["message"]
+
+    await rt._handle_model_config("model.fingerprint_schedule_set", {
+        "enabled": True, "interval_minutes": 1, "samples": 1,
+    })
+    assert sent[-1]["type"] == "error" and sent[-1]["stage"] == "model"
+    assert "间隔" in sent[-1]["message"]

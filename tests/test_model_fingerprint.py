@@ -87,11 +87,20 @@ def test_fingerprint_stores_baseline_and_never_persists_key(tmp_path: Path):
 
 
 def test_second_identical_run_is_stable(tmp_path: Path):
-    mf.run_fingerprint(PATCH, tmp_path, provider_id="p-1", transport=FakeTransport())
+    first = mf.run_fingerprint(PATCH, tmp_path, provider_id="p-1", transport=FakeTransport())
     second = mf.run_fingerprint(PATCH, tmp_path, provider_id="p-1", transport=FakeTransport())
     assert second["comparison"]["verdict"] == "stable"
     assert second["history_count"] == 2
     assert second["comparison"]["passed_delta"] == 0
+    trend = mf.fingerprint_history(tmp_path, first["key"], limit=10)
+    assert trend["history_count"] == 2
+    assert trend["baseline_id"] == first["snapshot"]["id"]
+    assert [item["id"] for item in trend["items"]] == [
+        second["snapshot"]["id"], first["snapshot"]["id"],
+    ]
+    assert trend["items"][0]["verdict"] == "stable"
+    assert trend["items"][1]["verdict"] == "baseline"
+    assert "prompt" not in json.dumps(trend)
 
 
 def test_drift_flags_capability_drop_and_model_change(tmp_path: Path):
