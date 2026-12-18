@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, renderHook, screen, fireEvent, cleanup } from "@testing-library/react";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { invoke } from "@tauri-apps/api/core";
 import {
   checkForUpdate, downloadAndInstallUpdate, readSkippedUpdateVersion,
   writeSkippedUpdateVersion,
@@ -12,6 +13,7 @@ import { UpdateBanner } from "../src/components/UpdateBanner";
 
 vi.mock("@tauri-apps/plugin-updater", () => ({ check: vi.fn() }));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => undefined) }));
 
 const mockedCheck = vi.mocked(check);
 const mockedRelaunch = vi.mocked(relaunch);
@@ -53,6 +55,26 @@ describe("自动更新封装", () => {
     expect(progress).toContainEqual({ phase: "installing", percent: 100 });
     expect(close).toHaveBeenCalled();
     expect(mockedRelaunch).toHaveBeenCalled();
+  });
+
+  it("更新前登记回滚守卫 pending，失败时撤销 pending 并抛出原因", async () => {
+    const close = vi.fn(async () => {});
+    mockedCheck.mockResolvedValue({
+      currentVersion: "0.2.3", version: "0.2.4", close,
+      downloadAndInstall: vi.fn(async () => {}),
+    } as never);
+    await downloadAndInstallUpdate();
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("update_guard_prepare", {
+      fromVersion: "0.2.3", toVersion: "0.2.4",
+    });
+
+    vi.mocked(invoke).mockClear();
+    mockedCheck.mockResolvedValue({
+      currentVersion: "0.2.3", version: "0.2.4", close: vi.fn(async () => {}),
+      downloadAndInstall: vi.fn(async () => { throw new Error("network down"); }),
+    } as never);
+    await expect(downloadAndInstallUpdate()).rejects.toThrow("network down");
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("update_guard_cancel");
   });
 
   it("没有可用更新时拒绝安装", async () => {

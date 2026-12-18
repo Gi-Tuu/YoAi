@@ -8,7 +8,7 @@ import { Collapse } from "./Collapse";
 import { Notice } from "./Notice";
 import type { ArchiveNode, TrialRecordMsgData, TrialReportMsgData } from "../types/ipc";
 
-export function GalaxyPage({dark=false,weak=0}:{dark?:boolean;weak?:number}={}) {
+export function GalaxyPage({dark=false,weak=0,target,onLocated}:{dark?:boolean;weak?:number;target?:string;onLocated?:()=>void}={}) {
   const [nodes, setNodes] = useState<ArchiveNode[]>([]);
   const [sel, setSel] = useState<ArchiveNode | null>(null);
   const [loading, setLoading] = useState(true);
@@ -69,6 +69,14 @@ export function GalaxyPage({dark=false,weak=0}:{dark?:boolean;weak?:number}={}) 
     setSel(items.length===1?items[0]!:null);
     setBatch(items.length>1?items.map(n=>n.id):[]);
   },[]);
+  useEffect(()=>{
+    if(!target||loading)return;
+    const node=nodes.find(item=>item.id===target);
+    setQuery("");setState("");setFocus("");setView("graph");
+    select(node?[node]:[]);
+    if(!node)setNotice("该分支已不在当前档案中");
+    onLocated?.();
+  },[target,loading,nodes,onLocated,select]);
   const clear=()=>{setQuery("");setState("");setFocus("");select([])};
   function follow(node:ArchiveNode){
     setFocus(node.id);setQuery("");setState("");setView("graph");select([]);
@@ -143,11 +151,11 @@ export function GalaxyPage({dark=false,weak=0}:{dark?:boolean;weak?:number}={}) 
               <div className="node-line">ID：{sel.id}　版本：v{sel.version}</div>
               <div className="node-line">生命周期：<span className={`lc lc-${sel.lifecycle}`}>{states[sel.lifecycle]||sel.lifecycle}</span></div>
               {sel.lifecycle === "candidate" && (
-                <button type="button" className="boundary-trigger"
-                        title="用 held-out validation 证据做 child/parent 成对验证；不晋升"
+                <><button type="button" className="boundary-trigger"
+                        title="隔离验证后可能转入试用或退役，不会直接生效"
                         onClick={() => void ipc.validateCandidate(sel.id)}>
                   验证候选
-                </button>
+                </button><small> 验证可能使候选转入试用或退役。</small></>
               )}
               {sel.lifecycle === "probation" && (
                 <div className="evo-trial-actions">

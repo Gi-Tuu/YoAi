@@ -182,14 +182,21 @@ export interface EvolutionReportSummary {
   new_node_id: string | null;
   reason: string;
   created_at: string;
-  promotion?: { promoted: boolean; reason: string; report?: {
-    verdict: string; note: string; total_samples: number;
-    boundaries: Array<{ capability_tag: string; node_rate: number; parent_rate: number;
-      node_ci: number[]; parent_ci: number[]; sample_enough: boolean }>;
-  } | null } | null;
+  kind?: string;
+  verdict?: string;
+  benchmark?: EvolutionBenchmark;
+  promotion?: { promoted: boolean; reason: string; report?: EvolutionBenchmark | null } | null;
+}
+
+export interface EvolutionBenchmark {
+  verdict: string; note: string; total_samples: number;
+  boundaries: Array<{ capability_tag: string; node_rate: number; parent_rate: number;
+    node_ci: number[]; parent_ci: number[]; sample_enough: boolean;
+    node_total?:number; parent_total?:number }>;
 }
 
 export interface ArchiveNode {
+  traits?: {method?:string;tool_preference?:string;verify?:string;memory_policy?:string;budget?:Record<string,number>|null};
   id: string;
   name: string;
   lifecycle: string;
@@ -758,6 +765,10 @@ export interface UsageReport {
     all: UsageSummary;
   };
   daily: UsageDailyPoint[];
+  calendar?: (Pick<UsageDailyPoint,"date"|"tokens"|"runs"|"tool_calls"> & {
+    models?: {label:string;tokens:number}[];
+    sessions?: {label:string;tokens:number}[];
+  })[];
   models: UsageModelRow[];
   sessions: UsageSessionRow[];
   recent: UsageRecentRow[];
@@ -1076,6 +1087,7 @@ export type Command =
   | { v: 1; type: "project.create"; name: string; path: string; session_name?: string }
   | { v: 1; type: "project.list" }
   | { v: 1; type: "project.delete"; project_id: string }
+  | { v: 1; type: "session.move"; session_id:string; project_id:string }
   | { v: 1; type: "session.new_in_project"; project_id: string; name?: string }
   | { v: 1; type: "browser.open"; url: string }
   | { v: 1; type: "file.revert"; session_id: string; change_id: string }

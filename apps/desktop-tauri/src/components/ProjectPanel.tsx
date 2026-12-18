@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ipc } from "../lib/ipc";
 import { destinations, type Destination } from "../lib/sidebar";
@@ -67,12 +67,64 @@ function Menu({label,children,trigger="…",className=""}:{label:string;children
   </div>;
 }
 
-export function Shortcuts({pins,page,go,weak,schedulerOff,offlineDemo}:{pins:Destination[];page:string;
+// Only drags started by this list are accepted. Never expose session names or paths.
+function useRailDrag<T extends string>(items:T[], reorder:(items:T[])=>void,
+  move?:(session:string,project:string)=>void){
+  const source=useRef<T|null>(null);
+  const marker=useRef<HTMLElement|null>(null);
+  function clear(){
+    if(marker.current)delete marker.current.dataset.drop;
+    marker.current=null;
+  }
+  function location(e:DragEvent<HTMLElement>,target:T){
+    const from=source.current;
+    if(!from||from===target)return;
+    const rect=e.currentTarget.getBoundingClientRect();
+    const y=(e.clientY-rect.top)/rect.height;
+    const sortable=items.includes(from)&&items.includes(target);
+    if(move&&from.startsWith("s:")&&target.startsWith("p:")&&(!sortable||(y>.25&&y<.75)))return "inside";
+    if(sortable)return y<.5?"before":"after";
+  }
+  return (id:T,draggable=true)=>({
+    draggable,
+    onDragStart(e:DragEvent<HTMLElement>){
+      if(!draggable){e.preventDefault();return}
+      source.current=id;
+      e.dataTransfer.effectAllowed="move";
+      e.dataTransfer.setData("application/x-yoai-rail","1");
+    },
+    onDragOver(e:DragEvent<HTMLElement>){
+      const pos=location(e,id);
+      if(!pos)return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect="move";
+      if(marker.current!==e.currentTarget){clear();marker.current=e.currentTarget}
+      e.currentTarget.dataset.drop=pos;
+    },
+    onDragLeave(e:DragEvent<HTMLElement>){
+      if(marker.current===e.currentTarget&&!e.currentTarget.contains(e.relatedTarget as Node|null))clear();
+    },
+    onDragEnd(){clear();source.current=null},
+    onDrop(e:DragEvent<HTMLElement>){
+      const from=source.current,pos=location(e,id);
+      clear();source.current=null;
+      if(!from||!pos)return;
+      e.preventDefault();
+      if(pos==="inside"){move?.(from.slice(2),id.slice(2));return}
+      const next=items.filter(x=>x!==from);
+      next.splice(next.indexOf(id)+(pos==="after"?1:0),0,from);
+      reorder(next);
+    }
+  });
+}
+
+export function Shortcuts({pins,reorder,page,go,weak,schedulerOff,offlineDemo}:{pins:Destination[];reorder:(items:Destination[])=>void;page:string;
   go:(id:Destination,source:HTMLElement)=>void;weak:number;schedulerOff:boolean;offlineDemo:boolean}){
+  const drag=useRailDrag(pins,reorder);
   function action(id:Destination){
     const item=destinations.find(e=>e.id===id)!;
     const alert=id==="galaxy"&&weak?weak+" 项薄弱":id==="schedule"&&schedulerOff?"定时已关闭":id==="model"&&offlineDemo?"离线演示":"";
-    return <button key={id} className="rail-link" data-page={id} aria-current={page===id?"page":undefined}
+    return <button key={id} {...(pins.includes(id)?drag(id):{})} className="rail-link" data-page={id} aria-current={page===id?"page":undefined}
       title={item.label+(alert?" · "+alert:"")} onClick={e=>go(id,e.currentTarget)}>
       <Icon name={id}/>{item.label}{alert&&<i aria-hidden="true"/>}
     </button>;
@@ -104,6 +156,25 @@ export function ProjectPanel({projects,sessions,currentSessionId,ready,busy,onEr
   const active=projects.find(p=>p.id===current?.project_id);
   const known=new Map(projects.map(p=>[p.id,p]));
   const pinned=new Set(favorites);
+  const dialog=useRef<HTMLDialogElement>(null);
+  const [pending,setPending]=useState<{sid:string;pid:string}|null>(null);
+  const session=sessions.find(s=>s.id===pending?.sid);
+  const project=known.get(pending?.pid??"");
+  const drag=useRailDrag(favorites,setFavorites,ready&&!busy?(sid,pid)=>{
+    if(sessions.find(s=>s.id===sid)?.project_id!==pid)setPending({sid,pid});
+  }:undefined);
+  useEffect(()=>{
+    if(pending&&session&&project)dialog.current?.showModal();
+    else dialog.current?.close();
+  },[pending,session?.id,project?.id]);
+  function confirmMove(){
+    if(!session||!project||busy||!ready)return;
+    setPending(null);
+    void ipc.moveSession(session.id,project.id).then(()=>{
+      setExpanded(old=>({...old,[project.id]:true}));
+      setQuery("");setSearch(false);
+    }).catch(e=>onError(String(e)));
+  }
   useEffect(()=>{localStorage.setItem(favoriteKey,JSON.stringify(favorites))},[favorites]);
   useEffect(()=>{
     if(active)setExpanded(old=>({...old,[active.id]:true}));
@@ -126,7 +197,7 @@ export function ProjectPanel({projects,sessions,currentSessionId,ready,busy,onEr
   function row(s:SessionInfo,nested=false){
     const parent=known.get(s.project_id??"");
     const activeRow=s.id===currentSessionId;
-    return <li key={s.id} className="rail-row">
+    return <li key={s.id} className="rail-row" {...drag("s:"+s.id,pinned.has("s:"+s.id)||(ready&&!busy))}>
       <button className="rail-pick" title={(parent?parent.name+" / ":"")+(sessionLabel?.(s)??s.name)}
         aria-current={activeRow?"true":undefined} disabled={busy&&!activeRow} onClick={e=>onPick?.(s.id,e.currentTarget)}>
         {!nested&&<Icon name="thread"/>}<span>{s.name}</span>
@@ -157,7 +228,7 @@ export function ProjectPanel({projects,sessions,currentSessionId,ready,busy,onEr
     if(key&&!rows.length&&!p.name.toLowerCase().includes(key))continue;
     const opened=!!key||(expanded[p.id]??(active?.id===p.id));
     const folder=<section key={"p:"+p.id} aria-label={p.name} className="rail-folder">
-      <div className="rail-row">
+      <div className="rail-row" {...drag("p:"+p.id,pinned.has("p:"+p.id))}>
         <button className="rail-pick" title={p.path} aria-expanded={opened} onClick={()=>setExpanded(old=>({...old,[p.id]:!opened}))}>
           <Icon name={opened?"open":"folder"}/><span>{p.name}</span>
         </button>
@@ -174,6 +245,14 @@ export function ProjectPanel({projects,sessions,currentSessionId,ready,busy,onEr
     else folders.push(folder);
   }
   return <>
+    {pending&&session&&project&&<dialog className="rail-confirm" ref={dialog} aria-labelledby="move-title" onCancel={()=>setPending(null)}>
+      <strong id="move-title">移入「{project.name}」？</strong>
+      <p>「{session.name}」将保留聊天记录，后续使用这个项目的记忆和文件读写工具。原有记忆不会迁移。</p>
+      <code>{project.path}</code>
+      {pinned.has("s:"+session.id)&&<p>此会话仍会显示在置顶区。</p>}
+      <footer><button autoFocus onClick={()=>setPending(null)}>取消</button>
+        <button disabled={busy||!ready} onClick={confirmMove}>确认移入</button></footer>
+    </dialog>}
     <div className="rail-new">
       <button className="rail-link" data-page="chat" disabled={!ready||busy}
         onClick={e=>create(e.currentTarget,()=>ipc.createSession("新会话"))}><Icon name="chat"/>新对话</button>

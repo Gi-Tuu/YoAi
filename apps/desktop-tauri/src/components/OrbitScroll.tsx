@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { RefObject } from "react";
 
-export function OrbitScroll({ viewport }: { viewport: RefObject<HTMLDivElement> }) {
+export function OrbitScroll({ viewport, label="对话滚动条", controls="chat-log" }: { viewport: RefObject<HTMLDivElement>; label?:string; controls?:string }) {
   const rail = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = viewport.current;
@@ -74,8 +74,8 @@ export function OrbitScroll({ viewport }: { viewport: RefObject<HTMLDivElement> 
     const ratio = (y - track.getBoundingClientRect().top - grip.current) / Math.max(1, track.clientHeight - 22);
     el.scrollTop = ratio * (el.scrollHeight - el.clientHeight);
   }
-  return <div className="orbit-track" ref={rail} tabIndex={0} role="scrollbar" aria-label="对话滚动条"
-    aria-controls="chat-log" aria-valuemin={0} aria-valuemax={100} aria-valuenow={0}
+  return <div className="orbit-track" ref={rail} tabIndex={0} role="scrollbar" aria-label={label}
+    aria-controls={controls} aria-valuemin={0} aria-valuemax={100} aria-valuenow={0}
     onPointerDown={e => {
       if (e.button !== 0) return;
       const track = e.currentTarget;

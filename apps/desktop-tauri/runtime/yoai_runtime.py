@@ -175,7 +175,9 @@ class Runtime:
         self.chat_tasks: dict[str, asyncio.Task] = {}  # target -> 投递任务
         self.running: dict[str, tuple[str, str]] = {}  # run_id -> (task_id, cancelled?)
         # 对话消息队列：同一时间只跑一轮，其余按顺序等待（前端“排队中”气泡即来自这里）
-        self.task_queue: deque[tuple[str, str, str]] = deque()  # (task_id, run_id, input)
+        # 第 4 项 session_id：任务归属发它时的会话，切走会话后出队仍回到原会话执行。
+        self.task_queue: deque[tuple[str, str, str, str]] = deque()  # (task_id, run_id, input, session_id)
+        self._queue_store: Any = None      # TaskQueueStore（对话队列落盘，重启/崩溃可恢复）
         self._active_chat_run: str | None = None
         self._queue_pumping = False
         self.pending_approvals: dict[str, asyncio.Future] = {}
@@ -348,6 +350,13 @@ class Runtime:
         except Exception as exc:  # noqa: BLE001
             _log(f"checkpoints init failed: {exc}")
             self.checkpoints = None
+        # 对话队列落盘（任务队列可靠性）：崩溃/重启后还能把排队中的消息接着跑
+        try:
+            from yoai.task_queue_store import TaskQueueStore
+            self._queue_store = TaskQueueStore(data_dir)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"task queue store init failed: {exc}")
+            self._queue_store = None
 
     def _wrap_memory(self, session_id: str, memory: Any) -> Any:
         if self.scheduler is not None:
@@ -1180,6 +1189,8 @@ class Runtime:
                 "version": int(getattr(node, "version", 1)),
                 "parent_id": node.parent_id or "",
                 "depth": depth,
+                "traits": {key: getattr(node.spec, key, None) for key in
+                           ("method", "tool_preference", "verify", "memory_policy", "budget")},
                 "capability_tags": list(getattr(node.spec, "capability_tags", []) or []),
                 "tools": list(getattr(node.spec, "tools", []) or []),
                 "strategy_bias": str(getattr(node.spec, "strategy_bias", "") or ""),
@@ -1499,10 +1510,83 @@ class Runtime:
             await self._push_permission_state()
 
     # ---- 任务执行 ----
+    _MAX_TASK_QUEUE = 20
+
+    def _persist_task_queue(self) -> None:
+        """把当前排队中的消息写盘（失败只记日志，不影响对话）。"""
+        store = getattr(self, "_queue_store", None)
+        if store is None:
+            return
+        try:
+            store.save([
+                {"task_id": tid, "run_id": rid, "input": inp, "session_id": sid}
+                for tid, rid, inp, sid in self.task_queue
+            ])
+        except Exception as exc:  # noqa: BLE001
+            _log(f"task queue persist failed: {exc}")
+
+    def _queue_session_id(self) -> str:
+        try:
+            return self._session_id()
+        except Exception:  # noqa: BLE001
+            return ""
+
+    async def _switch_for_queued(self, session_id: str) -> None:
+        """排队任务属于发它时的会话：出队时若已切到别的会话，先切回原会话再执行。"""
+        if not session_id or self.sessions is None:
+            return
+        current = getattr(self.sessions, "current", None)
+        if current is not None and str(getattr(current, "id", "")) == session_id:
+            return
+        if self.sessions.get(session_id) is None:
+            return
+        try:
+            self.sessions.switch(session_id)
+            self.agent = self.sessions.current_agent()
+            self._sync_permission_for_session(self.agent)
+            await self._push_snapshot()
+            await self._push_permission_state()
+        except Exception as exc:  # noqa: BLE001
+            _log(f"queued session switch failed: {exc}")
+
+    async def _restore_task_queue(self) -> None:
+        """启动时恢复上次退出/崩溃前还没跑到的排队消息，并继续串行消费。"""
+        store = getattr(self, "_queue_store", None)
+        if store is None or self.task_queue:
+            return
+        try:
+            rows = store.load()
+        except Exception as exc:  # noqa: BLE001
+            _log(f"task queue restore failed: {exc}")
+            return
+        restored: list[tuple[str, str, str, str]] = []
+        for row in rows:
+            session_id = str(row.get("session_id") or "")
+            if session_id and self.sessions is not None and self.sessions.get(session_id) is None:
+                continue  # 原会话已删除：丢弃
+            restored.append((str(row["task_id"]), str(row["run_id"]),
+                             str(row["input"]), session_id))
+        if not restored:
+            store.clear()
+            return
+        self.task_queue.extend(restored)
+        self._persist_task_queue()
+        for task_id, run_id, _text, _sid in restored:
+            await self.send(status(task_id, run_id, 0, "queued"))
+        if self._active_chat_run is None and not self._queue_pumping:
+            asyncio.create_task(self._pump_task_queue())
+
     async def start_task(self, task_id: str, run_id: str, user_input: str) -> None:
         """入口：空闲就直接跑，否则排进对话队列，等当前轮结束后自动出队。"""
         if self._active_chat_run is not None or self._queue_pumping or self.task_queue:
-            self.task_queue.append((task_id, run_id, user_input))
+            if len(self.task_queue) >= self._MAX_TASK_QUEUE:
+                msg = (f"排队已满（最多 {self._MAX_TASK_QUEUE} 条），"
+                       "请等前面的任务跑完或先取消几条再发")
+                await self.send(error("runtime", msg, task_id=task_id, run_id=run_id))
+                await self.send(status(task_id, run_id, -1, "failed", msg))
+                return
+            self.task_queue.append((task_id, run_id, user_input, self._queue_session_id()))
+            self._persist_task_queue()
             await self.send(status(task_id, run_id, 0, "queued"))
             if self._active_chat_run is None and not self._queue_pumping:
                 asyncio.create_task(self._pump_task_queue())
@@ -1518,7 +1602,9 @@ class Runtime:
         self._queue_pumping = True
         try:
             while self._active_chat_run is None and self.task_queue:
-                task_id, run_id, user_input = self.task_queue.popleft()
+                task_id, run_id, user_input, session_id = self.task_queue.popleft()
+                self._persist_task_queue()
+                await self._switch_for_queued(session_id)
                 await self._start_task_now(task_id, run_id, user_input)
         finally:
             self._queue_pumping = False
@@ -1953,9 +2039,10 @@ class Runtime:
 
     async def cancel_task(self, task_id: str, run_id: str) -> None:
         # 排队中的任务直接从队列摘掉并回 cancelled
-        for index, (_tid, queued_run_id, _inp) in enumerate(self.task_queue):
-            if queued_run_id == run_id:
+        for index, item in enumerate(self.task_queue):
+            if item[1] == run_id:
                 del self.task_queue[index]
+                self._persist_task_queue()
                 await self.send(status(task_id, run_id, 0, "cancelled"))
                 return
         task = self.tasks.get(run_id)
@@ -1985,6 +2072,7 @@ class Runtime:
             self._ensure_fingerprint_monitor()
             await self._push_interrupted()
             await self._push_checkpoints()
+            await self._restore_task_queue()
         elif typ == "task.interrupted_list":
             self._ensure_agent()
             await self._push_interrupted()
@@ -2199,6 +2287,38 @@ class Runtime:
             self._agents_clear()
             self.agent = self.sessions.current_agent() if self.sessions.current() else None
             await self._push_snapshot()
+        elif typ == "session.move":
+            self._ensure_agent()
+            sid = str(cmd.get("session_id", ""))
+            pid = str(cmd.get("project_id", ""))
+            session = self.sessions.get(sid)
+            if not session or not pid or self.projects.get(pid) is None:
+                await self.send(error("project", "会话或目标项目不存在"))
+            elif any(not t.done() for t in self.tasks.values()):
+                await self.send(error("project", "请等当前任务结束后再移动会话"))
+            elif self.scheduler is not None and self.scheduler.is_session(sid):
+                await self.send(error("project", "定时任务专用会话不能移入项目"))
+            elif session.project_id != pid or session.mode != "project":
+                # 保持会话 ID 和历史库不变；仅失效此会话的工作目录、工具与记忆绑定。
+                old = session.mode, session.project_id
+                cached = self.sessions._agents.pop(sid, None)
+                session.mode, session.project_id = "project", pid
+                try:
+                    if session is self.sessions.current:
+                        agent = self.sessions.current_agent()
+                        self._sync_permission_for_session(agent)
+                        self.agent = agent
+                    else:
+                        self.sessions._save_index()
+                except Exception as exc:
+                    session.mode, session.project_id = old
+                    self.sessions._agents.pop(sid, None)
+                    if cached is not None:
+                        self.sessions._agents[sid] = cached
+                    self.sessions._save_index()
+                    await self.send(error("project", f"移动会话失败：{exc}"))
+            await self._push_snapshot()
+            await self._push_permission_state()
         elif typ == "session.new_in_project":
             # 在项目内新建会话（项目模式下复用项目工具，记忆按项目隔离）
             self._ensure_agent()
@@ -2736,7 +2856,8 @@ class Runtime:
                     _log(f"scheduler shutdown failed: {exc}")
             for task in list(self.tasks.values()):
                 task.cancel()
-            self.task_queue.clear()
+            # 排队中的消息不丢：保留并已落盘，下次启动由 _restore_task_queue 接着跑
+            self._persist_task_queue()
             for fut in self.pending_approvals.values():
                 if not fut.done():
                     fut.cancel()

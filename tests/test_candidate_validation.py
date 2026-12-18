@@ -38,6 +38,9 @@ def test_validation_reports_improved_without_promotion(tmp_path):
     assert result.child_validation == 8 and result.parent_validation == 8
     assert ar.get(child.id).lifecycle == "candidate"
     assert any(r.get("kind") == "rsi_validation" for r in reports.list())
+    saved = EvolutionReportStore(tmp_path).list(child.id)[-1]["benchmark"]
+    assert saved["boundaries"][0]["node_rate"] == 0.875
+    assert saved["boundaries"][0]["parent_rate"] == 0.25
 
 
 def test_validation_without_samples_is_insufficient(tmp_path):

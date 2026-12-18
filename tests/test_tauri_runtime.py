@@ -545,3 +545,44 @@ async def test_runtime_fingerprint_schedule_set_validates_and_acks(monkeypatch, 
     })
     assert sent[-1]["type"] == "error" and sent[-1]["stage"] == "model"
     assert "间隔" in sent[-1]["message"]
+
+
+def test_move_session_project(tmp_path):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+    from yoai_runtime import Runtime
+    from yoai.session import SessionManager
+
+    def load():
+        return SessionManager(tmp_path, model_factory=lambda: None)
+
+    rt = Runtime.__new__(Runtime)
+    rt.sessions = load()
+    session = rt.sessions.create("保留历史")
+    current = rt.sessions.create("当前")
+    rt.sessions._agents[session.id] = object()
+    rt.projects = {"p": object(), "q": object()}
+    rt.tasks, rt.scheduler = {}, None
+    rt._ensure_agent = rt._sync_permission_for_session = Mock()
+    rt._push_snapshot, rt._push_permission_state, rt.send = AsyncMock(), AsyncMock(), AsyncMock()
+
+    def move(sid, pid):
+        asyncio.run(rt.handle(dict(type="session.move", session_id=sid, project_id=pid)))
+
+    move(session.id, "p")
+    assert session.id not in rt.sessions._agents
+    assert load().current.id == current.id
+    assert load().get(session.id).project_id == "p"
+    move(session.id, "missing")
+    assert load().get(session.id).project_id == "p"
+    rt.tasks = {"busy": Mock(done=lambda: False)}
+    move(session.id, "q")
+    assert load().get(session.id).project_id == "p"
+    rt.tasks.clear()
+    move(session.id, "q")
+    assert load().get(session.id).project_id == "q"
+    rt.sessions.current_agent = Mock(side_effect=lambda: (rt.sessions._save_index(), object())[1])
+    move(current.id, "p")
+    assert load().current.mode == "project"
+    assert load().current.project_id == "p"
+    assert rt.send.await_count == 2

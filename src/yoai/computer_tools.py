@@ -58,6 +58,9 @@ _MAX_CAPTURES_KEPT = 40
 _GRID_STEPS = 10
 _MAX_BATCH_STEPS = 30
 _MAX_TYPE_CHARS = 3000
+#: 归一化坐标依赖的截图基准多久算过期（秒）：模型思考/暂停太久后界面可能已变，
+#: 继续按旧截图点击容易点错位置。可用环境变量 YOAI_CAPTURE_MAX_AGE_S 调整。
+_DEFAULT_CAPTURE_MAX_AGE_S = 300.0
 
 _STATE: dict[str, Any] = {"last_capture": None, "estop": False, "out_dir": None}
 _LOCK = threading.Lock()
@@ -106,8 +109,13 @@ def last_capture() -> dict[str, Any] | None:
 
 
 def set_last_capture(meta: dict[str, Any] | None) -> None:
-    """设置最近一次截屏元数据（测试或外部截图注入用）。"""
-    _STATE["last_capture"] = dict(meta) if meta else None
+    """设置最近一次截屏元数据（测试或外部截图注入用）。缺 captured_at 时按当前时间计。"""
+    if not meta:
+        _STATE["last_capture"] = None
+        return
+    cap = dict(meta)
+    cap.setdefault("captured_at", time.time())
+    _STATE["last_capture"] = cap
 
 
 def _json(obj: Any) -> str:
@@ -418,7 +426,11 @@ if IS_WINDOWS:  # pragma: no cover - 平台相关，Windows 上真机运行/本�
         arr = (_INPUT * n)(*inputs)
         sent = _u32().SendInput(n, arr, ctypes.sizeof(_INPUT))
         if sent != n:
-            raise OSError(_win_error("SendInput 未完全发送"))
+            detail = _win_error("SendInput 未完全发送")
+            if sent == 0:
+                detail += ("；可能原因：目标窗口以管理员身份运行（UIPI 拦截）、桌面已锁定，"
+                           "或当前处于 UAC 安全桌面")
+            raise OSError(detail)
 
     _BUTTON_FLAGS = {
         "left": (_MOUSEEVENTF_LEFTDOWN, _MOUSEEVENTF_LEFTUP),
@@ -500,6 +512,15 @@ def normalize_point(x: float, y: float, capture: dict[str, Any]) -> tuple[int, i
     return int(round(px)), int(round(py))
 
 
+def _capture_max_age_s() -> float:
+    """截图基准最长可用时长（秒）；环境变量非法或非正数时回退默认值。"""
+    try:
+        value = float(os.environ.get("YOAI_CAPTURE_MAX_AGE_S", "").strip())
+        return value if value > 0 else _DEFAULT_CAPTURE_MAX_AGE_S
+    except ValueError:
+        return _DEFAULT_CAPTURE_MAX_AGE_S
+
+
 def _resolve_point(x: float, y: float, coord: str) -> tuple[int, int]:
     mode = str(coord or "norm").strip().lower()
     if mode in ("screen", "px", "pixel"):
@@ -508,6 +529,14 @@ def _resolve_point(x: float, y: float, coord: str) -> tuple[int, int]:
         cap = _STATE.get("last_capture")
         if not isinstance(cap, dict):
             raise ValueError("尚无截图基准：请先调用 screen_capture，或改用 coord='screen' 传屏幕像素坐标")
+        captured_at = cap.get("captured_at")
+        if isinstance(captured_at, (int, float)) and captured_at > 0:
+            age = time.time() - float(captured_at)
+            limit = _capture_max_age_s()
+            if age > limit:
+                raise ValueError(
+                    f"最近一次截图已过去 {int(age)} 秒（超过 {int(limit)} 秒时效），界面可能已经变化："
+                    "请先重新调用 screen_capture 获取新截图，再按新基准报归一化坐标")
         return normalize_point(x, y, cap)
     raise ValueError(f"未知 coord 模式：{coord!r}（可用 'norm' 或 'screen'）")
 
@@ -677,7 +706,7 @@ def screen_capture(monitor: int = 0, scale: float = 0.5, grid: bool = True) -> s
 
         meta = {"path": str(path), "left": left, "top": top, "width": width,
                 "height": height, "image_width": new_w, "image_height": new_h,
-                "scale": scale, "monitor": int(monitor)}
+                "scale": scale, "monitor": int(monitor), "captured_at": time.time()}
         _STATE["last_capture"] = meta
         _audit("screen_capture", {"monitor": monitor, "scale": scale, "grid": grid}, True, str(path))
         return _json({
@@ -768,6 +797,7 @@ def mouse_action(action: str, x: int = 0, y: int = 0, x2: int = 0, y2: int = 0,
     if not IS_WINDOWS:
         return _platform_error()
     try:
+        _ensure_dpi_aware()
         if _check_estop():
             return _err("已急停：未执行动作。调用 reset_estop() 或重新发起任务后恢复")
         act = str(action or "").strip().lower()
@@ -855,6 +885,7 @@ def key_action(action: str = "type", text: str = "", keys: str = "") -> str:
     if not IS_WINDOWS:
         return _platform_error()
     try:
+        _ensure_dpi_aware()
         if _check_estop():
             return _err("已急停：未执行动作。调用 reset_estop() 或重新发起任务后恢复")
         act = str(action or "type").strip().lower()
@@ -924,6 +955,7 @@ def window_action(action: str, handle: int = 0, title_contains: str = "") -> str
         return _platform_error()
     detail: dict[str, Any] = {"action": action, "title_contains": title_contains, "handle": handle}
     try:
+        _ensure_dpi_aware()
         if _check_estop():
             return _err("已急停：未执行动作。调用 reset_estop() 或重新发起任务后恢复")
         act = str(action or "").strip().lower()

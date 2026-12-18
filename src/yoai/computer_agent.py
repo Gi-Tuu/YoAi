@@ -29,6 +29,10 @@ _MAX_ACTIONS_PER_TURN = 8
 _DEFAULT_MAX_STEPS = 12
 _DEFAULT_TIME_LIMIT_S = 150
 _MAX_OBS_ELEMENTS = 45
+#: 连续多少轮「界面不变 + 同样的有副作用动作」判定为卡住并停止（防空烧步数/token）。
+_REPEAT_LIMIT = 3
+#: 无副作用的等待/移动类动作不计入卡死判定（等加载、滚过去看看是正常的）。
+_NOOP_TOOLS = ("wait", "move", "scroll")
 
 # 测试/宿主可替换：fn(messages: list[dict]) -> str（模型原始文本）
 _MODEL_CALLER: Callable[[list[dict[str, Any]]], str] | None = None
@@ -332,8 +336,37 @@ def _observe(goal: str, step: int, last_result: str = "",
         lines.append(last_result[:2500])
     lines.append("请输出下一步 JSON。")
     meta = {"fg_title": fg_title, "fg_process": fg_proc, "capture": cap_meta,
+            "fg_handle": int(fg.get("handle") or 0),
             "elements": len(elements), "tree_available": bool(tree.get("ok"))}
     return "\n".join(lines), meta
+
+
+def _focus_guard_enabled() -> bool:
+    """执行动作前是否核对前台窗口没变（默认开；YOAI_COMPUTER_FOCUS_GUARD=0 可关）。"""
+    return os.environ.get("YOAI_COMPUTER_FOCUS_GUARD", "1").strip().lower() not in (
+        "0", "off", "false", "no")
+
+
+def _current_foreground() -> dict[str, Any]:
+    """读取当前前台窗口信息（字段与 _observe 的 obs_meta 对齐）；失败返回空字典。"""
+    info = _jloads(ct.screen_info())
+    fg = info.get("foreground_window") if isinstance(info.get("foreground_window"), dict) else {}
+    return fg
+
+
+def _focus_change_note(obs_meta: dict[str, Any]) -> str:
+    """观察之后前台窗口被切换过则返回说明文本（调用方应放弃本轮动作、重新观察）。"""
+    observed = int(obs_meta.get("fg_handle") or 0)
+    if not observed:
+        return ""
+    fg = _current_foreground()
+    current = int(fg.get("handle") or 0)
+    if not current or current == observed:
+        return ""
+    old_title = str(obs_meta.get("fg_title") or f"窗口 #{observed}")
+    new_title = str(fg.get("title") or f"窗口 #{current}")
+    return (f"前台窗口在决策期间发生了变化（观察时：「{old_title}」，现在：「{new_title}」），"
+            "本轮动作已取消、未执行，避免点到别的窗口。请根据最新观察重新决定下一步。")
 
 
 # ---------------------------------------------------------------------------
@@ -471,6 +504,8 @@ def _run_loop(goal: str, max_steps: int, time_limit_s: float) -> dict[str, Any]:
     failed = False
     reason = ""
     model_failures = 0
+    repeat_sig = ""
+    repeat_count = 0
 
     for step in range(1, max_steps + 1):
         if ct.is_estopped():
@@ -543,6 +578,31 @@ def _run_loop(goal: str, max_steps: int, time_limit_s: float) -> dict[str, Any]:
         trace.append(step_record)
 
         if valid_actions:
+            # 守卫 1：观察后前台窗口被换走（用户切窗、弹窗抢焦点）→ 放弃本轮动作，重新观察，
+            # 避免盲点把点击/输入落到错误窗口。
+            if ct.IS_WINDOWS and _focus_guard_enabled():
+                focus_note = _focus_change_note(obs_meta)
+                if focus_note:
+                    last_result = focus_note
+                    step_record["focus_changed"] = True
+                    continue
+            # 守卫 2：连续多轮「同样的界面 + 同样的有副作用动作」= 卡住，不再空烧步数与 token。
+            side_effect = any(str(a.get("tool", "")).strip().lower() not in _NOOP_TOOLS
+                              for a in valid_actions)
+            if side_effect:
+                obs_fp = f"{obs_meta.get('fg_handle')}|{obs_meta.get('fg_title')}|{obs_meta.get('elements')}"
+                sig = obs_fp + "|" + json.dumps(valid_actions, ensure_ascii=False, sort_keys=True)
+                if sig == repeat_sig:
+                    repeat_count += 1
+                else:
+                    repeat_sig, repeat_count = sig, 1
+                if repeat_count >= _REPEAT_LIMIT:
+                    reason = (f"检测到连续 {repeat_count} 轮界面与动作完全相同且界面无变化"
+                              "（疑似卡住），已自动停止")
+                    step_record["stuck"] = True
+                    break
+            else:
+                repeat_sig, repeat_count = "", 0
             if dropped:
                 last_result = f"注意：有 {dropped} 个动作无效或超出每轮上限被丢弃。\n"
             old_hook = ct._ACTION_HOOK

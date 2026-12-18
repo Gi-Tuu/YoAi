@@ -38,7 +38,21 @@ YoAi 桌面端使用 Tauri 2 官方 updater 插件，从 GitHub Releases 检查�
 
    `publish-release.ps1` 默认要求 `gh` 已登录，会先推送 `vX.Y.Z` tag，再上传资产，并把该版本设为 latest。`latest.json` 同时包含 `windows-x86_64`、`windows-x86_64-nsis`、`windows-x86_64-msi` 三个键。
 
+## 更新失败自动回滚（update_guard）
+
+新版本来不及自证健康就崩溃/白屏时，用户会被卡在打不开的版本上。桌面端内置「更新守卫」自动兜底：
+
+- 前端点击更新、安装前调用 `update_guard_prepare`，在数据目录 `update_guard.json` 写入 `pending`（从哪个版本升到哪个版本、启动尝试次数）。下载/安装失败会调用 `update_guard_cancel` 撤销。
+- 新版本启动后，Rust 侧起看门狗等待 Python runtime 通过 stdio 吐出 `{"type":"ready"}`（即新前端已完成 hello 握手）。默认 60 秒内就绪即视为健康：清掉 pending，`last_update.result=healthy`。可用 `YOAI_UPDATE_HEALTH_TIMEOUT_S` 调整等待秒数。
+- 超时仍未就绪，或新版本连续启动超过 2 次都没有 ready（进程秒退也计入），自动回滚：
+  1. 从 GitHub Release 下载旧版本 `YoAi_{from}_x64-setup.exe` 及同名 `.sig`；
+  2. 用 `tauri.conf.json` 里 updater 的 minisign 公钥验签（与自动更新同一把信任根），验签不过拒绝安装；
+  3. 以 `/P /UPDATE /R` 拉起旧版本 NSIS 安装器并退出当前进程，装完自动重启回旧版本。
+- 回滚结果写入 `last_update`；下次启动 runtime 就绪后，用错误横幅提示一次（`type=error, stage=startup`：「上次自动更新到 vX 未能正常启动，已自动回滚到 vY」）。回滚本身失败也会明确提示原因。
+- 仅 Windows NSIS 安装版支持自动回滚；便携版（`dist\YoAi.exe`）不会走安装器。`update_guard_state` 命令可只读查询当前状态，`update_guard.rs` 内含状态机单测（`cargo test update_guard`）。
+
 ## 本地验证
 
 - 用上一版本运行应用，打开“设置 → 关于 → 检查更新”，应出现新版本横幅/按钮。
 - 点击更新后观察下载进度、NSIS 安装进度和自动重启后的版本号。
+- 回滚演练：安装新版前把 `YOAI_UPDATE_HEALTH_TIMEOUT_S` 设小（如 `5`）并在更新后人为让 runtime 起不来，确认自动降到旧版本并出现提示横幅。

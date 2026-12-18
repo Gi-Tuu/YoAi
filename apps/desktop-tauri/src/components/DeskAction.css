@@ -1,0 +1,18 @@
+.desk-action {width:21px;height:21px;vertical-align:middle;overflow:visible;margin:-3px 5px -2px 0;pointer-events:none}
+.desk-action g {transform-origin:16px 16px}
+.desk-action .da-planet {transform-origin:0 0}
+.da-world,.da-dust,[data-theme=dark] .da-flower,[data-theme=light] .da-planet {opacity:0}
+.desk-action[data-mode=wait] .da-symbol {opacity:0}
+.desk-action[data-mode=wait] .da-world {opacity:1;animation:da-wait 1.2s linear infinite}
+.desk-action[data-mode=wait] .da-dust {animation:da-in .44s ease-out both}
+.desk-action[data-mode=done] .da-world {animation:da-orbit .95s ease-in-out both}
+[data-theme=light] .desk-action[data-mode=done] .da-world {animation-name:da-bloom}
+.desk-action[data-mode=done] .da-dust {animation:da-burst 1s ease-out both}
+.desk-action[data-mode=done] .da-symbol {animation:da-return 1.16s ease-out both}
+@keyframes da-wait {to{transform:rotate(360deg)}}
+@keyframes da-in {from{transform:scale(1.5);opacity:.15}50%{opacity:1}to{transform:scale(.45);opacity:0}}
+@keyframes da-orbit {0%{opacity:0;transform:scale(.42)}25%,64%{opacity:1}55%{transform:scale(1.1) rotate(120deg)}100%{transform:scale(.3) rotate(240deg);opacity:0}}
+@keyframes da-bloom {0%{opacity:.3;transform:scale(.32,.65)}25%{transform:scale(.38);opacity:1}58%{transform:scale(1.18) rotate(28deg);opacity:1}100%{opacity:0;transform:scale(.4) rotate(50deg)}}
+@keyframes da-burst {0%{transform:scale(1.3);opacity:.1}22%{opacity:1}43%{transform:scale(.35) rotate(30deg);opacity:0}57%{opacity:1}100%{transform:scale(1.65) rotate(70deg);opacity:0}}
+@keyframes da-return {0%,52%{opacity:0;transform:scale(.3)}75%{opacity:1;transform:scale(1.25)}100%{transform:scale(1)}}
+@media(prefers-reduced-motion:reduce){.desk-action[data-mode] g {animation:none!important}}

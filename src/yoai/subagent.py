@@ -97,6 +97,27 @@ def subagent_concurrency() -> int:
     return max(1, min(value, MAX_PARALLEL_TASKS))
 
 
+def subagent_retry_enabled() -> bool:
+    """子代理「零副作用失败」（一次工具都没调过，多为瞬时网络/模型错误）自动重试一次；默认开。"""
+    return os.environ.get("YOAI_SUBAGENT_RETRY", "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def partial_progress_note(progress: dict[str, Any] | None) -> str:
+    """超时/取消时把已经发生的事告诉主智能体：调过哪些工具、出了多少文本，避免重复副作用。"""
+    if not isinstance(progress, dict):
+        return ""
+    tools = [str(t) for t in (progress.get("tool_calls") or [])]
+    text = str(progress.get("final_text") or "").strip()
+    lines: list[str] = []
+    if tools:
+        shown = "、".join(tools[-12:])
+        more = f"（共 {len(tools)} 次）" if len(tools) > 12 else ""
+        lines.append(f"超时/中断前已调用工具：{shown}{more}；已执行过的写操作可能已生效，重试前请先核对。")
+    if text:
+        lines.append("中断前已输出的部分结果：\n" + text[:1500])
+    return ("\n" + "\n".join(lines)) if lines else ""
+
+
 def filter_subagent_specs(specs) -> list[Any]:
     return [s for s in specs if getattr(s, "name", "") not in SUBAGENT_EXCLUDED_TOOLS]
 
@@ -176,7 +197,8 @@ def _apply_worktree_patch(root: Path, wt: Path, changed: list[str]) -> tuple[lis
     return list(changed), ""
 
 
-async def _run_isolated_flow(agent, full_task: str, timeout: float):
+async def _run_isolated_flow(agent, full_task: str, timeout: float,
+                             progress: dict[str, Any] | None = None):
     """隔离执行：建 worktree → 按根重建工具跑子任务 → 补丁合并回主工作区。
 
     返回 (result, extra, suffix)。隔离不可用时回退普通执行，extra 如实标注。"""
@@ -188,7 +210,8 @@ async def _run_isolated_flow(agent, full_task: str, timeout: float):
             router=getattr(agent, "_router", None),
             context_max_chars=getattr(agent, "_context_max_chars", None),
             context_max_tokens=getattr(agent, "_context_max_tokens", None),
-            full_schema_budget=getattr(agent, "_full_schema_budget", None)), timeout)
+            full_schema_budget=getattr(agent, "_full_schema_budget", None),
+            progress=progress), timeout)
         return result, {"isolated": False, "isolation_note": note}, \
             f"\n\n[隔离不可用：{note}已在主工作区直接执行，请注意核对改动归属。]"
 
@@ -233,7 +256,8 @@ async def _run_isolated_flow(agent, full_task: str, timeout: float):
             router=getattr(agent, "_router", None),
             context_max_chars=getattr(agent, "_context_max_chars", None),
             context_max_tokens=getattr(agent, "_context_max_tokens", None),
-            full_schema_budget=getattr(agent, "_full_schema_budget", None))
+            full_schema_budget=getattr(agent, "_full_schema_budget", None),
+            progress=progress)
     except BaseException:
         _remove_worktree(root, wt, tmpdir)
         raise
@@ -279,8 +303,12 @@ def _role_model(agent: Any, role: str) -> Any:
 
 async def run_subagent_task(model, specs, task: str, *, policy=None, channel=None,
                             router=None, context_max_chars=None,
-                            full_schema_budget=None, context_max_tokens=None) -> dict[str, Any]:
-    """在隔离上下文里跑完子任务，收集终稿/内部工具调用/错误（无嵌套证据）。"""
+                            full_schema_budget=None, context_max_tokens=None,
+                            progress: dict[str, Any] | None = None) -> dict[str, Any]:
+    """在隔离上下文里跑完子任务，收集终稿/内部工具调用/错误（无嵌套证据）。
+
+    progress: 可选的可变字典；事件到达时同步写入已调用的工具/已产出的文本/错误，
+    超时或取消后调用方仍能读到"中断前做到哪了"。"""
     from yai_core import AgentCore, EventType
     from yai_core.discovery import StaticCatalog
     from yai_core.memory.inmemory import InMemoryStore
@@ -327,6 +355,11 @@ async def run_subagent_task(model, specs, task: str, *, policy=None, channel=Non
 
     result: dict[str, Any] = {"status": "error", "final_text": "",
                               "tool_calls": [], "errors": []}
+    if progress is not None:
+        progress["status"] = "running"
+        progress["tool_calls"] = []
+        progress["errors"] = []
+        progress["final_text"] = ""
     async for event in inner.astream(task):
         data = getattr(event, "data", None) or {}
         etype = getattr(event, "type", None)
@@ -339,6 +372,12 @@ async def run_subagent_task(model, specs, task: str, *, policy=None, channel=Non
                 result["tool_calls"].append(str(tool))
         elif etype == EventType.ERROR:
             result["errors"].append(str(data.get("error", ""))[:300])
+        if progress is not None:
+            # 复制快照，避免超时后调用方看到的是同一对象被后续清空
+            progress["tool_calls"] = list(result["tool_calls"])
+            progress["errors"] = list(result["errors"])
+            progress["final_text"] = str(result["final_text"])
+            progress["status"] = "running" if etype != EventType.DONE else result["status"]
     return result
 
 
@@ -358,13 +397,22 @@ def build_spawn_agent_spec(get_agent) -> Any:
             return refusal
         full_task = f"{str(context).strip()}\n\n{task}" if str(context or "").strip() else task
         timeout = subagent_timeout()
+        progress: dict[str, Any] = {}
         try:
-            result, extra, suffix = await _delegate(
-                agent, full_task, timeout, isolated=bool(isolated))
+            result, extra, suffix = await _delegate_with_retry(
+                agent, full_task, timeout, isolated=bool(isolated), progress=progress)
         except asyncio.TimeoutError:
-            _record_run(agent, task=full_task, status="timeout")
+            _record_run(agent, task=full_task, status="timeout",
+                        tool_calls=progress.get("tool_calls") or [],
+                        final_text=str(progress.get("final_text") or ""))
             return (f"子代理超时（{timeout:g}s 内未完成），子任务可能未做完；"
-                    "请缩短任务、拆小后重试，或改由主智能体直接处理。")
+                    "请缩短任务、拆小后重试，或改由主智能体直接处理。"
+                    + partial_progress_note(progress))
+        except asyncio.CancelledError:
+            _record_run(agent, task=full_task, status="cancelled",
+                        tool_calls=progress.get("tool_calls") or [],
+                        final_text=str(progress.get("final_text") or ""))
+            raise
         except Exception as exc:  # noqa: BLE001 - 结果文本说明，不抛给执行器判失败
             _record_run(agent, task=full_task, status="error", final_text=str(exc))
             return f"子代理执行失败：{type(exc).__name__}: {exc}"
@@ -405,10 +453,12 @@ def build_spawn_agent_spec(get_agent) -> Any:
 
 
 async def _delegate(agent, full_task: str, timeout: float,
-                    isolated: bool = False) -> tuple[dict[str, Any], dict[str, Any], str]:
+                    isolated: bool = False,
+                    progress: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any], str]:
     """统一派发入口：返回 (result, extra, suffix)。isolated 时走 worktree 流程。"""
     if isolated:
-        return await asyncio.wait_for(_run_isolated_flow(agent, full_task, timeout), timeout)
+        return await asyncio.wait_for(
+            _run_isolated_flow(agent, full_task, timeout, progress), timeout)
     result = await asyncio.wait_for(
         run_subagent_task(
             _role_model(agent, "subagent"),
@@ -420,10 +470,49 @@ async def _delegate(agent, full_task: str, timeout: float,
             context_max_chars=getattr(agent, "_context_max_chars", None),
             context_max_tokens=getattr(agent, "_context_max_tokens", None),
             full_schema_budget=getattr(agent, "_full_schema_budget", None),
+            progress=progress,
         ),
         timeout=timeout,
     )
     return result, {}, ""
+
+
+async def _delegate_with_retry(agent, full_task: str, timeout: float, *,
+                               isolated: bool = False,
+                               progress: dict[str, Any] | None = None
+                               ) -> tuple[dict[str, Any], dict[str, Any], str]:
+    """带「零副作用失败重试一次」的派发入口。
+
+    只有子代理一次工具都没调用就失败（多为瞬时网络/模型错误，无副作用）才重试一次；
+    超时、取消、已产生工具调用后的失败都不重试——避免重复副作用和烧 token。"""
+    attempts = 2 if subagent_retry_enabled() else 1
+    for attempt in range(1, attempts + 1):
+        if progress is not None:
+            progress.clear()
+            progress["tool_calls"] = []
+            progress["errors"] = []
+            progress["final_text"] = ""
+        try:
+            result, extra, suffix = await _delegate(
+                agent, full_task, timeout, isolated=isolated, progress=progress)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            raise
+        except Exception:  # noqa: BLE001 - 瞬时异常（网络等）允许再试一次
+            if attempt < attempts:
+                if progress is not None:
+                    progress["retry"] = attempt
+                continue
+            raise
+        failed = result.get("status") != "ok"
+        if (failed and not result.get("tool_calls") and result.get("errors")
+                and attempt < attempts):
+            if progress is not None:
+                progress["retried"] = True
+            continue
+        if progress is not None:
+            progress["attempts"] = attempt
+        return result, extra, suffix
+    raise RuntimeError("子代理重试次数耗尽")  # pragma: no cover - 循环内必定返回或抛出
 
 
 def _normalize_parallel_tasks(tasks) -> tuple[list[tuple[str, str, bool]] | None, str]:
@@ -469,13 +558,22 @@ def build_spawn_agents_spec(get_agent) -> Any:
 
         async def one(index: int, task: str, context: str, isolated: bool) -> str:
             full_task = f"{context}\n\n{task}" if context else task
+            progress: dict[str, Any] = {}
             async with semaphore:
                 try:
-                    result, extra, suffix = await _delegate(
-                        agent, full_task, timeout, isolated=isolated)
+                    result, extra, suffix = await _delegate_with_retry(
+                        agent, full_task, timeout, isolated=isolated, progress=progress)
                 except asyncio.TimeoutError:
-                    _record_run(agent, task=full_task, status="timeout")
-                    return f"[{index}] ✗ 子代理超时（{timeout:g}s 内未完成），该子任务可能未做完。"
+                    _record_run(agent, task=full_task, status="timeout",
+                                tool_calls=progress.get("tool_calls") or [],
+                                final_text=str(progress.get("final_text") or ""))
+                    return (f"[{index}] ✗ 子代理超时（{timeout:g}s 内未完成），该子任务可能未做完。"
+                            + partial_progress_note(progress).replace("\n", "\n    "))
+                except asyncio.CancelledError:
+                    _record_run(agent, task=full_task, status="cancelled",
+                                tool_calls=progress.get("tool_calls") or [],
+                                final_text=str(progress.get("final_text") or ""))
+                    raise
                 except Exception as exc:  # noqa: BLE001 - 逐项说明，不拖累其余项
                     _record_run(agent, task=full_task, status="error", final_text=str(exc))
                     return f"[{index}] ✗ 子代理失败：{type(exc).__name__}: {exc}"

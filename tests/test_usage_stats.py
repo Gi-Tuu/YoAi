@@ -86,6 +86,15 @@ def test_usage_report_windows_and_tool_fallback(tmp_path):
 
     assert len(report["daily"]) == 14
     assert report["daily"][-1]["date"] == "2026-12-17"
+    heat = report["calendar"]
+    assert len(heat) == 25 * 7 + 4
+    assert datetime.fromisoformat(heat[0]["date"]).weekday() == 0
+    assert heat[-1]["date"] == "2026-12-17"
+    assert heat[0]["tokens"] == 0
+    assert heat[0]["models"] == []
+    assert heat[-1]["models"] == [{"label": "model-a", "tokens": 1500}, {"label": "model-b", "tokens": 500}]
+    assert heat[-1]["sessions"] == [{"label": "会话一", "tokens": 2000}]
+    assert [day["tokens"] for day in heat[-14:]] == [day["tokens"] for day in report["daily"]]
     assert report["daily"][-1]["tokens"] == 2000
     assert report["daily"][-2]["tokens"] == 200
     assert report["daily"][-11]["date"] == "2026-12-07"

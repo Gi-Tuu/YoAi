@@ -3,7 +3,7 @@
   inset: 0;
   z-index: 1000;
   display: grid;
-  grid-template-columns: clamp(194px,21vw,232px) minmax(0, 1fr);
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
   background: var(--bg);
   color: var(--ink);
 }
@@ -12,13 +12,13 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 28px 16px 20px;
-  border-right: 1px solid var(--rule);
-  background: color-mix(in srgb, var(--surface) 62%, var(--bg));
-  overflow-y: auto;
+  background:var(--surface);
+  overflow:hidden;
   scrollbar-width: none;
 }
-.settings-nav::-webkit-scrollbar { display: none; }
+.settings-list-inner {padding:26px 0 30px 21px;display:flex;flex-direction:column}
+.settings-list-inner .settings-search {margin-right:12px}
+.settings-page .settings-detail-bar {padding-right:48px}
 
 .settings-back {
   align-self: flex-start;
@@ -277,7 +277,7 @@
 .settings-empty button:hover { border-color: var(--accent); color: var(--accent); }
 
 @media (max-width: 820px) {
-  .settings-page { grid-template-columns: 168px minmax(0, 1fr); }
+
   .settings-content-inner { width: calc(100% - 40px); padding-top: 32px; }
   .settings-row { gap: 16px; padding: 16px 17px; }
   .settings-row-control { max-width: 50%; }
@@ -311,7 +311,7 @@
   .boundary-summary {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:820px){
-  .settings-nav {padding:20px 9px}
+
   .settings-pins button {padding:8px;gap:5px}
   .settings-row:has(.settings-themes){flex-wrap:wrap}
   .settings-row-control:has(.settings-themes) {max-width:none}

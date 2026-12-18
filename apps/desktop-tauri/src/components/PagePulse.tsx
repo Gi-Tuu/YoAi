@@ -12,7 +12,7 @@ const signals = {
 export type PageId = keyof typeof signals;
 
 // 在 React 切换页面前保留原有排版。cloneNode 不复制滚动位置或事件监听器。
-function freezePage(area: HTMLElement) {
+export function freezePage(area: HTMLElement) {
   const copy = area.cloneNode(false) as HTMLElement;
   const offsets: Array<[Element, number, number]> = [];
   for (const child of area.children) {
@@ -35,7 +35,7 @@ function freezePage(area: HTMLElement) {
 
 interface Pulse { id: number; y: number; waiting: boolean; frozen: ReturnType<typeof freezePage> }
 
-function PreviousPage({ frozen }: Pick<Pulse, "frozen">) {
+export function PreviousPage({ frozen }: Pick<Pulse, "frozen">) {
   const host = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     host.current!.replaceChildren(frozen.copy);

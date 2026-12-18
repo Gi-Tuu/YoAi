@@ -2,6 +2,7 @@
 //! 不碰 Agent Core 语义——只是 JSONL 管道 + 生命周期管理。
 
 mod panels;
+mod update_guard;
 mod workbench;
 
 use std::io::{BufRead, BufReader, Write};
@@ -194,7 +195,7 @@ fn clean_display_path(p: PathBuf) -> PathBuf {
 }
 
 /// runtime 数据目录：环境变量优先；便携版用 exe/resources 同级 output；安装版落用户 AppData。
-fn resolve_data_dir(app: &tauri::AppHandle) -> PathBuf {
+pub(crate) fn resolve_data_dir(app: &tauri::AppHandle) -> PathBuf {
     if let Ok(env) = std::env::var("YOAI_DATA_DIR") {
         let trimmed = env.trim();
         if !trimmed.is_empty() {
@@ -275,6 +276,7 @@ fn spawn_runtime(app: &tauri::AppHandle, state: &RuntimeState) -> Result<(), Str
 
     // stdout 读线程：每行 JSON → emit 到前端（后台接收与前台渲染分离）
     let emitter = app.clone();
+    let guard_app = app.clone();
     std::thread::spawn(move || {
         let reader = BufReader::new(stdout);
         for line in reader.lines() {
@@ -282,6 +284,10 @@ fn spawn_runtime(app: &tauri::AppHandle, state: &RuntimeState) -> Result<(), Str
                 Ok(line) if line.trim().is_empty() => continue,
                 Ok(line) => {
                     if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
+                        // runtime 吐出 ready = 前端 hello 握手成功 = 新版本启动健康，更新守卫放行。
+                        if value.get("type").and_then(|v| v.as_str()) == Some("ready") {
+                            update_guard::mark_healthy(&guard_app);
+                        }
                         let _ = emitter.emit("runtime://message", value);
                     } else {
                         let _ = emitter.emit("runtime://message", serde_json::json!({
@@ -848,10 +854,14 @@ pub fn run() {
                 eprintln!("[data] schema migration failed: {e}");
             }
             let state = app.state::<RuntimeState>();
-            if let Err(e) = spawn_runtime(app.handle(), &state) {
-                let _ = app.handle().emit("runtime://message", serde_json::json!({
-                    "v": 1, "type": "error", "stage": "startup", "message": e
-                }));
+            // 自动更新回滚守卫：有新版本待健康确认就起看门狗 / 连续失败则立即回滚（此时不再拉起 runtime）。
+            let start_runtime = update_guard::on_startup(app.handle());
+            if start_runtime {
+                if let Err(e) = spawn_runtime(app.handle(), &state) {
+                    let _ = app.handle().emit("runtime://message", serde_json::json!({
+                        "v": 1, "type": "error", "stage": "startup", "message": e
+                    }));
+                }
             }
             workbench::prewarm(app.handle().clone());
             create_overlay_windows(app.handle());
@@ -953,7 +963,10 @@ pub fn run() {
             export_diagnostics,
             overlay_read_state,
             overlay_control,
-            overlay_set_interactive
+            overlay_set_interactive,
+            update_guard::update_guard_prepare,
+            update_guard::update_guard_cancel,
+            update_guard::update_guard_state
         ])
         .build(tauri::generate_context!())
         .expect("YoAi Tauri 启动失败")

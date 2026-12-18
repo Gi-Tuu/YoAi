@@ -272,12 +272,42 @@ interface QueuedMessage {
   payload: string;
 }
 
+// 待发送队列（“排队中”气泡）落盘：崩溃/更新重启后还能接着发；最多恢复 20 条。
+const QUEUE_STORE_KEY = "yoai-pending-queue";
+const QUEUE_STORE_MAX = 20;
+
+function loadPendingQueue(): QueuedMessage[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(QUEUE_STORE_KEY) || "[]");
+    if (!Array.isArray(raw)) return [];
+    const items: QueuedMessage[] = [];
+    for (const row of raw) {
+      if (!row || typeof row !== "object") continue;
+      const rec = row as Partial<QueuedMessage>;
+      const id = String(rec.id || "");
+      const text = String(rec.text || "");
+      if (!id || !text) continue;
+      items.push({ id, text, payload: String(rec.payload || text) });
+    }
+    return items.slice(0, QUEUE_STORE_MAX);
+  } catch {
+    return [];
+  }
+}
+
+function savePendingQueue(items: QueuedMessage[]): void {
+  try {
+    if (items.length) localStorage.setItem(QUEUE_STORE_KEY, JSON.stringify(items.slice(0, QUEUE_STORE_MAX)));
+    else localStorage.removeItem(QUEUE_STORE_KEY);
+  } catch { /* 忽略存储失败 */ }
+}
+
 export default function App() {
   const [msgs, setMsgs] = useState<RuntimeMsg[]>([]);
   const [revealId, setRevealId] = useState("");
   const [motion,setMotion] = useState(() => localStorage.getItem("yoai-chat-motion") !== "off");
   const [input, setInput] = useState("");
-  const [pending, setPending] = useState<QueuedMessage[]>([]);
+  const [pending, setPending] = useState<QueuedMessage[]>(() => loadPendingQueue());
   const [queueSlot,setQueueSlot] = useState<HTMLDivElement|null>(null);
   const [paused,setPaused] = useState(false);
   const [queueBurst, setQueueBurst] = useState(0);
@@ -299,7 +329,8 @@ export default function App() {
   const changingWindow = useRef(false);
   const [page, setPage] = useState<PageId>("chat");
   const [panelCovered, setPanelCovered] = useState(false);   // 对话被放大的工作面板盖住
-  const [settingsTarget,openSettings]=useState<Destination|null>(null);
+  const [archiveTarget,setArchiveTarget]=useState<string>();
+  const [settingsTarget,setSettingsTarget]=useState<Destination|null>(null);
   const settingsOpen=settingsTarget!==null;
   const { begin: pulse, layer: pulseLayer } = usePagePulse();
   const [pins,setPins]=useState(savedPins);
@@ -325,6 +356,30 @@ export default function App() {
   >(null);
   const [theme, applyTheme] = useTheme();
   const themeTransitioningRef = useRef(false);
+  const settingsTurn=useRef(0);
+  function openSettings(target:Destination|null,after?:()=>void){
+    const id=++settingsTurn.current;
+    const commit=()=>{
+      if(id!==settingsTurn.current)return;
+      setSettingsTarget(target);
+      after?.();
+    };
+    const doc=document as Document & {startViewTransition?:(fn:()=>void)=>{finished:Promise<void>}};
+    if(!motion||!doc.startViewTransition||window.matchMedia?.("(prefers-reduced-motion: reduce)").matches){
+      commit();
+      return;
+    }
+    const root=doc.documentElement;
+    const launcher=document.querySelector(".settings-gear")?.getBoundingClientRect();
+    root.style.setProperty("--launcher-x",(launcher?launcher.left+launcher.width/2:80)+"px");
+    root.style.setProperty("--launcher-y",(launcher?launcher.top+launcher.height/2:innerHeight-80)+"px");
+    root.dataset.settingsTurn=target?"open":"close";
+    const cleanup=()=>{if(settingsTurn.current===id)delete root.dataset.settingsTurn};
+    try{
+      const transition=doc.startViewTransition(()=>flushSync(commit));
+      void transition.finished.then(cleanup,cleanup);
+    }catch{cleanup();commit()}
+  }
   const toggleThemeFromSun = useCallback((origin: { x: number; y: number }) => {
     if (themeTransitioningRef.current) return;
     const next = theme === "light" ? "dark" : "light";
@@ -363,6 +418,7 @@ export default function App() {
   // 快照增量消费 + 会话切换检测
   const procRef = useRef(0);
   const currentIdRef = useRef("");
+  const railScrollRef = useRef<HTMLDivElement>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const contextBarRef = useRef<HTMLButtonElement>(null);
   const composerRef = useRef<ComposerEditorHandle | null>(null);
@@ -639,10 +695,15 @@ export default function App() {
     });
   },[runningRun,startTurn]);
 
+  // 待发送队列落盘：每次增删改/排序/出队后同步写 localStorage。
+  useEffect(()=>{ savePendingQueue(pending); },[pending]);
+
   // 只有主窗负责出队。编辑期间冻结自动发送，附件原文不进入独立窗口。
+  // 必须等 runtime 握手完成（ready）再出队，避免把恢复出来的排队消息发进未就绪的通道。
   useEffect(()=>{
-    if(!working && !paused && !editingQueuedId && pending[0]) dispatchQueued(pending[0]);
-  },[working,paused,editingQueuedId,pending,dispatchQueued]);
+    if(!ready || !pending[0] || working || paused || editingQueuedId) return;
+    dispatchQueued(pending[0]);
+  },[ready,working,paused,editingQueuedId,pending,dispatchQueued]);
   const queueView=useMemo(()=>({
     items:pending.map(({id,text})=>({id,text})),paused,editing:editingQueuedId,draft:editingQueuedText,motion
   }),[pending,paused,editingQueuedId,editingQueuedText,motion]);
@@ -934,6 +995,19 @@ export default function App() {
     );
   }
 
+  const horizon = (<div className="toc-colophon">
+          <div aria-hidden="true" className={theme === "dark" ? "horizon-stars" : "horizon-geese"}>
+            {theme === "dark"
+              ? HORIZON_STARS.map((star, i) =>
+                  <i key={i} style={{ left: star.left, top: star.top, animationDelay: star.animationDelay }} />)
+              : [[62,14,18],[43,24,14],[27,16,10]].map(([left,top,width],i) =>
+                  <svg key={i} viewBox="0 0 28 14" width={width} style={{left:left+"%",top:top+"%"}}>
+                    <path style={{animationDelay:-i*.64+"s"}} d="M0 1Q8 2 14 9Q20 2 28 5Q19 5 15 13Q13 14 12 11Q9 5 0 1"/>
+                  </svg>)}
+          </div>
+          <InkSun dark={theme === "dark"} onToggle={toggleThemeFromSun} />
+        </div>);
+  const windowControls = <WindowControls onError={setErr} onFloat={() => void setCapsuleMode(true)} disabled={awaitingApproval} />;
   return (
     <div className="app-shell" data-launch-ready={ready || !!err}
          data-panel-covered={panelCovered ? "true" : undefined}>
@@ -945,7 +1019,9 @@ export default function App() {
           <SidebarClock />
         </div>
 
-        <div className="toc-body">
+        <div className="rail-scroll">
+          <div id="rail-list" className="rail-viewport" ref={railScrollRef}>
+          <div className="toc-body">
           <ProjectPanel projects={snap?.projects??[]} sessions={sessions}
             currentSessionId={snap?.current_id??""} ready={ready} busy={busy}
             onError={setErr} onNew={(source,request)=>enterSession("new",source,request)}
@@ -954,28 +1030,20 @@ export default function App() {
               ?{kind,sessionId:s.id,initial:s.name}
               :{kind,sessionId:s.id,name:s.name})}>
             {page!=="chat"&&<button className="rail-link" onClick={e=>navigate("chat",e.currentTarget)}>← 返回对话</button>}
-            <Shortcuts pins={pins} page={page} weak={navFlags.weak} schedulerOff={navFlags.schedulerOff}
+            <Shortcuts pins={pins} reorder={setPins} page={page} weak={navFlags.weak} schedulerOff={navFlags.schedulerOff}
               offlineDemo={offlineDemo} go={(id,source)=>isWorkspace(id)?navigate(id,source):openSettings(id)}/>
           </ProjectPanel>
+          </div>
+          </div>
+          <OrbitScroll viewport={railScrollRef} controls="rail-list" label="侧栏滚动条"/>
         </div>
         <SettingsGear onClick={()=>openSettings("general")} />
-        <div className="toc-colophon">
-          <div aria-hidden="true" className={theme === "dark" ? "horizon-stars" : "horizon-geese"}>
-            {theme === "dark"
-              ? HORIZON_STARS.map((star, i) =>
-                  <i key={i} style={{ left: star.left, top: star.top, animationDelay: star.animationDelay }} />)
-              : [[62,14,18],[43,24,14],[27,16,10]].map(([left,top,width],i) =>
-                  <svg key={i} viewBox="0 0 28 14" width={width} style={{left:left+"%",top:top+"%"}}>
-                    <path style={{animationDelay:-i*.64+"s"}} d="M0 1Q8 2 14 9Q20 2 28 5Q19 5 15 13Q13 14 12 11Q9 5 0 1"/>
-                  </svg>)}
-          </div>
-          <InkSun dark={theme === "dark"} onToggle={toggleThemeFromSun} />
-        </div>
+        {horizon}
       </nav>
 
       <div className="main-col" {...(settingsOpen?{inert:""}:{})}>
         <div className="window-drag-strip" data-tauri-drag-region aria-hidden="true" />
-        <WindowControls onError={setErr} onFloat={() => void setCapsuleMode(true)} disabled={awaitingApproval} />
+        {!settingsOpen&&windowControls}
 
         {err ? (
           <div className="error-bar" role="alert">
@@ -1261,7 +1329,7 @@ export default function App() {
         )}
 
         {page === "comms" && <CommsPage />}
-        {page === "galaxy" && <GalaxyPage dark={theme==="dark"} weak={navFlags.weak} />}
+        {page === "galaxy" && <GalaxyPage target={archiveTarget} onLocated={()=>setArchiveTarget(undefined)} dark={theme==="dark"} weak={navFlags.weak} />}
         {page === "schedule" && (
           <SchedulerPage onOpenSession={sid => enterSession(sid)} />
         )}
@@ -1294,14 +1362,15 @@ export default function App() {
                      onOk={() => { void ipc.deleteSession(dialog.sessionId); setDialog(null); }} />
       )}
       {settingsOpen && (
-        <SettingsPage
+        <SettingsPage horizon={horizon} windowControls={windowControls}
+          onLocate={id=>openSettings(null,()=>{setArchiveTarget(id);setPage("galaxy")})}
           initialTarget={settingsTarget} pins={pins} onTogglePin={togglePin}
           theme={theme} onTheme={applyTheme}
           motion={motion} onMotion={next=>{
             setMotion(next);
             localStorage.setItem("yoai-chat-motion",next?"on":"off");
           }}
-          onSession={sid=>{openSettings(null);enterSession(sid)}}
+          onSession={sid=>openSettings(null,()=>enterSession(sid))}
           onClose={()=>openSettings(null)}
           modelLabel={currentModelLabel}
           modelCount={modelOptions.filter(m => m.id !== "demo").length || modelOptions.length}

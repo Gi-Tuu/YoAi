@@ -9,6 +9,7 @@ import asyncio
 import inspect
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -86,6 +87,23 @@ def test_resolve_point_requires_capture_only_for_norm():
     assert ct._resolve_point(500, 1000, "norm") == (510, 520)
     with pytest.raises(ValueError):
         ct._resolve_point(1, 1, "bogus")
+
+
+def test_norm_coords_reject_stale_capture(monkeypatch):
+    """截图基准过期后 norm 坐标报错要求重新截屏；screen 像素坐标与新鲜截图不受影响。"""
+    ct.set_last_capture({"left": 0, "top": 0, "width": 1000, "height": 500,
+                         "captured_at": time.time() - 301})
+    with pytest.raises(ValueError) as ei:
+        ct._resolve_point(500, 500, "norm")
+    assert "300" in str(ei.value) or "时效" in str(ei.value)
+    assert ct._resolve_point(10, 20, "screen") == (10, 20)
+    # 环境变量可放大时效
+    monkeypatch.setenv("YOAI_CAPTURE_MAX_AGE_S", "1000")
+    assert ct._resolve_point(500, 500, "norm") == (500, 250)
+    monkeypatch.delenv("YOAI_CAPTURE_MAX_AGE_S")
+    # 重新注入新截图（缺 captured_at 按当前时间计）后恢复可用
+    ct.set_last_capture({"left": 0, "top": 0, "width": 1000, "height": 500})
+    assert ct._resolve_point(500, 500, "norm") == (500, 250)
 
 
 def test_platform_guard_returns_honest_error(monkeypatch):

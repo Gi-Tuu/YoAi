@@ -9,7 +9,7 @@ export const mainEntries = [
 
 export const shortcuts = [
   {id:"model",label:"模型",hint:"模型配置"},
-  {id:"usage",label:"用量",hint:"运行观察与成本"},
+  {id:"usage",label:"用量",hint:"用量趋势与运行详情"},
   {id:"mcp",label:"MCP",hint:"MCP 扩展"},
   {id:"skill",label:"技能",hint:"技能包"},
   {id:"meta",label:"元策略",hint:"元策略与自我进化"},

@@ -448,6 +448,55 @@ def test_password_focus_refuses_typing(monkeypatch):
     assert not rec.flat
 
 
+def test_loop_focus_guard_skips_actions_when_foreground_changed(monkeypatch):
+    """观察后前台窗口被切走：本轮动作不执行，提示模型重新观察。"""
+    _patch_desktop(monkeypatch)
+    batches: list = []
+    monkeypatch.setattr(ct, "computer_batch", lambda steps: (batches.append(steps), "{}")[1])
+    monkeypatch.setattr(ca, "_current_foreground", lambda: {"handle": 2, "title": "别的窗口"})
+    prompts: list[str] = []
+
+    def model(messages):
+        prompts.append(messages[-1]["content"])
+        return json.dumps({"thought": "点", "actions": [
+            {"tool": "click", "x": 1, "y": 1, "coord": "screen"}], "done": False})
+
+    ca.set_model_caller(model)
+    res = json.loads(computer_task("x", max_steps=2, time_limit_s=30))
+    assert batches == [] and res["ok"] is False
+    assert any(t.get("focus_changed") for t in res["trace"])
+    assert "前台窗口在决策期间发生了变化" in prompts[1]
+
+    # 关闭守卫后照常执行
+    monkeypatch.setenv("YOAI_COMPUTER_FOCUS_GUARD", "0")
+    res2 = json.loads(computer_task("x", max_steps=2, time_limit_s=30))
+    assert len(batches) == 2 and not any(t.get("focus_changed") for t in res2["trace"])
+
+
+def test_loop_stops_when_same_side_effect_action_repeats_unchanged(monkeypatch):
+    """界面不变且重复同一个有副作用动作 → 判定卡住提前停止，不再空烧步数。"""
+    _patch_desktop(monkeypatch)
+    batches: list = []
+    monkeypatch.setattr(ct, "computer_batch", lambda steps: (batches.append(steps), json.dumps(
+        {"ok": True, "executed": 1, "total": 1, "results": []}))[1])
+    ca.set_model_caller(lambda m: json.dumps({"thought": "点保存", "actions": [
+        {"tool": "click", "x": 9, "y": 9, "coord": "screen"}], "done": False}))
+    res = json.loads(computer_task("x", max_steps=6, time_limit_s=30))
+    assert res["ok"] is False and "疑似卡住" in res["reason"]
+    assert res["steps"] == 3 and len(batches) == 2  # 第 3 轮识别为重复后不再执行
+
+
+def test_loop_wait_action_does_not_trip_stuck_guard(monkeypatch):
+    """等待类动作不参与卡死判定（由步数上限兜底）。"""
+    _patch_desktop(monkeypatch)
+    monkeypatch.setattr(ct, "computer_batch", lambda steps: json.dumps(
+        {"ok": True, "executed": 1, "total": 1}))
+    ca.set_model_caller(lambda m: json.dumps({"thought": "等", "actions": [
+        {"tool": "wait", "seconds": 0}], "done": False}))
+    res = json.loads(computer_task("x", max_steps=4, time_limit_s=30))
+    assert "达到步数上限 4" in res["reason"] and res["steps"] == 4
+
+
 def test_collect_uia_nodes_marks_password():
     rect = type("R", (), {"left": 0, "top": 0, "right": 100, "bottom": 30})()
 

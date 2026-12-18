@@ -1,0 +1,117 @@
+/* Settings share the same reveal contour as the conversation workspace. */
+.settings-stage {min-width:0;min-height:0;width:100%;height:100%;container:settings / inline-size}
+.settings-stage > main {height:100%;box-sizing:border-box}
+.settings-page .settings-sweep {left:var(--rail-w);animation-duration:580ms;z-index:1}
+.settings-sweep > i {animation-duration:580ms}
+.settings-sweep .pulse-previous {pointer-events:none}
+.settings-page {--tone:var(--wave-ink);--wash:color-mix(in srgb,var(--tone) 8%,var(--bg))}
+[data-theme=dark] .settings-page {--tone:#e6ac88;--wash:#29201b}
+.settings-stage .settings-content-inner {width:min(820px,calc(100% - clamp(40px,10cqw,116px)));padding-top:clamp(24px,5cqw,54px)}
+.settings-stage .settings-head {position:relative;padding:12px 0 20px;border-bottom:1px solid var(--rule);margin-bottom:6px;isolation:isolate}
+.settings-head .settings-illustration {position:absolute;z-index:-1;right:0;bottom:0;width:min(42%,260px);color:var(--tone);pointer-events:none;mask-image:linear-gradient(#000 72%,transparent)}
+.settings-illustration svg {width:100%;display:block}
+[data-theme=dark] .settings-illustration {
+  background:radial-gradient(ellipse 39% 50% at 60% 50%,#da875936,transparent 99%);
+  mask-image:none;
+}
+@property --satellite-angle {syntax:"<angle>";inherits:true;initial-value:145deg}
+.orbit-moon {
+  transform:translate(calc(72px * cos(var(--satellite-angle))),calc(12px * sin(var(--satellite-angle))))
+            scale(calc(1 + .17 * sin(var(--satellite-angle))));
+  filter:drop-shadow(0 0 3px #ffac6977);
+}
+.orbit-moon.rear {opacity:0}
+@keyframes satellite-turn {from{--satellite-angle:0deg}to{--satellite-angle:360deg}}
+@keyframes satellite-depth {0%{opacity:1}50%,100%{opacity:0}}
+@keyframes satellite-behind {0%{opacity:0}50%,100%{opacity:1}}
+@keyframes spark-pulse {0%,100%{opacity:.23}45%{opacity:1}72%{opacity:.5}}
+@media(prefers-reduced-motion:no-preference){
+  .night-orbit[data-motion=true] .orbit-spark {animation:spark-pulse ease-in-out infinite}
+  .night-orbit[data-motion=true] .orbit-moon {
+    animation:satellite-turn 15s linear -6s infinite,satellite-depth 15s steps(1,end) -6s infinite;
+  }
+  .night-orbit[data-motion=true] .orbit-moon.rear {animation-name:satellite-turn,satellite-behind}
+}
+.settings-stage .settings-card {background:none;border:none;border-radius:0;overflow:visible}
+.settings-stage .settings-row {padding:22px 0;gap:16px}
+.settings-stage .settings-row-desc {max-width:48em;line-height:1.75}
+.settings-stage .settings-row-title {font-size:16px}
+.settings-stage .settings-value {overflow-wrap:anywhere}
+.settings-stage .settings-pins {grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:6px 10px}
+.settings-stage .settings-pins button {border-color:transparent;padding:9px 8px;background:transparent;color:var(--dim);transition:background .2s,color .2s}
+.settings-stage .settings-pins button:hover {background:var(--surface);color:var(--ink)}
+.settings-stage .settings-pins button span {display:grid;place-items:center;border-radius:50%;width:20px;height:20px;line-height:1;font-size:13px}
+.settings-stage .settings-pins button[aria-pressed=true],.settings-stage .settings-themes button[aria-pressed=true] {color:var(--tone);background:var(--wash);border-color:transparent}
+.settings-stage .settings-pins button[aria-pressed=true] span {color:var(--bg);background:var(--tone);font-variant-numeric:tabular-nums}
+.settings-stage .settings-switch.is-on {background:var(--tone)}
+.settings-stage .settings-switch span {transition:transform .36s cubic-bezier(.23,1.58,.4,1),scale .16s}
+.settings-stage .settings-switch:active:not(:disabled) span {scale:1.13 .88}
+.settings-stage .settings-select {border-radius:9px;background-color:var(--surface)}
+/* Cover the fractional pixel left by the masked scrolling layer at desktop scaling. */
+.settings-page .settings-stage {background:var(--bg);box-shadow:-1px 0 var(--bg)}
+.settings-nav .settings-nav-item {border:none;padding:10px 12px}
+.settings-stage .settings-row.current-model {display:grid;grid-template-columns:minmax(0,1fr);gap:7px}
+.current-model .settings-row-title {color:var(--dim);font:500 13px/1.5 var(--font)}
+.current-model .settings-row-control {max-width:100%;min-width:0}
+.current-model .settings-value {max-width:100%;text-align:left;overflow-wrap:anywhere;font:600 clamp(16px,2.4cqw,20px)/1.5 var(--font);color:var(--ink);user-select:text}
+.current-model .settings-row-desc {margin:0}
+.settings-stage .settings-detail-bar {display:flex;flex-wrap:wrap;gap:8px;padding:21px 48px 12px 20px}
+.settings-pair {display:flex;padding:3px;background:var(--surface);border-radius:12px}
+.settings-detail .settings-pair button {border:0;background:none;color:var(--dim);padding:6px 15px}
+.settings-detail .settings-pair button[aria-current] {background:var(--bg);color:var(--tone);box-shadow:0 1px 5px #0002}
+.settings-detail[data-pane=model] > .usage-page,.settings-detail[data-pane=usage] > .model-config-page {display:none}
+.settings-detail :is(.model-config-page,.usage-page) {min-width:0;overflow:auto;container:management / inline-size;padding:clamp(16px,3cqw,38px);scrollbar-width:thin}
+.settings-detail :is(.boundary-head,.usage-head) {align-items:center;flex-wrap:wrap;gap:10px}
+.settings-detail .model-config-state {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding:14px 18px;background:var(--wash);color:var(--tone);border:0;border-radius:12px;overflow-wrap:anywhere}
+.provider-health {font:13px var(--font);color:var(--dim)}
+.settings-detail .provider-sidebar {background:none;border:none;min-width:0}
+.settings-detail .provider-sidebar-head {border:0;padding:4px 0 12px}
+.settings-detail .provider-list {gap:9px;padding-right:4px}
+.settings-detail .provider-item {border:1px solid var(--rule);border-radius:13px;background:var(--surface);padding:13px;gap:10px;transition:background .18s,border-color .18s}
+.settings-detail .provider-item.is-selected {border-color:var(--tone);background:var(--wash)}
+.settings-detail .provider-name {overflow-wrap:anywhere;flex-wrap:wrap}
+.settings-detail .provider-meta {max-width:100%}
+.settings-detail .provider-item-actions {flex-wrap:wrap;gap:8px}
+.settings-detail :is(.model-config-editor,.fp-schedule-card,.orchestration-card,.usage-card,.usage-table-wrap) {border-radius:14px;min-width:0}
+.settings-detail .model-config-editor {padding:clamp(14px,2.4cqw,26px)}
+.settings-detail .model-config-page :is(input,select,button:not(.settings-switch)) {border-radius:8px}
+.settings-detail .model-config-actions [aria-busy=true]::before {content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px;background:var(--tone);animation:probe 1s ease-in-out infinite alternate}
+@keyframes probe {from{opacity:.35;scale:.7}to{opacity:1;scale:1.2}}
+.settings-detail .usage-summary {background:linear-gradient(115deg,var(--wash),var(--surface));border:0;border-radius:15px;padding:8px 0;gap:6px 0}
+.settings-detail .usage-stat {border:none;overflow-wrap:anywhere}
+.settings-detail .usage-stat-wide b {color:var(--tone)}
+.settings-detail .usage-section-head {flex-wrap:wrap;gap:6px}
+.settings-detail .usage-windows {border-radius:9px;overflow:hidden}
+@container management (max-width:920px){
+  .usage-page .usage-summary {grid-template-columns:repeat(4,minmax(0,1fr))}
+  .usage-page .usage-stat-wide {grid-column:1/-1}
+}
+@container management (max-width:640px){
+  .usage-page .usage-summary {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .model-config-editor .model-config-grid {grid-template-columns:1fr}
+}
+@container settings (max-width:530px){
+  .settings-stage .settings-row {flex-wrap:wrap;gap:10px}
+  .settings-stage .settings-row-control {max-width:100%}
+  .settings-stage .settings-row-control:has(.settings-pins) {width:100%}
+  .settings-stage .settings-head p {max-width:62%}
+  .settings-detail .settings-pair {order:3}
+  .settings-detail .settings-pair button {padding-inline:10px}
+}
+@media(prefers-reduced-motion:reduce){
+  .settings-stage .settings-switch span,.settings-stage .settings-pins button {transition:none}
+  .settings-detail .model-config-actions [aria-busy=true]::before {animation:none}
+}
+
+/* Settings expand from their launcher and close to the same point. */
+:root[data-settings-turn]::view-transition-new(root) {animation:none}
+:root[data-settings-turn=open]::view-transition-new(root) {
+  animation:settings-iris 480ms cubic-bezier(.2,.72,.24,1) both;
+}
+:root[data-settings-turn=close]::view-transition-old(root) {
+  z-index:1;animation:settings-iris 360ms cubic-bezier(.24,.72,.28,1) reverse both;
+}
+@keyframes settings-iris {
+  from {clip-path:circle(0 at var(--launcher-x) var(--launcher-y))}
+  to {clip-path:circle(145vmax at var(--launcher-x) var(--launcher-y))}
+}

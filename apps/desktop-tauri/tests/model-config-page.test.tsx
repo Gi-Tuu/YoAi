@@ -139,6 +139,8 @@ describe("模型配置页", () => {
       await new Promise((r) => setTimeout(r, 30));
     });
     expect(screen.getByText("供应商A")).toBeTruthy();
+    expect(screen.queryByPlaceholderText("your-model-name")).toBeNull();
+    fireEvent.click(screen.getByText("供应商A"));
     expect(screen.getByText("TokenRouter")).toBeTruthy();
     expect(screen.getByText(/当前已配置/).textContent).toContain("model-a");
     expect((screen.getByPlaceholderText("https://your-provider.example.com/v1") as HTMLInputElement).value)
@@ -237,6 +239,7 @@ describe("模型配置页", () => {
     });
     expect(screen.queryByText("旧网关")).toBeNull();
 
+    fireEvent.click(document.querySelector(".provider-main")!);
     const urlInput = screen.getByPlaceholderText("https://your-provider.example.com/v1") as HTMLInputElement;
     fireEvent.change(urlInput, { target: { value: "https://unsaved.example.test/v1" } });
     fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
@@ -281,14 +284,17 @@ describe("模型配置页", () => {
       await new Promise((r) => setTimeout(r, 30));
     });
 
+    fireEvent.click(screen.getByRole("button",{name:"智能调度"}));
     expect((screen.getByLabelText("上下文压缩角色") as HTMLSelectElement).value).toBe("p-b");
     expect((screen.getByLabelText("子代理角色") as HTMLSelectElement).value).toBe("");
     expect((screen.getByLabelText("视觉角色") as HTMLSelectElement).value).toBe("");
     expect((screen.getByLabelText("回退 供应商B") as HTMLInputElement).checked).toBe(true);
     expect((screen.getByLabelText("回退 供应商C") as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByRole("button",{name:"健康监测"}));
     expect(screen.getByText(/90% · 1234ms/)).toBeTruthy();
     expect(screen.getAllByText(/冷却中 42s/).length).toBeGreaterThan(0);
 
+    fireEvent.click(screen.getByRole("button",{name:"智能调度"}));
     fireEvent.click(screen.getByRole("button", { name: "上移 供应商C" }));
     fireEvent.change(screen.getByLabelText("子代理角色"), { target: { value: "p-c" } });
     fireEvent.click(screen.getByRole("button", { name: "保存编排" }));
@@ -315,8 +321,10 @@ describe("模型配置页", () => {
       emit({ v: 1, type: "model.config", config });
       await new Promise((r) => setTimeout(r, 30));
     });
+    fireEvent.click(document.querySelector(".provider-main")!);
     const urlInput = screen.getByPlaceholderText("https://your-provider.example.com/v1") as HTMLInputElement;
     fireEvent.change(urlInput, { target: { value: "https://unsaved.example.test/v1" } });
+    fireEvent.click(screen.getByRole("button",{name:"健康监测"}));
     fireEvent.click(screen.getByRole("button", { name: "测指纹" }));
     await waitFor(() => expect(sent.some((s) => s.type === "model.fingerprint_run")).toBe(true));
     expect(sent.find((s) => s.type === "model.fingerprint_run")).toMatchObject({
@@ -377,7 +385,8 @@ describe("模型配置页", () => {
     });
     expect(within(card).getByText("基线已建立")).toBeTruthy();
     expect(within(card).getByRole("button", { name: "已是基线" })).toBeTruthy();
-    expect(urlInput.value).toBe("https://unsaved.example.test/v1");
+    fireEvent.click(screen.getByRole("button",{name:"我的模型"}));
+    expect((screen.getByPlaceholderText("https://your-provider.example.com/v1") as HTMLInputElement).value).toBe("https://unsaved.example.test/v1");
     spy.mockRestore();
   });
 
@@ -398,6 +407,7 @@ describe("模型配置页", () => {
       } });
       await new Promise((r) => setTimeout(r, 30));
     });
+    fireEvent.click(screen.getByRole("button",{name:"智能调度"}));
     fireEvent.click(screen.getByRole("button", { name: "演练回退链" }));
     await waitFor(() => expect(sent.some((s) => s.type === "model.drill_failover")).toBe(true));
     expect(sent.find((s) => s.type === "model.drill_failover")).toMatchObject({
@@ -474,6 +484,7 @@ describe("模型配置页", () => {
       emit({ v: 1, type: "model.config", config });
       await new Promise((r) => setTimeout(r, 30));
     });
+    fireEvent.click(screen.getByRole("button",{name:"健康监测"}));
     const section = screen.getByLabelText("指纹定时监控");
     expect(within(section).getByText("已关闭")).toBeTruthy();
     expect(within(section).getByText(/默认关闭/)).toBeTruthy();
@@ -539,6 +550,7 @@ describe("模型配置页", () => {
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain("定时指纹检测提醒：指纹测量失败：HTTP 502");
     expect(within(alert).getByRole("button", { name: "查看模型" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button",{name:"健康监测"}));
     const card = screen.getByLabelText("模型指纹结果");
     expect(within(card).getByText(/HTTP 502/)).toBeTruthy();
   });

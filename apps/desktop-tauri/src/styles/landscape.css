@@ -153,16 +153,31 @@
   background: var(--bg); box-shadow: 0 3px 7px #0000000c;
 }
 .user-turn .message-actions button:hover { color: var(--accent); background: var(--surface); }
-.settings-gear {
-  flex: none; display: grid; place-items: center; align-self: center;
-  width: 36px; height: 36px; background: transparent; border: 0; color: var(--dim); border-radius: 50%;
+.toc .settings-gear {
+  --gear-color:#396459; --gear-rim:#9aafa3;
+  position:relative; z-index:1; top:clamp(9px,2.4vh,21px);
+  flex:none; display:grid; place-items:center; align-self:center;
+  width:40px; height:40px; padding:0; border:0; border-radius:50%;
+  background:transparent; color:var(--gear-color);
 }
-.settings-gear svg { width: 20px; height: 20px; }
-.settings-gear:hover { color: var(--accent); }
-@media (prefers-reduced-motion: no-preference) {
-  .settings-gear svg { transition: transform 300ms var(--ease); }
-  .settings-gear:hover svg { transform: rotate(45deg); }
+[data-theme="dark"] .settings-gear { --gear-color:#80a9c5; --gear-rim:#c8e4ed; }
+.settings-gear svg { width:22px; height:22px; pointer-events:none; overflow:visible; }
+.gear-wheel { transform-origin:12px 12px; }
+[data-theme="dark"] .settings-gear svg {
+  filter:drop-shadow(0 0 3px #74bafa52) drop-shadow(0 0 10px #74bafa35);
 }
+[data-theme="light"] .gear-wheel { filter:url("#ink-edge"); }
+.toc .settings-gear:is(:hover,:focus-visible) {
+  background:radial-gradient(circle,color-mix(in srgb,currentColor 16%,transparent),transparent 70%);
+  color:color-mix(in srgb,var(--gear-color) 70%,var(--ink));
+}
+@media (prefers-reduced-motion:no-preference) {
+  .settings-gear svg { animation:gear-drift 5.4s ease-in-out infinite; }
+  .settings-gear .gear-wheel { transition:transform .38s cubic-bezier(.22,1.38,.4,1); }
+  .settings-gear:is(:hover,:focus-visible) .gear-wheel { transform:rotate(32deg) scale(1.13); }
+  .settings-gear:active .gear-wheel { transform:rotate(48deg) scale(.87); transition-duration:80ms; }
+}
+@keyframes gear-drift { 0%,100% {transform:translateY(1px)} 50% {transform:translateY(-2px)} }
 .chat-settings {
   background: var(--bg); color: var(--ink); width: min(340px, 90vw);
   border: 1px solid var(--rule); border-radius: 16px; padding: 18px 22px; box-shadow: 0 15px 50px #0003;
@@ -280,7 +295,7 @@
   position: absolute; inset: 0;
   background: radial-gradient(var(--wave-origin),
     transparent calc(var(--wave-radius) - 78px), #4264512a calc(var(--wave-radius) - 29px),
-    #193e357a var(--wave-radius), transparent calc(var(--wave-radius) + 9px));
+    color-mix(in srgb,var(--wave-ink) 48%,transparent) var(--wave-radius), transparent calc(var(--wave-radius) + 9px));
 }
 .page-pulse > i::before {
   content: ""; position: absolute; inset: 0;

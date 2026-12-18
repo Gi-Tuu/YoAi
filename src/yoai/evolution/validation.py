@@ -86,6 +86,7 @@ class CandidateValidator:
             "reason": f"{report.verdict}: {report.note}",
             "created_at": datetime.now(timezone.utc).isoformat(),
             "kind": "rsi_validation", "verdict": report.verdict,
+            "benchmark": result.report,
         })
         return result
 

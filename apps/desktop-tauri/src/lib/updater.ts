@@ -1,4 +1,5 @@
 /** 应用内自动更新（Tauri updater）：检查 GitHub Release、签名校验、下载安装并重启。 */
+import { invoke } from "@tauri-apps/api/core";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 
@@ -79,6 +80,12 @@ export async function downloadAndInstallUpdate(
   let total = 0;
   let received = 0;
   try {
+    // 更新守卫（update_guard.rs）：安装前登记 pending；新版本启动后要等 runtime ready
+    // 才确认健康，超时或连续启动失败会自动下载并验签回滚到当前版本。
+    await invoke("update_guard_prepare", {
+      fromVersion: update.currentVersion,
+      toVersion: update.version,
+    }).catch(() => {});
     onProgress?.({ phase: "downloading", percent: 0 });
     await update.downloadAndInstall((event) => {
       if (event.event === "Started") {
@@ -95,6 +102,10 @@ export async function downloadAndInstallUpdate(
         onProgress?.({ phase: "installing", percent: 100 });
       }
     }, { timeout: 900000, restartAfterInstall: true }); // 15 分钟：GitHub 在部分网络下较慢
+  } catch (error) {
+    // 下载/安装失败或被取消：撤销 pending，避免下次正常启动被误判为「更新启动失败」。
+    await invoke("update_guard_cancel").catch(() => {});
+    throw error;
   } finally {
     await update.close().catch(() => {});
   }

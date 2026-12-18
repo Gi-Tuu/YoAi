@@ -2,6 +2,7 @@
  *  key 只显示脱敏视图（后 4 位），不回传完整 key。 */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { DeskAction, useDeskAction } from "./DeskAction";
 import { ipc } from "../lib/ipc";
 import { Notice } from "./Notice";
 import type {
@@ -127,7 +128,10 @@ function healthDetail(h?: ModelHealthInfo): string {
 }
 
 export function ModelConfigPage() {
+  const {begin,finish,phase}=useDeskAction();
   const [cfg, setCfg] = useState<ModelConfigInfo>(EMPTY);
+  const [section,setSection]=useState<"models"|"routing"|"health">("models");
+  const [expanded,setExpanded]=useState(false);
   const [selectedId, setSelectedId] = useState("");
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [notice, setNotice] = useState("");
@@ -161,12 +165,13 @@ export function ModelConfigPage() {
   }, []);
 
   const refresh = useCallback(() => {
-    void ipc.getModelConfig();
-  }, []);
+    void ipc.getModelConfig().catch(e=>{finish("refresh",false);setNotice(String(e))});
+  }, [finish]);
 
   useEffect(() => {
     const off = ipc.onMessage((m) => {
       if (m.type === "model.config") {
+        finish("refresh");
         const config = { ...EMPTY, ...(m as ModelConfigMsg).config };
         setCfg(config);
         hydrate(config);
@@ -184,6 +189,7 @@ export function ModelConfigPage() {
       if (m.type === "model.config_ack") {
         const ack = m as ModelConfigAckMsg;
         const action = pending.current;
+        finish(action,!!ack.config||!!ack.fingerprint_schedule);
         setNotice(ack.message);
         if (ack.drill) setDrillResult(ack.drill);
         if (ack.fingerprint) setFingerprintResult(ack.fingerprint);
@@ -225,6 +231,7 @@ export function ModelConfigPage() {
         setBusy(false);
       }
       if (m.type === "error" && m.stage === "model") {
+        finish(pending.current||"refresh",false);
         setNotice(m.message);
         if (pending.current === "drill") setDrillResult(null);
         if (pending.current === "fingerprint") setFingerprintResult(null);
@@ -234,7 +241,7 @@ export function ModelConfigPage() {
     });
     refresh();
     return off;
-  }, [refresh, hydrate]);
+  }, [refresh, hydrate, finish]);
 
   const providers = cfg.providers ?? [];
   const active = providers.find((p) => p.id === cfg.active_id)
@@ -254,6 +261,7 @@ export function ModelConfigPage() {
   };
 
   const startNew = () => {
+    setExpanded(true);
     setSelectedId(NEW_ID);
     setDraft({ ...EMPTY_DRAFT });
     setFingerprintResult(null);
@@ -274,9 +282,10 @@ export function ModelConfigPage() {
     setNotice("正在测试连接…");
     setBusy(true);
     void ipc.testModelConfig({ ...draftPayload(), provider_id: providerIdForDraft })
-      .catch((e) => { pending.current = ""; setNotice(String(e)); setBusy(false); });
+      .catch((e) => { finish(pending.current,false); pending.current = ""; setNotice(String(e)); setBusy(false); });
   };
   const save = () => {
+    begin("save");
     pending.current = "save";
     setNotice("正在保存并生效…");
     setBusy(true);
@@ -284,14 +293,14 @@ export function ModelConfigPage() {
       ...draftPayload(),
       provider_id: providerIdForDraft,
       provider_name: draft.name.trim(),
-    }).catch((e) => { pending.current = ""; setNotice(String(e)); setBusy(false); });
+    }).catch((e) => { finish(pending.current,false); pending.current = ""; setNotice(String(e)); setBusy(false); });
   };
   const switchProvider = (id: string) => {
     pending.current = "switch";
     setNotice("正在切换供应商…");
     setBusy(true);
     void ipc.switchModelProvider(id)
-      .catch((e) => { pending.current = ""; setNotice(String(e)); setBusy(false); });
+      .catch((e) => { finish(pending.current,false); pending.current = ""; setNotice(String(e)); setBusy(false); });
   };
   const removeProvider = (p: ModelProviderInfo) => {
     if (!window.confirm(`确定删除供应商「${p.name}」？保存的 API Key 也会一并删除。`)) return;
@@ -299,16 +308,17 @@ export function ModelConfigPage() {
     setNotice("正在删除供应商…");
     setBusy(true);
     void ipc.deleteModelProvider(p.id)
-      .catch((e) => { pending.current = ""; setNotice(String(e)); setBusy(false); });
+      .catch((e) => { finish(pending.current,false); pending.current = ""; setNotice(String(e)); setBusy(false); });
   };
   const saveRouting = () => {
+    begin("routing");
     pending.current = "routing";
     setNotice("正在保存模型编排…");
     setBusy(true);
     void ipc.setModelRouting({
       roles: { compaction: roles.compaction, subagent: roles.subagent, vision: roles.vision },
       fallback_ids: fallbackIds,
-    }).catch((e) => { pending.current = ""; setNotice(String(e)); setBusy(false); });
+    }).catch((e) => { finish(pending.current,false); pending.current = ""; setNotice(String(e)); setBusy(false); });
   };
   const drill = () => {
     pending.current = "drill";
@@ -316,7 +326,7 @@ export function ModelConfigPage() {
     setDrillResult(null);
     setBusy(true);
     void ipc.drillModelFailover("main")
-      .catch((e) => { pending.current = ""; setNotice(String(e)); setBusy(false); });
+      .catch((e) => { finish(pending.current,false); pending.current = ""; setNotice(String(e)); setBusy(false); });
   };
   const fingerprint = () => {
     pending.current = "fingerprint";
@@ -329,7 +339,7 @@ export function ModelConfigPage() {
       provider_id: providerIdForDraft,
       provider_name: draft.name.trim(),
       samples: fingerprintSamples,
-    }).catch((e) => { pending.current = ""; setNotice(String(e)); setBusy(false); });
+    }).catch((e) => { finish(pending.current,false); pending.current = ""; setNotice(String(e)); setBusy(false); });
   };
   const saveFingerprintBaseline = () => {
     if (!fingerprintResult?.snapshot) return;
@@ -337,7 +347,7 @@ export function ModelConfigPage() {
     setNotice("正在保存指纹基线…");
     setBusy(true);
     void ipc.setModelFingerprintBaseline(fingerprintResult.key, fingerprintResult.snapshot.id)
-      .catch((e) => { pending.current = ""; setNotice(String(e)); setBusy(false); });
+      .catch((e) => { finish(pending.current,false); pending.current = ""; setNotice(String(e)); setBusy(false); });
   };
   const saveFingerprintSchedule = () => {
     const raw = Number(fpIntervalValue);
@@ -350,6 +360,7 @@ export function ModelConfigPage() {
       setNotice("定时间隔需在 1 小时到 30 天之间");
       return;
     }
+    begin("fingerprint_schedule");
     pending.current = "fingerprint_schedule";
     setNotice("正在保存指纹定时设置…");
     setBusy(true);
@@ -357,7 +368,7 @@ export function ModelConfigPage() {
       enabled: fpEnabled,
       interval_minutes: minutes,
       samples: 1,
-    }).catch((e) => { pending.current = ""; setNotice(String(e)); setBusy(false); });
+    }).catch((e) => { finish(pending.current,false); pending.current = ""; setNotice(String(e)); setBusy(false); });
   };
   const toggleFallback = (id: string, checked: boolean) => {
     setFallbackIds((prev) => checked
@@ -389,71 +400,7 @@ export function ModelConfigPage() {
   const fallbackRows = [...orderedFallback, ...fallbackCandidates];
   const fpSnap = fingerprintResult?.snapshot ?? null;
 
-  return (
-    <div className="model-config-page">
-      <header className="boundary-head">
-        <div>
-          <h2>模型配置</h2>
-          <p>保存多个供应商并随时切换 · 配置仅保存在本机 · API Key 不会回显或上传</p>
-        </div>
-        <button type="button" onClick={refresh}>↻ 刷新</button>
-      </header>
-      {notice && (
-        <Notice role="status" label="配置提示" onClose={() => setNotice("")}>{notice}</Notice>
-      )}
-
-      {activeConfigured && (
-        <div className="model-config-state" role="status">
-          当前已配置：{active?.name ? `${active.name} · ` : ""}
-          {activeBackend === "responses" ? "Responses API" : "OpenAI 兼容网关"} · {activeModel}
-        </div>
-      )}
-
-      <div className="model-config-layout">
-        <aside className="provider-sidebar" aria-label="供应商列表">
-          <div className="provider-sidebar-head">
-            <span>供应商</span>
-            <button type="button" className="provider-add" onClick={startNew} disabled={busy}>
-              + 新增
-            </button>
-          </div>
-          <div className="provider-list">
-            {providers.length === 0 && (
-              <p className="provider-empty">还没有保存的供应商，填写右侧信息后保存即可。</p>
-            )}
-            {providers.map((p) => (
-              <div key={p.id}
-                   className={`provider-item${selectedId === p.id ? " is-selected" : ""}${p.active ? " is-active" : ""}`}>
-                <button type="button" className="provider-main" onClick={() => selectProvider(p)}>
-                  <span className="provider-name">
-                    {p.name}
-                    {p.active && <em>当前</em>}
-                    {health[p.id] && (
-                      <span className={`health-dot is-${health[p.id]?.state ?? "unknown"}`}
-                            aria-label={`健康状态：${healthLabel(health[p.id])}`}
-                            title={`健康状态：${healthLabel(health[p.id])}`} />
-                    )}
-                  </span>
-                  <span className="provider-meta">{p.model || "未填模型"}</span>
-                  <span className="provider-meta">{hostOf(p.base_url)}</span>
-                </button>
-                <div className="provider-item-actions">
-                  {!p.active && (
-                    <button type="button" onClick={() => switchProvider(p.id)}
-                            disabled={busy || !p.configured}
-                            title={p.configured ? "切换为当前供应商" : "请先补全 Base URL、API Key 和模型名"}>
-                      切换
-                    </button>
-                  )}
-                  <button type="button" className="danger" onClick={() => removeProvider(p)} disabled={busy}>
-                    删除
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </aside>
-
+  const editor=(
         <section className="model-config-editor">
           <div className="model-config-editor-head">
             <span>{isNew ? "新增供应商" : `编辑供应商：${draft.name || selectedProvider?.name || ""}`}</span>
@@ -515,10 +462,137 @@ export function ModelConfigPage() {
           </div>
 
           <div className="model-config-actions">
-            <button type="button" onClick={test}
+            <button type="button" onClick={test} aria-busy={busy&&pending.current==="test"}
                     disabled={busy || !draft.base_url.trim() || !draft.model.trim()}>
-              测试连接
+              {busy&&pending.current==="test"?"正在测试…":"测试连接"}
             </button>
+            <button type="button" className="primary" onClick={save}
+                    disabled={busy || !draft.base_url.trim() || !draft.model.trim()}>
+              <DeskAction name="save" phase={phase}/>保存并生效
+            </button>
+          </div>
+          <p className="model-config-hint">
+            保存后立即生效。密钥留空会保留原值，上下文窗口留空时按模型名推断。
+          </p>
+        </section>
+  );
+  return (
+    <div className="model-config-page">
+      <header className="boundary-head">
+        <div>
+          <h2>模型配置</h2>
+          <p>配置保存在本机，已保存的密钥不会回显。</p>
+        </div>
+        <button type="button" onClick={()=>{begin("refresh");refresh()}} disabled={busy||phase==="refresh:wait"}><DeskAction name="refresh" phase={phase}/>刷新</button>
+      </header>
+      {notice && (
+        <Notice role="status" label="配置提示" onClose={() => setNotice("")}>{notice}</Notice>
+      )}
+
+      <div className="work-tabs" role="group" aria-label="模型管理">
+        {([["models","我的模型"],["routing","智能调度"],["health","健康监测"]] as const).map(([id,label])=>
+          <button key={id} aria-current={section===id?"page":undefined} onClick={()=>setSection(id)}>{label}</button>)}
+      </div>
+      {section==="models"&&<>
+      {activeConfigured && (
+        <div className="model-config-state" role="status">
+          <span>当前已配置：{active?.name ? `${active.name} · ` : ""}
+          {activeBackend === "responses" ? "Responses API" : "OpenAI 兼容网关"} · {activeModel}</span>
+          {active&&<small className="provider-health">近期调用 · {healthLabel(health[active.id])}</small>}
+        </div>
+      )}
+
+      <div className="model-config-layout">
+        <aside className="provider-sidebar" aria-label="供应商列表">
+          <div className="provider-sidebar-head">
+            <span>供应商</span>
+            <button type="button" className="provider-add" onClick={startNew} disabled={busy}>
+              + 新增
+            </button>
+          </div>
+          <div className="provider-list">
+            {providers.length === 0 && (
+              <p className="provider-empty">填写下方信息即可添加第一个供应商。</p>
+            )}
+            {isNew&&editor}
+            {providers.map((p) => (
+              <div key={p.id}
+                   className={`provider-item${expanded && selectedId === p.id ? " is-selected" : ""}${p.active ? " is-active" : ""}`}>
+                <button type="button" className="provider-main" aria-expanded={expanded&&selectedId===p.id} disabled={busy} onClick={()=>{
+                  if(selectedId===p.id)setExpanded(!expanded);
+                  else {selectProvider(p);setExpanded(true)}
+                }}>
+                  <span className="provider-name">
+                    {p.name}
+                    {p.active && <em>当前</em>}
+                    {health[p.id] && (
+                      <span className={`health-dot is-${health[p.id]?.state ?? "unknown"}`}
+                            aria-label={`健康状态：${healthLabel(health[p.id])}`}
+                            title={`健康状态：${healthLabel(health[p.id])}`} />
+                    )}
+                  </span>
+                  <span className="provider-meta">{p.model || "未填模型"}</span>
+                  <span className="provider-meta">{hostOf(p.base_url)}</span>
+                  <small>{p.configured?healthLabel(health[p.id]):"待配置"}</small>
+                  <span className="provider-caret" aria-hidden="true">⌄</span>
+                </button>
+                <div className="provider-item-actions">
+                  {!p.active && (
+                    <button type="button" onClick={() => switchProvider(p.id)}
+                            disabled={busy || !p.configured}
+                            title={p.configured ? "切换为当前供应商" : "请先补全 Base URL、API Key 和模型名"}>
+                      切换
+                    </button>
+                  )}
+                  <button type="button" className="danger" onClick={() => removeProvider(p)} disabled={busy}>
+                    删除
+                  </button>
+                </div>
+                {expanded&&selectedId===p.id&&editor}
+              </div>
+            ))}
+          </div>
+        </aside>
+
+      </div>
+
+      </>}
+      {section==="health"&&<>
+        <div className="orchestration-card health-card">
+          <h4>供应商健康（近 7 天）</h4>
+          {providers.length === 0 ? (
+            <p className="orchestration-empty">暂无供应商。</p>
+          ) : (
+            <div className="health-grid">
+              {providers.map((p) => {
+                const h = health[p.id];
+                return (
+                  <div key={p.id} className={`health-row is-${h?.state ?? "unknown"}`}>
+                    <span className="health-dot" aria-hidden="true" />
+                    <span className="health-name">{p.name} · {p.model || "未填模型"}</span>
+                    <span className="health-state">{healthLabel(h)}</span>
+                    <span className="health-metrics" title="近 7 天成功率 · 平均延迟">
+                      {healthDetail(h)}
+                      {h?.attempts ? ` · ${h.attempts} 次` : ""}
+                    </span>
+                    {h?.last_error && h.state !== "ok" && (
+                      <span className="health-error" title={h.last_error}>{h.last_error}</span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+      <section className="fp-schedule-card">
+        <div className="fp-schedule-head"><h3>手动检测</h3></div>
+        <div className="model-config-actions">
+          <label>检测目标 <select aria-label="指纹检测目标" value={selectedId} disabled={busy}
+            onChange={e=>{const p=providers.find(p=>p.id===e.target.value);if(p)selectProvider(p)}}>
+            {isNew&&<option value={selectedId}>新增配置</option>}
+            {providers.map(p=><option key={p.id} value={p.id}>{p.name} · {p.model}</option>)}
+          </select></label>
             <button type="button" onClick={fingerprint}
                     disabled={busy || !draft.base_url.trim() || !draft.model.trim()}
                     title="发送固定短探针，保存行为基线并检测降级/换模型">
@@ -533,19 +607,9 @@ export function ModelConfigPage() {
                 <option value={5}>5 次（更稳）</option>
               </select>
             </label>
-            <button type="button" className="primary" onClick={save}
-                    disabled={busy || !draft.base_url.trim() || !draft.model.trim()}>
-              保存并生效
-            </button>
-          </div>
-          <p className="model-config-hint">
-            保存后该供应商会立即设为当前生效，无需重启。留空 API Key 表示保持该供应商已保存的 key 不变。
-            测试连接不会修改当前生效配置。上下文窗口用于按模型对齐自动压缩预算（预算≈窗口的 80%，达到 85% 触发压缩）；留空时按模型名自动推断。
-            「测指纹」只发固定合成探针（不带 YoAi 系统提示词和工具），首次自动保存基线，之后对比基线发现换模型、降智或推理预算缩水；每题多次采样按通过率与每次请求均值统计，比单次更稳。
-          </p>
-        </section>
-      </div>
-
+        </div>
+        <p className="model-config-hint">使用当前编辑值向 {hostOf(draft.base_url)||"所选供应商"} 发送固定探针，消耗 token。首次检测建立基线，之后对比行为变化。</p>
+      </section>
       <section className="fp-schedule-card" aria-label="指纹定时监控">
         <div className="fp-schedule-head">
           <h3>定时检测</h3>
@@ -577,7 +641,7 @@ export function ModelConfigPage() {
             </select>
           </label>
           <button type="button" onClick={saveFingerprintSchedule} disabled={busy}>
-            保存定时
+            <DeskAction name="fingerprint_schedule" phase={phase}/>保存定时
           </button>
           <span className="fp-schedule-note">
             定时每次 8 次短请求（每题 1 次，最省 token）；开启后从下一周期开始，不会立即消耗 token。
@@ -706,14 +770,15 @@ export function ModelConfigPage() {
         </section>
       )}
 
-      <section className="model-orchestration" aria-label="模型编排">
+      </>}
+      {section==="routing"&&<section className="model-orchestration" aria-label="模型编排">
         <div className="orchestration-head">
           <div>
             <h3>模型编排</h3>
             <p>按角色分配供应商；主对话失败时按回退链自动切换，上下文不中断。</p>
           </div>
-          <button type="button" className="orchestration-refresh" onClick={refresh} disabled={busy}>
-            刷新状态
+          <button type="button" className="orchestration-refresh" onClick={()=>{begin("refresh");refresh()}} disabled={busy||phase==="refresh:wait"}>
+            <DeskAction name="refresh" phase={phase}/>刷新状态
           </button>
         </div>
 
@@ -851,39 +916,12 @@ export function ModelConfigPage() {
           </div>
         )}
 
-        <div className="orchestration-card health-card">
-          <h4>供应商健康（近 7 天）</h4>
-          {providers.length === 0 ? (
-            <p className="orchestration-empty">暂无供应商。</p>
-          ) : (
-            <div className="health-grid">
-              {providers.map((p) => {
-                const h = health[p.id];
-                return (
-                  <div key={p.id} className={`health-row is-${h?.state ?? "unknown"}`}>
-                    <span className="health-dot" aria-hidden="true" />
-                    <span className="health-name">{p.name} · {p.model || "未填模型"}</span>
-                    <span className="health-state">{healthLabel(h)}</span>
-                    <span className="health-metrics" title="近 7 天成功率 · 平均延迟">
-                      {healthDetail(h)}
-                      {h?.attempts ? ` · ${h.attempts} 次` : ""}
-                    </span>
-                    {h?.last_error && h.state !== "ok" && (
-                      <span className="health-error" title={h.last_error}>{h.last_error}</span>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
         <div className="model-config-actions">
           <button type="button" className="primary" onClick={saveRouting} disabled={busy}>
-            保存编排
+            <DeskAction name="routing" phase={phase}/>保存编排
           </button>
         </div>
-      </section>
+      </section>}
     </div>
   );
 }

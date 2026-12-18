@@ -179,6 +179,9 @@ export class IpcClient {
   async deleteProject(projectId: string): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "project.delete", project_id: projectId });
   }
+  async moveSession(session_id:string, project_id:string):Promise<void> {
+    await this.send({v:PROTOCOL_VERSION,type:"session.move",session_id,project_id});
+  }
   async newSessionInProject(projectId: string, name?: string): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "session.new_in_project", project_id: projectId, name });
   }

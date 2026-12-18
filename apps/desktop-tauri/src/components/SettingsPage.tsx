@@ -1,13 +1,19 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { EvolutionJournal, JournalArt } from "./EvolutionJournal";
+import { OrbitScroll } from "./OrbitScroll";
+import { useEffect, useId, useRef, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { destinations, detailCategory, isShortcut, type Destination, type Shortcut } from "../lib/sidebar";
 import { ManagementPage } from "./ManagementPage";
 import type { PermissionLevel } from "../types/ipc";
 import type { UpdateState } from "../lib/updater";
+import { freezePage, PreviousPage } from "./PagePulse";
 import "./SettingsPage.css";
+import "./SettingsWorkbench.css";
 
 type SettingsPageProps = {
+  horizon?:ReactNode; windowControls?:ReactNode;
   onClose: () => void;
+  onLocate?:(id:string)=>void;
   initialTarget?:Destination;
   pins: Destination[];
   onTogglePin: (id:Destination)=>void;
@@ -84,9 +90,13 @@ const ICONS: Record<string, ReactNode> = {
 export function SettingsGear({ onClick }: { onClick: () => void }) {
   return (
     <button className="settings-gear" aria-label="设置" title="设置" onClick={onClick}>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round" aria-hidden="true">
-        <path d="M10 2h4l.7 2.6 2.1 1.2 2.6-.6 2 3.5-1.9 2V13l1.9 2.2-2 3.5-2.6-.6-2.1 1.2L14 22h-4l-.7-2.7-2.1-1.2-2.6.6-2-3.5L4.5 13v-2.3l-1.9-2 2-3.5 2.6.6 2.1-1.2Z"/>
-        <circle cx="12" cy="12" r="3.6"/>
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+        <g className="gear-wheel">
+          {Array.from({length:8},(_,i)=><rect key={i} x="9.95" y="1" width="4.1" height="5"
+            rx="1.2" transform={`rotate(${45*i} 12 12)`}/>)}
+          <circle cx="12" cy="12" r="6.35" stroke="currentColor" strokeWidth="4.6" fill="none"/>
+          <circle cx="12" cy="12" r="4.15" stroke="var(--gear-rim)" strokeWidth=".9" fill="none"/>
+        </g>
       </svg>
     </button>
   );
@@ -108,11 +118,49 @@ function LinkButton({ children, onClick, disabled }: { children: ReactNode; onCl
   return <button type="button" className="settings-link" onClick={onClick} disabled={disabled}>{children}</button>;
 }
 
-export function SettingsPage({ initialTarget="general", onClose, pins, onTogglePin, theme, onTheme, motion, onMotion, onSession, modelLabel, modelCount, offlineDemo, schedulerOff,
+function NightOrbit({motion}:{motion:boolean}){
+  const shade=useId();
+  return <g className="night-orbit" data-motion={motion}>
+    <defs>
+      <radialGradient id={shade} cx=".29" cy=".15" r=".88">
+        <stop stopColor="#995e45"/>
+        <stop offset=".34" stopColor="#56382e"/>
+        <stop offset=".77" stopColor="#251d1c"/>
+        <stop offset="1" stopColor="#141314"/>
+      </radialGradient>
+    </defs>
+    {[[47,52],[80,14],[102,29],[208,58],[225,15],[68,66],[185,8],[116,70],[89,46]].map(([x,y],i)=>
+      <circle className="orbit-spark" key={i} cx={x} cy={y} r={i%3?.95:1.65} fill="currentColor"
+        style={{animationDelay:-i*1.37+"s",animationDuration:3.1+i%4*.84+"s"}}/>)}
+    <g transform="translate(151 40) rotate(-18)">
+      {/* 轨道上半段位于球后，下半段从球前穿过。两层卫星只在左右端点交换。 */}
+      <path d="M-72 0 A72 12 0 0 1 72 0" fill="none" stroke="currentColor" opacity=".56"/>
+      <circle className="orbit-moon rear" r="3.7" fill="#edaf83"/>
+      <circle r="28" fill={`url(#${shade}) #251d1c`} stroke="#c57e5a" strokeOpacity=".82"/>
+      <path d="M72 0 A72 12 0 0 1 -72 0" fill="none" stroke="#f3c59d" strokeWidth="1.2"/>
+      <circle className="orbit-moon front" r="3.7" fill="#edaf83"/>
+    </g>
+  </g>;
+}
+
+export function SettingsPage({ onLocate, horizon, windowControls, initialTarget="general", onClose, pins, onTogglePin, theme, onTheme, motion, onMotion, onSession, modelLabel, modelCount, offlineDemo, schedulerOff,
   permissionLevel, permissionDesc, permissionDefault, onPermissionChange, onPermissionDefaultChange,
   updateState = { phase: "idle" }, onCheckUpdate = () => {}, onInstallUpdate = () => {},
   autoCheckUpdate = true, onToggleAutoCheckUpdate = () => {} }: SettingsPageProps) {
+  const stage=useRef<HTMLDivElement>(null);
+  const [sweep,setSweep]=useState<{y:number;frozen:ReturnType<typeof freezePage>}|null>(null);
+  function turn(source:HTMLElement){
+    const area=stage.current;
+    if(!area?.clientHeight||!motion||window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)return;
+    const rect=source.getBoundingClientRect();
+    const frozen=freezePage(area);
+    frozen.copy.querySelectorAll<HTMLInputElement>('input[type=password]').forEach(input=>{input.value="";input.removeAttribute("value")});
+    setSweep({y:rect.top+rect.height/2-area.getBoundingClientRect().top,frozen});
+  }
+  const scrollRef=useRef<HTMLDivElement>(null);
+  const [paired,setPaired]=useState(false);
   const [detail,setDetail]=useState<Shortcut|null>(isShortcut(initialTarget)?initialTarget:null);
+  useEffect(()=>{if(!detail)setPaired(false)},[detail]);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState<string>(isShortcut(initialTarget)?detailCategory[initialTarget]:initialTarget);
   const [ready, setReady] = useState(false);
@@ -134,6 +182,7 @@ export function SettingsPage({ initialTarget="general", onClose, pins, onToggleP
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if(event.key!=="Escape"||event.isComposing||event.defaultPrevented)return;
+      if(document.querySelector(".heat-tip")||document.activeElement?.matches('.ring-list [aria-pressed="true"]'))return;
       event.stopImmediatePropagation();
       if(detail)setDetail(null);
       else onClose();
@@ -266,7 +315,7 @@ export function SettingsPage({ initialTarget="general", onClose, pins, onToggleP
       rows: [
         {
           title: "侧边栏固定入口",
-          desc: "新对话和更多始终保留。按点选顺序添加快捷入口，配置项直接进入对应设置。",
+          desc: "点选入口即可固定或取消。在侧栏拖动可调整顺序。",
           keywords: "侧栏 导航 快捷方式 固定 取消 模型 用量 MCP 技能 元策略 边界",
           control: <div className="settings-pins">
             {destinations.map(item=>{
@@ -334,7 +383,7 @@ export function SettingsPage({ initialTarget="general", onClose, pins, onToggleP
           title: "当前模型",
           desc: offlineDemo
             ? "还没有配置真实模型，当前使用离线演示模型；回答会比较简单。"
-            : "默认使用的模型；也可以点击输入框左侧的上下文进度条切换。",
+            : "点击输入框左侧的上下文进度条即可切换模型。",
           keywords: "model 默认 模型 供应商",
           control: <span className="settings-value">
             {offlineDemo && <i className="settings-dot warn" aria-hidden="true" />}
@@ -343,13 +392,13 @@ export function SettingsPage({ initialTarget="general", onClose, pins, onToggleP
         },
         {
           title: "供应商与模型配置",
-          desc: `已保存 ${modelCount} 个可用模型；在这里管理多个供应商、密钥和默认模型。`,
+          desc: `已保存 ${modelCount} 个模型。管理供应商、密钥和默认模型。`,
           keywords: "provider api key 供应商 密钥",
           control: <LinkButton onClick={() => setDetail("model")}>打开模型配置 →</LinkButton>,
         },
         {
           title: "用量与成本",
-          desc: "查看今日与近 7 天的 token、模型调用、工具耗时、失败率和每日预算提醒；数据只保存在本机。",
+          desc: "查看用量趋势、调用耗时和成本估算，设置每日预算提醒。",
           keywords: "usage cost token budget 用量 成本 预算 统计",
           control: <LinkButton onClick={() => setDetail("usage")}>打开用量 →</LinkButton>,
         },
@@ -402,12 +451,12 @@ export function SettingsPage({ initialTarget="general", onClose, pins, onToggleP
       ],
     },
     {
-      id: "experiments", label: "进化管理", title: "进化管理", subtitle: "元策略与能力评估",
+      id: "experiments", label: "进化管理", title: "进化管理", subtitle: "追踪分支来源、验证结果和当前状态",
       rows: [
         {
           title: "元策略与自我进化",
-          desc: "RSI 自我进化链路；自动触发默认关闭，晋升必须人工批准。",
-          keywords: "rsi meta evolution 进化 元策略",
+          desc: "查看进化阈值与版本历史，生成或批准策略提案。",
+          keywords: "rsi meta evolution 进化 元策略 候选 分支 验证 时间线",
           control: <LinkButton onClick={() => setDetail("meta")}>打开元策略 →</LinkButton>,
         },
         {
@@ -558,7 +607,12 @@ export function SettingsPage({ initialTarget="general", onClose, pins, onToggleP
 
   return (
     <div className="settings-page" role="dialog" aria-modal="true" aria-label="设置">
+      {windowControls}
+      <div className="window-drag-strip" data-tauri-drag-region aria-hidden="true" />
       <aside className="settings-nav">
+        <div className="rail-scroll">
+        <div className="rail-viewport" id="settings-list" ref={scrollRef}>
+        <div className="settings-list-inner">
         <button type="button" className="settings-back" onClick={onClose}>← 返回应用</button>
         <label className="settings-search">
           <span className="settings-search-icon" aria-hidden="true">
@@ -571,7 +625,10 @@ export function SettingsPage({ initialTarget="general", onClose, pins, onToggleP
             <button key={category.id} type="button"
                     className={`settings-nav-item${!q && category.id === activeCategory.id ? " is-active" : ""}`}
                     aria-current={!q && category.id === activeCategory.id ? "page" : undefined}
-                    onClick={() => { setDetail(null); setQuery(""); setActive(category.id); }}>
+                    onClick={e => {
+                      if(detail||q||active!==category.id)turn(e.currentTarget);
+                      setDetail(null); setQuery(""); setActive(category.id);
+                    }}>
               <span className="settings-nav-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
                   {ICONS[category.id]}
@@ -582,17 +639,28 @@ export function SettingsPage({ initialTarget="general", onClose, pins, onToggleP
             </button>
           ))}
         </nav>
-        <div className="settings-nav-foot" aria-hidden="true">YoAi · 本地设置</div>
+        </div>
+        </div>
+        <OrbitScroll viewport={scrollRef} controls="settings-list" label="设置侧栏滚动条"/>
+        </div>
+        {horizon}
       </aside>
 
-      {detail?<main className="settings-detail" key={detail}>
+      <div className="settings-stage" ref={stage}>
+      {detail?<main className="settings-detail" data-pane={detail}>
         <div className="settings-detail-bar">
           <button onClick={()=>setDetail(null)}>← {q?"搜索结果":activeCategory.label}</button>
+          {(detail==="usage"||detail==="model")&&<div className="settings-pair">
+            <button aria-current={detail==="model"?"page":undefined} onClick={()=>{setPaired(true);setDetail("model")}}>模型</button>
+            <button aria-current={detail==="usage"?"page":undefined} onClick={()=>{setPaired(true);setDetail("usage")}}>用量</button>
+          </div>}
           <button aria-pressed={pins.includes(detail)} onClick={()=>onTogglePin(detail)}>
             {pins.includes(detail)?"取消固定":"固定到侧边栏"}
           </button>
         </div>
-        <ManagementPage id={detail} onSession={onSession}/>
+        {detail==="model"||detail==="usage"
+          ? (["model","usage"] as const).map(id=>(paired||detail===id)&&<ManagementPage key={id} id={id} onSession={onSession}/>)
+          : <ManagementPage id={detail} onSession={onSession}/>}
       </main>:<main className="settings-content" key={activeCategory.id}>
         <div className="settings-content-inner">
           {error && <p className="settings-page-error" role="alert">{error}</p>}
@@ -603,18 +671,34 @@ export function SettingsPage({ initialTarget="general", onClose, pins, onToggleP
             </header>
           )}
           {showing.map((category) => (
-            <section key={category.id} className={`settings-section${q ? " is-search-group" : ""}`}>
+            <section data-section={category.id} key={category.id} className={`settings-section${q ? " is-search-group" : ""}`}>
               {q ? (
                 <div className="settings-group-label">{category.label}</div>
               ) : (
                 <header className="settings-head">
+                  <div className="settings-illustration" aria-hidden="true">
+                    <svg viewBox="0 0 250 80" fill="none">
+                      {category.id==="experiments"?<JournalArt dark={theme==="dark"}/>:theme==="light"?<>
+                        <circle cx="175" cy="32" r="17" fill="var(--accent)" opacity=".88"/>
+                        <path fill="currentColor" opacity=".18" d="M0 76Q26 74 58 53L74 56 112 29 136 43 157 38 187 53 220 35 250 51V80H0Z"/>
+                        <path fill="currentColor" opacity=".38" filter="url(#ink-edge)" d="M0 80L52 74 99 54 115 61 134 53 168 67 227 47 250 57V80Z"/>
+                        <path stroke="currentColor" d="M72 26q5 0 9 4 2-4 9-6M95 17q4 0 6 3 2-3 6-4"/>
+                      </>:<NightOrbit motion={motion}/>}
+                    </svg>
+                  </div>
                   <h1>{category.title}</h1>
                   <p>{category.subtitle}</p>
                 </header>
               )}
+              {!q&&category.id==="experiments"?
+                <EvolutionJournal onLocate={onLocate} open={setDetail}/>:
               <div className="settings-card">
                 {category.rows.map((row) => (
-                  <div key={row.title} className="settings-row">
+                  row.title==="当前模型" ? <div key={row.title} className="settings-row current-model">
+                    <div className="settings-row-title">{row.title}</div>
+                    <div className="settings-row-control">{row.control}</div>
+                    <div className="settings-row-desc">{row.desc}</div>
+                  </div> : <div key={row.title} className="settings-row">
                     <div className="settings-row-copy">
                       <div className="settings-row-title">{row.title}</div>
                       <div className="settings-row-desc">{row.desc}</div>
@@ -622,7 +706,7 @@ export function SettingsPage({ initialTarget="general", onClose, pins, onToggleP
                     <div className="settings-row-control">{row.control}</div>
                   </div>
                 ))}
-              </div>
+              </div>}
             </section>
           ))}
           {showing.length === 0 && (
@@ -633,6 +717,12 @@ export function SettingsPage({ initialTarget="general", onClose, pins, onToggleP
           )}
         </div>
       </main>}
+      </div>
+      {sweep&&<div key={active} className="page-pulse settings-sweep" aria-hidden="true"
+        style={{"--wave-y":sweep.y+"px"} as CSSProperties}
+        onAnimationEnd={e=>{if(e.target===e.currentTarget)setSweep(null)}}>
+        <PreviousPage frozen={sweep.frozen}/><i/>
+      </div>}
     </div>
   );
 }

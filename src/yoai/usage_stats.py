@@ -210,6 +210,21 @@ def _window(records: list[dict[str, Any]], today: date, days: int | None) -> lis
     return [r for r in records if r["date"] and r["date"] >= start.isoformat()]
 
 
+def _heat_parts(items: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
+    """每日按模型或会话聚合，只发送前四项和其余合计，不发送任务正文。"""
+    totals: dict[str, int] = defaultdict(int)
+    labels: dict[str, str] = {}
+    for item in items:
+        group = item[key]
+        totals[group] += item["total_tokens"]
+        labels[group] = group if key == "model_id" else (item["session_name"] or group[:12] or "未知会话")
+    ordered = sorted(totals, key=lambda k: (-totals[k], k))
+    parts = [{"label": labels[k][:80], "tokens": totals[k]} for k in ordered[:4]]
+    if len(ordered) > 4:
+        parts.append({"label": f"其他 {len(ordered) - 4} 项", "tokens": sum(totals[k] for k in ordered[4:])})
+    return parts
+
+
 def _daily_series(records: list[dict[str, Any]], today: date, days: int = 14) -> list[dict[str, Any]]:
     buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in records:
@@ -222,6 +237,8 @@ def _daily_series(records: list[dict[str, Any]], today: date, days: int = 14) ->
         s = _summarize(items)
         out.append({
             "date": day,
+            "models": _heat_parts(items, "model_id"),
+            "sessions": _heat_parts(items, "session_id"),
             "runs": s["runs"],
             "failed": s["failed"],
             "tokens": s["total_tokens"],
@@ -380,6 +397,8 @@ def build_usage_report(data_dir: Path | str, *, now: datetime | None = None) -> 
     today_records = _window(records_sorted, today, 1)
     week_records = _window(records_sorted, today, 7)
     month_records = _window(records_sorted, today, 30)
+    # 从 25 周前的周一至今天；未来日期不补零，原 daily 契约仍为 14 天。
+    calendar = _daily_series(records_sorted, today, 25 * 7 + today.weekday() + 1)
     report = {
         "generated_at": now_dt.strftime("%Y-%m-%dT%H:%M:%S"),
         "windows": {
@@ -388,7 +407,9 @@ def build_usage_report(data_dir: Path | str, *, now: datetime | None = None) -> 
             "30d": _summarize(month_records),
             "all": _summarize(records_sorted),
         },
-        "daily": _daily_series(records_sorted, today, 14),
+        "daily": [{k: v for k, v in day.items() if k not in ("models", "sessions")} for day in calendar[-14:]],
+        "calendar": [{k: day[k] for k in ("date", "tokens", "runs", "tool_calls", "models", "sessions")}
+                     for day in calendar],
         "models": _model_rows(month_records),
         "sessions": _session_rows(month_records),
         "recent": _recent_rows(records_sorted),
