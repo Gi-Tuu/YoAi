@@ -6,7 +6,7 @@ import { ipc } from "../lib/ipc";
 import { Notice } from "./Notice";
 import type {
   ModelConfigInfo, ModelConfigAckMsg, ModelConfigMsg, ModelProviderInfo,
-  ModelHealthInfo,
+  ModelHealthInfo, ModelDrillResult,
 } from "../types/ipc";
 
 const NEW_ID = "__new__";
@@ -99,7 +99,8 @@ export function ModelConfigPage() {
   const [busy, setBusy] = useState(false);
   const [roles, setRoles] = useState<RoutingRoles>({ compaction: "", subagent: "", vision: "" });
   const [fallbackIds, setFallbackIds] = useState<string[]>([]);
-  const pending = useRef<"" | "test" | "save" | "switch" | "delete" | "routing">("");
+  const [drillResult, setDrillResult] = useState<ModelDrillResult | null>(null);
+  const pending = useRef<"" | "test" | "save" | "switch" | "delete" | "routing" | "drill">("");
 
   const hydrate = useCallback((config: ModelConfigInfo) => {
     const picked = pickActive(config);
@@ -123,6 +124,7 @@ export function ModelConfigPage() {
       if (m.type === "model.config_ack") {
         const ack = m as ModelConfigAckMsg;
         setNotice(ack.message);
+        if (ack.drill) setDrillResult(ack.drill);
         if (ack.config) {
           const config = { ...EMPTY, ...ack.config };
           setCfg(config);
@@ -134,6 +136,7 @@ export function ModelConfigPage() {
       }
       if (m.type === "error" && m.stage === "model") {
         setNotice(m.message);
+        if (pending.current === "drill") setDrillResult(null);
         pending.current = "";
         setBusy(false);
       }
@@ -213,6 +216,14 @@ export function ModelConfigPage() {
       roles: { compaction: roles.compaction, subagent: roles.subagent, vision: roles.vision },
       fallback_ids: fallbackIds,
     }).catch((e) => { pending.current = ""; setNotice(String(e)); setBusy(false); });
+  };
+  const drill = () => {
+    pending.current = "drill";
+    setNotice("正在演练回退链…");
+    setDrillResult(null);
+    setBusy(true);
+    void ipc.drillModelFailover("main")
+      .catch((e) => { pending.current = ""; setNotice(String(e)); setBusy(false); });
   };
   const toggleFallback = (id: string, checked: boolean) => {
     setFallbackIds((prev) => checked
@@ -476,8 +487,59 @@ export function ModelConfigPage() {
               当前主供应商始终第一个尝试；勾选的供应商按上方顺序依次兜底。
               401/402/403/404/429、5xx、超时或断连会自动切换；连续失败会进入冷却，稍后自动重试。
             </p>
+            <div className="orchestration-actions">
+              <button type="button" onClick={drill} disabled={busy || !activeConfigured}>
+                演练回退链
+              </button>
+              <small>
+                模拟主供应商 HTTP 402，不改真实健康/熔断状态、不请求主供应商。
+                已保存备用供应商时调用其一次极小请求；没有备用时使用内置模拟备用（不联网）。
+              </small>
+            </div>
           </div>
         </div>
+
+        {drillResult && (
+          <div className={`orchestration-card drill-card ${drillResult.ok ? "is-ok" : "is-fail"}`}
+               aria-label="回退演练结果">
+            <div className="drill-head">
+              <h4>回退演练结果</h4>
+              <span className={`drill-badge ${drillResult.ok ? "is-ok" : "is-fail"}`}>
+                {drillResult.ok ? "演练通过" : "演练失败"}
+              </span>
+              <span className="drill-mode">
+                {drillResult.mode === "real_fallback"
+                  ? "真实备用供应商"
+                  : drillResult.mode === "builtin_mock" ? "内置模拟备用（未联网）" : "编排不可用"}
+              </span>
+            </div>
+            <p className="drill-message">{drillResult.message}</p>
+            {drillResult.steps.length > 0 && (
+              <div className="drill-steps">
+                {drillResult.steps.map((step, i) => (
+                  <div key={`${step.id}-${i}`}
+                       className={`drill-step ${step.ok ? "is-ok" : "is-fail"}${step.simulated ? " is-simulated" : ""}`}>
+                    <span className="drill-step-index">{i + 1}</span>
+                    <span className="drill-step-dot" aria-hidden="true" />
+                    <strong className="drill-step-name">{step.name}</strong>
+                    <span className="drill-step-model">{step.model}</span>
+                    {step.simulated && <em className="drill-tag">模拟故障</em>}
+                    {step.mock && <em className="drill-tag">未联网</em>}
+                    <span className="drill-step-status">
+                      {step.ok ? `成功 · ${step.latency_ms}ms` : `失败 · ${step.status}`}
+                    </span>
+                    {!step.ok && step.detail && (
+                      <small className="drill-step-detail">{step.detail}</small>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {drillResult.ok && drillResult.reply && (
+              <p className="drill-reply">备用回复：{drillResult.reply}</p>
+            )}
+          </div>
+        )}
 
         <div className="orchestration-card health-card">
           <h4>供应商健康（近 7 天）</h4>

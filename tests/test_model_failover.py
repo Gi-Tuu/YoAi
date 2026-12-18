@@ -326,3 +326,105 @@ def test_runtime_routing_set_command_saves_and_returns_health(tmp_path, monkeypa
     assert cfg_view["health"]["p-b"]["success_rate"] == 100.0
     assert cfg_view["health"]["p-a"]["state"] == "unknown"
     assert "sk-a" not in json.dumps(cfg_view, ensure_ascii=False)
+
+
+def test_drill_failover_real_fallback_does_not_pollute_state(tmp_path):
+    cfg = _seed_providers(tmp_path)
+    cfg.save_routing({}, ["p-b"])
+    adapters = {"p-a": FakeAdapter("A", []), "p-b": FakeAdapter("B", ["ok"])}
+    router = build_router_from_config(
+        tmp_path, adapter_factory=lambda p: adapters[p["id"]], audit=False)
+    result = asyncio.run(router.drill_failover("main"))
+    assert result["ok"] is True
+    assert result["mode"] == "real_fallback"
+    assert result["simulated_fallback"] is False
+    assert result["primary_id"] == "p-a"
+    assert result["winner_id"] == "p-b"
+    assert len(result["steps"]) == 2
+    assert result["steps"][0]["id"] == "p-a" and not result["steps"][0]["ok"]
+    assert result["steps"][0]["simulated"] is True
+    assert result["steps"][0]["status"] == "http_402"
+    assert result["steps"][1]["id"] == "p-b" and result["steps"][1]["ok"] is True
+    assert result["steps"][1]["latency_ms"] >= 0
+    assert "自动切到「B 备用」" in result["message"]
+    # 主供应商没有被真实请求；备用只发了一条极小请求
+    assert adapters["p-a"].calls == 0
+    assert adapters["p-b"].calls == 1
+    # 演练不污染真实健康记录/熔断/切换通知
+    assert not (tmp_path / "runs" / "model_health.jsonl").exists()
+    assert router.breaker_snapshot() == {}
+    assert router.health_summary()["p-a"]["attempts"] == 0
+    assert router.drain_notices() == []
+
+
+def test_drill_failover_builtin_mock_without_fallback(tmp_path):
+    _seed_providers(tmp_path)
+    adapters = {"p-a": FakeAdapter("A", [])}
+    router = build_router_from_config(
+        tmp_path, adapter_factory=lambda p: adapters[p["id"]], audit=False)
+    result = asyncio.run(router.drill_failover("main"))
+    assert result["ok"] is True
+    assert result["mode"] == "builtin_mock"
+    assert result["simulated_fallback"] is True
+    assert [s["id"] for s in result["steps"]] == ["p-a", "__drill_mock__"]
+    assert result["steps"][1]["mock"] is True and result["steps"][1]["ok"] is True
+    assert "内置模拟备用" in result["message"]
+    assert adapters["p-a"].calls == 0
+    assert not (tmp_path / "runs" / "model_health.jsonl").exists()
+    assert router.breaker_snapshot() == {}
+
+
+def test_drill_failover_all_real_fallbacks_fail_returns_false(tmp_path):
+    cfg = _seed_providers(tmp_path)
+    cfg.save_routing({}, ["p-b"])
+    adapters = {
+        "p-a": FakeAdapter("A", []),
+        "p-b": FakeAdapter("B", [(503, "upstream down")]),
+    }
+    router = build_router_from_config(
+        tmp_path, adapter_factory=lambda p: adapters[p["id"]], audit=False)
+    result = asyncio.run(router.drill_failover("main"))
+    assert result["ok"] is False
+    assert result["mode"] == "real_fallback"
+    assert result["steps"][0]["status"] == "http_402"
+    assert result["steps"][1]["id"] == "p-b" and not result["steps"][1]["ok"]
+    assert result["steps"][1]["status"] == "http_503"
+    assert "失败" in result["message"]
+    assert adapters["p-a"].calls == 0
+    assert adapters["p-b"].calls == 1
+    assert not (tmp_path / "runs" / "model_health.jsonl").exists()
+    assert router.breaker_snapshot() == {}
+
+
+def test_runtime_drill_command_returns_drill_result(tmp_path, monkeypatch):
+    for k in ("YOAI_BASE_URL", "YOAI_API_KEY", "YOAI_MODEL", "YOAI_MODEL_BACKEND"):
+        monkeypatch.setenv(k, "seed")
+    monkeypatch.setenv("YOAI_DATA_DIR", str(tmp_path))
+    runtime_dir = Path(__file__).resolve().parents[1] / "apps" / "desktop-tauri" / "runtime"
+    if str(runtime_dir) not in sys.path:
+        sys.path.insert(0, str(runtime_dir))
+    import yoai_runtime  # noqa: E402
+
+    _seed_providers(tmp_path)
+    rt = yoai_runtime.Runtime()
+    sent: list[dict] = []
+
+    async def fake_send(msg):
+        sent.append(msg)
+
+    class StubRouter:
+        async def drill_failover(self, role="main"):
+            return {
+                "ok": True, "mode": "builtin_mock", "role": role, "role_label": "主对话",
+                "chain": [], "steps": [], "message": "演练通过（内置模拟备用）",
+            }
+
+    rt.send = fake_send  # type: ignore[method-assign]
+    rt.model_router = StubRouter()  # type: ignore[assignment]
+    asyncio.run(rt._handle_model_config("model.drill_failover", {"role": "main"}))
+    ack = sent[-1]
+    assert ack["type"] == "model.config_ack"
+    assert ack["message"] == "演练通过（内置模拟备用）"
+    assert ack["drill"]["ok"] is True
+    assert ack["drill"]["mode"] == "builtin_mock"
+    assert "health" in ack["config"]

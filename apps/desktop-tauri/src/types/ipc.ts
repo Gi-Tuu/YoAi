@@ -847,6 +847,38 @@ export interface ModelConfigInfo {
   health?: Record<string, ModelHealthInfo>;
 }
 
+export interface ModelDrillStep {
+  id: string;
+  name: string;
+  model: string;
+  ok: boolean;
+  status: string;
+  detail: string;
+  latency_ms: number;
+  failover_from?: string;
+  simulated?: boolean;
+  mock?: boolean;
+}
+
+export interface ModelDrillResult {
+  ok: boolean;
+  mode: string;
+  role: string;
+  role_label: string;
+  chain: { id: string; name: string; model: string }[];
+  steps: ModelDrillStep[];
+  primary_id?: string;
+  primary_name?: string;
+  winner_id?: string;
+  winner_name?: string;
+  winner_model?: string;
+  status?: string;
+  reason?: string;
+  simulated_fallback?: boolean;
+  reply?: string;
+  message: string;
+}
+
 export interface ModelConfigMsg extends BaseMsg {
   type: "model.config";
   config: ModelConfigInfo;
@@ -856,6 +888,7 @@ export interface ModelConfigAckMsg extends BaseMsg {
   type: "model.config_ack";
   message: string;
   config?: ModelConfigInfo;
+  drill?: ModelDrillResult;
 }
 
 export type RuntimeMsg =
@@ -966,6 +999,7 @@ export type Command =
   | { v: 1; type: "model.provider_switch"; provider_id: string }
   | { v: 1; type: "model.provider_delete"; provider_id: string }
   | { v: 1; type: "model.routing_set"; roles: Record<string, string>; fallback_ids: string[] }
+  | { v: 1; type: "model.drill_failover"; role?: string }
   | { v: 1; type: "config.get" }
   | { v: 1; type: "config.set"; patch: Record<string, unknown> }
   | { v: 1; type: "approval.reply"; task_id: string; run_id: string; allow: boolean }

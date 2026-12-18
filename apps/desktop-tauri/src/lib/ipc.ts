@@ -303,6 +303,9 @@ export class IpcClient {
   async setModelRouting(cfg: { roles: Record<string, string>; fallback_ids: string[] }): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "model.routing_set", ...cfg });
   }
+  async drillModelFailover(role = "main"): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "model.drill_failover", role });
+  }
   async getSkillStatus(): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "skill.status" });
   }

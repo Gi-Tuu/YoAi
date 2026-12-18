@@ -1544,6 +1544,46 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   flex-basis: 100%; color: var(--bad); font-family: var(--mono);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.orchestration-actions { display: flex; flex-direction: column; gap: 5px; margin-top: 2px; }
+.orchestration-actions button { align-self: flex-start; padding: 3px 10px; font-size: var(--fs-note); }
+.orchestration-actions small { color: var(--dim); font-size: var(--fs-cap); line-height: 1.6; }
+.drill-card { margin-top: var(--sp-3); border-left: 3px solid var(--rule); }
+.drill-card.is-ok { border-left-color: var(--ok); }
+.drill-card.is-fail { border-left-color: var(--bad); }
+.drill-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.drill-head h4 { margin: 0; }
+.drill-badge { padding: 1px 6px; font-size: var(--fs-cap); border: 1px solid var(--rule); }
+.drill-badge.is-ok { color: var(--ok); border-color: var(--ok); }
+.drill-badge.is-fail { color: var(--bad); border-color: var(--bad); }
+.drill-mode { font-size: var(--fs-cap); color: var(--dim); margin-left: auto; font-family: var(--mono); }
+.drill-message { margin: 0; font-size: var(--fs-note); color: var(--ink); line-height: 1.65; }
+.drill-steps { display: flex; flex-direction: column; gap: 4px; }
+.drill-step {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
+  padding: 5px 7px; border: 1px solid var(--rule); background: var(--surface);
+  font-size: var(--fs-cap);
+}
+.drill-step-index { width: 16px; text-align: center; color: var(--dim); font-family: var(--mono); }
+.drill-step-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--weak); }
+.drill-step.is-ok .drill-step-dot { background: var(--ok); }
+.drill-step.is-fail .drill-step-dot { background: var(--bad); }
+.drill-step-name { color: var(--ink); font-weight: 600; }
+.drill-step-model {
+  color: var(--dim); font-family: var(--mono);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px;
+}
+.drill-tag {
+  font-style: normal; padding: 0 4px; font-size: var(--fs-cap); color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--rule));
+}
+.drill-step-status { margin-left: auto; color: var(--dim); font-family: var(--mono); }
+.drill-step.is-ok .drill-step-status { color: var(--ok); }
+.drill-step.is-fail .drill-step-status { color: var(--bad); }
+.drill-step-detail {
+  flex-basis: 100%; padding-left: 31px; color: var(--bad);
+  font-family: var(--mono); line-height: 1.55; word-break: break-word;
+}
+.drill-reply { margin: 0; font-size: var(--fs-cap); color: var(--dim); font-family: var(--mono); word-break: break-word; }
 .run-failover {
   margin: 6px 0; padding: 4px 9px; font-size: var(--fs-cap); color: var(--dim);
   border-left: 3px solid var(--accent); background: var(--surface); line-height: 1.6;

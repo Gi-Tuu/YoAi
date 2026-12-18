@@ -14,6 +14,11 @@
   - 默认冷却 60 秒（`YOAI_FAILOVER_COOLDOWN` 可调），最长 900 秒。
   - 402 冷却 `max(base×10, 300)` 秒；401/403/404 冷却 `max(base×5, 300)` 秒；其他失败指数退避。
   - 任一请求成功即清除该供应商的熔断状态。
+- **回退演练（v0.2.1）**：模型编排页「演练回退链」按钮。
+  - 强制主供应商模拟 HTTP 402（不真实请求主供应商），验证能否切到备用并收到响应。
+  - 有真实备用供应商时：按回退链真实调用备用一次（只发一条极小请求）。
+  - 没有备用供应商时：切到内置模拟备用（不联网、不耗 token），先验证编排链路。
+  - 演练使用临时熔断器/内存健康记录，不污染真实健康统计、熔断状态与切换通知。
 - **健康统计**：每次尝试写 `runs/model_health.jsonl`（只记录供应商 id/名称/模型/角色/成败/状态/耗时/脱敏错误，不写 key），界面聚合近 7 天成功率、平均耗时、最后状态、冷却剩余秒数。
 - **可观测**：
   - 状态点：模型页供应商列表名字旁的小圆点（正常/波动/冷却/未知）。
@@ -73,10 +78,18 @@
 
 runtime 回复 `model.config_ack`，其中 `config` 为脱敏配置，包含 `roles`、`fallback_ids`、`health`（providerId → 近 7 天健康摘要 + 当前熔断快照）。`model.config_get` / `model.config_set` 的 ack 同样带上这些字段。
 
+回退演练命令：`model.drill_failover`（`role` 可选，默认 `main`）
+
+```json
+{ "v": 1, "type": "model.drill_failover", "role": "main" }
+```
+
+runtime 回复 `model.config_ack`，额外带 `drill` 字段：`ok`、`mode`（`real_fallback` | `builtin_mock`）、`steps`（每步供应商、是否模拟故障/内置模拟、状态、耗时、错误摘要）、`message` 等。
+
 ## 5. 测试
 
-- `tests/test_model_failover.py`（8 项）：角色路由与回退顺序、删除清理、视觉环境变量、熔断冷却/恢复/402、自动切换/健康/审计/冷却跳过、全失败探测、流式 outbox drain、runtime `model.routing_set` 集成。
-- `apps/desktop-tauri/tests/model-config-page.test.tsx`（8 项）：包含编排 UI 的回填、勾选/排序、保存 command、健康展示。
+- `tests/test_model_failover.py`（12 项）：角色路由与回退顺序、删除清理、视觉环境变量、熔断冷却/恢复/402、自动切换/健康/审计/冷却跳过、全失败探测、流式 outbox drain、runtime `model.routing_set` 集成、回退演练（真实备用/内置模拟/全失败/runtime 命令）。
+- `apps/desktop-tauri/tests/model-config-page.test.tsx`（9 项）：包含编排 UI 的回填、勾选/排序、保存 command、健康展示、回退演练结果展示。
 - 相关回归：`test_build_main_model_selection.py`、`test_context_compaction.py`、`test_subagent.py`、`test_tauri_runtime.py`。
 
 ## 6. 已知边界

@@ -288,5 +288,65 @@ describe("模型配置页", () => {
     });
     spy.mockRestore();
   });
+
+  it("回退演练：发送 model.drill_failover 并展示逐步结果", async () => {
+    const spy = vi.spyOn(ipc, "send").mockImplementation(async (m: unknown) => { sent.push(m as Record<string, unknown>); });
+    const providers = [
+      { id: "p-a", name: "供应商A", backend: "openai", base_url: "https://a.example.test/v1",
+        api_key: "sk-***1111", model: "model-a", configured: true, active: true },
+    ];
+    await openModelPage();
+    await act(async () => {
+      emit({ v: 1, type: "model.config", config: {
+        backend: "openai", base_url: "https://a.example.test/v1", api_key: "sk-***1111",
+        model: "model-a", configured: true, active_id: "p-a", providers,
+        roles: { main: "p-a", compaction: "", subagent: "", vision: "" },
+        fallback_ids: [],
+        health: {},
+      } });
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    fireEvent.click(screen.getByRole("button", { name: "演练回退链" }));
+    await waitFor(() => expect(sent.some((s) => s.type === "model.drill_failover")).toBe(true));
+    expect(sent.find((s) => s.type === "model.drill_failover")).toMatchObject({
+      type: "model.drill_failover", role: "main",
+    });
+
+    await act(async () => {
+      emit({ v: 1, type: "model.config_ack",
+        message: "演练通过（内置模拟备用）：模拟「供应商A」HTTP 402 后自动切换并收到响应。",
+        config: { backend: "openai", base_url: "https://a.example.test/v1", api_key: "sk-***1111",
+          model: "model-a", configured: true, active_id: "p-a", providers,
+          roles: { main: "p-a", compaction: "", subagent: "", vision: "" },
+          fallback_ids: [], health: {} },
+        drill: {
+          ok: true, mode: "builtin_mock", role: "main", role_label: "主对话",
+          chain: [{ id: "p-a", name: "供应商A", model: "model-a" }],
+          steps: [
+            { id: "p-a", name: "供应商A", model: "model-a", ok: false,
+              status: "http_402", detail: "演练注入：模拟 HTTP 402", latency_ms: 0,
+              failover_from: "", simulated: true, mock: false },
+            { id: "__drill_mock__", name: "内置模拟备用（未联网）", model: "drill-ok",
+              ok: true, status: "ok", detail: "", latency_ms: 0,
+              failover_from: "p-a", simulated: false, mock: true },
+          ],
+          primary_id: "p-a", primary_name: "供应商A", winner_id: "__drill_mock__",
+          winner_name: "内置模拟备用（未联网）", winner_model: "drill-ok",
+          status: "http_402", reason: "演练注入：模拟 HTTP 402",
+          simulated_fallback: true, reply: "OK",
+          message: "演练通过（内置模拟备用）：模拟「供应商A」HTTP 402 后自动切换并收到响应。",
+        },
+      });
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    const result = screen.getByLabelText("回退演练结果");
+    expect(within(result).getByText("演练通过")).toBeTruthy();
+    expect(within(result).getAllByText("内置模拟备用（未联网）").length).toBeGreaterThan(0);
+    expect(within(result).getByText("模拟故障")).toBeTruthy();
+    expect(within(result).getByText(/失败 · http_402/)).toBeTruthy();
+    expect(within(result).getByText(/成功 · 0ms/)).toBeTruthy();
+    expect(within(result).getByText("备用回复：OK")).toBeTruthy();
+    spy.mockRestore();
+  });
 });
 

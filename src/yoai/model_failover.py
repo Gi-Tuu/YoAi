@@ -22,6 +22,7 @@ from typing import Any, Callable
 
 from yai_core.types import ModelResponse
 
+from yoai.adapters.base import AdapterResult
 from yoai.models.gateway_provider import GatewayModelProvider
 from yoai.models.openai_compat_adapter import OpenAICompatAdapter
 from yoai.models.responses_adapter import ResponsesAdapter
@@ -256,6 +257,26 @@ class ModelHealthStore:
         return out
 
 
+class _DrillMockAdapter:
+    """回退演练内置模拟备用：不联网、不耗 token，只验证编排链路。"""
+
+    name = "内置模拟备用（未联网）"
+    level = "L2"
+    last_status = ""
+
+    def __init__(self) -> None:
+        self.enabled = True
+
+    def available(self) -> bool:
+        return True
+
+    def capabilities(self) -> list[str]:
+        return []
+
+    def send(self, message: str = "", **_kwargs: Any) -> AdapterResult:
+        return AdapterResult(ok=True, text="OK", detail="", meta={})
+
+
 class RoleBoundModelProvider:
     """把路由器绑定到某个角色（压缩/子代理/视觉）的轻量代理。"""
 
@@ -420,26 +441,50 @@ class ModelRouterProvider:
                     *, tier: str = "standard") -> ModelResponse:
         return await self.achat_for_role("main", messages, tools, tier=tier)
 
-    def _ordered_chain(self, role: str) -> list[str]:
+    def _ordered_chain(self, role: str, *, breaker: CircuitBreaker | None = None) -> list[str]:
         chain = list(self.routes.get(role) or [])
         if not chain and role != "main":
             chain = list(self.routes.get("main") or [])
         if not chain:
             return []
-        now = self.breaker.now()
-        ready = [cid for cid in chain if not self.breaker.is_open(cid, now)]
+        br = breaker or self.breaker
+        now = br.now()
+        ready = [cid for cid in chain if not br.is_open(cid, now)]
         if ready:
             return ready
         # 全部在冷却：按剩余时间最短的优先探测，避免永久不可用
-        return sorted(chain, key=lambda cid: self.breaker.remaining(cid, now))
+        return sorted(chain, key=lambda cid: br.remaining(cid, now))
 
     async def achat_for_role(self, role: str, messages: list[dict[str, Any]],
                              tools: list[dict[str, Any]] | None = None,
                              *, tier: str = "standard") -> ModelResponse:
+        return await self._achat_for_role_internal(role, messages, tools, tier=tier)
+
+    async def _achat_for_role_internal(
+        self,
+        role: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        *,
+        tier: str = "standard",
+        breaker: CircuitBreaker | None = None,
+        health: ModelHealthStore | None = None,
+        forced_fail: dict[str, dict[str, str]] | None = None,
+        emit_notice: bool = True,
+        trace: list[dict[str, Any]] | None = None,
+        extra_entries: dict[str, dict[str, Any]] | None = None,
+        chain_override: list[str] | None = None,
+    ) -> ModelResponse:
         role = str(role or "main")
         if role not in ROLE_VALUES:
             role = "main"
-        chain = self._ordered_chain(role)
+        br = breaker or self.breaker
+        hs = health or self.health
+        if chain_override is not None:
+            chain = [cid for cid in chain_override
+                     if cid in self.entries or (extra_entries and cid in extra_entries)]
+        else:
+            chain = self._ordered_chain(role, breaker=br)
         if not chain:
             return ModelResponse(
                 content="[模型网关错误] 当前角色未配置可用的模型供应商，请到设置 → 模型 检查配置。",
@@ -448,32 +493,58 @@ class ModelRouterProvider:
         failed: list[dict[str, Any]] = []
         last_response: ModelResponse | None = None
         for cid in chain:
-            entry = self.entries.get(cid)
+            entry = extra_entries.get(cid) if extra_entries else None
+            if entry is None:
+                entry = self.entries.get(cid)
             if entry is None:
                 continue
             gateway: GatewayModelProvider = entry["gateway"]
-            started = self._clock()
-            try:
-                response = await gateway.achat(messages, tools, tier=tier)
-                err = getattr(gateway, "last_error", None)
-            except Exception as exc:  # noqa: BLE001 - 防御性兜底，任何异常都走回退
+            forced = forced_fail.get(cid) if forced_fail else None
+            if forced is not None:
+                status = str(forced.get("status", "http_402") or "http_402")
+                detail = _safe_error(forced.get("detail", "演练注入失败"))
+                err: dict[str, Any] | None = {
+                    "detail": detail, "status": status, "kind": "drill"}
                 response = ModelResponse(
-                    content=f"[模型网关错误] {type(exc).__name__}: {exc}", usage=None)
-                err = {"detail": f"{type(exc).__name__}: {exc}",
-                       "status": "exception", "kind": "exception"}
-            latency_ms = max(0, int(round((self._clock() - started) * 1000)))
+                    content=f"[模型网关错误] {detail}", usage=None)
+                latency_ms = 0
+            else:
+                started = self._clock()
+                try:
+                    response = await gateway.achat(messages, tools, tier=tier)
+                    err = getattr(gateway, "last_error", None)
+                except Exception as exc:  # noqa: BLE001 - 防御性兜底，任何异常都走回退
+                    response = ModelResponse(
+                        content=f"[模型网关错误] {type(exc).__name__}: {exc}", usage=None)
+                    err = {"detail": f"{type(exc).__name__}: {exc}",
+                           "status": "exception", "kind": "exception"}
+                latency_ms = max(0, int(round((self._clock() - started) * 1000)))
+                status = ""
+                detail = ""
+                if err:
+                    status = str(err.get("status", "") or "error")
+                    detail = _safe_error(err.get("detail", ""))
             last_response = response
+            from_id = failed[0]["id"] if failed else ""
 
             if not err:
-                self.breaker.record_success(cid)
-                self._last_provider[role] = cid
-                from_id = failed[0]["id"] if failed else ""
-                self.health.record(
+                br.record_success(cid)
+                if emit_notice:
+                    self._last_provider[role] = cid
+                hs.record(
                     provider_id=cid, provider_name=entry["name"], model=entry["model"],
                     role=role, ok=True, status="ok", latency_ms=latency_ms,
                     failover_from=from_id,
                 )
-                if failed:
+                if trace is not None:
+                    trace.append({
+                        "id": cid, "name": entry["name"], "model": entry["model"],
+                        "ok": True, "status": "ok", "detail": "",
+                        "latency_ms": latency_ms, "failover_from": from_id,
+                        "simulated": forced is not None,
+                        "mock": entry.get("backend") == "drill_mock",
+                    })
+                if failed and emit_notice:
                     first = failed[0]
                     notice = {
                         "role": role,
@@ -501,10 +572,8 @@ class ModelRouterProvider:
                         )
                 return response
 
-            status = str(err.get("status", "") or "error")
-            detail = _safe_error(err.get("detail", ""))
-            cooldown_s = self.breaker.record_failure(cid, status)
-            self.health.record(
+            cooldown_s = br.record_failure(cid, status)
+            hs.record(
                 provider_id=cid, provider_name=entry["name"], model=entry["model"],
                 role=role, ok=False, status=status, latency_ms=latency_ms,
                 error=detail,
@@ -513,10 +582,127 @@ class ModelRouterProvider:
                 "id": cid, "name": entry["name"], "model": entry["model"],
                 "status": status, "detail": detail, "cooldown_s": cooldown_s,
             })
+            if trace is not None:
+                trace.append({
+                    "id": cid, "name": entry["name"], "model": entry["model"],
+                    "ok": False, "status": status, "detail": detail,
+                    "latency_ms": latency_ms, "failover_from": from_id,
+                    "simulated": forced is not None,
+                    "mock": entry.get("backend") == "drill_mock",
+                })
 
         if last_response is not None:
             return last_response
         return ModelResponse(content="[模型网关错误] 模型调用失败，且没有可用回退。", usage=None)
+
+    async def drill_failover(self, role: str = "main", *,
+                             prompt: str = "只回复：OK") -> dict[str, Any]:
+        """演练主对话回退链：强制主供应商模拟 HTTP 402，验证能否切到备用并收到响应。
+
+        - 有真实备用供应商：真实调用备用供应商（只发一条极短请求）；不真实请求主供应商。
+        - 没有真实备用：切到内置模拟备用，仅验证编排链路，不联网。
+        演练使用独立的临时熔断器/健康存储，不污染真实健康统计与熔断状态。
+        """
+        role = str(role or "main")
+        if role not in ROLE_VALUES:
+            role = "main"
+        base_chain = list(self.routes.get(role) or [])
+        if not base_chain and role != "main":
+            base_chain = list(self.routes.get("main") or [])
+        base_chain = [cid for cid in base_chain if cid in self.entries]
+        role_label = ROLE_LABELS.get(role, role)
+        if not base_chain:
+            return {
+                "ok": False, "mode": "none", "role": role, "role_label": role_label,
+                "chain": [], "steps": [],
+                "message": "当前角色没有可用的模型供应商，无法演练。",
+            }
+        drill_breaker = CircuitBreaker(
+            self.breaker.base_cooldown,
+            max_cooldown=self.breaker.max_cooldown,
+            clock=self.breaker.clock,
+        )
+        ordered = self._ordered_chain(role, breaker=drill_breaker)
+        if not ordered:
+            ordered = list(base_chain)
+        primary = ordered[0]
+        extra_entries: dict[str, dict[str, Any]] | None = None
+        chain_override: list[str] | None = None
+        mode = "real_fallback"
+        if len(ordered) < 2:
+            mode = "builtin_mock"
+            mock_adapter = _DrillMockAdapter()
+            mock_gateway = GatewayModelProvider(mock_adapter)
+            extra_entries = {
+                "__drill_mock__": {
+                    "id": "__drill_mock__", "name": mock_adapter.name,
+                    "model": "drill-ok", "backend": "drill_mock", "base_url": "",
+                    "gateway": mock_gateway, "adapter": mock_adapter,
+                },
+            }
+            chain_override = [primary, "__drill_mock__"]
+
+        trace: list[dict[str, Any]] = []
+        forced_detail = "演练注入：模拟 HTTP 402（余额/额度耗尽），未真实请求主供应商"
+        response = await self._achat_for_role_internal(
+            role,
+            [{"role": "user", "content": str(prompt or "只回复：OK")}],
+            None,
+            tier="standard",
+            breaker=drill_breaker,
+            health=ModelHealthStore(None),
+            forced_fail={primary: {"status": "http_402", "detail": forced_detail}},
+            emit_notice=False,
+            trace=trace,
+            extra_entries=extra_entries,
+            chain_override=chain_override,
+        )
+        failed = [step for step in trace if not step.get("ok")]
+        winner = next((step for step in trace if step.get("ok")), None)
+        ok = bool(failed and winner and winner.get("id") != primary)
+        primary_name = self.entries[primary]["name"]
+        chain_view = [
+            {"id": cid, "name": self.entries[cid]["name"],
+             "model": self.entries[cid]["model"]}
+            for cid in ordered
+        ]
+        if ok and winner is not None:
+            if mode == "builtin_mock":
+                message = (
+                    f"演练通过（内置模拟备用）：模拟「{primary_name}」HTTP 402 后自动切换并收到响应。"
+                    "本次未联网、未改动真实健康/熔断状态；新增并勾选第二个供应商后可做真实回退演练。"
+                )
+            else:
+                message = (
+                    f"回退演练通过：模拟「{primary_name}」HTTP 402 后，"
+                    f"自动切到「{winner['name']}」并收到响应（{winner['latency_ms']}ms）。"
+                )
+        elif not ok:
+            last = failed[-1] if failed else {}
+            message = (
+                f"回退演练失败：模拟「{primary_name}」HTTP 402 后没有备用供应商成功响应"
+                + (f"（最后错误：{last.get('detail', '')}）" if last.get("detail") else "。")
+            )
+        else:
+            message = "回退演练完成，但结果异常。"
+        return {
+            "ok": ok,
+            "mode": mode,
+            "role": role,
+            "role_label": role_label,
+            "chain": chain_view,
+            "steps": trace,
+            "primary_id": primary,
+            "primary_name": primary_name,
+            "winner_id": winner["id"] if winner else "",
+            "winner_name": winner["name"] if winner else "",
+            "winner_model": winner["model"] if winner else "",
+            "status": "http_402",
+            "reason": forced_detail,
+            "simulated_fallback": mode == "builtin_mock",
+            "reply": response.content[:160] if ok else "",
+            "message": message,
+        }
 
     # ---- 视图 / 调试 --------------------------------------------------
     def breaker_snapshot(self) -> dict[str, dict[str, Any]]:

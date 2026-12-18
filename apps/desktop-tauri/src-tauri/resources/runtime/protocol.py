@@ -325,11 +325,14 @@ def model_config(*, config: dict[str, Any]) -> dict[str, Any]:
     return {"v": PROTOCOL_VERSION, "type": "model.config", "config": config}
 
 
-def model_config_ack(*, message: str, config: dict[str, Any] | None = None) -> dict[str, Any]:
-    """模型配置保存/测试完成；config 为脱敏视图。"""
+def model_config_ack(*, message: str, config: dict[str, Any] | None = None,
+                     drill: dict[str, Any] | None = None) -> dict[str, Any]:
+    """模型配置保存/测试/演练完成；config 为脱敏视图，drill 为回退演练结果。"""
     out: dict[str, Any] = {"v": PROTOCOL_VERSION, "type": "model.config_ack", "message": message}
     if config is not None:
         out["config"] = config
+    if drill is not None:
+        out["drill"] = drill
     return out
 
 

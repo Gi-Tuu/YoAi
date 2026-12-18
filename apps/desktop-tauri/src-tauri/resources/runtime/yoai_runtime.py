@@ -644,6 +644,37 @@ class Runtime:
                 ))
                 return
 
+            if typ == "model.drill_failover":
+                route = "main"
+                result: dict[str, Any]
+                if self.model_router is None:
+                    try:
+                        self._ensure_agent()
+                    except Exception as exc:  # noqa: BLE001
+                        _log(f"drill ensure agent failed: {exc}")
+                router_obj = self.model_router
+                if router_obj is None:
+                    result = {
+                        "ok": False, "mode": "none", "role": "main", "role_label": "主对话",
+                        "chain": [], "steps": [],
+                        "message": "当前没有可用的多模型编排路由：请先保存模型配置并确认主对话已启用 OpenAI 兼容或 Responses 后端。",
+                    }
+                else:
+                    try:
+                        result = await router_obj.drill_failover(route)
+                    except Exception as exc:  # noqa: BLE001 - 演练失败要返回可读原因
+                        result = {
+                            "ok": False, "mode": "error", "role": "main", "role_label": "主对话",
+                            "chain": [], "steps": [],
+                            "message": f"回退演练执行失败：{type(exc).__name__}: {str(exc)[:160]}",
+                        }
+                await self.send(model_config_ack(
+                    message=str(result.get("message", "回退演练完成")),
+                    config=self._model_config_view(cfg),
+                    drill=result,
+                ))
+                return
+
             if typ == "model.config_test":
                 # 用请求里的临时配置做最小验证，不落盘、不改当前生效配置
                 patch = {k: cmd.get(k, "") for k in
@@ -2407,7 +2438,7 @@ class Runtime:
                 await self.send(mcp_state(status=self.mcp_manager.status()))
         elif typ in ("model.config_get", "model.config_set", "model.config_test",
                      "model.provider_switch", "model.provider_delete",
-                     "model.routing_set"):
+                     "model.routing_set", "model.drill_failover"):
             await self._handle_model_config(typ, cmd)
         elif typ == "rsi.meta_status":
             if self.meta_evolution is None:
