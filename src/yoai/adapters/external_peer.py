@@ -38,6 +38,9 @@ class ExternalPeer:
         result = await asyncio.to_thread(self.adapter.send, message.content)
         if result.ok and result.text:
             return result.text
+        if result.meta.get("bridge"):
+            # 传信桥：信件已投递但尚未等到回信，不是调用失败
+            return f"[已投递] {result.detail}"
         if result.level == "L1":
             return f"[需人工转发] {result.detail}"
         if result.level == "L0":

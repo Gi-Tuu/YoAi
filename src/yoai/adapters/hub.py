@@ -9,14 +9,17 @@ API Key 只保存在 store 的加密字段里：describe 只输出 api_key_set �
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any
 
 from yoai.adapters.base import AdapterResult, PeerAdapter
 from yoai.adapters.cli_adapter import CliAgentAdapter
 from yoai.adapters.custom_adapter import OpenAICompatCustomAdapter
+from yoai.adapters.mailbox import MailboxBridgeAdapter
 from yoai.adapters.registry import build_registry
 from yoai.adapters.store import AgentConfigError, ExternalAgentStore
+from yoai.bridge import Mailbox
 
 TEST_PROMPT = "这是一条连接测试，请只回复 OK。"
 L1_TEST_DETAIL = "仅支持唤起应用，不能自动收发消息"
@@ -29,6 +32,7 @@ class ExternalAgentHub:
             drop_dir = self.data_dir / "drops"
         self.store = ExternalAgentStore(self.data_dir / "external_agents.json")
         self._drop_dir = drop_dir
+        self.bridge_root = self.data_dir / "bridge"
         self._builtin: dict[str, PeerAdapter] = {}
         self._custom: dict[str, PeerAdapter] = {}
         self._hidden: set[str] = set()
@@ -88,7 +92,37 @@ class ExternalAgentHub:
                 timeout_s=timeout_s,
                 enabled=enabled,
             )
+        if kind == "bridge":
+            cfg = rec.get("bridge") or {}
+            return MailboxBridgeAdapter(
+                name,
+                str(self.bridge_root),
+                str(rec.get("id") or ""),
+                bridge_type=str(cfg.get("type") or "mcp_mailbox"),
+                enabled=enabled,
+                timeout_s=timeout_s,
+            )
         return None
+
+    def bridge_mcp_config(self, agent_id: str) -> dict[str, Any]:
+        """生成给外部应用（Trae CN / Qoder 等）用的 MCP 配置片段。
+
+        用当前运行 YoAi 的 Python 绝对路径 + 模块入口，外部应用无需额外安装任何东西；
+        PYTHONPATH 指向 yoai 包所在目录，保证开发态与打包态都能 import。
+        """
+        try:
+            import yoai
+            pkg_parent = str(Path(yoai.__file__).resolve().parent.parent)
+        except Exception:  # noqa: BLE001
+            pkg_parent = ""
+        entry: dict[str, Any] = {
+            "command": sys.executable,
+            "args": ["-m", "yoai.mcp.mailbox_server",
+                     "--root", str(self.bridge_root), "--mailbox", agent_id],
+        }
+        if pkg_parent:
+            entry["env"] = {"PYTHONPATH": pkg_parent}
+        return {"mcpServers": {"yoai-mailbox": entry}}
 
     def reload(self) -> None:
         self._build_builtin()
@@ -151,6 +185,12 @@ class ExternalAgentHub:
                     "system_prompt": str(cfg.get("system_prompt") or ""),
                     "max_tokens": int(cfg.get("max_tokens") or 1024),
                     "api_key_set": bool(cfg.get("api_key_enc")),
+                }
+            elif rec.get("kind") == "bridge":
+                cfg = rec.get("bridge") or {}
+                item["config"] = {
+                    "bridge_type": str(cfg.get("type") or "mcp_mailbox"),
+                    "mcp": self.bridge_mcp_config(agent_id),
                 }
             item["custom_kind"] = str(rec.get("kind") or "")
         return item
@@ -221,7 +261,10 @@ class ExternalAgentHub:
     def delete(self, agent_id: str) -> str:
         """删除：自定义项真删除；内置项隐藏（可恢复）。返回被删类型。"""
         if agent_id in self._custom:
+            rec = self.store.get_custom(agent_id) or {}
             self.store.delete_custom(agent_id)
+            if rec.get("kind") == "bridge":
+                Mailbox(self.bridge_root).remove_agent(agent_id)
             self._build_custom()
             return "custom"
         if agent_id in self._builtin:
@@ -238,6 +281,8 @@ class ExternalAgentHub:
             return False, "已停用"
         if str(getattr(adapter, "level", "")) == "L1":
             return False, L1_TEST_DETAIL
+        if isinstance(adapter, MailboxBridgeAdapter):
+            return adapter.self_test()
         if not adapter.available():
             detail = "配置不完整或命令不可用"
             if isinstance(adapter, CliAgentAdapter):
@@ -250,3 +295,7 @@ class ExternalAgentHub:
                 text = text[:120] + "…"
             return True, f"连接成功：{text}"
         return False, result.detail or "调用失败"
+
+    def claim_bridge_replies(self) -> list[dict[str, Any]]:
+        """领取信箱桥中尚未送回会话的回信（供 runtime 轮询）。"""
+        return Mailbox(self.bridge_root).claim_replies()

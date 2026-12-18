@@ -143,6 +143,12 @@ export interface ConversationInfo {
   member_ids?: string[];
 }
 
+export interface ExternalAgentMcpConfig {
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+}
+
 export interface ExternalAgentConfig {
   command?: string[];
   cwd?: string;
@@ -152,6 +158,8 @@ export interface ExternalAgentConfig {
   system_prompt?: string;
   max_tokens?: number;
   api_key_set?: boolean;
+  bridge_type?: string;
+  mcp?: { mcpServers?: Record<string, ExternalAgentMcpConfig> };
 }
 
 export interface ExternalAgentInfo {
@@ -182,14 +190,19 @@ export interface ChatAgentCli {
   json_output: boolean;
 }
 
+export interface ChatAgentBridge {
+  type: "mcp_mailbox";
+}
+
 export interface ChatAgentPayload {
   id?: string;
   name: string;
-  kind: "cli" | "openai";
+  kind: "cli" | "openai" | "bridge";
   timeout_s?: number;
   enabled?: boolean;
   cli?: ChatAgentCli;
   openai?: ChatAgentOpenAI;
+  bridge?: ChatAgentBridge;
 }
 
 export interface ChatStateMsg extends BaseMsg {

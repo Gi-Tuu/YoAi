@@ -1251,6 +1251,77 @@ class Runtime:
             else:
                 peer.adapter = adapter
 
+    # ---- 传信桥：迟到回信轮询（信箱桥投递超时后，对方回的信自动落回会话） ----
+    def _ensure_bridge_poller(self) -> None:
+        task = getattr(self, "_bridge_poll_task", None)
+        if task is not None and not task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._bridge_poll_task = loop.create_task(
+            self._bridge_poll_loop(), name="yoai-bridge-poller")
+
+    async def _stop_bridge_poller(self) -> None:
+        task = getattr(self, "_bridge_poll_task", None)
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        self._bridge_poll_task = None
+
+    async def _bridge_poll_loop(self) -> None:
+        while True:
+            try:
+                await self._flush_bridge_replies()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 轮询异常不能拖垮 runtime
+                _log(f"bridge poll error: {exc}")
+            await asyncio.sleep(1.5)
+
+    async def _flush_bridge_replies(self) -> int:
+        """领取信箱桥里尚未送回会话的回信，写入历史并推给前端。返回处理条数。"""
+        from yoai.chat import Message
+        hub = getattr(self, "agent_hub", None)
+        channel = getattr(self, "channel", None)
+        if hub is None or channel is None:
+            return 0
+        try:
+            items = await asyncio.to_thread(hub.claim_bridge_replies)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"bridge claim failed: {exc}")
+            return 0
+        handled = 0
+        for item in items or []:
+            agent_id = str(item.get("agent_id") or "")
+            text = str(item.get("text") or "")
+            if not agent_id or not text:
+                continue
+            peer_id = f"{self.EXTERNAL_PEER_PREFIX}{agent_id}"
+            peer = channel.peers.get(peer_id)
+            if peer is None:
+                peer_id = self._register_external(agent_id) or peer_id
+                peer = channel.peers.get(peer_id)
+            if peer is None:
+                continue  # 智能体已删除或隐藏：回信无人领取
+            name = str(getattr(peer, "name", agent_id))
+            msg = Message.create(
+                peer_id, "user", text, kind="reply",
+                meta={"in_reply_to": str(item.get("letter_id") or ""),
+                      "peer_name": name, "bridge": True},
+            )
+            try:
+                channel._emit(msg)  # noqa: SLF001 - 与 channel 内部落盘/回调同一路径
+            except Exception as exc:  # noqa: BLE001
+                _log(f"bridge emit failed: {exc}")
+                continue
+            await self.send(chat_msg(
+                target=peer_id, sender=peer_id, name=name, content=text, own=False,
+            ))
+            handled += 1
+        return handled
+
     async def _chat_send(self, target: str, text: str) -> None:
         """群/单聊投递：复用 channel.send，回复逐条推给前端。"""
         from yoai.chat import Message
@@ -3118,7 +3189,7 @@ class Runtime:
         else:
             try:
                 if typ == "chat.agent_save":
-                    payload = {k: cmd[k] for k in ("name", "kind", "timeout_s", "enabled", "cli", "openai")
+                    payload = {k: cmd[k] for k in ("name", "kind", "timeout_s", "enabled", "cli", "openai", "bridge")
                                if k in cmd}
                     if aid:
                         if hub.store.get_custom(aid) is None:
@@ -3218,6 +3289,8 @@ def _stdin_commands(rt: Runtime, queue: asyncio.Queue) -> None:
 
 async def amain() -> None:
     rt = Runtime()
+    if hasattr(rt, "_ensure_bridge_poller"):
+        rt._ensure_bridge_poller()
     queue: asyncio.Queue = asyncio.Queue()
     _stdin_commands(rt, queue)   # 启动 daemon 读线程（非协程，不需要 create_task）
     try:
@@ -3228,6 +3301,11 @@ async def amain() -> None:
             if not await rt.handle(cmd):
                 break
     finally:
+        if hasattr(rt, "_stop_bridge_poller"):
+            try:
+                await rt._stop_bridge_poller()
+            except Exception as exc:  # noqa: BLE001
+                _log(f"bridge poller shutdown failed: {exc}")
         if hasattr(rt, "_stop_fingerprint_monitor"):
             try:
                 await rt._stop_fingerprint_monitor()

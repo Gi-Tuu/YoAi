@@ -1800,3 +1800,9 @@ body.window-parked { background:transparent; }
 .window-motion .app-shell { will-change:transform; }
 .window-motion #root { will-change:clip-path,transform,opacity; }
 .window-motion #root * { animation-play-state:paused !important; }
+
+/* 传信桥（信箱桥）表单增量样式 */
+.comms-form-hint { margin: 0; font-size: var(--fs-cap); color: var(--dim); line-height: 1.6; }
+.comms-form-mcpblock { display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-cap); color: var(--dim); }
+.comms-form-mcp { font-family: ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace; font-size: 12px; line-height: 1.5; }
+.comms-form-copy { align-self: flex-start; }

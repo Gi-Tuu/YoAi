@@ -31,7 +31,7 @@ Core 负责"一次任务怎么完成"（规划、工具执行、权限、事件�
 | Blender 建模 | 工具链可用 | 探测、场景摘要、后台执行 bpy 脚本、渲染预览 PNG；本机 Blender 5.3 真机往返通过 |
 | MCP 外部工具 | 能用 | stdio / Streamable HTTP / SSE；暂不支持 OAuth |
 | 技能包（Skill） | 能用 | 脚本包 / 资源包、本地与远程市场、签名链与 CT 回执校验、依赖隔离安装 |
-| 多智能体通讯 | 能用 | 群聊、外部智能体单聊（CLI 模板 / OpenAI 兼容 API 自定义接入），会话与智能体可重命名、清空、删除、启停；分级接入（能自动回答的 / 只能唤起的）诚实标注 |
+| 多智能体通讯 | 能用 | 群聊、外部智能体单聊（CLI 模板 / OpenAI 兼容 API / 信箱桥 MCP 自定义接入），会话与智能体可重命名、清空、删除、启停；分级接入（能自动回答的 / 只能唤起的）诚实标注 |
 | 长期记忆层（temporal memory） | 实验 | LongMemEval 自测成绩见下文"评测" |
 | RSI 自我进化 | 实验 | R0–R5 全链接通，自动触发默认关闭，晋升必须人工批准；收益仍在观察期 |
 | Windows 正式安装包 | 能用（未签名） | NSIS / MSI 内置可移植 Python 3.13 与依赖，目标机无需预装 Python；会话数据写入用户 AppData |
@@ -246,7 +246,7 @@ Core 源码不需要私有补丁。
 | 权限与会话隔离 | [`PERMISSION-SESSION-ISOLATION.md`](docs/PERMISSION-SESSION-ISOLATION.md) |
 | 终端与浏览器工具 | [`TERMINAL-AND-BROWSER.md`](docs/TERMINAL-AND-BROWSER.md) |
 | 记忆评测与根因复盘 | [`FINAL-SUMMARY.md`](docs/FINAL-SUMMARY.md) · [`ASSISTANT-ROOT-CAUSE-BREAKTHROUGH.md`](docs/ASSISTANT-ROOT-CAUSE-BREAKTHROUGH.md) |
-| 多智能体通讯与外部接入 | [`COMMUNICATION-PLAN.md`](docs/COMMUNICATION-PLAN.md) · [`AGENT-PROBE.md`](docs/AGENT-PROBE.md) |
+| 多智能体通讯与外部接入 | [`COMMUNICATION-PLAN.md`](docs/COMMUNICATION-PLAN.md) · [`AGENT-PROBE.md`](docs/AGENT-PROBE.md) · [`BRIDGE-MAILBOX.md`](docs/BRIDGE-MAILBOX.md) |
 
 ## 开发与贡献
 

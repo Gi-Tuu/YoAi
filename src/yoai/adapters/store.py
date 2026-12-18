@@ -21,7 +21,8 @@ from urllib.parse import urlparse
 from yoai.adapters.secret import protect_secret, unprotect_secret
 
 SCHEMA_VERSION = 1
-CUSTOM_KINDS = ("cli", "openai")
+CUSTOM_KINDS = ("cli", "openai", "bridge")
+BRIDGE_TYPES = ("mcp_mailbox",)
 MAX_NAME = 40
 MIN_TIMEOUT = 5.0
 MAX_TIMEOUT = 600.0
@@ -115,6 +116,18 @@ def _clean_openai(raw: Any, existing_key: str) -> dict[str, Any]:
         "system_prompt": system_prompt,
         "max_tokens": max_tokens,
     }
+
+
+def _clean_bridge(raw: Any) -> dict[str, Any]:
+    """信箱桥配置：目前仅 mcp_mailbox（YoAi 原生文件信箱，外部应用经 MCP 取信/回信）。"""
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise AgentConfigError("信箱桥配置缺失")
+    bridge_type = str(raw.get("type") or "mcp_mailbox").strip().lower()
+    if bridge_type not in BRIDGE_TYPES:
+        raise AgentConfigError("信箱桥方式仅支持 mcp_mailbox")
+    return {"type": bridge_type}
 
 
 class ExternalAgentStore:
@@ -243,7 +256,7 @@ class ExternalAgentStore:
         if not existing:
             raise AgentConfigError("外部智能体不存在")
         merged = copy.deepcopy(existing)
-        for key in ("name", "kind", "timeout_s", "enabled", "cli", "openai"):
+        for key in ("name", "kind", "timeout_s", "enabled", "cli", "openai", "bridge"):
             if key in patch and patch[key] is not None:
                 merged[key] = patch[key]
         rec = self._build_custom(merged, existing=existing, cid=cid)
@@ -263,7 +276,7 @@ class ExternalAgentStore:
         name = _clean_name(payload.get("name"))
         kind = str(payload.get("kind") or "").strip().lower()
         if kind not in CUSTOM_KINDS:
-            raise AgentConfigError("接入方式仅支持 cli 或 openai")
+            raise AgentConfigError("接入方式仅支持 cli、openai 或 bridge")
         timeout_s = _clean_timeout(payload.get("timeout_s"))
         enabled = bool(payload.get("enabled", True)) if existing is None else bool(
             payload.get("enabled", existing.get("enabled", True)))
@@ -281,6 +294,8 @@ class ExternalAgentStore:
         }
         if kind == "cli":
             rec["cli"] = _clean_cli(payload.get("cli"))
-        else:
+        elif kind == "openai":
             rec["openai"] = _clean_openai(payload.get("openai"), old_key)
+        else:
+            rec["bridge"] = _clean_bridge(payload.get("bridge"))
         return rec

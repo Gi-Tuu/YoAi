@@ -74,4 +74,51 @@ describe("通讯页", () => {
     openSpy.mockRestore();
     histSpy.mockRestore();
   });
+
+  it("外部智能体可用「信箱桥（MCP）」接入，编辑时展示可复制的 MCP 配置", async () => {
+    let listener: ((m: unknown) => void) | null = null;
+    const onSpy = vi.spyOn(ipc, "onMessage").mockImplementation((cb) => {
+      listener = cb as (m: unknown) => void;
+      return () => {};
+    });
+    const stateSpy = vi.spyOn(ipc, "chatState").mockResolvedValue(undefined);
+    const saveSpy = vi.spyOn(ipc, "chatAgentSave").mockResolvedValue(undefined);
+
+    render(<CommsPage />);
+    act(() => {
+      listener?.({
+        v: 1, type: "chat.state", conversations: [], hidden_builtin: 0,
+        external: [
+          { id: "c_bridge", name: "Trae 信箱", kind: "custom", level: "L2", enabled: true,
+            available: true, custom_kind: "bridge", timeout_s: 120,
+            config: {
+              bridge_type: "mcp_mailbox",
+              mcp: { mcpServers: { "yoai-mailbox": { command: "python", args: ["-m", "yoai.mcp.mailbox_server"] } } },
+            } },
+        ],
+      });
+    });
+    await waitFor(() => expect(screen.getByText(/Trae 信箱/)).toBeTruthy());
+
+    // 编辑已有信箱桥：显示 MCP 配置
+    fireEvent.click(screen.getByLabelText("管理 Trae 信箱"));
+    fireEvent.click(screen.getByText("编辑"));
+    const mcpBox = screen.getByLabelText("MCP 配置") as HTMLTextAreaElement;
+    expect(mcpBox.value).toContain("yoai.mcp.mailbox_server");
+    expect(screen.getByText("复制配置")).toBeTruthy();
+    fireEvent.click(screen.getByText("取消"));
+
+    // 新建信箱桥：切到第三个接入方式并保存
+    fireEvent.click(screen.getByText("＋ 新建"));
+    fireEvent.click(screen.getByRole("radio", { name: /信箱桥（MCP）/ }));
+    fireEvent.change(screen.getByPlaceholderText(/本地 Codex/), { target: { value: "Qoder 信箱" } });
+    fireEvent.click(screen.getByText("保存"));
+    expect(saveSpy).toHaveBeenCalledWith(expect.objectContaining({
+      name: "Qoder 信箱", kind: "bridge", bridge: { type: "mcp_mailbox" },
+    }));
+
+    onSpy.mockRestore();
+    stateSpy.mockRestore();
+    saveSpy.mockRestore();
+  });
 });

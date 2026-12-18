@@ -34,8 +34,17 @@ function AgentFormDialog({
 }) {
   const cfg = agent?.config ?? {};
   const [name, setName] = useState(agent?.name ?? "");
-  const [kind, setKind] = useState<"cli" | "openai">(
-    agent?.custom_kind === "cli" ? "cli" : "openai");
+  const [kind, setKind] = useState<"cli" | "openai" | "bridge">(
+    agent?.custom_kind === "cli" ? "cli" : agent?.custom_kind === "bridge" ? "bridge" : "openai");
+  const [copied, setCopied] = useState(false);
+  const mcpText = cfg.mcp ? JSON.stringify(cfg.mcp, null, 2) : "";
+  const copyMcp = () => {
+    if (!mcpText || !navigator.clipboard) return;
+    void navigator.clipboard.writeText(mcpText).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    }).catch(() => {});
+  };
   const [command, setCommand] = useState((cfg.command ?? []).join("\n"));
   const [cwd, setCwd] = useState(cfg.cwd ?? "");
   const [jsonOutput, setJsonOutput] = useState(!!cfg.json_output);
@@ -62,6 +71,8 @@ function AgentFormDialog({
         cwd: cwd.trim(),
         json_output: jsonOutput,
       };
+    } else if (kind === "bridge") {
+      payload.bridge = { type: "mcp_mailbox" };
     } else {
       payload.openai = {
         base_url: baseUrl.trim(),
@@ -91,6 +102,9 @@ function AgentFormDialog({
             <button type="button" role="radio" aria-checked={kind === "cli"}
                     className={kind === "cli" ? "active" : ""}
                     onClick={() => setKind("cli")}>命令行（非交互）</button>
+            <button type="button" role="radio" aria-checked={kind === "bridge"}
+                    className={kind === "bridge" ? "active" : ""}
+                    onClick={() => setKind("bridge")}>信箱桥（MCP）</button>
           </div>
           {kind === "cli" ? (
             <>
@@ -112,6 +126,24 @@ function AgentFormDialog({
                   输出为 JSON 行（提取 text/content 字段）
                 </label>
               </div>
+            </>
+          ) : kind === "bridge" ? (
+            <>
+              <p className="comms-form-hint">
+                适用于 Trae CN / Qoder / MiniMax / ZCode / WorkBuddy 等纯界面客户端：把下方 MCP 配置粘贴到目标应用的 MCP 设置里，让它的 Agent 调用 yoai_mailbox_pull 取信、yoai_mailbox_reply 回信。YoAi 负责投递与收取回信，不需要端口或令牌。
+              </p>
+              {mcpText ? (
+                <div className="comms-form-mcpblock">
+                  <span>MCP 配置（复制到目标应用）</span>
+                  <textarea className="modal-input comms-form-area comms-form-mcp" rows={9} readOnly
+                            value={mcpText} spellCheck={false} aria-label="MCP 配置" />
+                  <button type="button" className="comms-mini comms-form-copy" onClick={copyMcp}>
+                    {copied ? "已复制" : "复制配置"}
+                  </button>
+                </div>
+              ) : (
+                <p className="comms-form-hint">先保存，保存后这里会生成可直接复制的 MCP 配置。</p>
+              )}
             </>
           ) : (
             <>
@@ -148,7 +180,7 @@ function AgentFormDialog({
             </>
           )}
           <label>
-            <span>超时时间（秒，5–600）</span>
+            <span>{kind === "bridge" ? "等回信超时（秒，5–600；超时后回信仍会自动回到会话）" : "超时时间（秒，5–600）"}</span>
             <input className="modal-input" type="number" min={5} max={600} value={timeoutS}
                    onChange={(e) => setTimeoutS(e.target.value)} />
           </label>
