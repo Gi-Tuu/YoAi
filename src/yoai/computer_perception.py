@@ -197,6 +197,16 @@ class ScreenMonitor:
             time.sleep(0.03)
         return False
 
+    def wait_change_then_stable(self, since_revision: int | None = None,
+                                change_timeout_s: float = 1.2,
+                                quiet_s: float = 0.25,
+                                stable_timeout_s: float = 0.8) -> dict[str, Any]:
+        """先等画面发生一次变化（动作生效信号），再等它稳定；都只花本地采样。"""
+        t0 = time.monotonic()
+        changed = self.wait_change(since_revision=since_revision, timeout_s=change_timeout_s)
+        stable = self.wait_stable(quiet_s=quiet_s, timeout_s=stable_timeout_s)
+        return {"changed_event": changed, "settled": stable}
+
 
 def wait_for_stable(
     quiet_s: float = 0.35,

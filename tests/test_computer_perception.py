@@ -350,3 +350,159 @@ def test_wait_until_is_noop_for_stuck_guard(monkeypatch):
     res = json.loads(computer_task("在记事本写一段话并保存", max_steps=4, time_limit_s=30))
     assert "达到步数上限 4" in res["reason"]  # 不会被误判成卡死
     assert "疑似卡住" not in res["reason"]
+# ---------------- 稳定化补强：引用存活校验 / 多屏截图 / 前台切换 / 实时等待变化 ----------------
+
+def test_resolve_ref_revalidates_live_element_and_falls_back(monkeypatch):
+    monkeypatch.setattr(ct, "IS_WINDOWS", True)
+    ca._REF_STATE.clear()
+    ca._REF_STATE.update({
+        "fg_handle": 7, "ts": time.time(),
+        "refs": {"e1": {"x": 50, "y": 25, "name": "保存", "type": "ButtonControl"}},
+    })
+    monkeypatch.setattr(ca, "_current_foreground", lambda: {
+        "handle": 7, "title": "记事本", "rect": {"left": 0, "top": 0, "width": 1000, "height": 700}})
+
+    # 控件位置轻微漂移：自动采用最新中心点
+    monkeypatch.setattr(ct, "desktop_tree", lambda max_elements=60: json.dumps({
+        "ok": True, "elements": [
+            {"type": "ButtonControl", "name": "保存", "rect": {"left": 18, "top": 20, "width": 80, "height": 30}, "enabled": True},
+        ]}))
+    p = ca._resolve_ref("e1")
+    assert (p["x"], p["y"]) == (58, 35) and ca._REF_STATE["refs"]["e1"]["x"] == 58
+
+    # 控件消失 → 拒绝盲点
+    monkeypatch.setattr(ct, "desktop_tree", lambda max_elements=60: json.dumps({
+        "ok": True, "elements": [
+            {"type": "ButtonControl", "name": "取消", "rect": {"left": 18, "top": 20, "width": 80, "height": 30}, "enabled": True},
+        ]}))
+    with pytest.raises(ValueError, match="不在当前界面"):
+        ca._resolve_ref("e1")
+
+    # 控件跑太远 → 视为失效
+    monkeypatch.setattr(ct, "desktop_tree", lambda max_elements=60: json.dumps({
+        "ok": True, "elements": [
+            {"type": "ButtonControl", "name": "保存", "rect": {"left": 500, "top": 400, "width": 80, "height": 30}, "enabled": True},
+        ]}))
+    with pytest.raises(ValueError, match="位置已大幅移动"):
+        ca._resolve_ref("e1")
+
+    # 控件树不可用 → 退回前台窗口校验，沿用观察坐标
+    monkeypatch.setattr(ct, "desktop_tree", lambda max_elements=60: json.dumps({"ok": False}))
+    p2 = ca._resolve_ref("e1")
+    assert (p2["x"], p2["y"]) == (58, 35)
+
+
+def test_pick_capture_monitor_and_observe_uses_window_monitor(monkeypatch):
+    monitors = [
+        {"index": 1, "left": 0, "top": 0, "width": 1920, "height": 1080, "is_primary": True},
+        {"index": 2, "left": 1920, "top": 0, "width": 1920, "height": 1080, "is_primary": False},
+    ]
+    fg = {"handle": 5, "title": "副屏窗口", "process": "app.exe",
+          "rect": {"left": 2000, "top": 100, "width": 800, "height": 600}}
+    monkeypatch.setattr(ct, "screen_info", lambda: json.dumps(
+        {"ok": True, "monitors": monitors, "foreground_window": fg}))
+    assert ca._pick_capture_monitor(fg["rect"]) == 2
+    assert ca._pick_capture_monitor({"left": 100, "top": 100, "width": 800, "height": 600}) == 1
+    assert ca._pick_capture_monitor(None) == 0
+
+    seen: list[dict] = []
+
+    def fake_capture(**kw):
+        seen.append(kw)
+        return json.dumps({"ok": True, "path": "x.png", "left": 1920, "top": 0, "width": 1920, "height": 1080})
+
+    monkeypatch.setattr(ct, "screen_capture", fake_capture)
+    monkeypatch.setattr(ct, "desktop_tree", lambda max_elements=60: json.dumps({"ok": False}))
+    text, meta = ca._observe("测试", 1)
+    assert seen and seen[0]["monitor"] == 2
+    assert meta["capture"]["monitor"] == 2 and "副屏窗口" in text
+
+
+def test_loop_warns_when_foreground_window_changes_after_action(monkeypatch):
+    _patch_desktop(monkeypatch)
+    state = {"fg": {"handle": 1, "title": "无标题 - 记事本"}}
+    monkeypatch.setattr(ca, "_current_foreground", lambda: state["fg"])
+
+    def fake_batch(steps):
+        state["fg"] = {"handle": 2, "title": "别的窗口"}
+        return json.dumps({"ok": True, "executed": 1, "total": 1, "results": []})
+
+    monkeypatch.setattr(ct, "computer_batch", fake_batch)
+    prompts: list[str] = []
+
+    def model(messages):
+        prompts.append(messages[-1]["content"] if isinstance(messages[-1]["content"], str) else messages[-1]["content"][0]["text"])
+        if len(prompts) == 1:
+            return json.dumps({"thought": "点保存", "actions": [{"tool": "click", "x": 1, "y": 1, "coord": "screen"}], "done": False})
+        return json.dumps({"thought": "完成", "actions": [], "done": True, "summary": "ok"})
+
+    ca.set_model_caller(model)
+    res = json.loads(computer_task("在记事本写一段话并保存", max_steps=3, time_limit_s=30))
+    assert res["ok"] is True and len(prompts) == 2
+    step1 = next(t for t in res["trace"] if t.get("step") == 1)
+    assert step1["verify"]["fg_changed"] is True and step1["verify"]["fg_title"] == "别的窗口"
+    assert "前台窗口已切换为「别的窗口」" in prompts[1]
+
+
+def test_realtime_no_action_waits_for_screen_change(monkeypatch):
+    _patch_desktop(monkeypatch)
+    calls: list[str] = []
+
+    class FakeMonitor:
+        interval_s = 0.1
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        def wait_stable(self, quiet_s=0.25, timeout_s=1.0):
+            return True
+
+        def snapshot(self):
+            return {"available": True, "revision": 3, "changed_pct": 0.0, "last_change_age_s": 1.0}
+
+        def wait_change(self, since_revision=None, timeout_s=5.0):
+            calls.append(f"wait_change:{since_revision}")
+            return True
+
+    monkeypatch.setattr(ca, "_make_monitor", lambda interval_s=0.12: FakeMonitor())
+    prompts: list[str] = []
+
+    def model(messages):
+        prompts.append(messages[-1]["content"] if isinstance(messages[-1]["content"], str) else messages[-1]["content"][0]["text"])
+        if len(prompts) == 1:
+            return json.dumps({"thought": "先等加载", "actions": [], "done": False})
+        return json.dumps({"thought": "好了", "actions": [], "done": True, "summary": "ok"})
+
+    ca.set_model_caller(model)
+    res = json.loads(computer_task("盯着加载进度直到完成", max_steps=3, time_limit_s=30))
+    assert res["ok"] is True and "wait_change:3" in calls
+    step1 = next(t for t in res["trace"] if t.get("step") == 1)
+    assert step1["wait_change"] is True
+    assert "实时感知已等待画面变化：检测到变化" in prompts[1]
+
+
+def test_monitor_wait_change_then_stable():
+    state = {"sig": b"\x00" * 64}
+    mon = cp.ScreenMonitor(interval_s=0.02, sampler=lambda: state["sig"])
+    mon.start()
+    try:
+        rev = mon.snapshot()["revision"]
+        state["sig"] = b"\xff" * 64
+        out = mon.wait_change_then_stable(since_revision=rev, change_timeout_s=1.0,
+                                          quiet_s=0.06, stable_timeout_s=1.0)
+        assert out["changed_event"] is True and out["settled"] is True
+    finally:
+        mon.stop()
+
+    mon2 = cp.ScreenMonitor(interval_s=0.02, sampler=lambda: b"\x00" * 64)
+    mon2.start()
+    try:
+        rev = mon2.snapshot()["revision"]
+        out = mon2.wait_change_then_stable(since_revision=rev, change_timeout_s=0.15,
+                                           quiet_s=0.05, stable_timeout_s=0.5)
+        assert out["changed_event"] is False and out["settled"] is True
+    finally:
+        mon2.stop()

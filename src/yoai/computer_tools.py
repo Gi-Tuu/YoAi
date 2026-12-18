@@ -823,17 +823,22 @@ def mouse_action(action: str, x: int = 0, y: int = 0, x2: int = 0, y2: int = 0,
             px2, py2 = _resolve_point(x2, y2, coord)
             down, up = _BUTTON_FLAGS.get(str(button).lower(), _BUTTON_FLAGS["left"])
             u.SetCursorPos(px, py)
-            time.sleep(0.03)
+            time.sleep(0.04)
             _send_inputs([_mouse_input(down)])
-            steps = 12
+            # 缓入缓出轨迹（类似人手拖动）：先慢起、中间快、到终点前减速并短暂停稳再松手
+            steps = 18
             for i in range(1, steps + 1):
                 if _STATE.get("estop"):
                     _send_inputs([_mouse_input(up)])
                     return _err("拖动过程中触发急停，已松开按键")
-                mid_x = int(round(px + (px2 - px) * i / steps))
-                mid_y = int(round(py + (py2 - py) * i / steps))
+                t = i / float(steps)
+                ease = t * t * (3.0 - 2.0 * t)
+                mid_x = int(round(px + (px2 - px) * ease))
+                mid_y = int(round(py + (py2 - py) * ease))
                 u.SetCursorPos(mid_x, mid_y)
-                time.sleep(0.012)
+                time.sleep(0.009)
+            u.SetCursorPos(px2, py2)
+            time.sleep(0.04)  # 松手前短暂停稳，避免拖放目标未高亮就释放
             _send_inputs([_mouse_input(up)])
             detail["to"] = [px2, py2]
         elif act == "scroll":

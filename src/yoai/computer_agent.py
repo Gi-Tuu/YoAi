@@ -87,7 +87,11 @@ def _sig_digest(sig: bytes | None) -> str:
 
 
 def _resolve_ref(ref: str) -> dict[str, Any]:
-    """把元素引用（e1/e2...）解析成屏幕像素坐标；过期/窗口变了抛 ValueError。"""
+    """把元素引用（e1/e2...）解析成屏幕像素坐标；过期/窗口变了/控件消失抛 ValueError。
+
+    点击前会重新拉一次当前窗口控件树做「存活校验」：同名同类型且位置没跑远才放行，
+    位置微调时自动用最新中心点，避免盲点旧坐标。控件树不可用时退回前台窗口校验。
+    """
     key = str(ref or "").strip()
     item = (_REF_STATE.get("refs") or {}).get(key)
     if not item:
@@ -96,13 +100,67 @@ def _resolve_ref(ref: str) -> dict[str, Any]:
     if ts and time.time() - ts > _REF_MAX_AGE_S:
         raise ValueError(f"元素引用 {key!r} 已过期（观察已过去超过 {int(_REF_MAX_AGE_S)} 秒），请重新观察后再点")
     observed_fg = int(_REF_STATE.get("fg_handle") or 0)
+    fg: dict[str, Any] = {}
     if observed_fg and ct.IS_WINDOWS:
         fg = _current_foreground()
         current = int(fg.get("handle") or 0)
         if current and current != observed_fg:
             raise ValueError("前台窗口已变化，元素引用失效：请根据最新观察重新选择目标")
-    return {"x": int(item["x"]), "y": int(item["y"]),
+    x, y = int(item["x"]), int(item["y"])
+    # 存活校验：重新读一次控件树，找同名同类型的活动控件
+    if ct.IS_WINDOWS and (item.get("name") or item.get("type")):
+        try:
+            tree = _jloads(ct.desktop_tree(max_elements=150))
+        except Exception:  # noqa: BLE001
+            tree = {}
+        if tree.get("ok"):
+            fg_rect = fg.get("rect") if isinstance(fg.get("rect"), dict) else None
+            live = _filter_elements(tree.get("elements") or [], fg_rect, max_n=120)
+            typ, name = str(item.get("type") or ""), str(item.get("name") or "")
+            cands = [e for e in live
+                     if (not typ or e["type"] == typ) and (not name or e["name"] == name)]
+            if not cands:
+                label = name or typ or key
+                raise ValueError(f"元素引用 {key!r} 已失效：控件「{label[:40]}」不在当前界面，请根据最新观察重新选择")
+            cands.sort(key=lambda e: (e["center"][0] - x) ** 2 + (e["center"][1] - y) ** 2)
+            best = cands[0]
+            nx, ny = int(best["center"][0]), int(best["center"][1])
+            tol = 80 + int(max(int(best.get("width") or 0), int(best.get("height") or 0)) * 0.5)
+            if (nx - x) ** 2 + (ny - y) ** 2 > tol * tol:
+                raise ValueError(f"元素引用 {key!r} 已失效：控件位置已大幅移动，请重新观察后再点")
+            item["x"], item["y"] = nx, ny
+            x, y = nx, ny
+    return {"x": x, "y": y,
             "name": str(item.get("name") or ""), "type": str(item.get("type") or "")}
+
+
+def _pick_capture_monitor(fg_rect: dict[str, Any] | None) -> int:
+    """前台窗口在哪个显示器上就截哪块屏（多屏下保证截图/归一化坐标与窗口对齐）。"""
+    if not isinstance(fg_rect, dict):
+        return 0
+    try:
+        info = _jloads(ct.screen_info())
+        monitors = info.get("monitors") if isinstance(info.get("monitors"), list) else []
+        if not monitors:
+            return 0
+        cx = float(fg_rect.get("left", 0)) + float(fg_rect.get("width", 0)) / 2.0
+        cy = float(fg_rect.get("top", 0)) + float(fg_rect.get("height", 0)) / 2.0
+        best_idx, best_area = 0, 0.0
+        l, t = float(fg_rect.get("left", 0)), float(fg_rect.get("top", 0))
+        r, b = l + float(fg_rect.get("width", 0)), t + float(fg_rect.get("height", 0))
+        for m in monitors:
+            if not isinstance(m, dict):
+                continue
+            ml, mt = float(m.get("left", 0)), float(m.get("top", 0))
+            mr, mb = ml + float(m.get("width", 0)), mt + float(m.get("height", 0))
+            if ml <= cx <= mr and mt <= cy <= mb:
+                return int(m.get("index") or 1)
+            overlap = max(0.0, min(r, mr) - max(l, ml)) * max(0.0, min(b, mb) - max(t, mt))
+            if overlap > best_area:
+                best_area, best_idx = overlap, int(m.get("index") or 1)
+        return best_idx
+    except Exception:  # noqa: BLE001
+        return 0
 
 
 def _should_attach_vision(task_info: dict[str, Any], obs_meta: dict[str, Any],
@@ -400,9 +458,11 @@ def _observe(goal: str, step: int, last_result: str = "",
     fg_rect = fg.get("rect") if isinstance(fg.get("rect"), dict) else None
 
     cap_meta: dict[str, Any] = {}
-    cap = _jloads(ct.screen_capture(monitor=0, scale=0.5, grid=True))
+    cap_monitor = _pick_capture_monitor(fg_rect)
+    cap = _jloads(ct.screen_capture(monitor=cap_monitor, scale=0.5, grid=True))
     if cap.get("ok"):
         cap_meta = {k: cap.get(k) for k in ("path", "left", "top", "width", "height")}
+    cap_meta["monitor"] = cap_monitor
 
     tree = _jloads(ct.desktop_tree(max_elements=150))
     raw_elements = tree.get("elements") if tree.get("ok") else []
@@ -627,13 +687,18 @@ def _run_loop(goal: str, max_steps: int, time_limit_s: float,
 
 
 def _post_action_verify(pre_sig: bytes | None, obs_meta: dict[str, Any],
-                        monitor: Any, time_budget_s: float) -> dict[str, Any]:
-    """动作后的本地闭环校验：等画面稳定 + 低分辨率前后差异 + 前台窗口比对。"""
+                        monitor: Any, time_budget_s: float,
+                        rev_before: int | None = None) -> dict[str, Any]:
+    """动作后的本地闭环校验：实时模式先等「生效变化」再等稳定；按需模式只等稳定；再做前后差异与前台比对。"""
     settled: bool | None = None
+    change_event: bool | None = None
     if time_budget_s > 0.1:
         if monitor is not None:
             try:
-                settled = bool(monitor.wait_stable(quiet_s=0.3, timeout_s=min(1.2, time_budget_s)))
+                if rev_before is not None:
+                    change_event = bool(monitor.wait_change(
+                        since_revision=rev_before, timeout_s=min(1.0, time_budget_s)))
+                settled = bool(monitor.wait_stable(quiet_s=0.25, timeout_s=min(0.8, time_budget_s)))
             except Exception:  # noqa: BLE001
                 settled = None
         else:
@@ -643,21 +708,26 @@ def _post_action_verify(pre_sig: bytes | None, obs_meta: dict[str, Any],
     post_sig = _capture_signature()
     diff = cp.signature_diff(pre_sig, post_sig)
     fg_changed = False
+    fg_title = ""
     if ct.IS_WINDOWS and int(obs_meta.get("fg_handle") or 0):
         try:
             fg = _current_foreground()
             cur = int(fg.get("handle") or 0)
+            fg_title = str(fg.get("title") or "")
             fg_changed = bool(cur and cur != int(obs_meta.get("fg_handle") or 0))
         except Exception:  # noqa: BLE001
             fg_changed = False
     if diff.get("available"):
-        changed: bool | None = bool(diff.get("changed")) or fg_changed
+        changed: bool | None = bool(diff.get("changed")) or fg_changed or bool(change_event)
     elif fg_changed:
         changed = True
+    elif change_event is not None:
+        changed = change_event
     else:
         changed = None  # 没有像素采样能力：不妄下结论
     return {"changed": changed, "changed_pct": diff.get("changed_pct", 0.0),
-            "settled": settled, "fg_changed": fg_changed}
+            "settled": settled, "fg_changed": fg_changed, "fg_title": fg_title,
+            "change_event": change_event}
 
 
 def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
@@ -821,6 +891,12 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
                 repeat_sig, repeat_count = "", 0
             if dropped:
                 last_result = f"注意：有 {dropped} 个动作无效或超出每轮上限被丢弃。\n"
+            rev_before = None
+            if monitor is not None:
+                try:
+                    rev_before = int(monitor.snapshot().get("revision") or 0)
+                except Exception:  # noqa: BLE001
+                    rev_before = None
             old_hook = ct._ACTION_HOOK
             ct._ACTION_HOOK = _on_action_step
             try:
@@ -834,8 +910,11 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
                            + out_raw)
             if side_effect and int(out.get("executed") or 0) > 0:
                 remaining = max(0.0, time_limit_s - (time.time() - t0))
-                verify = _post_action_verify(pre_sig, obs_meta, monitor, remaining)
+                verify = _post_action_verify(pre_sig, obs_meta, monitor, remaining, rev_before=rev_before)
                 step_record["verify"] = verify
+                if verify.get("fg_changed"):
+                    last_result += (f"\n【动作后校验】前台窗口已切换为「{verify.get('fg_title') or '未知'}」，"
+                                    "请确认是否切到了预期窗口；若没有，请先激活目标窗口。")
                 if verify.get("changed") is False:
                     no_change_streak += 1
                     note = ("【动作后校验】执行动作后未检测到界面变化（可能没点中目标、控件无响应或正在后台处理）。"
@@ -848,6 +927,19 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
                     no_change_streak = 0
         else:
             last_result = "上一轮没有执行动作。"
+            # 实时模式：模型说「先等等」时不空转刷模型，等屏幕真变了或超时才进入下一轮
+            if monitor is not None and not decision.get("done"):
+                try:
+                    snap = monitor.snapshot()
+                    remaining = max(0.1, min(2.0, time_limit_s - (time.time() - t0)))
+                    changed_ev = bool(monitor.wait_change(
+                        since_revision=int(snap.get("revision") or 0), timeout_s=remaining))
+                    step_record["wait_change"] = changed_ev
+                    last_result = ("上一轮没有执行动作；实时感知已等待画面变化："
+                                   + ("检测到变化，请重新观察后决策。" if changed_ev
+                                      else f"等待 {remaining:.1f}s 仍无变化，请换个思路（快捷键/滚动/激活窗口）。"))
+                except Exception:  # noqa: BLE001
+                    pass
 
         if decision.get("done"):
             done = True
