@@ -1,11 +1,4 @@
-/** 定时任务页（S4）：左侧任务列表、右侧详情的主从布局（参照 OpenClaw Automations 页）。
- *
- *  - 未选中：右侧显示全部任务的最近运行；
- *  - 选中任务：右侧就地编辑 + 该任务的运行记录；
- *  - 调度器被显式关闭（YOAI_SCHEDULER=0）：只读展示，所有写操作禁用。
- *  所有校验以 runtime 为准：前端只组装字段，错误原样显示 schedule.ack 的 message。
- */
-
+import { Calendar, Sky, slots, minutes, offset, clock, stamp } from "./ScheduleSky";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ipc } from "../lib/ipc";
 import { Collapse } from "./Collapse";
@@ -143,6 +136,24 @@ function JobForm({ initial, readOnly, onSave, onCancel }: {
   initial: FormState; readOnly: boolean;
   onSave: (draft: ScheduleJobDraft) => void; onCancel: () => void;
 }) {
+  const [phrase,setPhrase]=useState("");
+  const [hint,setHint]=useState("");
+  function parse(){
+    const match=phrase.trim().match(/^(每天|每周[一二三四五六日天]|工作日|明天|今天)\s*(上午|早上|下午|晚上|中午)?\s*([零一二两三四五六七八九十\d]+)(?:点(半|\d{1,2}分?)?|[:：](\d{2}))[，,、\s]*(.+)$/);
+    if(!match)return setHint("试试「每周五晚上八点，帮我整理本周工作」");
+    const [,cycle="",period="",num="",part,min,body=""]=match;
+    const h=Number(num.replace("十二","12").replace("十一","11").replace("十","10").replace("两","2").replace(/[零一二三四五六七八九]/g,c=>String("零一二三四五六七八九".indexOf(c))));
+    const mm=part==="半"?30:parseInt(part||min||"0");
+    if(h>23||mm>59||!body.trim())return setHint("请检查任务时间和内容");
+    const hour=h+(["晚上","下午","中午"].includes(period)&&h<12?12:0);
+    const time=pad(hour)+":"+pad(mm);
+    const once=["明天","今天"].includes(cycle);
+    const at=stamp(offset(new Date(),cycle==="今天"?0:1))+"T"+time;
+    setF(old=>({...old,kind:once?"once":cycle==="每天"?"daily":"weekly",time,at,
+      weekdays:cycle==="工作日"?[0,1,2,3,4]:cycle.startsWith("每周")?["一二三四五六日".indexOf(cycle.charAt(2).replace("天","日"))]:old.weekdays,
+      name:body.slice(0,24),prompt:body,tz:""}));
+    setHint(cycle+" "+time+" · 请核对下方草稿后创建");
+  }
   const [f, setF] = useState<FormState>(initial);
   useEffect(() => setF(initial), [initial]);
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
@@ -153,6 +164,11 @@ function JobForm({ initial, readOnly, onSave, onCancel }: {
   return (
     <form className="sched-form" onSubmit={(e) => { e.preventDefault(); if (!readOnly) onSave(draftFromForm(f)); }}>
       <fieldset disabled={readOnly}>
+        {!initial.id&&<><div className="sched-row">
+          <input style={{flex:1,minWidth:0}} aria-label="一句话新建" value={phrase} placeholder="每周五晚上八点，帮我整理本周工作" onChange={e=>setPhrase(e.target.value)}
+            onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();parse()}}}/>
+          <button type="button" onClick={parse}>生成草稿</button>
+        </div><small>{hint}</small></>}
         <label>名称
           <input aria-label="任务名称" value={f.name} onChange={(e) => set("name", e.target.value)} />
         </label>
@@ -310,7 +326,7 @@ export function SchedulerPage({ onOpenSession }: { onOpenSession?: (sessionId: s
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [jobs, setJobs] = useState<ScheduleJob[]>([]);
   const [session, setSession] = useState({ id: "", name: "⏰ 定时任务" });
-  const [selected, setSelected] = useState<string | null>(null);   // job id / "new" / null
+  const [selected, selectId] = useState<string | null>(null);   // job id / "new" / null
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [runs, setRuns] = useState<ScheduleRun[]>([]);
@@ -318,7 +334,6 @@ export function SchedulerPage({ onOpenSession }: { onOpenSession?: (sessionId: s
   const [confirmDelete, setConfirmDelete] = useState("");
 
   const runsKey = useRef("");            // 当前右侧在看哪个任务的记录（"" = 全部）
-  const pendingCreate = useRef(false);
 
   const loadRuns = useCallback((jobId: string) => {
     runsKey.current = jobId;
@@ -335,9 +350,8 @@ export function SchedulerPage({ onOpenSession }: { onOpenSession?: (sessionId: s
         if ((m.job_id || "") === runsKey.current) setRuns(m.runs);
       } else if (m.type === "schedule.ack") {
         setNotice({ ok: m.ok, text: m.message });
-        if (m.ok && m.command === "schedule.save" && pendingCreate.current) setSelected(null);
+        if (m.ok && m.command === "schedule.save") setSelected(null);
         if (m.ok && m.command === "schedule.delete") setSelected(null);
-        pendingCreate.current = false;
       } else if (m.type === "schedule.run_finished" || m.type === "schedule.run_interrupted") {
         if (runsKey.current === "" || runsKey.current === m.run.job_id) loadRuns(runsKey.current);
         if (m.run.state === "failed" || m.run.state === "timeout") {
@@ -373,72 +387,33 @@ export function SchedulerPage({ onOpenSession }: { onOpenSession?: (sessionId: s
     [current?.id, selected]);
 
   const save = (draft: ScheduleJobDraft) => {
-    pendingCreate.current = !draft.id;
     setNotice(null);
     void ipc.saveScheduleJob(draft);
   };
 
-  return (
-    <div className="sched-page">
-      <header className="boundary-head">
-        <div>
-          <h2>定时任务</h2>
-          <p>到点自动执行 · 结果放在「{session.name}」会话 · 定时运行时只能用只读和记忆类工具</p>
-        </div>
-        <div className="sched-head-actions">
-          {session.id && onOpenSession && (
-            <button type="button" onClick={() => onOpenSession(session.id)}>打开结果会话</button>
-          )}
-          <button type="button" onClick={() => void ipc.getScheduleState()}>↻ 刷新</button>
-          <button type="button" disabled={readOnly} onClick={() => setSelected("new")}>＋ 新建</button>
-        </div>
-      </header>
-
-      {enabled === false && (
-        <div className="sched-banner" role="status">
-          定时任务已关闭：移除环境变量 <code>YOAI_SCHEDULER=0</code> 后重启 YoAi。现在只能查看，不能修改。
-        </div>
-      )}
-      {notice && (
-        <Notice kind={notice.ok ? "ok" : "error"} onClose={() => setNotice(null)}>{notice.text}</Notice>
-      )}
-
-      <div className="sched-layout">
-        <section className="sched-list">
-          <div className="sched-filters" role="tablist">
-            {(["all", "active", "paused"] as Filter[]).map((k) => (
-              <button key={k} type="button" role="tab" aria-selected={filter === k}
-                      className={filter === k ? "on" : ""} onClick={() => setFilter(k)}>
-                {{ all: "全部", active: "开启", paused: "暂停" }[k]}
-              </button>
-            ))}
-            <input aria-label="搜索任务" placeholder="搜索" value={query} onChange={(e) => setQuery(e.target.value)} />
-          </div>
-          {visible.length === 0 && (
-            <div className="side-empty">
-              {jobs.length === 0 ? "还没有定时任务。也可以直接在对话里说「每天 9 点提醒我看目标」。" : "没有符合条件的任务。"}
-            </div>
-          )}
-          {visible.map((j) => (
-            <div key={j.id} className={`sched-item ${selected === j.id ? "sel" : ""} ${j.enabled ? "" : "off"}`}>
-              <button type="button" className="sched-item-main" onClick={() => setSelected(j.id)}>
-                <span className="sched-item-name">{j.name}</span>
-                <span className="sched-dim">{j.schedule_text}</span>
-                <span className="sched-dim">
-                  {j.running ? "运行中…" : j.waiting ? "等待空闲" : j.enabled ? `下次 ${fmt(j.next_fire_at)}` : (j.disabled_reason || "已暂停")}
-                </span>
-              </button>
-              <div className="sched-item-side">
-                {j.last_state && <span className={`sched-state st-${j.last_state}`}>{STATE_LABEL[j.last_state]}</span>}
-                <label className="sched-switch" title={j.enabled ? "暂停" : "开启"}>
-                  <input type="checkbox" aria-label={`开关 ${j.name}`} checked={j.enabled} disabled={readOnly}
-                         onChange={(e) => void ipc.toggleScheduleJob(j.id, e.target.checked)} />
-                </label>
-              </div>
-            </div>
-          ))}
-        </section>
-
+  const [now,setNow]=useState(()=>new Date());
+  const [date,setDate]=useState<Date|null>(null);
+  const [hot,hover]=useState("");
+  const [fold,setFold]=useState(false);
+  const [choice,setChoice]=useState<{job:ScheduleJob;source:string;target:string}|null>(null);
+  const [rescheduled,setRescheduled]=useState<FormState|null>(null);
+  const [move,setMove]=useState<{id:string;day:string;time:string}|null>(null);
+  function setSelected(id:string|null){selectId(id);setRescheduled(null);setConfirmDelete("")}
+  const startDrag=useRef(0);
+  useEffect(()=>{
+    const timer=setInterval(()=>setNow(old=>{const next=new Date();return Math.floor(+old/60000)===Math.floor(+next/60000)?old:next}),1000);
+    return ()=>clearInterval(timer);
+  },[]);
+  const day=date??now;
+  const points=useMemo(()=>visible.flatMap(job=>slots(job,day).map(m=>({m,job}))).sort((a,b)=>a.m-b.m),[visible,day]);
+  const [pickedTime,pickTime]=useState<{id:string;day:string;m:number}|null>(null);
+  const rows=visible.map(job=>{
+    const times=points.filter(p=>p.job===job);
+    const point=times.find(p=>pickedTime?.id===job.id&&pickedTime.day===stamp(day)&&pickedTime.m===p.m)??times.find(p=>p.m>=minutes(now)&&stamp(day)===stamp(now))??times[0];
+    return {job,point,times,group:!job.enabled?3:job.trigger.kind==="event"?2:point?0:1};
+  }).sort((a,b)=>a.group-b.group||(a.point?.m??0)-(b.point?.m??0));
+  const conflict=choice&&choice.source.slice(0,10)!==choice.target.slice(0,10)&&choice.target&&slots(choice.job,new Date(choice.target)).includes(minutes(new Date(choice.target)));
+  const editor=(
         <section className="sched-detail">
           {selected === "new" && (
             <>
@@ -466,8 +441,13 @@ export function SchedulerPage({ onOpenSession }: { onOpenSession?: (sessionId: s
                   )}
                 </div>
               </div>
+              {Object.keys(current.state?.moves??{}).length>0&&<div className="dial-warning">
+                {Object.entries(current.state!.moves!).map(([a,b])=><div key={a}>单次改期 · {fmt(a)} → {fmt(b)}</div>)}
+                修改周期规则后将清除这些改期。
+              </div>}
               {current.disabled_reason && <div className="sched-denied">{current.disabled_reason}</div>}
-              <JobForm initial={formInitial} readOnly={readOnly} onSave={save} onCancel={() => setSelected(null)} />
+              {rescheduled&&<p className="dial-warning">改期草稿 · {rescheduled.kind==="once"?rescheduled.at.replace("T"," "):"保存将修改整个重复计划的时间 "+rescheduled.time+"，请核对周期"}</p>}
+              <JobForm initial={rescheduled??formInitial} readOnly={readOnly} onSave={save} onCancel={() => setSelected(null)} />
               <RunsSection title="运行记录" runs={runs} showJob={false} />
             </>
           )}
@@ -478,6 +458,139 @@ export function SchedulerPage({ onOpenSession }: { onOpenSession?: (sessionId: s
             <div className="side-empty">这个任务已经不存在了。</div>
           )}
         </section>
+  );
+  return (
+    <div className="sched-page">
+      <header className="boundary-head">
+        <div>
+          <h2>定时任务</h2>
+          <p>到点自动执行 · 结果放在「{session.name}」会话 · 定时运行时只能用只读和记忆类工具</p>
+        </div>
+        <div className="sched-head-actions">
+          {session.id && onOpenSession && (
+            <button type="button" onClick={() => onOpenSession(session.id)}>打开结果会话</button>
+          )}
+          <button type="button" onClick={() => void ipc.getScheduleState()}>↻ 刷新</button>
+          <button type="button" disabled={readOnly} onClick={() => setSelected("new")}>＋ 新建</button>
+        </div>
+      </header>
+
+      {enabled === false && (
+        <div className="sched-banner" role="status">
+          定时任务已关闭：移除环境变量 <code>YOAI_SCHEDULER=0</code> 后重启 YoAi。现在只能查看，不能修改。
+        </div>
+      )}
+      {notice && (
+        <Notice kind={notice.ok ? "ok" : "error"} onClose={() => setNotice(null)}>{notice.text}</Notice>
+      )}
+
+      {choice&&<div className="modal-overlay" onMouseDown={e=>{if(e.target===e.currentTarget)setChoice(null)}}>
+        <section role="dialog" aria-modal="true" aria-label="调整执行时间" className="modal-card dial-choice" onKeyDown={e=>{if(e.key==="Escape")setChoice(null)}}>
+          <small>{choice.job.schedule_text}</small>
+          <h3>{choice.job.name}</h3>
+          <label>从 {choice.source.replace("T"," ")} 调整到
+            <input type="datetime-local" value={choice.target} onChange={e=>setChoice({...choice,target:e.target.value})}/>
+          </label>
+          <button autoFocus disabled={readOnly||!!conflict||!choice.target||choice.target===choice.source||+new Date(choice.source)<=Date.now()||+new Date(choice.target)<=Date.now()} onClick={()=>{
+            void ipc.moveScheduleOnce(choice.job.id,localInputToIso(choice.source),localInputToIso(choice.target));
+            setChoice(null);
+          }}>仅这一次<small>保留原周期及其他日期的安排</small></button>
+          {conflict&&<small>这个时间已有该任务，请换一个时刻。</small>}
+          {(!choice.target||+new Date(choice.source)<=Date.now()||+new Date(choice.target)<=Date.now())&&<small>单次改期仅适用于未来的计划和时间。</small>}
+          <button disabled={readOnly||!choice.target} onClick={()=>{
+            const draft=formFromJob(choice.job);
+            draft.time=choice.target.slice(11,16);
+            if(draft.kind==="weekly"){
+              const weekday=(s:string)=>(new Date(s).getDay()+6)%7;
+              const orig=Object.entries(choice.job.state?.moves??{}).find(([,v])=>+new Date(v)===+new Date(choice.source))?.[0]??choice.source;
+              draft.weekdays=Array.from(new Set(draft.weekdays.map(w=>w===weekday(orig)?weekday(choice.target):w)));
+            }
+            setChoice(null);setSelected(choice.job.id);setRescheduled(draft);
+          }}>整个周期<small>打开周期草稿，核对后保存。更换周期规则会清除单次改期。</small></button>
+          <button onClick={()=>setChoice(null)}>取消</button>
+        </section>
+      </div>}
+      {selected==="new"&&editor}
+      <Calendar day={day} today={now} jobs={visible} pick={d=>setDate(stamp(d)===stamp(now)?null:d)}/>
+      {!fold&&<Sky points={points} live={minutes(now)} hot={hot} hover={hover} open={id=>{
+        setSelected(id);
+        document.getElementById("scheduled-"+id)?.scrollIntoView({block:"nearest",behavior:"smooth"});
+      }}/>}
+      <div className="dial-legend">
+        <span>{stamp(day)} · {points.length} 次计划 · 本地时间 · cron 仅显示下一次</span>
+        <button onClick={()=>setFold(!fold)}>{fold?"展开时间盘":"收起时间盘"}</button>
+      </div>
+      <div className="sched-layout">
+        <section className="sched-list">
+          <div className="sched-filters" role="tablist">
+            {(["all", "active", "paused"] as Filter[]).map((k) => (
+              <button key={k} type="button" role="tab" aria-selected={filter === k}
+                      className={filter === k ? "on" : ""} onClick={() => setFilter(k)}>
+                {{ all: "全部", active: "开启", paused: "暂停" }[k]}
+              </button>
+            ))}
+            <input aria-label="搜索任务" placeholder="搜索" value={query} onChange={(e) => setQuery(e.target.value)} />
+          </div>
+          {visible.length === 0 && (
+            <div className="side-empty">
+              {jobs.length === 0 ? "还没有定时任务。也可以直接在对话里说「每天 9 点提醒我看目标」。" : "没有符合条件的任务。"}
+            </div>
+          )}
+          {rows.map(({job:j,point,times,group},index) => {
+            const movable=point&&!j.trigger.tz&&["daily","weekly","once"].includes(j.trigger.kind)&&!readOnly;
+            return <article id={"scheduled-"+j.id} key={j.id}>
+            {group!==rows[index-1]?.group&&<h4>{["当日计划","其他日期","事件触发","已暂停"][group]}</h4>}
+            {point&&stamp(day)===stamp(now)&&point.m>=minutes(now)&&(rows[index-1]?.point?.m??-1)<minutes(now)&&<div className="dial-now">现在 · {clock(minutes(now))}</div>}
+            <div onMouseEnter={()=>hover(j.id)} onMouseLeave={()=>hover("")} className={hot===j.id?"dial-highlight":""}>
+            <div key={j.id} className={`sched-item ${selected === j.id ? "sel" : ""} ${j.enabled ? "" : "off"}`}>
+              {point&&<button className="dial-handle" disabled={!movable} title={movable?"上下拖动调整时间，Shift 精确到分钟，拖至日历改日期":"按触发规则执行"}
+                onPointerDown={e=>{if(e.button!==0)return;startDrag.current=e.clientY;e.currentTarget.setPointerCapture(e.pointerId)}}
+                onPointerMove={e=>{
+                  if(!e.currentTarget.hasPointerCapture(e.pointerId))return;
+                  if(Math.abs(e.clientY-startDrag.current)<3&&!move)return;
+                  const dest=document.elementFromPoint(e.clientX,e.clientY)?.closest<HTMLElement>("[data-day]")?.dataset.day;
+
+                  const step=e.shiftKey?1:5;
+                  const m=dest?point.m:Math.min(1439,Math.max(0,Math.round((point.m+(e.clientY-startDrag.current)*step)/step)*step));
+                  setMove({id:j.id,day:dest??stamp(day),time:clock(m)});
+                }}
+                onPointerCancel={()=>setMove(null)}
+                onPointerUp={()=>{
+                  if(move?.id!==j.id)return;
+                  const source=stamp(day)+"T"+clock(point.m);
+                  const target=move.day+"T"+move.time;
+                  setMove(null);
+                  if(source===target)return;
+                  if(j.trigger.kind!=="once"){setChoice({job:j,source,target});return;}
+                  setSelected(j.id);
+                  setRescheduled({...formFromJob(j),at:target});
+                }}>{move?.id===j.id?move.time:clock(point.m)}</button>}
+              <button type="button" className="sched-item-main" aria-expanded={selected===j.id} onClick={() => setSelected(selected===j.id?null:j.id)}>
+                <span className="sched-item-name">{j.name}</span>
+                <span className="sched-dim">{j.schedule_text}</span>
+                <span className="sched-dim">
+                  {j.running ? "运行中…" : j.waiting ? "等待空闲" : j.enabled ? `下次 ${fmt(j.next_fire_at)}` : (j.disabled_reason || "已暂停")}
+                </span>
+              </button>
+              <div className="sched-item-side">
+                {j.last_state && <span className={`sched-state st-${j.last_state}`}>{STATE_LABEL[j.last_state]}</span>}
+                <label className="sched-switch" title={j.enabled ? "暂停" : "开启"}>
+                  <input type="checkbox" aria-label={`开关 ${j.name}`} checked={j.enabled} disabled={readOnly}
+                         onChange={(e) => void ipc.toggleScheduleJob(j.id, e.target.checked)} />
+                </label>
+              </div>
+            </div>
+            </div>
+            {times.length>1&&j.trigger.kind!=="interval"&&<div className="dial-times">选择执行时刻
+              {times.map(p=><button key={p.m} aria-pressed={point===p} onClick={()=>pickTime({id:j.id,day:stamp(day),m:p.m})}>{clock(p.m)}</button>)}
+            </div>}
+            {selected===j.id&&editor}
+            </article>;
+          })}
+        </section>
+        {(!selected||(selected!=="new"&&!current))&&editor}
+
+
       </div>
     </div>
   );

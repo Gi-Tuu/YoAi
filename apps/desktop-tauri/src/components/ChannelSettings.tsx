@@ -1,7 +1,7 @@
 /** 消息通道设置：Telegram 双向对话（含内联按钮审批）+ 群机器人出站推送
  *  （飞书 / 钉钉 / 企业微信 / Discord）。密钥只写不读回：留空表示保持原值。 */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ipc } from "../lib/ipc";
 import type { ChannelConfigView, ChannelPlatformStatus, ChannelStateMsg } from "../types/ipc";
 import "./ChannelSettings.css";
@@ -65,7 +65,24 @@ function Switch({ checked, disabled, label, onChange }: {
   );
 }
 
-export function ChannelSettings() {
+const marks:Record<PlatformId,string>={
+  telegram:"M3 11L21 4L17 20L10 15L16 9L7 13Z",
+  feishu:"M3 7L10 11L19 3L14 13L4 16L3 7ZM7 18L16 15L21 8L19 18L12 21Z",
+  dingtalk:"M4 4L20 9L15 16L17 16L10 22L11 17L6 15L13 14L5 11L14 11Z",
+  wecom:"M12 16H8L4 19L5 14Q1 10 5 6Q10 2 16 6L17 8M11 14Q11 9 17 9Q23 10 21 16L21 20L18 18Q12 19 11 14ZM15 13h.4M18 13h.4",
+  discord:"M3 17Q3 10 6 6L10 5L11 7H14L15 5L19 6Q22 11 21 17L17 19L15 17H9L7 19ZM9 12v2M15 12v2"
+};
+
+export function ChannelSettings({motion=true}:{motion?:boolean}) {
+  const [selected,select]=useState<PlatformId>("telegram");
+  const [dirty,setDirty]=useState<string[]>([]);
+  const unsaved=useRef(new Set<string>());
+  const saving=useRef<PlatformId|null>(null);
+  const latest=useRef<ChannelConfigView|null>(null);
+  const [failed,setFailed]=useState(false);
+  const reject=(error:unknown)=>{
+    saving.current=null;setBusy("");setFailed(true);setNotice(String(error));
+  };
   const [cfg, setCfg] = useState<ChannelConfigView | null>(null);
   const [st, setSt] = useState<ChannelStateMsg | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
@@ -73,8 +90,9 @@ export function ChannelSettings() {
   const [notice, setNotice] = useState("");
 
   const refresh = useCallback(() => {
-    void ipc.getChannelState();
-    void ipc.getChannelConfig();
+    setNotice("");
+    void ipc.getChannelState().catch(reject);
+    void ipc.getChannelConfig().catch(reject);
   }, []);
 
   useEffect(() => {
@@ -83,8 +101,25 @@ export function ChannelSettings() {
         setSt(m);
       } else if (m.type === "channel.config") {
         setCfg(m.config);
-        setDrafts(draftFromConfig(m.config));
+        latest.current=m.config;
+        const keep=Array.from(unsaved.current);
+        setDrafts(prev=>{
+          const next=draftFromConfig(m.config);
+          for(const id of keep)if(prev[id])next[id]=prev[id];
+          return next;
+        });
       } else if (m.type === "channel.ack") {
+        const id=saving.current;
+        if(id&&m.command==="channel.config_set"){
+          if(m.ok){
+            unsaved.current.delete(id);
+            setDirty(Array.from(unsaved.current));
+            const saved=draftFromConfig(latest.current)[id]??emptyDraft();
+            setDrafts(prev=>({...prev,[id]:saved}));
+          }
+          saving.current=null;
+        }
+        setFailed(!m.ok);
         setBusy("");
         setNotice(m.message || (m.ok ? "完成" : "失败"));
       }
@@ -94,6 +129,8 @@ export function ChannelSettings() {
   }, [refresh]);
 
   const patchDraft = (name: PlatformId, key: keyof Draft, value: string | boolean) => {
+    unsaved.current.add(name);
+    setDirty(Array.from(unsaved.current));
     setDrafts(prev => {
       const cur = prev[name] ?? emptyDraft();
       return { ...prev, [name]: { ...cur, [key]: value } };
@@ -111,45 +148,50 @@ export function ChannelSettings() {
       fields.webhook_url = d.webhook_url;
       if (name === "feishu" || name === "dingtalk") fields.secret = d.secret;
     }
+    saving.current=name;
     setBusy(`${name}:save`);
     setNotice("");
-    void ipc.setChannelConfig({ platforms: { [name]: fields } });
+    void ipc.setChannelConfig({ platforms: { [name]: fields } }).catch(reject);
   };
 
   const testPlatform = (name: PlatformId) => {
     setBusy(`${name}:test`);
     setNotice("");
-    void ipc.testChannel(name);
+    void ipc.testChannel(name).catch(reject);
   };
 
   const toggleGlobal = () => {
     if (!cfg) return;
     setBusy("global");
-    void ipc.setChannelConfig({ enabled: !cfg.enabled });
+    void ipc.setChannelConfig({ enabled: !cfg.enabled }).catch(reject);
   };
 
   const toggleNotify = (kind: "done" | "failed" | "approval") => {
     if (!cfg) return;
     setBusy("notify");
-    void ipc.setChannelConfig({ notify: { [kind]: !cfg.notify[kind] } });
+    void ipc.setChannelConfig({ notify: { [kind]: !cfg.notify[kind] } }).catch(reject);
   };
 
   if (!cfg) {
     return (
       <div className="channel-settings">
-        <p className="channel-empty">正在读取消息通道配置…</p>
+        <p className="channel-empty">{notice||"正在读取消息通道配置…"}</p>
+        {notice&&<button onClick={refresh}>重试</button>}
       </div>
     );
   }
 
   return (
-    <div className="channel-settings">
+    <div className="channel-settings" data-motion={motion}>
       <header className="channel-head">
-        <p>把聊天工具接到 YoAi：在手机上派任务、看进度、点审批；群机器人用于推送桌面任务通知。</p>
-        <button type="button" className="channel-ghost" onClick={refresh}>↻ 刷新</button>
+        <div className="channel-summary">
+          <strong>{st?ORDER.filter(n=>cfg.enabled&&cfg.platforms[n]?.enabled&&cfg.platforms[n]?.configured&&st.platforms[n]?.ok).length:"—"} / {ORDER.length} 可用</strong>
+          <span>{st?.running_chats??"—"} 个进行中的会话</span><span>{st?.pending_approvals??"—"} 项待审批</span>
+        </div>
+        <button type="button" className="channel-ghost" disabled={!!busy} onClick={refresh}>↻ 刷新</button>
       </header>
 
-      {notice && <p className="channel-notice" role="status">{notice}</p>}
+      {notice && <p className="channel-notice" data-error={failed} role="status">{notice}</p>}
 
       <div className="channel-global">
         <div className="channel-global-copy">
@@ -160,14 +202,14 @@ export function ChannelSettings() {
               : "已开启：在下面启用并配置任一平台后才会开始连接。")
             : "已关闭：所有通道停止收发与推送，配置保留。"}</small>
         </div>
-        <Switch checked={cfg.enabled} disabled={busy === "global"} label="启用消息通道" onChange={toggleGlobal} />
+        <Switch checked={cfg.enabled} disabled={!!busy} label="启用消息通道" onChange={toggleGlobal} />
       </div>
 
       <div className="channel-notify">
         <span>桌面任务推送</span>
         {(["done", "failed", "approval"] as const).map(kind => (
           <label key={kind}>
-            <input type="checkbox" checked={!!cfg.notify[kind]} disabled={busy === "notify"}
+            <input type="checkbox" checked={!!cfg.notify[kind]} disabled={!!busy}
                    onChange={() => toggleNotify(kind)} />
             {NOTIFY_LABELS[kind]}
           </label>
@@ -175,8 +217,21 @@ export function ChannelSettings() {
         <small>桌面会话里的任务完成 / 失败 / 需要审批时，推送到下面已启用的群机器人和 Telegram 通知聊天。</small>
       </div>
 
+      <div className="route-picker" role="group" aria-label="选择消息平台">
+        {ORDER.map(name=>{
+          const platform=cfg.platforms[name];
+          const status=st?.platforms[name];
+          const state=!cfg.enabled?"总开关关闭":!platform?.enabled?"未启用":!platform.configured?"待配置":!status?"读取中":status.ok?"可用":"未连接";
+          return <button type="button" key={name} aria-pressed={selected===name} data-online={state==="可用"}
+            onClick={()=>{select(name);setNotice("")}} disabled={!!busy}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d={marks[name]}/></svg>
+            <b>{platform?.label??name}</b><small>{dirty.includes(name)?"未保存":state}</small>
+          </button>;
+        })}
+      </div>
+      {dirty.length>0&&<small className="channel-tip">有 {dirty.length} 个平台尚未保存，离开消息通道页会丢弃草稿。</small>}
       <div className="channel-list">
-        {ORDER.map(name => {
+        {[selected].map(name => {
           const p = cfg.platforms[name];
           const s: ChannelPlatformStatus | undefined = st?.platforms[name];
           const d = drafts[name] ?? emptyDraft();
@@ -185,10 +240,12 @@ export function ChannelSettings() {
             ? { cls: "off", text: "已停用" }
             : !p?.enabled
               ? { cls: "off", text: "未启用" }
-              : s?.ok
-                ? { cls: "ok", text: `运行中${s.username ? ` · @${s.username}` : s.detail ? ` · ${s.detail}` : ""}` }
+              : !p.configured ? { cls:"warn", text:"待配置" }
+              : !s ? { cls:"off", text:"读取中" }
+              : s.ok
+                ? { cls: "ok", text: `${s.running?"运行中":"可用"}${s.username ? ` · @${s.username}` : s.detail ? ` · ${s.detail}` : ""}` }
                 : { cls: "warn", text: s?.error ? `未连接：${s.error}` : "未连接" };
-          const working = busy.startsWith(`${name}:`);
+          const working = !!busy;
           return (
             <section key={name} className="channel-card" data-platform={name}>
               <div className="channel-card-head">
@@ -203,6 +260,7 @@ export function ChannelSettings() {
               </div>
               <p className="channel-hint">{HINTS[name]}</p>
 
+              <fieldset disabled={working} className="route-fields">
               {name === "telegram" ? (
                 <div className="channel-fields">
                   <label>
@@ -245,15 +303,20 @@ export function ChannelSettings() {
                 </div>
               )}
 
+              </fieldset>
               <div className="channel-actions">
                 <button type="button" className="channel-primary" disabled={working}
                         onClick={() => savePlatform(name)}>
                   {busy === `${name}:save` ? "保存中…" : "保存"}
                 </button>
-                <button type="button" className="channel-ghost" disabled={working}
+                <button type="button" className="channel-ghost" disabled={working||dirty.includes(name)||!p?.configured}
                         onClick={() => testPlatform(name)}>
-                  {busy === `${name}:test` ? "测试中…" : "测试"}
+                  {busy === `${name}:test` ? "测试中…" : "测试已保存配置"}
                 </button>
+                {dirty.includes(name)&&<button className="channel-ghost" disabled={working} onClick={()=>{
+                  unsaved.current.delete(name);setDirty(Array.from(unsaved.current));
+                  setDrafts(prev=>({...prev,[name]:draftFromConfig(cfg)[name]??emptyDraft()}));
+                }}>放弃修改</button>}
                 {(s?.bound_chats ?? 0) > 0 && (
                   <span className="channel-meta">已绑定 {s?.bound_chats} 个聊天</span>
                 )}
@@ -261,6 +324,7 @@ export function ChannelSettings() {
                   <span className="channel-meta warn">已启用但还没填凭证</span>
                 )}
               </div>
+              <p className="channel-tip">{dirty.includes(name)?"修改尚未保存。":""}{name==="telegram"&&!p?.notify_chat_id?"测试将连接 Telegram 校验机器人凭证。":"测试会向已配置的聊天发送一条真实消息。"}</p>
             </section>
           );
         })}

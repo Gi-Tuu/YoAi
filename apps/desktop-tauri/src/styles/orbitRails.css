@@ -1,0 +1,15 @@
+/* The transparent native track reserves space and still handles page clicks. */
+[data-orbit-surface]:not(#rail-list,#settings-list,#chat-log,.mini-composer-input,.ws-dock) {
+  scrollbar-width:auto!important;
+  scrollbar-color:auto!important;
+}
+[data-orbit-surface]::-webkit-scrollbar-thumb {background:none!important}
+.orbit-layer {position:fixed;inset:0;pointer-events:none;z-index:2147483600;overflow:hidden}
+.orbit-layer .auto-orbit {position:absolute;inset:auto;pointer-events:none;transform-origin:0 0}
+.auto-orbit[data-axis=x] {transform:rotate(-90deg)}
+.auto-orbit[data-axis=x] i {rotate:90deg}
+.auto-orbit .orbit-dot {pointer-events:auto;touch-action:none;cursor:grab}
+.auto-orbit .orbit-dot i {pointer-events:none}
+.auto-orbit .orbit-dot:active {cursor:grabbing}
+.auto-orbit:focus-visible {outline:none}
+.auto-orbit:focus-visible i {outline:2px solid var(--accent);outline-offset:2px}

@@ -41,10 +41,24 @@ describe("技能页", () => {
     fireEvent.click(screen.getByText("保存并重载"));
     expect(setConfig).toHaveBeenCalledWith('{"skills": [1]}');
     expect(screen.getByText("market-demo")).toBeTruthy();
+    fireEvent.click(screen.getByText("探索市场"));
+    expect(screen.queryByText("research")).toBeNull();
+    fireEvent.click(screen.getByText("紧凑列表"));
+    const title=screen.getByText("market-demo");
+    fireEvent.click(title);
+    expect(title.closest("button")?.getAttribute("aria-expanded")).toBe("true");
     const installButton = screen.getAllByText("安装")[0];
     if (!installButton) throw new Error("install button missing");
     fireEvent.click(installButton);
     expect(install).toHaveBeenCalledWith("market-demo");
+    expect(screen.queryByText("已装")).toBeNull();
+    await act(async()=>{
+      ipc.inject({v:1,type:"skill.ack",message:"已安装技能：market-demo（lock=True）"});
+      await new Promise(r=>setTimeout(r,50));
+    });
+    expect(screen.getByText("已装").classList.contains("striking")).toBe(true);
+    fireEvent.click(screen.getByText("更多"));
+    fireEvent.click(screen.getByText(/管理来源/));
 
     expect(screen.getByText(/本地透明日志：2 条/)).toBeTruthy();
     fireEvent.click(screen.getByText("校验远端 CT"));

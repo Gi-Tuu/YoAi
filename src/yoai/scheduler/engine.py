@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
 from yoai.scheduler.models import (
@@ -98,12 +98,59 @@ class SchedulerEngine:
         self._loop_task: asyncio.Task | None = None
 
     # ================= 任务管理 =================
+    @staticmethod
+    def _next(job: Job, after: datetime) -> datetime | None:
+        # Keep both endpoints until the later one passes: an early run must
+        # still suppress its original slot, including after a restart.
+        moves = job.state.get("moves", {})
+        if not moves:
+            return next_fire_time(job.trigger, after)
+        remaining = {src: dst for src, dst in moves.items()
+                     if max(from_iso(src), from_iso(dst)) > after}
+        job.state["moves"] = remaining
+        nxt = next_fire_time(job.trigger, after)
+        while nxt and nxt.astimezone(timezone.utc).isoformat() in remaining:
+            nxt = next_fire_time(job.trigger, nxt)
+        candidates = [from_iso(dst) for dst in remaining.values()]
+        return min((d for d in [nxt, *candidates] if d and d > after), default=None)
+
+    def move_once(self, job_id: str, source: str, target: str) -> None:
+        job = self.store.get(job_id)
+        if not job or not job.enabled or job.trigger.kind not in ("daily", "weekly"):
+            raise SchedulerError("只能改期已开启的每日或每周任务")
+        now = self.clock()
+        old, new = from_iso(source), from_iso(target)
+        if not old or not new or min(old, new) <= now:
+            raise SchedulerError("请选择尚未执行的计划和未来的时间")
+        if self.is_running(job_id) or job_id in self._busy_since or (
+                job.next_fire_at and from_iso(job.next_fire_at) <= now):
+            raise SchedulerError("任务正在执行或等待，请稍后改期")
+        moves = dict(job.state.get("moves", {}))
+        src = old.astimezone(timezone.utc).isoformat()
+        dst = new.astimezone(timezone.utc).isoformat()
+        original = next((k for k, v in moves.items() if v == src), None)
+        def regular(d: datetime) -> bool:
+            return next_fire_time(job.trigger, d - timedelta(seconds=1)) == d
+        if original is None:
+            if src in moves or not regular(old):
+                raise SchedulerError("原计划已变更，请刷新后再试")
+            original = src
+        if dst in moves.values() or (dst != original and regular(new)):
+            raise SchedulerError("该时刻已有同一任务，请选择其他时间")
+        if dst == original:
+            moves.pop(original, None)
+        else:
+            moves[original] = dst
+        job.state["moves"] = moves
+        self._schedule_fresh(job)
+        self.store.save(job)
+
     def _advance(self, job: Job, after: datetime) -> None:
         """从 after 起算下一次；一次性任务跑过即停用。"""
         if job.trigger.kind == "event":
             job.next_fire_at = ""
             return
-        nxt = next_fire_time(job.trigger, after)
+        nxt = self._next(job, after)
         job.next_fire_at = to_iso(nxt)
         if nxt is None and job.trigger.kind == "once":
             job.enabled = False
@@ -118,8 +165,11 @@ class SchedulerEngine:
 
     def update_job(self, job: Job) -> Job:
         job.validate()
-        if self.store.get(job.id) is None:
+        previous = self.store.get(job.id)
+        if previous is None:
             raise SchedulerError(f"找不到任务 {job.id}")
+        if previous.trigger != job.trigger:
+            job.state.pop("moves", None)
         self._schedule_fresh(job)
         return self.store.save(job)
 
@@ -127,7 +177,7 @@ class SchedulerEngine:
         if job.trigger.kind == "event":
             job.next_fire_at = ""
             return
-        nxt = next_fire_time(job.trigger, self.clock())
+        nxt = self._next(job, self.clock())
         if nxt is None:
             raise SchedulerError("设定的时间已经过去了")
         job.next_fire_at = to_iso(nxt)

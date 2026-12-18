@@ -9,6 +9,7 @@ import App from "./App";
 import { OverlayBar, OverlayHighlightWindow } from "./components/OverlayBar";
 import "./styles/app.css";
 import "./styles/landscape.css";
+import { installOrbitRails } from "./lib/orbitRails";
 import { installWindowMotion } from "./lib/windowMotion";
 
 const overlay = new URLSearchParams(window.location.search).get("overlay");
@@ -39,3 +40,8 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     <Root />
   </React.StrictMode>,
 );
+
+if (overlay !== "highlight") {
+  const dispose = installOrbitRails();
+  import.meta.hot?.dispose(dispose);
+}

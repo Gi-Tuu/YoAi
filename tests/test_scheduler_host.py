@@ -328,3 +328,30 @@ def test_save_rejects_unknown_id_and_ignores_stats_on_create(tmp_path):
         job = next(j for j in host.store.list_jobs() if j.name == "新")
         assert job.created_by == "user" and job.consecutive_failures == 0 and job.last_state == ""
     asyncio.run(main())
+
+
+def test_move_occurrence_restart_and_resume(tmp_path):
+    from datetime import datetime, timezone, timedelta
+    from yoai.scheduler.models import Job, Trigger, from_iso
+    host, _, sent, _ = make_host(tmp_path)
+    start = datetime(2030, 1, 1, 8, tzinfo=timezone.utc)
+    host.engine.clock = lambda: start
+    job = host.engine.add_job(Job(name="晨报", prompt="整理", trigger=Trigger(
+        kind="daily", time="09:00", tz="UTC")))
+    first = start + timedelta(hours=1)
+
+    def move(source, target):
+        asyncio.run(host.handle("schedule.move_once", dict(
+            job_id=job.id, source=source.isoformat(), target=target.isoformat())))
+        return [m for m in sent if m["type"] == "schedule.ack"][-1]["ok"]
+
+    assert not move(first, first + timedelta(days=1))
+    assert move(first, first + timedelta(hours=26))
+    assert move(first + timedelta(days=2), first + timedelta(hours=44))
+    restored, *_ = make_host(tmp_path)
+    loaded = restored.store.get(job.id)
+    for hours in [24, 26, 44, 72]:
+        expected = first + timedelta(hours=hours)
+        assert from_iso(loaded.next_fire_at) == expected
+        restored.engine._advance(loaded, expected)
+    assert not loaded.state["moves"]

@@ -1,0 +1,36 @@
+.about-scene {position:relative;isolation:isolate;display:flex;align-items:center;gap:clamp(15px,4cqw,46px);border-radius:22px;overflow:hidden;background:linear-gradient(160deg,#f7f4eb,#e7ebe0);padding:24px clamp(14px,5cqw,60px);margin-bottom:10px;color:#203b34}
+[data-theme=dark] .about-scene {background:radial-gradient(ellipse 40% 100% at 20% 76%,#44291f,#201a18 62%,#171516);color:#fff6e6}
+.about-sky {position:absolute;inset:0;width:100%;height:100%;z-index:-1;mask-image:linear-gradient(90deg,#0005,#0003 40%,black 90%)}
+.about-sky circle {fill:#ffd6a6}
+.about-scene .about-emblem {display:block;padding:0;flex:none;width:clamp(116px,23cqw,205px);background:transparent;border:0;color:inherit;border-radius:50%;transition:transform .36s}
+.about-emblem svg {display:block;width:100%;fill:currentColor;overflow:visible}
+.about-emblem:hover {transform:scale(1.045)}
+.about-emblem:active {transform:scale(.95)}
+.about-brand h1 {font:500 clamp(38px,7cqw,64px)/1 var(--font-title);margin:0 0 9px;letter-spacing:-.03em}
+.about-brand span {font:13px var(--mono);color:var(--tone)}
+.about-brand p {font-size:14px;letter-spacing:.16em;margin:14px 0 0}
+.mark-motes circle {opacity:0;fill:var(--accent)}
+[data-theme=dark] .mark-dawn circle {filter:drop-shadow(0 0 7px #ff892f99)}
+.mark-sprout,.mark-leaf,.mark-sap,.mark-dawn {transform-box:fill-box;transform-origin:bottom center}
+.mark-sprout:nth-of-type(4),.mark-sprout:nth-of-type(4) path {transform-origin:bottom right}
+.mark-sprout:nth-of-type(n+5),.mark-sprout:nth-of-type(n+5) path {transform-origin:bottom left}
+@media(prefers-reduced-motion:no-preference){
+ .about-scene[data-motion=true] .mark-sweep {stroke-dasharray:1;animation:mark-ink 1.7s cubic-bezier(.3,.1,.18,1) both}
+ .about-scene[data-motion=true] .mark-dawn {animation:mark-rise 1.35s cubic-bezier(.23,.76,.23,1) both}
+ .about-scene[data-motion=true] .mark-sap {animation:mark-root .86s ease-out both}
+ .about-scene[data-motion=true] .mark-sprout {animation:mark-bloom .81s cubic-bezier(.2,.72,.2,1.25) backwards}
+ .about-scene[data-motion=true] .mark-leaf {animation:mark-wind 4s ease-in-out infinite alternate}
+ .about-scene[data-motion=true] .mark-motes circle {animation:mark-scatter 1.18s ease-out both}
+ .about-scene[data-motion=true] .about-sky circle {animation:mark-star 3s ease-in-out infinite alternate}
+}
+@keyframes mark-ink {from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+@keyframes mark-root {from{clip-path:inset(100% 0 0)}to{clip-path:inset(0)}}
+@keyframes mark-bloom {from{opacity:0;transform:scale(.02) rotate(16deg)}}
+@keyframes mark-rise {from{opacity:0;transform:translateY(20px) scale(.3)}}
+@keyframes mark-wind {from{transform:rotate(-1deg)}to{transform:rotate(1.8deg)}}
+@keyframes mark-scatter {0%{opacity:0;transform:translateY(14px)}25%{opacity:.85}100%{opacity:0;transform:translateY(-22px)}}
+@keyframes mark-star {from{opacity:.14}to{opacity:.85}}
+
+.about-progress {width:min(28cqw,170px);height:8px;accent-color:var(--tone)}
+.settings-section[data-section=about] .settings-row-desc {overflow-wrap:anywhere}
+@media(prefers-reduced-motion:reduce){.about-emblem {transition:none!important}}

@@ -615,6 +615,7 @@ export interface ScheduleTrigger {
 }
 
 export interface ScheduleJob {
+  state?: {moves?: Record<string,string>};
   id: string;
   name: string;
   trigger: ScheduleTrigger;
@@ -1298,6 +1299,7 @@ export type Command =
   | { v: 1; type: "task.checkpoints_dismiss"; checkpoint_id: string }
   | { v: 1; type: "task.checkpoints_resume"; checkpoint_id: string; task_id: string; run_id: string }
   | { v: 1; type: "schedule.list" }
+  | { v: 1; type: "schedule.move_once"; job_id: string; source: string; target: string }
   | { v: 1; type: "schedule.save"; job: ScheduleJobDraft }
   | { v: 1; type: "schedule.delete"; job_id: string }
   | { v: 1; type: "schedule.toggle"; job_id: string; enabled: boolean }

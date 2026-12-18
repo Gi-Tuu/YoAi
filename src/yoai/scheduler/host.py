@@ -493,7 +493,10 @@ class SchedulerHost:
                 await self._emit({"type": "schedule.runs", "job_id": job_id,
                                   "runs": [r.to_dict() for r in runs]})
                 return
-            if typ == "schedule.save":
+            if typ == "schedule.move_once":
+                self.engine.move_once(job_id, str(cmd.get("source", "")), str(cmd.get("target", "")))
+                msg = "已调整本次执行时间，原周期不变"
+            elif typ == "schedule.save":
                 job = self._job_from_command(cmd.get("job"))
                 if self.store.get(job.id) is None:
                     self.engine.add_job(job)

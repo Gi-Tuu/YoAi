@@ -1,0 +1,63 @@
+.sched-page .sched-layout {display:block}
+.sched-page .sched-list,.sched-page .sched-detail {border:0;background:transparent;padding:0}
+.sched-page .sched-detail {padding:18px;margin:12px 0;background:var(--surface);border-radius:16px}
+.sched-page .sched-item {border-top:1px solid var(--rule);padding:6px 0}
+.sched-page article h4 {font-size:14px;color:var(--dim);margin:22px 0 10px}
+.dial-calendar {margin-top:16px}
+.dial-nav,.dial-legend {display:flex;align-items:center;gap:8px}
+.dial-nav button:first-child,.dial-legend span {margin-right:auto}
+.dial-nav button,.dial-days button,.dial-legend button,.dial-handle {background:none;border:0;color:var(--dim);border-radius:9px;padding:5px 10px}
+.dial-nav button:hover,.dial-days button:hover,.dial-legend button:hover,.dial-highlight {background:var(--surface)}
+.dial-days {display:grid;grid-template-columns:repeat(7,1fr);margin:8px 0;touch-action:pan-y}
+.dial-days button {position:relative;padding:8px 0 13px;min-width:0}
+.dial-days small {font-size:12px}
+.dial-days b {font-size:16px;font-weight:500}
+.dial-days i {position:absolute;bottom:0;left:0;width:100%;font:12px/12px sans-serif;letter-spacing:2px;color:var(--accent)}
+.dial-days [aria-current=date] {color:var(--accent)}
+.dial-days [aria-pressed=true] {background:var(--accent-soft);color:var(--accent)}
+.dial-scene {position:relative;isolation:isolate;height:clamp(172px,23vh,220px);border-radius:18px;background:linear-gradient(175deg,var(--bg),#e9e8db 65%,#ccd6cc);color:var(--dim);user-select:none}
+.dial-scene svg {position:absolute;inset:0;width:100%;height:100%;border-radius:inherit;pointer-events:none}
+.dial-scene small {position:absolute;bottom:6px;transform:translateX(-50%);font:11px var(--mono)}
+.dial-space,[data-theme=dark] .dial-land {display:none}
+[data-theme=dark] .dial-scene {background:radial-gradient(ellipse at 50% 140%,#71443166,transparent 65%),linear-gradient(#141419,#201c1a);color:#e7c39e}
+[data-theme=dark] .dial-space {display:block}
+.dial-caption {position:absolute;top:38%;left:50%;transform:translateX(-50%);font-size:12px;text-align:center;pointer-events:none;max-width:60%;text-shadow:0 1px 5px var(--bg)}
+.dial-caption strong {font:26px var(--font-title);color:var(--ink)}
+.dial-caption div {white-space:nowrap;text-overflow:ellipsis;overflow:hidden;margin-top:4px}
+.dial-scene button {position:absolute;padding:0;transform:translate(-50%,-50%);border-radius:50%;border:0;touch-action:none}
+.dial-scene .dial-orb {width:36px;height:36px;cursor:grab;transition:none;background:radial-gradient(circle at 40% 30%,#da5834,#af3321 70%);box-shadow:0 0 18px #df59383d}
+.dial-orb:after {content:"";position:absolute;inset:-2px;border-radius:48% 51% 50% 49%;border:1px dashed #b34a2a99}
+.dial-scene .dial-orb.moon {background:radial-gradient(circle at 30% 25%,#fffdf2,#e3ddc8);box-shadow:0 0 20px #fff9da}
+.moon:after {border-color:#aa967d}
+[data-theme=dark] .dial-orb {background:radial-gradient(circle at 40% 65%,#100e0d 40%,#372521 62%,#ffb179 76%,#ffe5bf);box-shadow:0 -3px 18px #ffae73a1}
+[data-theme=dark] .dial-orb:after {border:1px solid #efb87caa;inset:12px -9px;transform:rotate(-23deg)}
+.dial-scene .dial-orb:active {cursor:grabbing}
+.dial-scene .dial-point {width:16px;height:16px;background:var(--dim);color:var(--bg);font:10px sans-serif;box-shadow:0 0 0 3px var(--bg);transition:box-shadow .2s}
+.dial-point:empty {width:9px;height:9px}
+.dial-point:after {content:"";position:absolute;inset:-6px;border-radius:50%}
+.dial-point.lit,.dial-point:hover {background:var(--accent);box-shadow:0 0 0 4px var(--accent-soft),0 0 15px var(--accent)}
+.dial-point.failed,.dial-point.timeout {background:#ce4836}
+.dial-point.ok {border-radius:3px;background:var(--ok)}
+.dial-legend {font-size:12px;color:var(--weak);margin:8px 0 16px}
+.dial-handle {font:16px var(--mono);touch-action:none;cursor:ns-resize;color:var(--accent)}
+.dial-handle:disabled {cursor:default}
+.dial-now,.dial-warning {font-size:13px;color:var(--accent);padding:6px}
+.dial-now {border-left:3px solid var(--accent)}
+@media(prefers-reduced-motion:no-preference){
+.dial-space circle,.dial-point.failed,.dial-point.timeout {animation:dial-shine 3s ease-in-out infinite alternate}
+.dial-point.running:after {animation:dial-wave 1.8s infinite;border:1px solid var(--accent)}
+}
+@keyframes dial-shine {to{opacity:.35}}
+@keyframes dial-wave {to{transform:scale(1.8);opacity:0}}
+
+.dial-choice.modal-card {display:grid;gap:12px;width:min(400px,92vw);padding:24px;border-radius:20px}
+.dial-choice h3 {margin:0;overflow-wrap:anywhere}
+.dial-choice small {display:block;color:var(--dim);font-size:13px;font-weight:400}
+.dial-choice input,.dial-choice button {display:block;padding:12px;border-radius:12px;background:var(--surface);border:1px solid var(--rule);color:var(--ink);text-align:left;width:100%;box-sizing:border-box}
+.dial-choice input {margin-top:8px}
+.dial-choice button:not(:disabled):hover {background:var(--accent-soft);border-color:var(--accent)}
+.dial-choice button:last-child {text-align:center;background:none;border:0}
+
+.dial-times {display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dim);flex-wrap:wrap}
+.dial-times button {border-radius:8px}
+.dial-times [aria-pressed=true] {background:var(--accent-soft);color:var(--accent)}

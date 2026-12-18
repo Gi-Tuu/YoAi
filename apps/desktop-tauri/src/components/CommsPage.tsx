@@ -1,3 +1,4 @@
+import "./comms.css";
 /** 通讯页：外部智能体单聊、群会话管理、自定义外部智能体接入。
  *  外部智能体点击即单聊（无需先入群）；会话可重命名 / 清空 / 删除；
  *  群可建群、拉人（含外部智能体）、移出成员、改名、删群。 */
@@ -202,7 +203,10 @@ export function CommsPage() {
   const [state, setState] = useState<ChatStateMsg | null>(null);
   const [threads, setThreads] = useState<Record<string, ChatEntry[]>>({});
   const [target, setTarget] = useState("");
-  const [input, setInput] = useState("");
+  const [drafts,setDrafts]=useState<Record<string,string>>({});
+  const input=drafts[target]??"";
+  const setInput=useCallback((text:string)=>setDrafts(prev=>({...prev,[target]:text})),[target]);
+  const [search,setSearch]=useState("");
   const [tip, setTip] = useState("");
   const [expandedAgent, setExpandedAgent] = useState("");
   const [agentSaving, setAgentSaving] = useState(false);
@@ -274,7 +278,7 @@ export function CommsPage() {
     if (!text || !target) return;
     void ipc.chatSend(target, text);
     setInput("");
-  }, [input, target]);
+  }, [input, target,setInput]);
 
   const openExternal = useCallback((e: ExternalAgentInfo) => {
     setTip("");
@@ -313,25 +317,29 @@ export function CommsPage() {
     return out;
   }, [state, current]);
 
-  const external = state?.external ?? [];
-  const conversations = state?.conversations ?? [];
+  const query=search.toLowerCase().trim();
+  const matches=(item:{name:string})=>item.name.toLowerCase().includes(query);
+  const external = (state?.external ?? []).filter(matches);
+  const conversations = (state?.conversations ?? []).filter(matches);
 
   return (
     <div className="comms-page">
       <div className="comms-left">
-        <div className="comms-label">会话</div>
+        <header className="comm-directory"><h2>通讯</h2><span>{(state?.external??[]).filter(e=>e.enabled&&e.available).length} 个智能体可用</span></header>
+        <input className="comm-search" type="search" aria-label="搜索会话或智能体" placeholder="搜索会话或智能体" value={search} onChange={e=>setSearch(e.target.value)}/>
+        <div className="comms-label">会话 · {conversations.length}</div>
         <div className="comms-list">
           {conversations.map((c) => (
             <button key={c.id}
                     className={`conv-item ${c.id === target ? "active" : ""}`}
                     title={`${c.kind === "peer" ? "单聊" : "群会话"} · ${c.id}`}
                     onClick={() => select(c)}>
-              <span className="conv-mark">{c.kind === "peer" ? "●" : "◉"}</span>
-              {c.kind === "peer" ? c.name : `${c.name} · ${c.members} 人`}
+              <span className="conv-mark">{Array.from(c.name)[0]||"群"}</span>
+              <span className="comm-who">{c.name}<small>{c.kind==="peer"?"单聊":c.members+" 人群聊"}{drafts[c.id]?.trim()?" · 草稿":""}</small></span>
             </button>
           ))}
           {conversations.length === 0 && (
-            <EmptyState text="还没有会话。" hint="点「建群」，或直接点下面的外部智能体开始单聊。" />
+            <EmptyState text={query?"没有匹配会话":"还没有会话。"} hint={query?"":"建群或选择智能体开始单聊"} />
           )}
         </div>
         <div className="comms-btns">
@@ -340,7 +348,7 @@ export function CommsPage() {
                   onClick={() => setDialog({ kind: "addMember" })}>拉人</button>
         </div>
         <div className="comms-label comms-ext-head">
-          <span>外部智能体 · 点击单聊</span>
+          <span>外部智能体</span>
           <button className="comms-mini" onClick={() => { setAgentError(""); setDialog({ kind: "agentForm" }); }}>
             ＋ 新建
           </button>
@@ -353,9 +361,9 @@ export function CommsPage() {
                         title={`${e.name} · ${e.level} · ${e.kind === "custom" ? "自建" : "内置"}\n${e.enabled ? (e.available ? "可用" : "已启用但当前不可用") : "已停用"}`}
                         onClick={() => openExternal(e)}>
                   <span className={`ext-mark ${e.enabled && e.available ? "on" : ""}`}>
-                    {e.enabled ? (e.available ? "✓" : "—") : "○"}
+                    {Array.from(e.name)[0]}
                   </span>
-                  [{e.level}] {e.name}{e.kind === "custom" ? " · 自建" : ""}
+                  <span className="comm-who">{e.name}<small>{e.level} · {e.enabled?(e.available?"可用":"不可用"):"已停用"}{e.kind==="custom"?" · 自建":""}</small></span>
                 </button>
                 <button className="ext-more" title="管理" aria-label={`管理 ${e.name}`}
                         aria-expanded={expandedAgent === e.id}
@@ -384,7 +392,7 @@ export function CommsPage() {
             </div>
           ))}
           {external.length === 0 && (
-            <EmptyState text="没有外部智能体。" hint="点「＋ 新建」接入一个。" />
+            <EmptyState text={query?"没有匹配智能体":"没有外部智能体。"} hint={query?"":"点「＋ 新建」接入一个。"} />
           )}
           {(state?.hidden_builtin ?? 0) > 0 && (
             <button className="comms-restore" onClick={() => void ipc.chatRestoreBuiltins()}>
@@ -424,7 +432,17 @@ export function CommsPage() {
         )}
         <div className="comms-scroll" ref={scrollRef}>
           {entries.length === 0 && (
-            <EmptyState text={target ? "还没有消息，发一条吧。" : "选择会话后开始聊天…"} />
+            <div className="comm-welcome">
+              <svg aria-hidden="true" viewBox="0 0 240 134" fill="none" stroke="currentColor">
+                <ellipse cx="120" cy="68" rx="107" ry="31" transform="rotate(-19 120 68)" strokeDasharray="1 5"/>
+                <path d="M25 100Q85 24 135 61T220 30" strokeOpacity=".4"/>
+                <circle cx="33" cy="91" r="4" fill="currentColor"/><circle cx="207" cy="41" r="6" fill="currentColor"/>
+                <g transform="rotate(-10 120 67)" strokeWidth="2"><rect x="88" y="45" width="64" height="44" rx="6" fill="var(--bg)"/>
+                  <path d="M89 49L120 71L151 49M89 86L111 65M151 86L129 65"/></g>
+              </svg>
+              <h3>{target?"发出第一条消息":"从左侧选择会话"}</h3>
+              <p>{target?"按 Enter 发送，Shift + Enter 换行":"与智能体单聊，或建群邀请多位成员"}</p>
+            </div>
           )}
           {entries.map((e, i) => (
             <div key={i} className={`comms-msg ${e.own ? "own" : ""}`}>
@@ -435,10 +453,10 @@ export function CommsPage() {
         </div>
         {tip && <div className="comms-tip" role="status">{tip}</div>}
         <div className="comms-input-row">
-          <input className="comms-input" value={input} placeholder="输入消息，回车发送…"
+          <textarea rows={1} aria-label="输入消息" className="comms-input" value={input} placeholder={target?"输入消息…":"请先选择会话"}
                  disabled={!target}
                  onChange={(e) => setInput(e.target.value)}
-                 onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); send(); } }} />
+                 onKeyDown={(e) => { if (e.key === "Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
           <button className="primary" disabled={!target || !input.trim()} onClick={send}>发送</button>
         </div>
       </div>

@@ -1,0 +1,182 @@
+import { orbitMotion } from "../components/OrbitScroll";
+import "../styles/orbitRails.css";
+
+// Retain native scrolling, selection, wheel chaining and scrollbar gutters.
+// The three existing vertical rails have their own placement and refs.
+const owned = "#chat-log,#rail-list,#settings-list";
+const scrollable = /^(auto|scroll|overlay)$/;
+function scrollSelectors(){
+  const selectors=new Set(["textarea","[style*=overflow]"]);
+  function collect(rules:CSSRuleList){
+    for(const rule of rules){
+      if(rule instanceof CSSStyleRule){
+        if([rule.style.overflowX,rule.style.overflowY].some(v=>scrollable.test(v))){
+          selectors.add(rule.selectorText);
+        }
+      }else if(rule instanceof CSSGroupingRule) collect(rule.cssRules);
+    }
+  }
+  for(const sheet of document.styleSheets){
+    try {collect(sheet.cssRules)} catch { /* Cross-origin styles are opaque. */ }
+  }
+  return Array.from(selectors).join(",");
+}
+
+type Axis="x"|"y";
+export function scrollRatio(value:number,max:number,reverse:boolean){
+  return max>0?Math.max(0,Math.min(1,value/max+(reverse?1:0))):0;
+}
+
+function railFor(el:HTMLElement,axis:Axis,layer:HTMLElement){
+  const horizontal=axis==="x";
+  const track=document.createElement("div");
+  track.className="orbit-track auto-orbit";
+  track.dataset.axis=axis;
+  track.innerHTML='<span class="orbit-dot" aria-hidden="true"><b></b><b></b><i></i></span>';
+  track.tabIndex=0;
+  track.setAttribute("role","scrollbar");
+  track.setAttribute("aria-label",(el.getAttribute("aria-label")||"内容")+(horizontal?"横向滚动条":"纵向滚动条"));
+  track.setAttribute("aria-orientation",horizontal?"horizontal":"vertical");
+  track.setAttribute("aria-controls",el.id);
+  layer.append(track);
+  const motion=orbitMotion(track);
+  let offset=0,length=0,max=0,reverse=false,grip=0;
+  let previousRatio=-1,previousCross=NaN;
+  function scrollTo(n:number){
+    if(horizontal)el.scrollLeft=n;
+    else el.scrollTop=n;
+  }
+  function drag(e:PointerEvent){
+    const p=(horizontal?e.clientX:e.clientY)-offset-grip;
+    scrollTo((Math.max(0,Math.min(1,p/Math.max(1,length-22)))-(reverse?1:0))*max);
+  }
+  track.onpointerdown=e=>{
+    if(e.button!==0)return;
+    e.preventDefault();
+    const rect=track.firstElementChild!.getBoundingClientRect();
+    grip=horizontal?e.clientX-rect.left:e.clientY-rect.top;
+    track.setPointerCapture(e.pointerId);
+  };
+  track.onpointermove=e=>{if(track.hasPointerCapture(e.pointerId))drag(e)};
+  track.onkeydown=e=>{
+    const page=horizontal?el.clientWidth:el.clientHeight;
+    const keys:Record<string,number>={PageUp:-page,PageDown:page,Home:-max,End:max,
+      ...(horizontal?{ArrowLeft:-42,ArrowRight:42}:{ArrowUp:-42,ArrowDown:42})};
+    const step=keys[e.key];
+    if(step===undefined)return;
+    e.preventDefault();
+    scrollTo((horizontal?el.scrollLeft:el.scrollTop)+step);
+  };
+  track.addEventListener("wheel",e=>{
+    if(e.ctrlKey)return;
+    e.preventDefault();
+    const amount=(horizontal?e.deltaX||e.deltaY:e.deltaY)*(e.deltaMode===1?20:e.deltaMode===2?length:1);
+    scrollTo((horizontal?el.scrollLeft:el.scrollTop)+amount);
+  },{passive:false});
+
+  function place(box:DOMRect,style:CSSStyleDeclaration,moving:boolean){
+    reverse=horizontal?style.direction==="rtl":style.flexDirection==="column-reverse";
+    const client=horizontal?el.clientWidth:el.clientHeight;
+    max=(horizontal?el.scrollWidth:el.scrollHeight)-client;
+    const ratio=scrollRatio(horizontal?el.scrollLeft:el.scrollTop,max,reverse);
+    const x=box.left+el.clientLeft, y=box.top+el.clientTop;
+    const gutter=horizontal?el.offsetHeight-el.clientHeight:el.offsetWidth-el.clientWidth;
+    const cross=(horizontal?y+el.clientHeight:x+el.clientWidth)+(gutter>=10?gutter/2:-10);
+    const start=horizontal?x:y;
+    const resized=length!==client||start!==offset||cross!==previousCross;
+    offset=start;
+    length=client;
+    const center=offset+11+ratio*(length-22);
+    const target=document.elementsFromPoint(horizontal?center:cross,horizontal?cross:center)
+      .find(node=>!layer.contains(node));
+    const visible=!!target&&el.contains(target);
+    if(track.hidden===visible)track.hidden=!visible;
+    if(!visible||(!resized&&previousRatio===ratio))return;
+    previousCross=cross;
+    previousRatio=ratio;
+    if(resized){
+      track.style.left=(horizontal?offset:cross-11)+"px";
+      track.style.top=(horizontal?cross+11:offset)+"px";
+      track.style.height=length+"px";
+    }
+    motion.place(ratio,length,moving);
+  }
+  return {place,dispose(){motion.dispose();track.remove()}};
+}
+
+export function installOrbitRails(){
+  const selector=scrollSelectors();
+  const layer=document.createElement("div");
+  layer.className="orbit-layer";
+  document.body.append(layer);
+  const surfaces=new Map<HTMLElement,Partial<Record<Axis,ReturnType<typeof railFor>>>>();
+  let frame=0,serial=0;
+  const moved=new Set<EventTarget>();
+  function refresh(){
+    frame=0;
+    for(const [el,rails] of surfaces){
+      if(!el.isConnected||!el.matches(selector)){
+        rails.x?.dispose();rails.y?.dispose();sizes.unobserve(el);
+        surfaces.delete(el);el.removeAttribute("data-orbit-surface");continue;
+      }
+      const box=el.getBoundingClientRect();
+      const onscreen=box.width>0&&box.height>0&&box.bottom>0&&box.right>0&&box.left<innerWidth&&box.top<innerHeight;
+      if(!onscreen&&!rails.x&&!rails.y)continue;
+      const style=getComputedStyle(el);
+      for(const axis of ["x","y"] as const){
+        const x=axis==="x";
+        const size=x?el.clientWidth:el.clientHeight;
+        const needed=onscreen&&size>22&&(x?el.scrollWidth:el.scrollHeight)>size
+          &&scrollable.test(x?style.overflowX:style.overflowY)&&!(!x&&el.matches(owned));
+        if(!needed){
+          rails[axis]?.dispose();delete rails[axis];continue;
+        }
+        if(!el.id)el.id="orbit-surface-"+(++serial);
+        const rail=rails[axis]??=railFor(el,axis,layer);
+        rail.place(box,style,moved.has(el));
+      }
+    }
+    moved.clear();
+  }
+  function schedule(){if(!frame)frame=requestAnimationFrame(refresh)}
+  const sizes=new ResizeObserver(schedule);
+  function watch(el:Element){
+    if(!(el instanceof HTMLElement)||surfaces.has(el)||layer.contains(el)||el.closest(".pulse-previous"))return;
+    surfaces.set(el,{});
+    el.dataset.orbitSurface="";
+    sizes.observe(el);
+  }
+  function scan(root:Element){
+    if(layer.contains(root)||root.closest(".pulse-previous"))return;
+    if(root.matches(selector))watch(root);
+    root.querySelectorAll(selector).forEach(watch);
+  }
+  function onScroll(e:Event){if(e.target)moved.add(e.target);schedule()}
+  const changes=new MutationObserver(records=>{
+    let changed=false;
+    for(const m of records){
+      if(layer.contains(m.target))continue;
+      if(m.target instanceof Element&&m.target.closest(".orbit-track,.pulse-previous"))continue;
+      changed=true;
+      if(m.type==="attributes"&&m.target instanceof Element&&m.target.matches(selector))watch(m.target);
+      for(const node of m.addedNodes)if(node instanceof Element)scan(node);
+    }
+    if(changed)schedule();
+  });
+  scan(document.body);
+  changes.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,
+    attributeFilter:["class","style","open","hidden"]});
+  const events=["resize","input","load","transitionend","animationend","toggle","pointerup"] as const;
+  for(const name of events)window.addEventListener(name,schedule,true);
+  document.addEventListener("scroll",onScroll,true);
+  schedule();
+  return ()=>{
+    changes.disconnect();sizes.disconnect();cancelAnimationFrame(frame);
+    document.removeEventListener("scroll",onScroll,true);
+    for(const name of events)window.removeEventListener(name,schedule,true);
+    for(const [el,rails] of surfaces){
+      rails.x?.dispose();rails.y?.dispose();el.removeAttribute("data-orbit-surface");
+    }
+    layer.remove();
+  };
+}

@@ -1,3 +1,4 @@
+import { AboutMark } from "./AboutMark";
 import { EvolutionJournal, JournalArt } from "./EvolutionJournal";
 import { ChannelSettings } from "./ChannelSettings";
 import { OrbitScroll } from "./OrbitScroll";
@@ -10,6 +11,7 @@ import type { UpdateState } from "../lib/updater";
 import { freezePage, PreviousPage } from "./PagePulse";
 import "./SettingsPage.css";
 import "./SettingsWorkbench.css";
+import { ArchiveDesk, PermissionDesk } from "./SafetyDesk";
 
 type SettingsPageProps = {
   horizon?:ReactNode; windowControls?:ReactNode;
@@ -60,6 +62,7 @@ type BackupInfo = {
   created_at?: number;
   files?: number;
   bytes?: number;
+  app_version?: string;
 };
 
 function fmtBytes(n: number): string {
@@ -74,7 +77,7 @@ function fmtWhen(ms: number): string {
   const d = new Date(ms);
   if (Number.isNaN(d.getTime())) return "";
   const p = (v: number) => String(v).padStart(2, "0");
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 const ICONS: Record<string, ReactNode> = {
@@ -170,10 +173,14 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
   const [windowMotion,setWindowMotion]=useState(()=>localStorage.getItem("yoai-window-motion")!=="off");
   const [closeToTray, setCloseToTray] = useState(true);
   const [dataDir, setDataDir] = useState("");
+  const fixedPermission=/^(定时任务会话|消息通道会话|Plan 模式)/.test(permissionDesc);
+  const [showAll,setShowAll]=useState(false);
+  const [archiveReady,setArchiveReady]=useState(false);
   const [backups, setBackups] = useState<BackupInfo[]>([]);
   const [dataBusy, setDataBusy] = useState("");
   const [dataMsg, setDataMsg] = useState("");
   const [confirmRestore, setConfirmRestore] = useState("");
+  useEffect(()=>{setConfirmRestore("");},[active,query]);
   const [autostartBusy, setAutostartBusy] = useState(false);
   const [closeBusy, setCloseBusy] = useState(false);
   const [appVersion, setAppVersion] = useState("");
@@ -186,12 +193,13 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
       if(event.key!=="Escape"||event.isComposing||event.defaultPrevented)return;
       if(document.querySelector(".heat-tip")||document.activeElement?.matches('.ring-list [aria-pressed="true"]'))return;
       event.stopImmediatePropagation();
+      if(confirmRestore){setConfirmRestore("");return;}
       if(detail)setDetail(null);
       else onClose();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [detail,onClose]);
+  }, [detail,onClose,confirmRestore]);
 
   useEffect(() => {
     if (!tauri) return;
@@ -210,7 +218,7 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
     });
     invoke<string>("data_directory").then(path => { if (alive) setDataDir(path); }).catch(() => {});
     invoke<string>("app_version").then(v => { if (alive) setAppVersion(v); }).catch(() => {});
-    invoke<BackupInfo[]>("list_backups").then(list => { if (alive) setBackups(list); }).catch(() => {});
+    invoke<BackupInfo[]>("list_backups").then(list => { if (alive) { setBackups(list);setArchiveReady(true); } }).catch(() => {if(alive)setError("未能读取备份列表");});
     return () => { alive = false; };
   }, [tauri]);
 
@@ -218,8 +226,8 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
     if (!tauri) return;
     try {
       const list = await invoke<BackupInfo[]>("list_backups");
-      setBackups(list);
-    } catch { /* 保持旧列表 */ }
+      setBackups(list);setArchiveReady(true);
+    } catch { setError("备份列表刷新失败"); }
   };
 
   const createBackup = async () => {
@@ -413,7 +421,7 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
           title: "当前会话权限档位",
           desc: `${permissionDesc || "控制当前会话中工具调用的审批方式"}；只影响当前会话，新会话沿用默认档位。`,
           keywords: "permission policy 权限 审批 工具 readonly smart manual full",
-          control: <select className="settings-select" aria-label="当前会话权限档位"
+          control: <select className="settings-select" aria-label="当前会话权限档位" disabled={fixedPermission}
               value={permissionLevel} onChange={e => onPermissionChange(e.target.value as PermissionLevel)}>
             <option value="readonly">只读访问</option>
             <option value="smart">智能确认</option>
@@ -502,15 +510,18 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
         },
         {
           title: "最近备份",
-          desc: backups.length > 0 ? `共 ${backups.length} 份；恢复会重启后台运行时。` : "还没有备份，建议在升级或改配置前先点一次「立即备份」。",
+          desc: !archiveReady?"尚未读取本机备份列表。":backups.length > 0 ? `共 ${backups.length} 份；恢复会重启后台运行时。` : "还没有备份，建议在升级或改配置前先点一次「立即备份」。",
           keywords: "backup restore history 备份 记录 恢复",
           control: backups.length === 0
-            ? <span className="settings-value">暂无</span>
+            ? <span className="settings-value">{archiveReady?"暂无":"未读取"}</span>
             : <div className="settings-backup-list">
-              {backups.slice(0, 3).map((b) => (
+              {(showAll?backups:backups.slice(0, 3)).map((b) => (
                 <div key={b.name} className="settings-backup-item">
                   <span className="settings-backup-meta" title={b.name}>
-                    {fmtWhen(b.created_at ?? 0)} · {fmtBytes(b.bytes ?? 0)}
+                    <b>{b.kind==="pre-restore"?"恢复前自动备份":b.kind?.startsWith("pre-migration")?"升级前自动备份":"手动备份"}</b>
+                    {b.created_at?fmtWhen(b.created_at):b.name}
+                    <small>{b.files??0} 个文件 · {fmtBytes(b.bytes ?? 0)}{b.app_version?" · v"+b.app_version:""}</small>
+                    {confirmRestore===b.name&&<strong>将使用「{b.name}」恢复本地数据。恢复前会先备份当前数据并重启后台。</strong>}
                   </span>
                   <LinkButton onClick={() => void restoreBackup(b.name)} disabled={!tauri || !!dataBusy}>
                     {confirmRestore === b.name ? "确认恢复" : "恢复"}
@@ -520,11 +531,12 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
                   )}
                 </div>
               ))}
+              {backups.length>3&&<LinkButton onClick={()=>{setShowAll(!showAll);setConfirmRestore("")}}>{showAll?"收起":"查看全部 "+backups.length+" 份"}</LinkButton>}
             </div>,
         },
         {
           title: "诊断包",
-          desc: "导出一份本地 JSON：版本、数据目录统计、备份数量、runtime 最近日志；不包含会话正文和模型密钥。",
+          desc: "导出一份本地 JSON：版本、数据目录统计、备份数量、runtime 最近日志；分享前请检查日志与本地路径。",
           keywords: "diagnostics log crash 诊断 日志 崩溃",
           control: <LinkButton onClick={() => void exportDiagnostics()} disabled={!tauri || !!dataBusy}>
             {dataBusy === "diag" ? "导出中…" : "导出诊断包 →"}
@@ -538,9 +550,9 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
         }] : []),
         {
           title: "云端与账号",
-          desc: "YoAi 是本地单用户桌面应用，不上传会话数据，也不需要登录账号。",
+          desc: "本地使用无需登录。使用在线模型或外部工具时，相关请求会发送给对应服务。",
           keywords: "cloud account privacy 云 账号 隐私",
-          control: <span className="settings-value">仅本机</span>,
+          control: <span className="settings-value">本地存储</span>,
         },
       ],
     },
@@ -566,7 +578,7 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
           keywords: "update upgrade 升级 更新 新版本 release",
           control:
             updateState.phase === "checking" ? <span className="settings-value">检查中…</span>
-            : updateState.phase === "downloading" ? <span className="settings-value">{updateState.percent ?? 0}%</span>
+            : updateState.phase === "downloading" ? <progress className="about-progress" aria-label="更新下载进度" max={100} value={updateState.percent}/>
             : updateState.phase === "installing" ? <span className="settings-value">安装中…</span>
             : updateState.phase === "available" ? <LinkButton onClick={onInstallUpdate}>更新到 v{updateState.info?.version}</LinkButton>
             : updateState.phase === "error" ? (
@@ -603,7 +615,7 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
     },
   ], [windowMotion, autostart, autostartBusy, closeToTray, closeBusy, offlineDemo, modelLabel, modelCount, schedulerOff, ready, tauri, pins, onTogglePin, theme, onTheme, motion, onMotion,
       permissionLevel, permissionDesc, permissionDefault, onPermissionChange, onPermissionDefaultChange, dataDir,
-      backups, dataBusy, dataMsg, confirmRestore, updateState, onCheckUpdate, onInstallUpdate, appVersion,
+      showAll, archiveReady, fixedPermission, backups, dataBusy, dataMsg, confirmRestore, updateState, onCheckUpdate, onInstallUpdate, appVersion,
       autoCheckUpdate, onToggleAutoCheckUpdate]);
 
   const q = query.trim().toLowerCase();
@@ -687,7 +699,7 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
             <section data-section={category.id} key={category.id} className={`settings-section${q ? " is-search-group" : ""}`}>
               {q ? (
                 <div className="settings-group-label">{category.label}</div>
-              ) : (
+              ) : category.id==="about"? <AboutMark dark={theme==="dark"} motion={motion} version={appVersion}/> : (
                 <header className="settings-head">
                   <div className="settings-illustration" aria-hidden="true">
                     <svg viewBox="0 0 250 80" fill="none">
@@ -704,11 +716,15 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
                 </header>
               )}
               {!q&&category.id==="channels"?
-                <ChannelSettings/>:
+                <ChannelSettings motion={motion}/>:
+              !q&&category.id==="permissions"?
+                <PermissionDesk key={permissionLevel} level={permissionLevel} initial={permissionDefault} description={permissionDesc} rows={category.rows} dark={theme==="dark"} motion={motion} fixed={fixedPermission}/>:
+              !q&&category.id==="data"?
+                <ArchiveDesk rows={category.rows} count={archiveReady?backups.length:null} size={archiveReady?fmtBytes(backups.reduce((n,b)=>n+(b.bytes??0),0)):"未读取"} latest={fmtWhen(backups[0]?.created_at??0)} busy={dataBusy} motion={motion}/>:
               !q&&category.id==="experiments"?
                 <EvolutionJournal onLocate={onLocate} open={setDetail}/>:
               <div className="settings-card">
-                {category.rows.map((row) => (
+                {category.rows.filter(row=>q||category.id!=="about"||row.title!=="YoAi Desktop").map((row) => (
                   row.title==="当前模型" ? <div key={row.title} className="settings-row current-model">
                     <div className="settings-row-title">{row.title}</div>
                     <div className="settings-row-control">{row.control}</div>

@@ -444,6 +444,9 @@ export class IpcClient {
   async getScheduleState(): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "schedule.list" });
   }
+  async moveScheduleOnce(job_id:string, source:string, target:string):Promise<void> {
+    await this.send({v:PROTOCOL_VERSION,type:"schedule.move_once",job_id,source,target});
+  }
   async saveScheduleJob(job: ScheduleJobDraft): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "schedule.save", job });
   }

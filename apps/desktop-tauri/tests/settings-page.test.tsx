@@ -62,6 +62,30 @@ describe("设置中心", () => {
     expect(onMotion).toHaveBeenCalledWith(false);
   });
 
+  it("预览完全访问时保持当前档位，不发权限变更请求",()=>{
+    const {onPermissionChange,onPermissionDefaultChange}=setup();
+    fireEvent.click(screen.getByRole("button",{name:"权限与安全"}));
+    fireEvent.click(screen.getByRole("button",{name:"完全访问"}));
+    expect(screen.getByText(/当前仍为智能确认/)).toBeTruthy();
+    expect((screen.getByLabelText("当前会话权限档位") as HTMLSelectElement).value).toBe("smart");
+    expect(onPermissionChange).not.toHaveBeenCalled();
+    expect(onPermissionDefaultChange).not.toHaveBeenCalled();
+  });
+
+  it("专用会话显示实际规则，新会话仍可单独设置",()=>{
+    setup({permissionDesc:"定时任务会话：固定为无人值守白名单"});
+    fireEvent.click(screen.getByRole("button",{name:"权限与安全"}));
+    expect((screen.getByLabelText("当前会话权限档位") as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByLabelText("新会话默认权限档位") as HTMLSelectElement).disabled).toBe(false);
+  });
+
+  it("尚未读取快照时不声称没有备份",()=>{
+    setup();
+    fireEvent.click(screen.getByRole("button",{name:"数据与隐私"}));
+    expect(screen.getByText("尚未读取本机备份列表。")).toBeTruthy();
+    expect(screen.getByText(/相关请求会发送给对应服务/)).toBeTruthy();
+  });
+
   it("权限与安全：切换当前会话权限档位", () => {
     const { onPermissionChange } = setup();
     fireEvent.click(screen.getByRole("button",{name:"权限与安全"}));
@@ -76,6 +100,16 @@ describe("设置中心", () => {
     const select = screen.getByLabelText("新会话默认权限档位") as HTMLSelectElement;
     fireEvent.change(select, { target: { value: "readonly" } });
     expect(onPermissionDefaultChange).toHaveBeenCalledWith("readonly");
+  });
+
+  it("关于页的标志可重播，并遵守关闭动效设置",()=>{
+    setup({motion:false});
+    fireEvent.click(screen.getByRole("button",{name:"关于"}));
+    const logo=screen.getByRole("button",{name:"重播 YoAi 标志动画"});
+    const first=logo.querySelector("svg");
+    expect(logo.closest("header")?.dataset.motion).toBe("false");
+    fireEvent.click(logo);
+    expect(first).not.toBe(logo.querySelector("svg"));
   });
 
   it("关于页：手动检查更新与一键更新", () => {

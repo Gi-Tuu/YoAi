@@ -31,11 +31,11 @@ describe("能力边界看板", () => {
     });
     await waitFor(() => expect(screen.getByText("能力边界看板")).toBeTruthy());
     expect(screen.getByText("66.7%")).toBeTruthy();
-    expect(screen.getByText("temporal")).toBeTruthy();
-    expect(screen.getByText("薄弱")).toBeTruthy();
+    expect(screen.getByRole("button",{name:"temporal"}).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("cell",{name:"薄弱"})).toBeTruthy();
     // 主表只留 5 列：Wilson 区间 / 平均 token / 生成候选 收进点击展开的详情行
     expect(screen.queryByText("12,000")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /temporal/ }));
+    fireEvent.click(screen.getByRole("button", { name: /▸.*temporal/ }));
     expect(screen.getByText(/39.0%/)).toBeTruthy();
     expect(screen.getByText("12,000")).toBeTruthy();
     fireEvent.click(screen.getByText("生成候选"));

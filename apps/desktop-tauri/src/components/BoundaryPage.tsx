@@ -1,3 +1,4 @@
+import { AbilityAtlas, verdicts } from "./AbilityAtlas";
 /** RSI R1 看板 + R2.1 shadow 触发：候选不进路由、不自动生效。
  *  2026-12-09 拆解：主表收敛为 5 列，返工率 / token / 正向 / Wilson 区间 / 生成候选收进点击展开的详情行。 */
 
@@ -102,13 +103,16 @@ export function BoundaryPage() {
   }, [refresh]);
 
   const rows = report?.rows ?? [];
+  const [filter,setFilter]=useState("全部");
+  const [search,setSearch]=useState("");
+  const visible=rows.filter(r=>(filter==="全部"||STATUS_LABEL[r.status]===filter)&&r.tag.toLowerCase().includes(search.trim().toLowerCase()));
   const weak = rows.filter((r) => r.status === "weak").length;
   const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
   const toggle = (tag: string) =>
     setOpenTags((prev) => (prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]));
 
   return (
-    <div className="boundary-page">
+    <div className="boundary-page evo-view">
       <header className="boundary-head">
         <div>
           <h2>能力边界看板</h2>
@@ -121,12 +125,17 @@ export function BoundaryPage() {
       <div className="boundary-summary">
         <div className="boundary-stat"><span>样本数</span><b>{report?.total ?? 0}</b></div>
         <div className="boundary-stat" title="纯聊天等没有可核对结果的任务，不算成功也不算失败，不进成功率分母"><span>无法判定</span><b>{report?.undecided ?? 0}</b></div>
-        <div className="boundary-stat"><span>成功率</span><b>{pct(report?.success_rate ?? 0)}</b></div>
-        <div className="boundary-stat"><span>返工率</span><b>{pct(report?.rework_rate ?? 0)}</b></div>
+        <div className="boundary-stat"><span>成功率</span><b>{report&&report.total>(report.undecided??0)?pct(report.success_rate):"—"}</b></div>
+        <div className="boundary-stat"><span>返工率</span><b>{report?.total?pct(report.rework_rate):"—"}</b></div>
         <div className="boundary-stat"><span>薄弱边界</span><b>{weak}</b></div>
       </div>
 
-      {rows.length === 0 ? (
+      {rows.length>0&&<div className="evo-controls">
+        {["全部",...Object.values(STATUS_LABEL)].map(label=><button key={label} aria-pressed={filter===label} onClick={()=>setFilter(label)}>{label}</button>)}
+        <input type="search" aria-label="搜索能力标签" placeholder="搜索标签" value={search} onChange={e=>setSearch(e.target.value)}/>
+      </div>}
+      {visible.length>0&&<AbilityAtlas key={filter+search} rows={visible}/>}
+      {rows.length>0&&!visible.length?<EmptyState text="没有匹配的能力标签。"/>:rows.length === 0 ? (
         <EmptyState text="还没有能力边界数据。"
                     hint="完成任务并产生用户反馈后，这里会按能力标签点亮。" />
       ) : (
@@ -138,10 +147,10 @@ export function BoundaryPage() {
               </tr>
             </thead>
             <tbody>
-              {rows.map((row) => {
+              {visible.map((row) => {
                 const ciLow = row.success_ci[0] ?? 0;
                 const ciHigh = row.success_ci[1] ?? 0;
-                const decided = row.decided ?? (row.total - (row.undecided ?? 0));
+                const decided = verdicts(row);
                 const open = openTags.includes(row.tag);
                 return (
                   <Fragment key={row.tag}>
@@ -161,15 +170,15 @@ export function BoundaryPage() {
                         {row.excluded ? <small> · 修复前排除 {row.excluded}</small> : null}
                       </td>
                       <td>
-                        <div className="boundary-bar" title={`${pct(ciLow)}–${pct(ciHigh)}`}>
+                        {decided>0?<><div className="boundary-bar" title={`${pct(ciLow)}–${pct(ciHigh)}`}>
                           <span style={{ width: `${row.success_rate * 100}%` }} />
                           <i style={{ left: `${ciLow * 100}%` }} />
                           <i style={{ left: `${ciHigh * 100}%` }} />
                         </div>
-                        <small>{pct(row.success_rate)}</small>
+                        <small>{pct(row.success_rate)}</small></>:"—"}
                       </td>
                       <td className={row.baseline_gap < 0 ? "boundary-neg" : "boundary-pos"}>
-                        {row.baseline_gap >= 0 ? "+" : ""}{(row.baseline_gap * 100).toFixed(1)}pp
+                        {decided>0?(row.baseline_gap >= 0 ? "+" : "")+(row.baseline_gap * 100).toFixed(1)+"pp":"—"}
                       </td>
                       <td>
                         <span className={`boundary-status st-${row.status}`}>
@@ -182,7 +191,7 @@ export function BoundaryPage() {
                         <td colSpan={5}>
                           <div className="boundary-detail-grid">
                             <div className="boundary-detail-item">
-                              <span>Wilson 区间</span><b>[{pct(ciLow)}, {pct(ciHigh)}]</b>
+                              <span>Wilson 区间</span><b>{decided>0?"["+pct(ciLow)+", "+pct(ciHigh)+"]":"—"}</b>
                             </div>
                             <div className="boundary-detail-item">
                               <span>返工率</span><b>{pct(row.rework_rate)}</b>
