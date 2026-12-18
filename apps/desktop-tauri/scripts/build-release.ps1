@@ -13,7 +13,37 @@ $ErrorActionPreference = "Stop"
 $appDir = Split-Path -Parent $PSScriptRoot
 $repo = Split-Path -Parent (Split-Path -Parent $appDir)
 
+# Keep bundled Python packages in sync with current sources; otherwise installers can
+# ship a stale yoai/yai_core snapshot even though the portable build uses repo sources.
+function Sync-BundledPackage([string]$Source, [string]$Dest, [string]$Label) {
+  if (-not (Test-Path -LiteralPath $Source)) { return $false }
+  if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Recurse -Force }
+  Copy-Item -LiteralPath $Source -Destination $Dest -Recurse -Force
+  Get-ChildItem -LiteralPath $Dest -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
+    Remove-Item -Recurse -Force
+  Write-Host "[release] Synced bundled $Label from $Source"
+  return $true
+}
+
 if (-not $NoBuild) {
+  $sitePackages = Join-Path $appDir "src-tauri\resources\python\Lib\site-packages"
+  if (Test-Path -LiteralPath (Join-Path $sitePackages "yoai")) {
+    $null = Sync-BundledPackage (Join-Path $repo "src\yoai") (Join-Path $sitePackages "yoai") "yoai"
+  }
+  $coreSrc = $env:YAI_CORE_SRC
+  $yaiCoreSource = $null
+  if ($coreSrc -and (Test-Path -LiteralPath (Join-Path $coreSrc "yai_core"))) {
+    $yaiCoreSource = Join-Path $coreSrc "yai_core"
+  } elseif ($coreSrc -and (Test-Path -LiteralPath (Join-Path $coreSrc "src\yai_core"))) {
+    $yaiCoreSource = Join-Path $coreSrc "src\yai_core"
+  } else {
+    $siblingCore = Join-Path (Split-Path -Parent $repo) "YAI Agent Core\src\yai_core"
+    if (Test-Path -LiteralPath $siblingCore) { $yaiCoreSource = $siblingCore }
+  }
+  if ($yaiCoreSource -and (Test-Path -LiteralPath (Join-Path $sitePackages "yai_core"))) {
+    $null = Sync-BundledPackage $yaiCoreSource (Join-Path $sitePackages "yai_core") "yai_core"
+  }
+
   if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
     $defaultUpdaterKey = Join-Path $env:USERPROFILE ".yoai\updater.key"
     if (Test-Path $defaultUpdaterKey) {
