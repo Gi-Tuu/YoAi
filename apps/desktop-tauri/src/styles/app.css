@@ -1350,6 +1350,77 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   padding: var(--sp-2) var(--sp-3); outline: none;
 }
 .comms-input:focus { border-color: var(--accent); }
+.comms-ext-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.comms-mini {
+  background: transparent; border: 1px solid var(--rule); color: var(--dim);
+  font-size: var(--fs-cap); padding: 1px 6px; cursor: pointer;
+}
+.comms-mini:hover { color: var(--accent); border-color: var(--accent); }
+.ext-item { display: flex; flex-direction: column; }
+.ext-row { display: flex; align-items: center; gap: 2px; }
+.ext-row .conv-item { flex: 1; min-width: 0; width: auto; }
+.ext-more {
+  flex: none; background: transparent; border: none; color: var(--weak);
+  padding: 2px 6px; cursor: pointer; font-size: var(--fs-note); line-height: 1;
+}
+.ext-more:hover, .ext-more[aria-expanded="true"] { color: var(--accent); }
+.ext-actions { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 8px 6px 22px; }
+.ext-actions button {
+  font-size: var(--fs-cap); background: var(--surface); border: 1px solid var(--rule);
+  color: var(--dim); padding: 2px 7px; cursor: pointer;
+}
+.ext-actions button:hover { color: var(--accent); border-color: var(--accent); }
+.ext-actions .danger-text:hover { color: var(--bad); border-color: var(--bad); }
+.comms-restore {
+  margin-top: 6px; background: transparent; border: 1px dashed var(--rule);
+  color: var(--dim); font-size: var(--fs-cap); padding: 4px; cursor: pointer;
+}
+.comms-restore:hover { color: var(--accent); border-color: var(--accent); }
+.comms-target-row {
+  display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2);
+  border-bottom: 1px solid var(--rule); margin-bottom: var(--sp-2); padding-bottom: 4px;
+}
+.comms-target-row .comms-target {
+  margin-bottom: 0; padding-bottom: 0; border-bottom: none; flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.comms-target-actions { display: flex; gap: 4px; flex: none; }
+.comms-target-actions button {
+  background: transparent; border: 1px solid transparent; color: var(--weak);
+  font-size: var(--fs-cap); padding: 1px 5px; cursor: pointer;
+}
+.comms-target-actions button:hover { color: var(--accent); border-color: var(--rule); }
+.comms-target-actions .danger-text:hover { color: var(--bad); border-color: var(--bad); }
+.comms-members {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+  margin-bottom: var(--sp-1); font-size: var(--fs-cap);
+}
+.comms-members-label { color: var(--weak); font-family: var(--mono); margin-right: 2px; }
+.comms-member {
+  display: inline-flex; align-items: center; gap: 3px; border: 1px solid var(--rule);
+  border-radius: 999px; padding: 1px 4px 1px 8px; color: var(--ink); background: var(--surface);
+}
+.comms-member.empty { border-style: dashed; color: var(--weak); background: transparent; padding: 1px 8px; }
+.comms-member button {
+  border: none; background: transparent; color: var(--weak); cursor: pointer;
+  padding: 0 2px; line-height: 1;
+}
+.comms-member button:hover { color: var(--bad); }
+.comms-agent-form { width: min(540px, calc(100vw - 48px)); max-height: 86vh; overflow-y: auto; }
+.comms-form-grid { display: flex; flex-direction: column; gap: 10px; }
+.comms-form-grid label { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-cap); color: var(--dim); }
+.comms-form-grid label > span { color: var(--dim); }
+.comms-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: end; }
+.comms-form-check { flex-direction: row !important; align-items: center; gap: 6px !important; color: var(--ink) !important; }
+.comms-form-check input { accent-color: var(--accent); }
+.comms-form-area { resize: vertical; font-family: var(--mono); font-size: var(--fs-note); line-height: 1.5; }
+.comms-form-kinds { display: flex; gap: 6px; }
+.comms-form-kinds button {
+  flex: 1; background: transparent; border: 1px solid var(--rule); color: var(--dim);
+  padding: 5px 8px; font-size: var(--fs-note); cursor: pointer;
+}
+.comms-form-kinds button.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.comms-form-error { color: var(--bad); font-size: var(--fs-note); margin: 8px 0 0; white-space: pre-wrap; }
 
 /* ══ 星球系页（进化谱系）══════════════════════════════════ */
 .galaxy-detail .collapse:first-of-type { border-top: none; margin-top: 0; }

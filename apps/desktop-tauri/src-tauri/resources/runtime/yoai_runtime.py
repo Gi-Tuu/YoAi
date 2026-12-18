@@ -64,7 +64,7 @@ for _p in _candidates:
 
 from protocol import (  # noqa: E402  (自举后导入)
     PROTOCOL_VERSION, Seq, approval_recorded, approval_request, archive_state,
-    attachment_ready, boundary_state, browser_opened, chat_msg, chat_state,
+    attachment_ready, boundary_state, browser_opened, chat_ack, chat_msg, chat_state,
     encode, error, event, evidence_recorded, file_changed, file_content, file_tree, final,
     evolution_report, feedback_recorded, mcp_ack, mcp_config, mcp_state,
     message_updated, model_config, model_config_ack, model_fingerprint_event,
@@ -359,11 +359,21 @@ class Runtime:
             _log(f"thinking store init failed: {exc}")
             self.thinking_store = None
 
-        # 通讯基础设施（旧端 build_demo_channel / build_registry 语义）
-        from yoai.adapters import build_registry
-        from yoai.demo_world import build_demo_channel
-        self.channel = build_demo_channel(data_dir / "chat")
-        self.registry = build_registry(data_dir / "drops")
+        # 通讯基础设施：不再预置演示 peer / 演示群；旧存档里的演示数据做一次性清理
+        from yoai.adapters import ExternalAgentHub
+        from yoai.chat import Channel, ChatStore
+        self.channel = Channel(ChatStore(data_dir / "chat" / "chat.json"))
+        try:
+            removed = self.channel.store.purge_demo({"p1", "p2", "p3"}, "YoAi 工作台")
+            if removed["groups"] or removed["messages"]:
+                _log(f"purged demo chat data: {removed}")
+        except Exception as exc:  # noqa: BLE001
+            _log(f"demo chat purge failed: {exc}")
+        try:
+            self.agent_hub: Any = ExternalAgentHub(data_dir, drop_dir=data_dir / "drops")
+        except Exception as exc:  # noqa: BLE001
+            _log(f"external agent hub init failed: {exc}")
+            self.agent_hub = None
 
         # 证据落盘（旧端 worker.py 旁路语义：失败不影响任务）
         try:
@@ -1132,32 +1142,36 @@ class Runtime:
         await self.send(self._snapshot())
 
     # ---- 通讯页 ----
+    EXTERNAL_PEER_PREFIX = "ext-"
+
     def _chat_state(self) -> dict[str, Any]:
         conversations: list[dict[str, Any]] = []
         try:
             for peer in self.channel.peers.values():
+                is_external = getattr(peer, "adapter", None) is not None
                 conversations.append({
                     "id": peer.id, "name": peer.name, "kind": "peer",
-                    "members": 1,
+                    "members": 1, "external": is_external,
                 })
             for group in self.channel.groups():
                 conversations.append({
                     "id": group.id, "name": group.name, "kind": "group",
                     "members": len(group.members),
+                    "member_ids": list(group.members),
                 })
         except Exception as exc:  # noqa: BLE001
             _log(f"chat state failed: {exc}")
         external: list[dict[str, Any]] = []
-        for name, adapter in self.registry.items():
+        hidden = 0
+        hub = getattr(self, "agent_hub", None)
+        if hub is not None:
             try:
-                desc = adapter.describe()
-                external.append({
-                    "name": name, "level": str(desc.get("level", "")),
-                    "available": bool(desc.get("available", False)),
-                })
-            except Exception:  # noqa: BLE001
-                external.append({"name": name, "level": "?", "available": False})
-        return chat_state(conversations=conversations, external=external)
+                external = hub.list_agents()
+                hidden = hub.hidden_count()
+            except Exception as exc:  # noqa: BLE001
+                _log(f"external agents state failed: {exc}")
+        return chat_state(conversations=conversations, external=external,
+                          hidden_builtin=hidden)
 
     def _chat_history(self, target: str) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -1174,21 +1188,68 @@ class Runtime:
             _log(f"chat history failed: {exc}")
         return out
 
-    async def _push_chat_state(self) -> None:
+    async def _push_chat_state(self, opened_target: str = "") -> None:
         state = self._chat_state()
         state["history_target"] = ""
+        if opened_target:
+            state["opened_target"] = opened_target
         await self.send(state)
 
-    def _register_external(self, name: str) -> str:
-        """双击外部智能体：注册为 peer（幂等），返回 peer_id。"""
+    def _find_agent_adapter(self, ref: str) -> tuple[str, Any]:
+        """按 id 或当前显示名查找外部智能体，返回 (agent_id, adapter)。"""
+        hub = getattr(self, "agent_hub", None)
+        if hub is None or not ref:
+            return "", None
+        adapter = hub.get_adapter(ref)
+        if adapter is not None:
+            return ref, adapter
+        for item in hub.list_agents():
+            if item.get("name") == ref:
+                found = hub.get_adapter(str(item["id"]))
+                if found is not None:
+                    return str(item["id"]), found
+        return "", None
+
+    def _register_external(self, ref: str) -> str:
+        """把外部智能体注册为通讯 peer（幂等），返回 peer_id。ref 可为 id 或显示名。"""
         from yoai.adapters import ExternalPeer
-        adapter = self.registry.get(name)
+        agent_id, adapter = self._find_agent_adapter(ref)
         if adapter is None:
             return ""
-        peer_id = f"ext-{name}"
-        if peer_id not in self.channel.peers:
+        peer_id = f"{self.EXTERNAL_PEER_PREFIX}{agent_id}"
+        existing = self.channel.peers.get(peer_id)
+        if existing is None:
             self.channel.register(ExternalPeer(peer_id, adapter))
+        else:
+            existing.adapter = adapter
         return peer_id
+
+    def _drop_external_peer(self, peer_id: str, *, purge_history: bool) -> None:
+        """让某个外部 peer 退出通讯：移出所有群；按需清掉会话与历史。"""
+        if purge_history:
+            self.channel.delete_conversation(peer_id)
+        else:
+            self.channel.unregister(peer_id)
+        for group in self.channel.groups():
+            if peer_id in group.members:
+                self.channel.remove_member(group.id, peer_id)
+
+    def _sync_external_peers(self) -> None:
+        """智能体配置变化后同步已注册的 peer：重命名/停用生效，被删除或隐藏的退出通讯。"""
+        hub = getattr(self, "agent_hub", None)
+        if hub is None:
+            return
+        prefix = self.EXTERNAL_PEER_PREFIX
+        for peer_id in [pid for pid in list(self.channel.peers) if pid.startswith(prefix)]:
+            agent_id = peer_id[len(prefix):]
+            adapter = hub.get_adapter(agent_id)
+            peer = self.channel.peers.get(peer_id)
+            if peer is None:
+                continue
+            if adapter is None:
+                self._drop_external_peer(peer_id, purge_history=False)
+            else:
+                peer.adapter = adapter
 
     async def _chat_send(self, target: str, text: str) -> None:
         """群/单聊投递：复用 channel.send，回复逐条推给前端。"""
@@ -2263,9 +2324,14 @@ class Runtime:
                         content=text, own=True))
                     self.chat_tasks[target] = asyncio.create_task(
                         self._chat_send(target, text))
-        elif typ in ("chat.new_group", "chat.add_member", "chat.add_external"):
+        elif typ in ("chat.new_group", "chat.add_member", "chat.add_external", "chat.group_remove",
+                     "chat.rename", "chat.delete", "chat.clear_history", "chat.open_external"):
             self._ensure_agent()
             await self._handle_chat_admin(typ, cmd)
+        elif typ in ("chat.agent_save", "chat.agent_delete", "chat.agent_test",
+                     "chat.agent_toggle", "chat.builtins_restore", "chat.agent_rename"):
+            self._ensure_agent()
+            await self._handle_chat_agents(typ, cmd)
         elif typ == "archive.get":
             self._ensure_agent()
             await self.send(self._archive_state())
@@ -2946,31 +3012,177 @@ class Runtime:
         return True
 
     async def _handle_chat_admin(self, typ: str, cmd: dict[str, Any]) -> None:
-        """建群 / 拉人 / 外部智能体加入群（旧端 ChatPanel 语义）。"""
+        """通讯页会话管理：建群/拉人/移出/改名/删除/清历史/打开外部智能体单聊。"""
         target = str(cmd.get("target", ""))
+        prefix = self.EXTERNAL_PEER_PREFIX
+        opened = ""
+        ok, message = True, ""
         try:
+            group = next((g for g in self.channel.groups() if g.id == target), None)
             if typ == "chat.new_group":
                 name = str(cmd.get("name", "")).strip()
-                if name:
-                    peer_ids = list(self.channel.peers.keys())
-                    self.channel.create_group(name, peer_ids)
-            elif typ == "chat.add_member":
+                if not name:
+                    ok, message = False, "群名称不能为空"
+                else:
+                    members = cmd.get("members")
+                    peer_ids = ([str(m) for m in members if str(m) in self.channel.peers]
+                                if isinstance(members, list) else [])
+                    opened = self.channel.create_group(name, peer_ids).id
+            elif typ == "chat.open_external":
+                ref = str(cmd.get("id") or cmd.get("name") or "")
+                agent_id, adapter = self._find_agent_adapter(ref)
+                if adapter is None:
+                    ok, message = False, "未找到该外部智能体"
+                elif not bool(getattr(adapter, "enabled", True)):
+                    ok, message = False, "该外部智能体已停用，请先启用"
+                else:
+                    opened = self._register_external(agent_id)
+                    if not opened:
+                        ok, message = False, "打开单聊失败"
+            elif typ in ("chat.add_member", "chat.add_external"):
+                ref = str(cmd.get("peer_id") or cmd.get("id") or cmd.get("name") or "")
+                if group is None:
+                    ok, message = False, "请先选择一个群"
+                elif not ref:
+                    ok, message = False, "缺少成员"
+                else:
+                    pid = ref if ref in self.channel.peers else self._register_external(ref)
+                    if not pid:
+                        ok, message = False, "找不到该外部智能体"
+                    elif not self.channel.add_member(group.id, pid):
+                        ok, message = False, "该成员已在群里"
+            elif typ == "chat.group_remove":
                 peer_id = str(cmd.get("peer_id", ""))
-                group = next(
-                    (g for g in self.channel.groups() if g.id == target), None)
-                if group and peer_id:
-                    self.channel.add_member(group.id, peer_id)
-            elif typ == "chat.add_external":
-                name = str(cmd.get("name", ""))
-                peer_id = self._register_external(name)
-                group = next(
-                    (g for g in self.channel.groups() if g.id == target), None)
-                if group and peer_id:
-                    self.channel.add_member(group.id, peer_id)
+                if group is None:
+                    ok, message = False, "请先选择一个群"
+                elif not self.channel.remove_member(group.id, peer_id):
+                    ok, message = False, "该成员不在群里"
+            elif typ == "chat.rename":
+                name = str(cmd.get("name", "")).strip()
+                if not name:
+                    ok, message = False, "名称不能为空"
+                elif group is not None:
+                    if not self.channel.rename_group(target, name):
+                        ok, message = False, "重命名失败"
+                elif target in self.channel.peers and target.startswith(prefix):
+                    agent_id = target[len(prefix):]
+                    hub = getattr(self, "agent_hub", None)
+                    if hub is None:
+                        ok, message = False, "外部智能体模块未加载"
+                    else:
+                        from yoai.adapters import AgentConfigError
+                        try:
+                            if hub.store.get_custom(agent_id) is not None:
+                                await asyncio.to_thread(hub.update_custom, agent_id, {"name": name})
+                            else:
+                                await asyncio.to_thread(hub.rename_builtin, agent_id, name)
+                            self._sync_external_peers()
+                        except AgentConfigError as exc:
+                            ok, message = False, str(exc)
+                else:
+                    ok, message = False, "会话不存在"
+            elif typ == "chat.delete":
+                if not target:
+                    ok, message = False, "缺少会话"
+                else:
+                    task = self.chat_tasks.pop(target, None)
+                    if task is not None and not task.done():
+                        task.cancel()
+                    kind = self.channel.delete_conversation(target)
+                    if not kind:
+                        ok, message = False, "会话不存在"
+            elif typ == "chat.clear_history":
+                if not target:
+                    ok, message = False, "缺少会话"
+                else:
+                    count = self.channel.clear_history(target)
+                    message = f"已清空 {count} 条消息"
         except Exception as exc:  # noqa: BLE001
-            await self.send(chat_msg(
-                target=target, sender="system", name="系统",
-                content=f"{type(exc).__name__}: {exc}", own=False))
+            ok, message = False, f"{type(exc).__name__}: {exc}"
+        if (not ok) or message:
+            await self.send(chat_ack(command=typ, ok=ok,
+                                     message=message or ("完成" if ok else "操作失败"),
+                                     target=opened or target))
+        await self._push_chat_state(opened_target=opened)
+
+    async def _handle_chat_agents(self, typ: str, cmd: dict[str, Any]) -> None:
+        """外部智能体管理：新建/编辑/删除/启停/测试/恢复内置。"""
+        from yoai.adapters import AgentConfigError
+        hub = getattr(self, "agent_hub", None)
+        prefix = self.EXTERNAL_PEER_PREFIX
+        aid = str(cmd.get("id") or "")
+        ack_target = aid
+        ok, message = True, ""
+        if hub is None:
+            ok, message = False, "外部智能体模块未加载"
+        else:
+            try:
+                if typ == "chat.agent_save":
+                    payload = {k: cmd[k] for k in ("name", "kind", "timeout_s", "enabled", "cli", "openai")
+                               if k in cmd}
+                    if aid:
+                        if hub.store.get_custom(aid) is None:
+                            raise AgentConfigError("只能编辑自定义智能体（内置项请用重命名）")
+                        item = await asyncio.to_thread(hub.update_custom, aid, payload)
+                        message = f"已保存：{item['name']}"
+                    else:
+                        item = await asyncio.to_thread(hub.create_custom, payload)
+                        ack_target = str(item["id"])
+                        message = f"已新建：{item['name']}"
+                    self._sync_external_peers()
+                elif typ == "chat.agent_delete":
+                    if not aid:
+                        raise AgentConfigError("缺少要删除的智能体")
+                    if hub.store.get_custom(aid) is not None:
+                        name = (hub.store.get_custom(aid) or {}).get("name", aid)
+                        self.channel.delete_conversation(f"{prefix}{aid}")
+                        for group in self.channel.groups():
+                            if f"{prefix}{aid}" in group.members:
+                                self.channel.remove_member(group.id, f"{prefix}{aid}")
+                        await asyncio.to_thread(hub.delete, aid)
+                        message = f"已删除：{name}"
+                    else:
+                        await asyncio.to_thread(hub.delete, aid)
+                        self._drop_external_peer(f"{prefix}{aid}", purge_history=False)
+                        message = "已从列表移除（内置项可在「恢复内置」找回）"
+                    self._sync_external_peers()
+                elif typ == "chat.agent_test":
+                    if not aid:
+                        raise AgentConfigError("缺少要测试的智能体")
+                    ok, message = await asyncio.to_thread(hub.test, aid)
+                elif typ == "chat.agent_rename":
+                    new_name = str(cmd.get("name", "")).strip()
+                    if not aid:
+                        raise AgentConfigError("缺少智能体")
+                    if not new_name:
+                        raise AgentConfigError("名称不能为空")
+                    if hub.store.get_custom(aid) is not None:
+                        await asyncio.to_thread(hub.update_custom, aid, {"name": new_name})
+                    else:
+                        await asyncio.to_thread(hub.rename_builtin, aid, new_name)
+                    self._sync_external_peers()
+                    message = f"已重命名为：{new_name}"
+                elif typ == "chat.agent_toggle":
+                    enabled = bool(cmd.get("enabled", True))
+                    if not aid:
+                        raise AgentConfigError("缺少智能体")
+                    if hub.store.get_custom(aid) is not None:
+                        await asyncio.to_thread(hub.update_custom, aid, {"enabled": enabled})
+                    else:
+                        await asyncio.to_thread(hub.set_builtin_enabled, aid, enabled)
+                    self._sync_external_peers()
+                    message = "已启用" if enabled else "已停用"
+                elif typ == "chat.builtins_restore":
+                    count = await asyncio.to_thread(hub.restore_builtins)
+                    self._sync_external_peers()
+                    message = f"已恢复 {count} 个内置智能体" if count else "没有需要恢复的内置智能体"
+            except AgentConfigError as exc:
+                ok, message = False, str(exc)
+            except Exception as exc:  # noqa: BLE001
+                ok, message = False, f"{type(exc).__name__}: {exc}"
+        await self.send(chat_ack(command=typ, ok=ok,
+                                 message=message or ("完成" if ok else "操作失败"),
+                                 target=ack_target))
         await self._push_chat_state()
 
 

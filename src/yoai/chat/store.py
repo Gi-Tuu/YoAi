@@ -86,5 +86,44 @@ class ChatStore:
             self._save()
         return existed
 
+    def rename_group(self, group_id: str, name: str) -> bool:
+        data = self._groups.get(group_id)
+        if not data:
+            return False
+        data["name"] = name
+        self._save()
+        return True
+
+    def delete_messages(self, target: str) -> int:
+        """删除与某个会话（peer id 或群 id）相关的全部消息。"""
+        before = len(self._messages)
+        self._messages = [
+            m for m in self._messages
+            if m.get("recipient") != target and m.get("sender") != target
+        ]
+        removed = before - len(self._messages)
+        if removed:
+            self._save()
+        return removed
+
+    def purge_demo(self, demo_peer_ids: set[str], demo_group_name: str) -> dict[str, int]:
+        """清理旧版演示数据：演示 peer 参与的消息、演示群及其消息（一次性迁移，幂等）。"""
+        removed_groups: list[str] = []
+        for gid, data in list(self._groups.items()):
+            members = data.get("members", [])
+            if data.get("name") == demo_group_name and all(pid in demo_peer_ids for pid in members):
+                removed_groups.append(gid)
+                self._groups.pop(gid, None)
+        drop_ids = set(demo_peer_ids) | set(removed_groups)
+        before = len(self._messages)
+        self._messages = [
+            m for m in self._messages
+            if m.get("recipient") not in drop_ids and m.get("sender") not in drop_ids
+        ]
+        removed_messages = before - len(self._messages)
+        if removed_groups or removed_messages:
+            self._save()
+        return {"groups": len(removed_groups), "messages": removed_messages}
+
     def count(self) -> int:
         return len(self._messages)

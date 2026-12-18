@@ -130,11 +130,24 @@ def file_changed(task_id: str, run_id: str, seq: int, *, record: dict[str, Any])
 
 
 def chat_state(*, conversations: list[dict[str, Any]],
-               external: list[dict[str, Any]]) -> dict[str, Any]:
-    """通讯页全景：会话（单聊+群）与外部智能体注册表。"""
-    return {
+               external: list[dict[str, Any]],
+               opened_target: str = "", hidden_builtin: int = 0) -> dict[str, Any]:
+    """通讯页全景：会话（单聊+群）、外部智能体列表与隐藏内置数。"""
+    payload: dict[str, Any] = {
         "v": PROTOCOL_VERSION, "type": "chat.state",
         "conversations": conversations, "external": external,
+        "hidden_builtin": hidden_builtin,
+    }
+    if opened_target:
+        payload["opened_target"] = opened_target
+    return payload
+
+
+def chat_ack(*, command: str, ok: bool, message: str, target: str = "") -> dict[str, Any]:
+    """通讯页操作回执：成功可带提示，失败必须说明原因。"""
+    return {
+        "v": PROTOCOL_VERSION, "type": "chat.ack",
+        "command": command, "ok": ok, "message": message, "target": target,
     }
 
 

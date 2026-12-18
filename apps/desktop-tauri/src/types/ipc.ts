@@ -139,20 +139,75 @@ export interface ConversationInfo {
   name: string;
   kind: "peer" | "group";
   members: number;
+  external?: boolean;
+  member_ids?: string[];
+}
+
+export interface ExternalAgentConfig {
+  command?: string[];
+  cwd?: string;
+  json_output?: boolean;
+  base_url?: string;
+  model?: string;
+  system_prompt?: string;
+  max_tokens?: number;
+  api_key_set?: boolean;
 }
 
 export interface ExternalAgentInfo {
+  id: string;
   name: string;
+  kind: "builtin" | "custom";
   level: string;
+  enabled: boolean;
   available: boolean;
+  hidden?: boolean;
+  capabilities?: string[];
+  timeout_s?: number;
+  custom_kind?: string;
+  config?: ExternalAgentConfig;
+}
+
+export interface ChatAgentOpenAI {
+  base_url: string;
+  api_key: string;
+  model: string;
+  system_prompt: string;
+  max_tokens: number;
+}
+
+export interface ChatAgentCli {
+  command: string[];
+  cwd: string;
+  json_output: boolean;
+}
+
+export interface ChatAgentPayload {
+  id?: string;
+  name: string;
+  kind: "cli" | "openai";
+  timeout_s?: number;
+  enabled?: boolean;
+  cli?: ChatAgentCli;
+  openai?: ChatAgentOpenAI;
 }
 
 export interface ChatStateMsg extends BaseMsg {
   type: "chat.state";
   conversations: ConversationInfo[];
   external: ExternalAgentInfo[];
+  hidden_builtin?: number;
+  opened_target?: string;
   history_target?: string;
   history?: ChatEntry[];
+}
+
+export interface ChatAckMsg extends BaseMsg {
+  type: "chat.ack";
+  command: string;
+  ok: boolean;
+  message: string;
+  target?: string;
 }
 
 export interface ChatMsgMsg extends BaseMsg {
@@ -1122,7 +1177,7 @@ export interface ModelFingerprintEventMsg extends BaseMsg {
 
 export type RuntimeMsg =
   | ReadyMsg | StatusMsg | EventMsg | FinalMsg | EvidenceRecordedMsg | ApprovalRequestMsg | ErrorMsg
-  | SnapshotMsg | ChatStateMsg | ChatMsgMsg | ArchiveStateMsg | PermissionStateMsg
+  | SnapshotMsg | ChatStateMsg | ChatMsgMsg | ChatAckMsg | ArchiveStateMsg | PermissionStateMsg
   | FileChangedMsg | BrowserOpenedMsg | FileTreeMsg | FileContentMsg
   | AttachmentReadyMsg | MessageUpdatedMsg | ShareExportedMsg | FeedbackRecordedMsg
   | BoundaryStateMsg | RsiTriggeredMsg | RsiValidatedMsg | RsiPromotedMsg
@@ -1152,9 +1207,20 @@ export type Command =
   | { v: 1; type: "chat.state" }
   | { v: 1; type: "chat.history"; target: string }
   | { v: 1; type: "chat.send"; target: string; text: string }
-  | { v: 1; type: "chat.new_group"; name: string }
+  | { v: 1; type: "chat.new_group"; name: string; members?: string[] }
   | { v: 1; type: "chat.add_member"; target: string; peer_id: string }
-  | { v: 1; type: "chat.add_external"; target: string; name: string }
+  | { v: 1; type: "chat.add_external"; target: string; name?: string; id?: string }
+  | { v: 1; type: "chat.open_external"; id: string }
+  | { v: 1; type: "chat.group_remove"; target: string; peer_id: string }
+  | { v: 1; type: "chat.rename"; target: string; name: string }
+  | { v: 1; type: "chat.delete"; target: string }
+  | { v: 1; type: "chat.clear_history"; target: string }
+  | ({ v: 1; type: "chat.agent_save" } & ChatAgentPayload)
+  | { v: 1; type: "chat.agent_delete"; id: string }
+  | { v: 1; type: "chat.agent_test"; id: string }
+  | { v: 1; type: "chat.agent_toggle"; id: string; enabled: boolean }
+  | { v: 1; type: "chat.agent_rename"; id: string; name: string }
+  | { v: 1; type: "chat.builtins_restore" }
   | { v: 1; type: "archive.get" }
   | { v: 1; type: "permission.get" }
   | { v: 1; type: "permission.set"; level: PermissionLevel }

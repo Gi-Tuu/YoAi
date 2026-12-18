@@ -1,12 +1,170 @@
-/** 通讯页：单聊/群会话列表、消息线程、外部智能体接入。
- *  对齐旧 PySide6 端 ChatPanel 的全部交互：
- *  建群 / 拉人 / 双击外部智能体入群 / 发消息 / 历史加载。 */
+/** 通讯页：外部智能体单聊、群会话管理、自定义外部智能体接入。
+ *  外部智能体点击即单聊（无需先入群）；会话可重命名 / 清空 / 删除；
+ *  群可建群、拉人（含外部智能体）、移出成员、改名、删群。 */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ipc } from "../lib/ipc";
 import { EmptyState } from "./EmptyState";
-import type { ChatEntry, ChatStateMsg, ConversationInfo } from "../types/ipc";
-import { ModalInput, ModalSelect } from "./Dialog";
+import type {
+  ChatAgentPayload, ChatEntry, ChatStateMsg, ConversationInfo, ExternalAgentInfo,
+} from "../types/ipc";
+import { ModalConfirm, ModalInput, ModalSelect } from "./Dialog";
+
+type DialogState =
+  | { kind: "newGroup" }
+  | { kind: "addMember" }
+  | { kind: "renameConv"; id: string; name: string }
+  | { kind: "confirmDeleteConv"; conv: ConversationInfo }
+  | { kind: "confirmClear"; conv: ConversationInfo }
+  | { kind: "renameAgent"; agent: ExternalAgentInfo }
+  | { kind: "confirmDeleteAgent"; agent: ExternalAgentInfo }
+  | { kind: "agentForm"; agent?: ExternalAgentInfo }
+  | null;
+
+const extPeerId = (agentId: string) => `ext-${agentId}`;
+
+function AgentFormDialog({
+  agent, saving, error, onCancel, onSubmit,
+}: {
+  agent?: ExternalAgentInfo;
+  saving: boolean;
+  error: string;
+  onCancel: () => void;
+  onSubmit: (payload: ChatAgentPayload) => void;
+}) {
+  const cfg = agent?.config ?? {};
+  const [name, setName] = useState(agent?.name ?? "");
+  const [kind, setKind] = useState<"cli" | "openai">(
+    agent?.custom_kind === "cli" ? "cli" : "openai");
+  const [command, setCommand] = useState((cfg.command ?? []).join("\n"));
+  const [cwd, setCwd] = useState(cfg.cwd ?? "");
+  const [jsonOutput, setJsonOutput] = useState(!!cfg.json_output);
+  const [baseUrl, setBaseUrl] = useState(cfg.base_url ?? "");
+  const [apiKey, setApiKey] = useState("");
+  const [model, setModel] = useState(cfg.model ?? "");
+  const [systemPrompt, setSystemPrompt] = useState(cfg.system_prompt ?? "");
+  const [maxTokens, setMaxTokens] = useState(String(cfg.max_tokens ?? 1024));
+  const [timeoutS, setTimeoutS] = useState(String(agent?.timeout_s ?? 60));
+
+  const submit = () => {
+    const trimmed = name.trim();
+    if (!trimmed || saving) return;
+    const payload: ChatAgentPayload = {
+      ...(agent ? { id: agent.id } : {}),
+      name: trimmed,
+      kind,
+      timeout_s: Number(timeoutS) || 60,
+      enabled: agent?.enabled ?? true,
+    };
+    if (kind === "cli") {
+      payload.cli = {
+        command: command.split("\n").map((line) => line.trim()).filter(Boolean),
+        cwd: cwd.trim(),
+        json_output: jsonOutput,
+      };
+    } else {
+      payload.openai = {
+        base_url: baseUrl.trim(),
+        api_key: apiKey,
+        model: model.trim(),
+        system_prompt: systemPrompt,
+        max_tokens: Number(maxTokens) || 1024,
+      };
+    }
+    onSubmit(payload);
+  };
+
+  return (
+    <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget && !saving) onCancel(); }}>
+      <div className="modal-card comms-agent-form">
+        <div className="modal-title">{agent ? `编辑外部智能体 · ${agent.name}` : "新建外部智能体"}</div>
+        <div className="comms-form-grid">
+          <label>
+            <span>显示名称</span>
+            <input className="modal-input" value={name} maxLength={40} placeholder="例如：本地 Codex"
+                   onChange={(e) => setName(e.target.value)} />
+          </label>
+          <div className="comms-form-kinds" role="radiogroup" aria-label="接入方式">
+            <button type="button" role="radio" aria-checked={kind === "openai"}
+                    className={kind === "openai" ? "active" : ""}
+                    onClick={() => setKind("openai")}>OpenAI 兼容 API</button>
+            <button type="button" role="radio" aria-checked={kind === "cli"}
+                    className={kind === "cli" ? "active" : ""}
+                    onClick={() => setKind("cli")}>命令行（非交互）</button>
+          </div>
+          {kind === "cli" ? (
+            <>
+              <label>
+                <span>命令模板（每行一个参数，必须含 {"{message}"}）</span>
+                <textarea className="modal-input comms-form-area" rows={4} spellCheck={false}
+                          value={command} placeholder={"codex\nexec\n{message}"}
+                          onChange={(e) => setCommand(e.target.value)} />
+              </label>
+              <div className="comms-form-row">
+                <label>
+                  <span>工作目录（可选）</span>
+                  <input className="modal-input" value={cwd} placeholder="留空使用默认目录"
+                         onChange={(e) => setCwd(e.target.value)} />
+                </label>
+                <label className="comms-form-check">
+                  <input type="checkbox" checked={jsonOutput}
+                         onChange={(e) => setJsonOutput(e.target.checked)} />
+                  输出为 JSON 行（提取 text/content 字段）
+                </label>
+              </div>
+            </>
+          ) : (
+            <>
+              <label>
+                <span>接口地址（Base URL）</span>
+                <input className="modal-input" value={baseUrl} spellCheck={false}
+                       placeholder="https://api.example.com/v1"
+                       onChange={(e) => setBaseUrl(e.target.value)} />
+              </label>
+              <div className="comms-form-row">
+                <label>
+                  <span>API Key</span>
+                  <input className="modal-input" type="password" autoComplete="off" spellCheck={false}
+                         value={apiKey} placeholder={cfg.api_key_set ? "已保存（留空保持不变）" : "sk-..."}
+                         onChange={(e) => setApiKey(e.target.value)} />
+                </label>
+                <label>
+                  <span>模型名</span>
+                  <input className="modal-input" value={model} spellCheck={false} placeholder="gpt-4o-mini"
+                         onChange={(e) => setModel(e.target.value)} />
+                </label>
+              </div>
+              <label>
+                <span>系统提示词（可选）</span>
+                <textarea className="modal-input comms-form-area" rows={2} value={systemPrompt}
+                          placeholder="给这个外部智能体的角色设定，留空则不发送"
+                          onChange={(e) => setSystemPrompt(e.target.value)} />
+              </label>
+              <label>
+                <span>最大输出 Token</span>
+                <input className="modal-input" type="number" min={16} max={32768} value={maxTokens}
+                       onChange={(e) => setMaxTokens(e.target.value)} />
+              </label>
+            </>
+          )}
+          <label>
+            <span>超时时间（秒，5–600）</span>
+            <input className="modal-input" type="number" min={5} max={600} value={timeoutS}
+                   onChange={(e) => setTimeoutS(e.target.value)} />
+          </label>
+        </div>
+        {error && <p className="comms-form-error" role="alert">{error}</p>}
+        <div className="modal-actions">
+          <button type="button" onClick={onCancel} disabled={saving}>取消</button>
+          <button type="button" className="primary" onClick={submit}
+                  disabled={saving || !name.trim()}>
+            {saving ? "保存中…" : "保存"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function CommsPage() {
   const [state, setState] = useState<ChatStateMsg | null>(null);
@@ -14,12 +172,13 @@ export function CommsPage() {
   const [target, setTarget] = useState("");
   const [input, setInput] = useState("");
   const [tip, setTip] = useState("");
-  const [dialog, setDialog] = useState<
-    | { kind: "newGroup" }
-    | { kind: "addMember"; options: { value: string; label: string }[] }
-    | null
-  >(null);
+  const [expandedAgent, setExpandedAgent] = useState("");
+  const [agentSaving, setAgentSaving] = useState(false);
+  const [agentError, setAgentError] = useState("");
+  const [dialog, setDialog] = useState<DialogState>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const targetRef = useRef("");
+  useEffect(() => { targetRef.current = target; }, [target]);
 
   useEffect(() => {
     const off = ipc.onMessage((m) => {
@@ -28,19 +187,44 @@ export function CommsPage() {
         if (m.history_target) {
           setThreads((prev) => ({ ...prev, [m.history_target as string]: m.history ?? [] }));
         }
+        if (m.opened_target) {
+          const opened = m.opened_target;
+          setTarget(opened);
+          void ipc.chatHistory(opened);
+        } else if (targetRef.current && !m.conversations.some((c) => c.id === targetRef.current)) {
+          setTarget("");
+        }
       } else if (m.type === "chat.msg") {
         setThreads((prev) => ({
           ...prev,
           [m.target]: [...(prev[m.target] ?? []),
             { sender: m.sender, name: m.name, content: m.content, own: m.own }],
         }));
+      } else if (m.type === "chat.ack") {
+        if (m.command === "chat.agent_save") {
+          setAgentSaving(false);
+          if (m.ok) {
+            setAgentError("");
+            setDialog((prev) => (prev && prev.kind === "agentForm" ? null : prev));
+            setTip(m.message);
+          } else {
+            setAgentError(m.message || "保存失败");
+          }
+          return;
+        }
+        if (m.command === "chat.agent_test") {
+          setTip(m.ok ? `✓ ${m.message}` : `✗ ${m.message}`);
+          return;
+        }
+        if (!m.ok) setTip(`操作失败：${m.message || "未知错误"}`);
+        else if (m.message) setTip(m.message);
       }
     });
     void ipc.chatState();
     return () => { off(); };
   }, []);
 
-  // 消息线程自动滚底
+  const current = state?.conversations.find((c) => c.id === target);
   const entries = threads[target] ?? [];
   useEffect(() => {
     const el = scrollRef.current;
@@ -49,6 +233,7 @@ export function CommsPage() {
 
   const select = useCallback((c: ConversationInfo) => {
     setTarget(c.id);
+    setTip("");
     void ipc.chatHistory(c.id);
   }, []);
 
@@ -59,15 +244,52 @@ export function CommsPage() {
     setInput("");
   }, [input, target]);
 
-  const current = state?.conversations.find((c) => c.id === target);
-  const peers = (state?.conversations ?? []).filter((c) => c.kind === "peer");
+  const openExternal = useCallback((e: ExternalAgentInfo) => {
+    setTip("");
+    if (!e.enabled) {
+      setTip(`「${e.name}」已停用：展开右侧 ⋯ 后点「启用」再对话`);
+      return;
+    }
+    void ipc.chatOpenExternal(e.id);
+  }, []);
+
+  const peerName = useCallback((pid: string) => {
+    return state?.conversations.find((c) => c.id === pid)?.name
+      ?? state?.external.find((e) => extPeerId(e.id) === pid)?.name
+      ?? pid;
+  }, [state]);
+
+  const memberOptions = useMemo(() => {
+    if (!current || current.kind !== "group") return [];
+    const inGroup = new Set(current.member_ids ?? []);
+    const out: { value: string; label: string }[] = [];
+    const seen = new Set<string>();
+    for (const c of state?.conversations ?? []) {
+      if (c.kind !== "peer" || inGroup.has(c.id) || seen.has(c.id)) continue;
+      seen.add(c.id);
+      out.push({ value: c.id, label: c.name });
+    }
+    for (const e of state?.external ?? []) {
+      const pid = extPeerId(e.id);
+      if (!e.enabled || inGroup.has(pid) || seen.has(pid)) continue;
+      seen.add(pid);
+      out.push({
+        value: pid,
+        label: `[${e.level}] ${e.name}${e.kind === "custom" ? " · 自建" : ""}${e.available ? "" : "（不可用）"}`,
+      });
+    }
+    return out;
+  }, [state, current]);
+
+  const external = state?.external ?? [];
+  const conversations = state?.conversations ?? [];
 
   return (
     <div className="comms-page">
       <div className="comms-left">
         <div className="comms-label">会话</div>
         <div className="comms-list">
-          {(state?.conversations ?? []).map((c) => (
+          {conversations.map((c) => (
             <button key={c.id}
                     className={`conv-item ${c.id === target ? "active" : ""}`}
                     title={`${c.kind === "peer" ? "单聊" : "群会话"} · ${c.id}`}
@@ -76,44 +298,98 @@ export function CommsPage() {
               {c.kind === "peer" ? c.name : `${c.name} · ${c.members} 人`}
             </button>
           ))}
-          {(state?.conversations ?? []).length === 0 && (
-            <EmptyState text="还没有会话。" hint="点「建群」开一个。" />
+          {conversations.length === 0 && (
+            <EmptyState text="还没有会话。" hint="点「建群」，或直接点下面的外部智能体开始单聊。" />
           )}
         </div>
         <div className="comms-btns">
           <button onClick={() => setDialog({ kind: "newGroup" })}>建群</button>
           <button disabled={!current || current.kind !== "group"}
-                  onClick={() => current && setDialog({
-                    kind: "addMember",
-                    options: peers.map((p) => ({ value: p.id, label: p.name })),
-                  })}>拉人</button>
+                  onClick={() => setDialog({ kind: "addMember" })}>拉人</button>
         </div>
-        <div className="comms-label">外部智能体 · 双击加入当前群</div>
+        <div className="comms-label comms-ext-head">
+          <span>外部智能体 · 点击单聊</span>
+          <button className="comms-mini" onClick={() => { setAgentError(""); setDialog({ kind: "agentForm" }); }}>
+            ＋ 新建
+          </button>
+        </div>
         <div className="comms-external">
-          {(state?.external ?? []).map((e) => (
-            <button key={e.name} className="conv-item ext"
-                    title={`${e.name} · ${e.level}\n可用：${e.available}`}
-                    onDoubleClick={() => {
-                      if (!current || current.kind !== "group") {
-                        setTip("请先选择一个群会话，再双击加入");
-                        return;
-                      }
-                      void ipc.chatAddExternal(current.id, e.name);
-                      setTip(`${e.name} 已处理`);
-                    }}>
-              <span className={`ext-mark ${e.available ? "on" : ""}`}>{e.available ? "✓" : "—"}</span>
-              [{e.level}] {e.name}
-            </button>
+          {external.map((e) => (
+            <div key={e.id} className="ext-item">
+              <div className="ext-row">
+                <button className={`conv-item ext ${extPeerId(e.id) === target ? "active" : ""}`}
+                        title={`${e.name} · ${e.level} · ${e.kind === "custom" ? "自建" : "内置"}\n${e.enabled ? (e.available ? "可用" : "已启用但当前不可用") : "已停用"}`}
+                        onClick={() => openExternal(e)}>
+                  <span className={`ext-mark ${e.enabled && e.available ? "on" : ""}`}>
+                    {e.enabled ? (e.available ? "✓" : "—") : "○"}
+                  </span>
+                  [{e.level}] {e.name}{e.kind === "custom" ? " · 自建" : ""}
+                </button>
+                <button className="ext-more" title="管理" aria-label={`管理 ${e.name}`}
+                        aria-expanded={expandedAgent === e.id}
+                        onClick={() => setExpandedAgent((prev) => (prev === e.id ? "" : e.id))}>
+                  ⋯
+                </button>
+              </div>
+              {expandedAgent === e.id && (
+                <div className="ext-actions">
+                  {e.kind === "custom" ? (
+                    <button onClick={() => { setAgentError(""); setDialog({ kind: "agentForm", agent: e }); }}>编辑</button>
+                  ) : (
+                    <button onClick={() => setDialog({ kind: "renameAgent", agent: e })}>改名</button>
+                  )}
+                  <button onClick={() => { setTip(`正在测试 ${e.name}…`); void ipc.chatAgentTest(e.id); }}>测试</button>
+                  <button onClick={() => void ipc.chatAgentToggle(e.id, !e.enabled)}>
+                    {e.enabled ? "停用" : "启用"}
+                  </button>
+                  {e.kind === "custom" ? (
+                    <button className="danger-text" onClick={() => setDialog({ kind: "confirmDeleteAgent", agent: e })}>删除</button>
+                  ) : (
+                    <button onClick={() => setDialog({ kind: "confirmDeleteAgent", agent: e })}>移除</button>
+                  )}
+                </div>
+              )}
+            </div>
           ))}
-          {(state?.external ?? []).length === 0 && (
-            <EmptyState text="没有外部智能体。" />
+          {external.length === 0 && (
+            <EmptyState text="没有外部智能体。" hint="点「＋ 新建」接入一个。" />
+          )}
+          {(state?.hidden_builtin ?? 0) > 0 && (
+            <button className="comms-restore" onClick={() => void ipc.chatRestoreBuiltins()}>
+              恢复内置（{state?.hidden_builtin}）
+            </button>
           )}
         </div>
       </div>
 
       <div className="comms-right">
-        <div className="comms-target">{current ? current.name : "选择一个会话"}</div>
+        <div className="comms-target-row">
+          <div className="comms-target">{current ? current.name : "选择一个会话"}</div>
+          {current && (
+            <div className="comms-target-actions">
+              <button onClick={() => setDialog({ kind: "renameConv", id: current.id, name: current.name })}>重命名</button>
+              <button onClick={() => setDialog({ kind: "confirmClear", conv: current })}>清空</button>
+              <button className="danger-text" onClick={() => setDialog({ kind: "confirmDeleteConv", conv: current })}>删除</button>
+            </div>
+          )}
+        </div>
         <div className="comms-note">通讯消息不落证据、不进能力评估；要计入证据的任务请去「对话」页发送。</div>
+        {current?.kind === "group" && (
+          <div className="comms-members">
+            <span className="comms-members-label">成员</span>
+            {(current.member_ids ?? []).length === 0 ? (
+              <span className="comms-member empty">（暂无，点左侧「拉人」添加）</span>
+            ) : (
+              (current.member_ids ?? []).map((pid) => (
+                <span key={pid} className="comms-member">
+                  {peerName(pid)}
+                  <button title="移出群聊" aria-label={`移出 ${peerName(pid)}`}
+                          onClick={() => void ipc.chatGroupRemove(current.id, pid)}>×</button>
+                </span>
+              ))
+            )}
+          </div>
+        )}
         <div className="comms-scroll" ref={scrollRef}>
           {entries.length === 0 && (
             <EmptyState text={target ? "还没有消息，发一条吧。" : "选择会话后开始聊天…"} />
@@ -125,7 +401,7 @@ export function CommsPage() {
             </div>
           ))}
         </div>
-        {tip && <div className="comms-tip">{tip}</div>}
+        {tip && <div className="comms-tip" role="status">{tip}</div>}
         <div className="comms-input-row">
           <input className="comms-input" value={input} placeholder="输入消息，回车发送…"
                  disabled={!target}
@@ -138,15 +414,63 @@ export function CommsPage() {
       {dialog?.kind === "newGroup" && (
         <ModalInput title="建群" placeholder="群名称"
                     onCancel={() => setDialog(null)}
-                    onOk={(name) => { void ipc.chatNewGroup(name); setDialog(null); setTip(`已建群：${name}`); }} />
+                    onOk={(name) => { void ipc.chatNewGroup(name); setDialog(null); }} />
       )}
       {dialog?.kind === "addMember" && (
-        <ModalSelect title="拉人（选择智能体）" options={dialog.options}
+        <ModalSelect title="拉人（选择智能体）" options={memberOptions}
                      onCancel={() => setDialog(null)}
-                     onOk={(peerId) => {
-                       if (current) void ipc.chatAddMember(current.id, peerId);
-                       setDialog(null); setTip("已处理");
+                     onOk={(value) => {
+                       if (current) void ipc.chatAddMember(current.id, value);
+                       setDialog(null);
                      }} />
+      )}
+      {dialog?.kind === "renameConv" && (
+        <ModalInput title="重命名会话" initial={dialog.name} placeholder="新名称"
+                    onCancel={() => setDialog(null)}
+                    onOk={(name) => { void ipc.chatRename(dialog.id, name); setDialog(null); }} />
+      )}
+      {dialog?.kind === "confirmDeleteConv" && (
+        <ModalConfirm title="删除会话"
+                      text={`删除「${dialog.conv.name}」？`}
+                      detail="聊天记录会一并清除，无法恢复。"
+                      okLabel="删除"
+                      onCancel={() => setDialog(null)}
+                      onOk={() => { void ipc.chatDelete(dialog.conv.id); setDialog(null); }} />
+      )}
+      {dialog?.kind === "confirmClear" && (
+        <ModalConfirm title="清空聊天记录"
+                      text={`清空「${dialog.conv.name}」的全部消息？`}
+                      detail="会话本身保留。"
+                      okLabel="清空"
+                      onCancel={() => setDialog(null)}
+                      onOk={() => { void ipc.chatClearHistory(dialog.conv.id); setDialog(null); }} />
+      )}
+      {dialog?.kind === "renameAgent" && (
+        <ModalInput title={`重命名「${dialog.agent.name}」`} initial={dialog.agent.name} placeholder="显示名称"
+                    onCancel={() => setDialog(null)}
+                    onOk={(name) => { void ipc.chatAgentRename(dialog.agent.id, name); setDialog(null); }} />
+      )}
+      {dialog?.kind === "confirmDeleteAgent" && (
+        <ModalConfirm
+          title={dialog.agent.kind === "custom" ? "删除外部智能体" : "移除内置智能体"}
+          text={dialog.agent.kind === "custom"
+            ? `删除「${dialog.agent.name}」？`
+            : `把「${dialog.agent.name}」从列表移除？`}
+          detail={dialog.agent.kind === "custom"
+            ? "它的配置、单聊记录与群内成员身份会一并删除，无法恢复。"
+            : "内置项只是隐藏，可随时用列表底部的「恢复内置」找回。"}
+          okLabel={dialog.agent.kind === "custom" ? "删除" : "移除"}
+          onCancel={() => setDialog(null)}
+          onOk={() => { void ipc.chatAgentDelete(dialog.agent.id); setDialog(null); }} />
+      )}
+      {dialog?.kind === "agentForm" && (
+        <AgentFormDialog agent={dialog.agent} saving={agentSaving} error={agentError}
+                         onCancel={() => { setDialog(null); setAgentError(""); }}
+                         onSubmit={(payload) => {
+                           setAgentSaving(true);
+                           setAgentError("");
+                           void ipc.chatAgentSave(payload);
+                         }} />
       )}
     </div>
   );

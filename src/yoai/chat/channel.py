@@ -51,6 +51,41 @@ class Channel:
             self.store.save_group(group)
         return ok
 
+    def remove_member(self, group_id: str, peer_id: str) -> bool:
+        group = self.store.get_group(group_id)
+        if not group:
+            return False
+        ok = group.remove_member(peer_id)
+        if ok:
+            self.store.save_group(group)
+        return ok
+
+    def rename_group(self, group_id: str, name: str) -> bool:
+        cleaned = name.strip()
+        if not cleaned:
+            return False
+        return self.store.rename_group(group_id, cleaned)
+
+    def delete_group(self, group_id: str) -> bool:
+        existed = self.store.delete_group(group_id)
+        if existed:
+            self.store.delete_messages(group_id)
+        return existed
+
+    def delete_conversation(self, target: str) -> str:
+        """删除一个会话（群或 peer 单聊），连同其消息历史。返回 'group' | 'peer' | ''。"""
+        if any(g.id == target for g in self.groups()):
+            self.delete_group(target)
+            return "group"
+        if target in self.peers:
+            self.unregister(target)
+            self.store.delete_messages(target)
+            return "peer"
+        return ""
+
+    def clear_history(self, target: str) -> int:
+        return self.store.delete_messages(target)
+
     def groups(self) -> list[Group]:
         return self.store.groups()
 
@@ -74,7 +109,7 @@ class Channel:
         group = next((g for g in self.groups() if g.id == message.recipient), None)
         if group:
             # 群广播：投递给每个成员（排除发送者本人）
-            targets = [pid for pid in group.members if pid != message.sender]
+            targets = [pid for pid in group.members if pid != message.sender and pid in self.peers]
         else:
             targets = [message.recipient] if message.recipient in self.peers else []
 

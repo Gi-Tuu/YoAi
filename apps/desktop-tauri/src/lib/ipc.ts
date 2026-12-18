@@ -3,7 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ChannelConfigPatch, Command, RuntimeMsg, ScheduleJobDraft } from "../types/ipc";
+import type { ChannelConfigPatch, ChatAgentPayload, Command, RuntimeMsg, ScheduleJobDraft } from "../types/ipc";
 import { PROTOCOL_VERSION } from "../types/ipc";
 
 type Listener = (msg: RuntimeMsg) => void;
@@ -150,6 +150,39 @@ export class IpcClient {
   }
   async chatAddExternal(target: string, name: string): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "chat.add_external", target, name });
+  }
+  async chatOpenExternal(id: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "chat.open_external", id });
+  }
+  async chatGroupRemove(target: string, peerId: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "chat.group_remove", target, peer_id: peerId });
+  }
+  async chatRename(target: string, name: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "chat.rename", target, name });
+  }
+  async chatDelete(target: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "chat.delete", target });
+  }
+  async chatClearHistory(target: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "chat.clear_history", target });
+  }
+  async chatAgentSave(payload: ChatAgentPayload): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "chat.agent_save", ...payload });
+  }
+  async chatAgentDelete(id: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "chat.agent_delete", id });
+  }
+  async chatAgentTest(id: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "chat.agent_test", id });
+  }
+  async chatAgentToggle(id: string, enabled: boolean): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "chat.agent_toggle", id, enabled });
+  }
+  async chatAgentRename(id: string, name: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "chat.agent_rename", id, name });
+  }
+  async chatRestoreBuiltins(): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "chat.builtins_restore" });
   }
 
   // ---- v1 扩展：星图 ----
