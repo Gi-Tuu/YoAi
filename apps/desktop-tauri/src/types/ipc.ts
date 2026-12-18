@@ -456,6 +456,80 @@ export interface McpAckMsg extends BaseMsg {
   message: string;
 }
 
+// ---- 消息通道（Telegram 收发 + 群机器人推送）----
+export interface ChannelPlatformPub {
+  enabled: boolean;
+  configured: boolean;
+  interactive: boolean;
+  label: string;
+  bot_token_set?: boolean;
+  webhook_url_set?: boolean;
+  secret_set?: boolean;
+  allowed_users?: string[];
+  notify_chat_id?: string;
+}
+
+export interface ChannelBinding {
+  key: string;
+  platform: string;
+  chat_id: string;
+  session_id: string;
+  title: string;
+  user_name: string;
+  created_at: string;
+}
+
+export interface ChannelConfigView {
+  v: number;
+  enabled: boolean;
+  notify: { done: boolean; failed: boolean; approval: boolean };
+  platforms: Record<string, ChannelPlatformPub>;
+  bindings: ChannelBinding[];
+}
+
+export interface ChannelPlatformStatus {
+  platform: string;
+  label: string;
+  interactive: boolean;
+  enabled: boolean;
+  configured: boolean;
+  running: boolean;
+  ok: boolean;
+  error: string;
+  detail: string;
+  username: string;
+  bound_chats: number;
+}
+
+export interface ChannelStateMsg extends BaseMsg {
+  type: "channel.state";
+  enabled: boolean;
+  started: boolean;
+  notify: { done: boolean; failed: boolean; approval: boolean };
+  platforms: Record<string, ChannelPlatformStatus>;
+  bindings: ChannelBinding[];
+  running_chats: number;
+  pending_approvals: number;
+}
+
+export interface ChannelConfigMsg extends BaseMsg {
+  type: "channel.config";
+  config: ChannelConfigView;
+}
+
+export interface ChannelAckMsg extends BaseMsg {
+  type: "channel.ack";
+  command: string;
+  ok: boolean;
+  message: string;
+}
+
+export type ChannelConfigPatch = {
+  enabled?: boolean;
+  notify?: Partial<{ done: boolean; failed: boolean; approval: boolean }>;
+  platforms?: Record<string, Record<string, unknown>>;
+};
+
 // ---- 定时任务（S2 协议，S4 界面）----
 export type ScheduleTriggerKind = "once" | "interval" | "daily" | "weekly" | "cron" | "event";
 export type ScheduleRunState = "running" | "ok" | "failed" | "timeout" | "interrupted" | "skipped";
@@ -1055,6 +1129,7 @@ export type RuntimeMsg =
   | UsageStateMsg
   | TrialStateMsg | TrialReportMsg | ApprovalRecordedMsg | RsiRolledBackMsg
   | McpStateMsg | McpConfigMsg | McpAckMsg | ModelConfigMsg | ModelConfigAckMsg | ModelFingerprintEventMsg
+  | ChannelStateMsg | ChannelConfigMsg | ChannelAckMsg
   | SkillStateMsg | SkillConfigMsg
   | SkillAckMsg | SkillCtResultMsg | SkillMarketStateMsg
   | RsiMetaStateMsg | RsiMetaAckMsg
@@ -1114,6 +1189,11 @@ export type Command =
   | { v: 1; type: "rsi.meta_status" }
   | { v: 1; type: "rsi.meta_propose" }
   | { v: 1; type: "rsi.meta_approve"; version: number; approved_by: string }
+  | { v: 1; type: "channel.state" }
+  | { v: 1; type: "channel.config_get" }
+  | { v: 1; type: "channel.config_set"; patch: ChannelConfigPatch }
+  | { v: 1; type: "channel.test"; platform: string }
+  | { v: 1; type: "channel.reload" }
   | { v: 1; type: "mcp.status" }
   | { v: 1; type: "mcp.config_get" }
   | { v: 1; type: "mcp.config_set"; text: string }

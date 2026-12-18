@@ -1,4 +1,5 @@
 import { EvolutionJournal, JournalArt } from "./EvolutionJournal";
+import { ChannelSettings } from "./ChannelSettings";
 import { OrbitScroll } from "./OrbitScroll";
 import { useEffect, useId, useRef, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -82,6 +83,7 @@ const ICONS: Record<string, ReactNode> = {
   permissions: <><path d="M12 3 4.5 6v5.4c0 4.6 3.2 7.6 7.5 9.1 4.3-1.5 7.5-4.5 7.5-9.1V6Z"/><path d="m9 12 2 2 4-4"/></>,
   appearance: <><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor"/></>,
   extensions: <><path d="M9 3v4M15 3v4M7 7h10v5a5 5 0 0 1-10 0Z"/><path d="M12 17v4" /></>,
+  channels: <><path d="M4 5.5h16v10.5H10l-4.5 3.5V16H4Z"/><path d="M8 10h8M8 12.5h5"/></>,
   experiments: <><path d="M9 3h6M10 3v6l-4.5 8.5A1.8 1.8 0 0 0 7.1 20h9.8a1.8 1.8 0 0 0 1.6-2.5L14 9V3"/><path d="M8.3 15h7.4"/></>,
   data: <><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></>,
   about: <><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></>,
@@ -451,6 +453,17 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
       ],
     },
     {
+      id: "channels", label: "消息通道", title: "消息通道", subtitle: "在聊天工具里给 YoAi 派任务、收通知、点审批",
+      rows: [
+        {
+          title: "消息通道",
+          desc: "Telegram 双向对话（内联按钮审批）+ 飞书 / 钉钉 / 企业微信 / Discord 群机器人推送桌面任务通知。",
+          keywords: "channel telegram tg bot feishu 飞书 dingtalk 钉钉 wecom 企业微信 企微 discord 微信 qq im 通道 机器人 推送 webhook 审批",
+          control: <span className="settings-value">在消息通道页设置</span>,
+        },
+      ],
+    },
+    {
       id: "experiments", label: "进化管理", title: "进化管理", subtitle: "追踪分支来源、验证结果和当前状态",
       rows: [
         {
@@ -690,7 +703,9 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
                   <p>{category.subtitle}</p>
                 </header>
               )}
-              {!q&&category.id==="experiments"?
+              {!q&&category.id==="channels"?
+                <ChannelSettings/>:
+              !q&&category.id==="experiments"?
                 <EvolutionJournal onLocate={onLocate} open={setDetail}/>:
               <div className="settings-card">
                 {category.rows.map((row) => (

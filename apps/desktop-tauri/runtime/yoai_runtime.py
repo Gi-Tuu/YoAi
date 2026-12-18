@@ -169,6 +169,7 @@ class Runtime:
         self.model_options: dict[str, str] = {}
         self.sessions: Any = None
         self.channel: Any = None          # peer 通讯（通讯页）
+        self.channel_host: Any = None     # 消息通道（IM ↔ 会话；ChannelHost）
         self.registry: dict[str, Any] = {}  # 外部智能体注册表
         self.evidence_store: Any = None   # 证据落盘（旁路）
         self.tasks: dict[str, asyncio.Task] = {}       # run_id -> task
@@ -212,6 +213,13 @@ class Runtime:
         async with self._write_lock:
             sys.stdout.write(encode(msg))
             sys.stdout.flush()
+        # 旁路：桌面任务关键节点（完成/失败/需审批）推送到已启用的消息通道
+        host = getattr(self, "channel_host", None)
+        if host is not None and isinstance(msg, dict):
+            try:
+                host.observe_runtime_message(msg)
+            except Exception:  # noqa: BLE001
+                pass
 
     # ---- 构造 agent（复用桌面生产语义，不改内核）----
     def _ensure_agent(self) -> None:
@@ -264,6 +272,10 @@ class Runtime:
             # 定时任务专用会话：独立 channel + 无人值守白名单（不弹窗、fail closed）
             if self.scheduler is not None and self.scheduler.is_session(getattr(session, "id", "")):
                 return self.scheduler.agent_overrides()
+            # 消息通道会话：独立 channel（审批/澄清发到对应 IM 聊天）+ smart 权限
+            host = getattr(self, "channel_host", None)
+            if host is not None and host.is_session(getattr(session, "id", "")):
+                return host.agent_overrides(getattr(session, "id", ""))
             if getattr(session, "mode", "chat") != "project":
                 return None
             proj = self.projects.get(getattr(session, "project_id", ""))
@@ -313,6 +325,30 @@ class Runtime:
             except Exception as exc:  # noqa: BLE001
                 _log(f"scheduler init failed: {exc}")
                 self.scheduler = None
+
+        # 消息通道：IM ↔ YoAi 独立会话（Telegram 收发 + 群机器人出站推送）
+        # 必须在 self.agent = current_agent() 之前建好：当前会话若恰是通道会话，
+        # kwargs_for_session 会向 channel_host 取独立 channel。
+        try:
+            from yoai.channels import ChannelHost
+
+            def _clean_channel_text(text: str) -> str:
+                try:
+                    from yoai.bootstrap import clean_final_text
+                    return clean_final_text(text)
+                except Exception:  # noqa: BLE001
+                    return text
+
+            self.channel_host = ChannelHost(
+                data_dir, self.sessions, self.send,
+                on_history_changed=self._push_snapshot,
+                model_provider=lambda: self.model_id,
+                log=_log,
+                clean_text=_clean_channel_text,
+            )
+        except Exception as exc:  # noqa: BLE001
+            _log(f"channel host init failed: {exc}")
+            self.channel_host = None
         self.agent = self.sessions.current_agent()
 
         # thinking 持久化（YoAi 侧，内核零改动）：历史消息也能看思考过程
@@ -955,6 +991,9 @@ class Runtime:
         target = agent if agent is not None else self.agent
         if self.scheduler is not None and self.scheduler.owns(target):
             return "smart"   # 定时任务会话的权限由调度器在每次运行前锁定，不跟随档位
+        ch_host = getattr(self, "channel_host", None)
+        if ch_host is not None and ch_host.owns(target):
+            return "smart"   # 消息通道会话固定 smart，写操作发到对应 IM 聊天审批
         policy = getattr(getattr(target, "core", None), "policy", None)
         if policy is None:
             return ""
@@ -992,6 +1031,9 @@ class Runtime:
         if target is None:
             return
         if self.scheduler is not None and self.scheduler.owns(target):
+            return
+        ch_host = getattr(self, "channel_host", None)
+        if ch_host is not None and ch_host.owns(target):
             return
         mode = normalize_mode(self._current_agent_mode())
         core = getattr(target, "core", None)
@@ -1073,6 +1115,12 @@ class Runtime:
             await self.send(permission_state(
                 level="smart", default_level=default_level,
                 description="定时任务会话：固定为无人值守白名单（只读 + 记忆类），其他工具需要你手动确认"))
+            return
+        ch_host = getattr(self, "channel_host", None)
+        if ch_host is not None and ch_host.is_session(self._session_id()):
+            await self.send(permission_state(
+                level="smart", default_level=default_level,
+                description="消息通道会话：只读自动放行，其余操作发到对应聊天里审批"))
             return
         if mode == "plan":
             level = "readonly"
@@ -1618,6 +1666,14 @@ class Runtime:
             await self.send(status(task_id, run_id, -1, "failed", str(exc)))
             return
 
+        # 桌面任务完成/失败的推送通知需要知道这轮的任务内容
+        ch_host = getattr(self, "channel_host", None)
+        if ch_host is not None:
+            try:
+                ch_host.note_run_input(run_id, user_input)
+            except Exception as exc:  # noqa: BLE001
+                _log(f"channel note input failed: {exc}")
+
         if (self.scheduler is not None and self.scheduler.is_session(self._session_id())
                 and self.scheduler.busy()):
             msg = "定时任务正在这个会话里运行，请稍后再发，或换到其他会话"
@@ -2069,6 +2125,11 @@ class Runtime:
                     await self.scheduler.start()
                 except Exception as exc:  # noqa: BLE001
                     _log(f"scheduler start failed: {exc}")
+            if self.channel_host is not None and not self.channel_host.started:
+                try:
+                    await self.channel_host.start()
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"channel host start failed: {exc}")
             self._ensure_fingerprint_monitor()
             await self._push_interrupted()
             await self._push_checkpoints()
@@ -2298,6 +2359,9 @@ class Runtime:
                 await self.send(error("project", "请等当前任务结束后再移动会话"))
             elif self.scheduler is not None and self.scheduler.is_session(sid):
                 await self.send(error("project", "定时任务专用会话不能移入项目"))
+            elif (getattr(self, "channel_host", None) is not None
+                  and self.channel_host.is_session(sid)):
+                await self.send(error("project", "消息通道会话不能移入项目"))
             elif session.project_id != pid or session.mode != "project":
                 # 保持会话 ID 和历史库不变；仅失效此会话的工作目录、工具与记忆绑定。
                 old = session.mode, session.project_id
@@ -2836,6 +2900,13 @@ class Runtime:
                 self.feedback_store.add(signal)
             await self.send(feedback_recorded(signal=signal.to_dict()))
             await self._push_boundary_state()
+        elif typ.startswith("channel."):
+            self._ensure_agent()
+            if self.channel_host is not None:
+                await self.channel_host.handle(typ, cmd)
+            else:
+                await self.send({"v": PROTOCOL_VERSION, "type": "channel.ack", "command": typ,
+                                 "ok": False, "message": "消息通道模块未加载"})
         elif typ.startswith("schedule."):
             self._ensure_agent()
             if self.scheduler is not None:
@@ -2854,6 +2925,11 @@ class Runtime:
                     await self.scheduler.shutdown()
                 except Exception as exc:  # noqa: BLE001
                     _log(f"scheduler shutdown failed: {exc}")
+            if self.channel_host is not None:
+                try:
+                    await self.channel_host.shutdown()
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"channel host shutdown failed: {exc}")
             for task in list(self.tasks.values()):
                 task.cancel()
             # 排队中的消息不丢：保留并已落盘，下次启动由 _restore_task_queue 接着跑
@@ -2954,6 +3030,11 @@ async def amain() -> None:
                 await rt.scheduler.shutdown()
             except Exception as exc:  # noqa: BLE001
                 _log(f"scheduler shutdown failed: {exc}")
+        if getattr(rt, "channel_host", None) is not None:
+            try:
+                await rt.channel_host.shutdown()
+            except Exception as exc:  # noqa: BLE001
+                _log(f"channel host shutdown failed: {exc}")
 
 
 def main() -> int:

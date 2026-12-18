@@ -1,0 +1,43 @@
+/* 消息通道设置：沿用设置页的墨浪配色变量，不覆盖全局样式。 */
+.channel-settings {display:flex;flex-direction:column;gap:14px;margin-top:4px}
+.channel-head {display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:20px 0 14px;border-bottom:1px solid var(--rule)}
+.channel-head h3 {font:600 20px var(--font-title);margin:0 0 6px;color:var(--ink)}
+.channel-head p {margin:0;color:var(--dim);font-size:13px;line-height:1.7;max-width:46em}
+.channel-empty {color:var(--dim);font-size:13px;padding:14px 0}
+.channel-notice {margin:0;padding:9px 12px;border-radius:9px;background:var(--wash);color:var(--tone);font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.channel-global {display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 0;border-bottom:1px solid var(--rule)}
+.channel-global-copy {display:flex;flex-direction:column;gap:4px}
+.channel-global-copy b {font-size:14px;font-weight:600;color:var(--ink)}
+.channel-global-copy small {font-size:12px;color:var(--dim)}
+.channel-notify {display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding:12px 0 4px;font-size:13px;color:var(--dim)}
+.channel-notify > span {color:var(--ink);font-weight:600}
+.channel-notify label {display:inline-flex;align-items:center;gap:5px;cursor:pointer;color:var(--ink)}
+.channel-notify input {accent-color:var(--tone);width:14px;height:14px}
+.channel-notify small {flex-basis:100%;font-size:12px;color:var(--dim);line-height:1.6}
+.channel-list {display:flex;flex-direction:column}
+.channel-card {padding:16px 0 18px;border-bottom:1px solid var(--rule);display:flex;flex-direction:column;gap:9px}
+.channel-card-head {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.channel-card-title {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.channel-card-title b {font-size:15px;font-weight:600;color:var(--ink)}
+.channel-badge {font-size:12px;line-height:1.4;padding:2px 8px;border-radius:999px;background:var(--surface);color:var(--dim);max-width:100%;overflow-wrap:anywhere}
+.channel-badge.ok {color:var(--tone);background:var(--wash)}
+.channel-badge.warn {color:var(--accent);background:var(--accent-soft)}
+.channel-badge.off {opacity:.72}
+.channel-tag {font-size:11px;color:var(--dim);border:1px solid var(--rule);border-radius:6px;padding:1px 6px}
+.channel-hint {margin:0;font-size:12px;color:var(--dim);line-height:1.65}
+.channel-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px 14px}
+.channel-fields label {display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--dim);min-width:0}
+.channel-input {width:100%;box-sizing:border-box;font:13px var(--font);color:var(--ink);background:var(--surface);border:1px solid var(--rule);border-radius:9px;padding:8px 10px;outline:none;transition:border-color .18s,background .18s}
+.channel-input:focus {border-color:var(--tone);background:var(--bg)}
+.channel-input::placeholder {color:var(--weak);opacity:.85}
+.channel-tip {grid-column:1/-1;margin:0;font-size:12px;color:var(--dim);line-height:1.6}
+.channel-actions {display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:2px}
+.channel-primary,.channel-ghost {font:13px var(--font);padding:6px 14px;border-radius:9px;border:1px solid transparent;cursor:pointer;transition:background .18s,color .18s,border-color .18s}
+.channel-primary {background:var(--tone);color:var(--bg);font-weight:600}
+.channel-primary:hover:not(:disabled) {filter:brightness(1.06)}
+.channel-ghost {background:transparent;color:var(--dim);border-color:var(--rule)}
+.channel-ghost:hover:not(:disabled) {color:var(--ink);background:var(--wash)}
+.channel-primary:disabled,.channel-ghost:disabled {opacity:.55;cursor:default}
+.channel-meta {font-size:12px;color:var(--dim)}
+.channel-meta.warn {color:var(--accent)}
+[data-theme=dark] .channel-primary {color:#1b1714}

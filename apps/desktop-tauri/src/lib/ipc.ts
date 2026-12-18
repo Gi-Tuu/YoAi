@@ -3,7 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Command, RuntimeMsg, ScheduleJobDraft } from "../types/ipc";
+import type { ChannelConfigPatch, Command, RuntimeMsg, ScheduleJobDraft } from "../types/ipc";
 import { PROTOCOL_VERSION } from "../types/ipc";
 
 type Listener = (msg: RuntimeMsg) => void;
@@ -283,6 +283,22 @@ export class IpcClient {
   }
   async reloadMcp(): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "mcp.reload" });
+  }
+  // ---- 消息通道（Telegram / 飞书 / 钉钉 / 企微 / Discord 推送） ----
+  async getChannelState(): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "channel.state" });
+  }
+  async getChannelConfig(): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "channel.config_get" });
+  }
+  async setChannelConfig(patch: ChannelConfigPatch): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "channel.config_set", patch });
+  }
+  async testChannel(platform: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "channel.test", platform });
+  }
+  async reloadChannels(): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "channel.reload" });
   }
   async getModelConfig(): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "model.config_get" });
