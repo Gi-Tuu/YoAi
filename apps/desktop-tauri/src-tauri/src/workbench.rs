@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -54,16 +54,15 @@ fn find_python(app: &AppHandle) -> String {
     std::env::var("YOAI_PYTHON").unwrap_or_else(|_| "python".into())
 }
 
-#[tauri::command]
-pub fn workbench_url(app: AppHandle, state: State<'_, WorkbenchState>) -> Result<String, String> {
+fn ensure_bridge(app: &AppHandle, state: &WorkbenchState) -> Result<String, String> {
     let mut guard = state.inner.lock().map_err(|_| "工作台状态锁失败".to_string())?;
     if let Some((child, url)) = guard.as_mut() {
         if matches!(child.try_wait(), Ok(None)) {
             return Ok(url.clone());
         }
     }
-    let script = find_script(&app).ok_or_else(|| "找不到 workbench_bridge.py".to_string())?;
-    let python = find_python(&app);
+    let script = find_script(app).ok_or_else(|| "找不到 workbench_bridge.py".to_string())?;
+    let python = find_python(app);
     let mut cmd = Command::new(&python);
     cmd.arg(&script)
         .stdin(Stdio::null())
@@ -84,4 +83,20 @@ pub fn workbench_url(app: AppHandle, state: State<'_, WorkbenchState>) -> Result
     }
     *guard = Some((child, url.clone()));
     Ok(url)
+}
+
+/// 应用启动后在后台预热工作台桥接进程，首次点开工具页时不再等待 Python 冷启动。
+pub fn prewarm(app: AppHandle) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let state = app.state::<WorkbenchState>();
+        if let Err(err) = ensure_bridge(&app, &state) {
+            eprintln!("[workbench] prewarm failed: {err}");
+        }
+    });
+}
+
+#[tauri::command]
+pub fn workbench_url(app: AppHandle, state: State<'_, WorkbenchState>) -> Result<String, String> {
+    ensure_bridge(&app, &state)
 }

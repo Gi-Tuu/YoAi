@@ -17,7 +17,7 @@ export function usePanelPacket() {
     });
     return stop;
   },[]);
-  return {ready:!!packet?.ready, snap:(packet?.snap??null) as SnapshotMsg|null,
+  return {queue:packet?.queue,ready:!!packet?.ready, snap:(packet?.snap??null) as SnapshotMsg|null,
     runs:new Map(packet?.runs) as Map<string,RunState>, onRunCommand:runFromPanel};
 }
 

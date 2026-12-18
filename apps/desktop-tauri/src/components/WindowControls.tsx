@@ -1,3 +1,4 @@
+import { gatherWindow } from "../lib/windowMotion";
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
@@ -36,7 +37,7 @@ export function WindowControls({ onError, onFloat, disabled = false }: {
     try {
       const native = getCurrentWindow();
       if (action === "hide") {
-        await native.hide();
+        await gatherWindow(() => native.hide());
         return;
       }
       await native[action]();

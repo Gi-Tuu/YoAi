@@ -28,11 +28,23 @@ async function openModelPage() {
            facts: {}, goals: [], write_stats: {}, tools: [], thinking_log: [] });
     await new Promise((r) => setTimeout(r, 50));
   });
-  fireEvent.click(screen.getByRole("button", { name: "模型" }));
+  fireEvent.click(screen.getByRole("button",{name:"设置"}));
+  fireEvent.click(screen.getByText("模型与用量"));
+  fireEvent.click(screen.getByText("打开模型配置 →"));
 }
 
 describe("模型配置页", () => {
   beforeEach(() => { listeners.clear(); sent.length = 0; localStorage.clear(); });
+
+  it("设置内可以直接固定模型，Esc 先返回分类再关闭设置",async()=>{
+    await openModelPage();
+    fireEvent.click(screen.getByText("固定到侧边栏"));
+    fireEvent.keyDown(window,{key:"Escape"});
+    expect(screen.getByText("当前模型")).toBeTruthy();
+    fireEvent.keyDown(window,{key:"Escape"});
+    expect(screen.queryByRole("dialog",{name:"设置"})).toBeNull();
+    expect(document.querySelector('.toc [data-page="model"]')).toBeTruthy();
+  });
 
   it("model.config 消息填充表单，key 显示脱敏串", async () => {
     await openModelPage();
@@ -286,6 +298,86 @@ describe("模型配置页", () => {
       roles: { compaction: "p-b", subagent: "p-c", vision: "" },
       fallback_ids: ["p-c", "p-b"],
     });
+    spy.mockRestore();
+  });
+
+  it("测指纹：发送 model.fingerprint_run，展示偏移证据，可设为基线且不覆盖未保存编辑", async () => {
+    const spy = vi.spyOn(ipc, "send").mockImplementation(async (m: unknown) => { sent.push(m as Record<string, unknown>); });
+    const providers = [
+      { id: "p-a", name: "供应商A", backend: "openai", base_url: "https://a.example.test/v1",
+        api_key: "sk-***1111", model: "model-a", configured: true, active: true },
+    ];
+    const config = { backend: "openai", base_url: "https://a.example.test/v1", api_key: "sk-***1111",
+      model: "model-a", configured: true, active_id: "p-a", providers,
+      roles: { main: "p-a", compaction: "", subagent: "", vision: "" }, fallback_ids: [], health: {} };
+    await openModelPage();
+    await act(async () => {
+      emit({ v: 1, type: "model.config", config });
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    const urlInput = screen.getByPlaceholderText("https://your-provider.example.com/v1") as HTMLInputElement;
+    fireEvent.change(urlInput, { target: { value: "https://unsaved.example.test/v1" } });
+    fireEvent.click(screen.getByRole("button", { name: "测指纹" }));
+    await waitFor(() => expect(sent.some((s) => s.type === "model.fingerprint_run")).toBe(true));
+    expect(sent.find((s) => s.type === "model.fingerprint_run")).toMatchObject({
+      type: "model.fingerprint_run", provider_id: "p-a", provider_name: "供应商A",
+      base_url: "https://unsaved.example.test/v1", model: "model-a", samples: 3,
+    });
+    const fingerprint = {
+      ok: true, key: "provider:p-a",
+      provider: { id: "p-a", name: "供应商A", host: "a.example.test", backend: "openai", model: "model-a" },
+      message: "指纹测量完成：6/8 通过，与基线相比出现明显偏移", error: "", history_count: 2,
+      snapshot: {
+        id: "fp_2", version: 1,
+        protocol: { probe_version: 1, mode: "raw_api", system_prompt: "none", tools: "none",
+          temperature: 0, samples_per_probe: 1, max_tokens: 160 },
+        created_at: "2026-12-18T08:00:00Z", key: "provider:p-a",
+        provider: { id: "p-a", name: "供应商A", host: "a.example.test", backend: "openai", model: "model-a" },
+        ok: true, samples_per_probe: 3, probes_count: 8,
+        passed: 18, total: 24, pass_rate: 75, elapsed_ms: 1800, avg_latency_ms: 210,
+        prompt_tokens: 480, completion_tokens: 172, reasoning_tokens: 24, reasoning_chars: 36,
+        avg_prompt_tokens: 20, avg_completion_tokens: 7.2, avg_reasoning_tokens: 1.0,
+        avg_reasoning_chars: 1.5, avg_answer_chars: 6, refusal_count: 0, truncated_count: 0,
+        empty_count: 0, error_count: 0,
+        meta: { returned_models: ["model-b"], system_fingerprints: ["fp_new"], headers: [] },
+        probes: [{ id: "json", label: "严格 JSON", passed: false, passed_count: 1, samples: 3,
+          pass_rate: 33.3, answer: "not json",
+          expected: { answer: 42, ok: true }, latency_ms: 200, truncated: false,
+          truncated_count: 0, refusal_count: 0, empty_count: 0, error_count: 0, error: "" }],
+      },
+      comparison: {
+        verdict: "suspicious", baseline_id: "fp_1", baseline_at: "2026-12-18T07:00:00Z",
+        baseline_passed: 8, baseline_total: 8, baseline_pass_rate: 100, passed_delta: -2,
+        pass_rate_delta: -25, latency_delta_ms: 10, reasoning_tokens_delta: -24,
+        reasoning_chars_delta: -60, refusal_delta: 0, truncated_delta: 0,
+        reasons: ["返回模型标识变化：model-a → model-b", "探针通过数下降：8/8 → 6/8"],
+        baseline_created: false,
+      },
+    };
+    await act(async () => {
+      emit({ v: 1, type: "model.config_ack",
+        message: "指纹测量完成：6/8 通过，与基线相比出现明显偏移", config, fingerprint });
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(urlInput.value).toBe("https://unsaved.example.test/v1");
+    const card = screen.getByLabelText("模型指纹结果");
+    expect(within(card).getByText("明显偏移")).toBeTruthy();
+    expect(within(card).getAllByText(/每题 3 次/).length).toBeGreaterThan(0);
+    expect(within(card).getByText(/返回模型标识变化：model-a → model-b/)).toBeTruthy();
+    expect(within(card).getByText(/单轮结果仅作筛查/)).toBeTruthy();
+    expect(within(card).getByText("1/3 通过")).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: "设为基线" }));
+    await waitFor(() => expect(sent.some((s) => s.type === "model.fingerprint_baseline")).toBe(true));
+    expect(sent.find((s) => s.type === "model.fingerprint_baseline")).toMatchObject({
+      type: "model.fingerprint_baseline", key: "provider:p-a", snapshot_id: "fp_2",
+    });
+    await act(async () => {
+      emit({ v: 1, type: "model.config_ack", message: "已将本次指纹结果设为基线", config });
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(within(card).getByText("基线已建立")).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "已是基线" })).toBeTruthy();
+    expect(urlInput.value).toBe("https://unsaved.example.test/v1");
     spy.mockRestore();
   });
 

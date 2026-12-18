@@ -8,33 +8,21 @@
   mask-image: linear-gradient(110deg, transparent 16%, #000 84%);
 }
 .toc-masthead .sky-disc { display: none; }
-.toc-masthead { display:flex; align-items:center; justify-content:center; gap:12px; padding:20px 12px; }
-.toc-masthead .brand-mark { border-radius:24%; pointer-events:none; flex:none; }
+.toc-masthead { display:flex; align-items:center; justify-content:center; gap:8px; padding:20px 6px; }
+.toc-masthead .brand-mark { width:40px;height:40px;border-radius:24%; pointer-events:none; flex:none; }
 .sidebar-clock {
-  font: 500 25px/1.2 var(--font); font-variant-numeric:tabular-nums;
+  font: 500 22px/1.2 var(--font); font-variant-numeric:tabular-nums;
   color:var(--ink); white-space:nowrap;
 }
 .sidebar-clock small { font-size:.64em; color:var(--dim); margin-left:1px; }
 @media (max-width:1050px) {
-  .toc-masthead { gap:9px; padding-inline:6px; }
-  .toc-masthead .brand-mark { width:40px; height:40px; }
-  .sidebar-clock { font-size:22px; }
+  .toc-masthead { gap:6px; padding-inline:4px; }
+  .toc-masthead .brand-mark { width:34px; height:34px; }
+  .sidebar-clock { font-size:20px; }
 }
-.toc-vol { margin-bottom: 14px; }
-.toc { border-right: none; }
-.toc-vol-head { color: var(--weak); font-size: 12px; letter-spacing: .08em; padding-block: 7px; }
-.toc-vol-head .vol-name { font-weight: 400; }
-.toc-entry, .toc-vol.is-folded .toc-entry { align-items: center; padding-left: 38px; gap: 10px; }
-.toc-entry[aria-current="page"], .toc-entry[aria-current="page"]:hover,
-.toc-vol.is-folded .toc-entry[aria-current="page"] {
-  padding-left: 38px; color: var(--accent); font-weight: 600;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 11%, var(--surface)) 24%, var(--bg) 95%);
-  box-shadow: 1px 0 var(--bg);
-}
-.toc-entry[aria-current="page"]::before {
-  content: ""; position: absolute; left: 19px; width: 7px; height: 7px;
-  background: var(--accent); border-radius: 50%;
-}
+.toc { border-right:none; }
+.toc-body { display:flex; flex-direction:column; gap:5px; padding-block:20px; }
+.toc-body > * { flex:none; }
 .boundary-head { border-bottom: 1px solid var(--rule); padding: 10px 30px 20px 0; }
 .boundary-head h2 { letter-spacing: .08em; }
 .boundary-head p { font-size: 13px; }
@@ -57,7 +45,7 @@
 .run-head .who::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; background: var(--accent); border-radius: 50%; }
 .stream-block, .final-answer, .stream-raw { font: 15px/1.88 var(--font); }
 .ws-dock [data-tile]:hover, .ws-dock [aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
-.side-card-surface, .session-flyout { border: 1px solid var(--rule); }
+.side-card-surface { border: 1px solid var(--rule); }
 
 .composer-field { padding: 14px; align-items: center; }
 .composer-field > .send, .composer-field > .stop { align-self: center; }
@@ -65,23 +53,16 @@
 .send:hover { background: transparent; color: var(--accent); }
 .stop { background: var(--accent); border-color: var(--accent); }
 @media (max-width: 1050px) {
-  .app-shell { --rail-w: 162px; }
+  .app-shell { --rail-w: clamp(162px, 21vw, 190px); }
   .chat-layout::before { flex: 0 0 0; }
   .chat-scroll { padding-inline: 16px; }
   .composer { margin-inline: 16px; }
 }
 @media (max-height: 740px) {
   .toc-masthead { padding-block: 14px; }
-  .toc-vol { margin-bottom: 4px; }
+  .toc-body { padding-block:10px;gap:2px; }
   .empty { margin-top: 8px; }
   .empty .landscape { max-width: 360px; }
-}
-
-/* 脱离目录滚动容器，保证会话操作可点击。 */
-.session-flyout { position: fixed; left: calc(var(--rail-w) - 1px); top: min(145px, 20vh); max-height: min(560px, 77vh); }
-.toc-body { overflow-x: hidden; }
-@media (max-height: 740px) {
-  .session-flyout { top: min(110px, 20vh); }
 }
 
 /* 亮色以独立底纹承载墨色，文字与交互区域不参与滤镜。 */
@@ -97,12 +78,12 @@
   background: #b83624;
   mask: url("./sun-edge.svg") center / contain no-repeat;
 }
-[data-theme="light"] :is(.landscape, .window-orb-hit, .send svg, .context-bar-fill),
-[data-theme="light"] .toc-entry[aria-current="page"]::before,
+[data-theme="light"] :is(.landscape, .window-orb-hit, .context-bar-fill),
+[data-theme="light"] .rail-link[aria-current="page"]::before,
 [data-theme="light"] .run-head .who::before {
   filter: url("#ink-edge");
 }
-[data-theme="light"] :is(.boundary-head, .modal-title, .ws-panel header, .session-flyout header,
+[data-theme="light"] :is(.boundary-head, .modal-title, .ws-panel header,
   .toc-masthead, .md-body h3) {
   border-bottom-color: transparent;
   background-image: var(--ink-stroke);
@@ -124,40 +105,13 @@
   mask-image: linear-gradient(transparent, #000 36%);
 }
 .work-scene i { position: absolute; bottom: 0; transform-origin: bottom; }
-/* 每株竹子独立生长。遮罩横向抹去枝叶，墨水沿水流方向散开。 */
 .work-scene { animation: scene-in .32s ease-out both; }
 .work-scene[data-ending="true"] { animation: scene-out .7s ease-out both; }
 @keyframes scene-in { from { opacity: 0; } }
 @keyframes scene-out { to { opacity: 0; filter: blur(3px); } }
-.bamboo {
-  width: 44px; animation: ink-rinse ease-in-out infinite both;
-  mask: linear-gradient(110deg, transparent 36%, #0003 42%, #000 54%) 100% 0 / 300% 100% no-repeat;
-}
-.bamboo svg, .bamboo b {
-  position: absolute; inset: 0; width: 100%; height: 100%; transform-origin: center bottom;
-  animation: ink-grow ease-out infinite both;
-  animation-delay: inherit; animation-duration: inherit;
-}
-.bamboo b {
-  animation-name: ink-current;
-  background: currentColor;
-  mask: var(--ink-stroke) center / 100% 38% no-repeat;
-}
-@keyframes ink-grow {
-  0% { clip-path: inset(100% 0 0); }
-  32%,100% { clip-path: inset(-10% -25%); }
-}
-@keyframes ink-rinse {
-  0%, 49% { mask-position: 100% 0; filter: none; }
-  61% { filter: blur(.45px); }
-  79%, 100% { mask-position: 0 0; filter: blur(1.6px); }
-}
-@keyframes ink-current {
-  0%,48% { opacity: 0; transform: translate(-18px, 9px) scale(.2); }
-  61% { opacity: .65; transform: translate(7px, 4px) scale(1.1,.9); }
-  80%,100% { opacity: 0; transform: translate(30px, -3px) scale(2,.45); }
-}
-@media (max-width: 1000px) { .bamboo:nth-child(3n) { display: none; } }
+.grove canvas { display:block; width:100%; height:100%; }
+.grove[data-ending="true"] { animation: rain-clear 1.75s linear both; }
+@keyframes rain-clear { 0%,70% {opacity:1} 100% {opacity:0} }
 .night::before {
   content: ""; position: absolute; inset: 0 -35%;
   background: radial-gradient(ellipse 36% 90% at 45% 120%, #ffc77c70, transparent),
@@ -236,8 +190,8 @@
 .chat-content { display: flow-root; }
 /* 回到底部：挂在输入框下沿，像向下垂的页签。 */
 .composer-bottom-tab {
-  /* 与 36px 发送按钮同宽、同右侧内缩，垂线严格对齐 */
-  position: absolute; top: calc(100% + 1px); right: 14px; z-index: 4;
+  /* 与 44px 发送按钮中线对齐 */
+  position: absolute; top: calc(100% + 1px); right: 18px; z-index: 4;
   height: 24px; width: 36px; min-width: 36px; padding: 0;
   display: inline-flex; align-items: center; justify-content: center;
   border: 1px solid var(--card-line); border-top: 0; border-radius: 0 0 9px 9px;
@@ -299,54 +253,6 @@
   .final-answer[data-revealing="false"] + .message-actions { animation: actions-in .22s var(--ease) both; }
 }
 
-/* 会话按文件夹归档，列表统一滚动。 */
-.session-flyout {
-  width: min(398px, calc(100vw - var(--rail-w) - 12px));
-  border-radius: 14px; overflow: hidden; box-shadow: 0 12px 36px #0002;
-}
-/* 会话抽屉打开时抬高整个侧栏层级：否则输入区右侧的上下文竖条（z-index 20）
-   会从抽屉上面穿过去。 */
-.app-shell:has(.session-flyout) .toc { z-index: 25; }
-.session-flyout header { padding: 13px 14px; gap: 8px; }
-.session-flyout header strong { margin-right: auto; }
-.session-flyout header button, .folder-actions button {
-  font: 12px var(--font); padding: 6px 9px; border-radius: 7px;
-}
-.session-flyout header button:first-of-type { background: var(--accent-soft); color: var(--accent); }
-.session-search {
-  margin: 10px 14px; padding: 8px 12px; background: var(--surface); color: var(--ink);
-  border: 1px solid var(--rule); border-radius: 8px; font-size: 13px;
-}
-.session-flyout .project-current { margin: 0 14px 8px; font: 12px var(--font); }
-.session-groups { min-height: 0; overflow-y: auto; padding: 0 10px 12px; }
-.folder-caption { padding: 5px 8px; color: var(--dim); font-size: 12px; letter-spacing: .08em; }
-.session-group { position: relative; margin: 3px 0 8px; }
-.session-group summary {
-  display: flex; gap: 7px; align-items: center; background: var(--surface); border-radius: 8px;
-  cursor: pointer; padding: 8px 94px 8px 10px; font-size: 13px; min-height: 38px;
-}
-.session-group summary::before {
-  content: ""; width: 6px; height: 6px; flex: none; margin-right: 3px;
-  border: solid var(--weak); border-width: 0 1px 1px 0; transform: rotate(-45deg);
-}
-.session-group details[open] summary::before { transform: rotate(45deg); }
-.session-group strong, .folder-location, .session-pick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.session-group small, .folder-location { font-size: 11px; font-weight: 400; color: var(--weak); }
-.folder-location { padding: 6px 12px 2px 31px; direction: rtl; text-align: left; }
-.folder-actions { position: absolute; right: 5px; top: 5px; display: flex; gap: 3px; }
-.folder-actions button:first-child { color: var(--accent); }
-.session-group .session-list { max-height: none; overflow: visible; margin-left: 13px; border-left: 1px solid var(--rule); }
-.session-group li { border-radius: 7px; padding: 1px 4px; min-height: 34px; }
-.session-group li:hover { background: var(--surface); }
-.session-group li:has([aria-current]) { background: var(--accent-soft); }
-.session-group .session-pick { display: flex; align-items: center; gap: 6px; font-size: 13px; }
-.session-group .session-pick:hover { border-color: transparent; background: transparent; }
-.session-pick small { flex: none; margin-left: auto; }
-.session-group .session-pick[aria-current]::before {
-  content: ""; flex: 0 0 6px; height: 6px; border-radius: 50%; background: var(--accent); margin: 0;
-}
-.session-group .session-icon { border-radius: 5px; }
-
 /* 同一半径驱动旧页遮罩与波峰。100% 对应距波源最远的角。 */
 @property --wave-radius {
   syntax: "<percentage>";
@@ -383,13 +289,13 @@
     black var(--wave-radius), transparent calc(var(--wave-radius) + 6px));
 }
 /* 选中条先向右铺开，波前再从同一高度接续。 */
-.app-shell:has(.page-pulse) .toc-entry[aria-current="page"]::after {
+.app-shell:has(.page-pulse) .rail-link[aria-current="page"]::after {
   content:""; position:absolute; inset:0 0 0 22px; pointer-events:none;
   transform-origin:left center;
   background:linear-gradient(90deg,transparent, color-mix(in srgb,var(--accent) 24%,transparent));
   animation:nav-push 960ms ease-out both;
 }
-.app-shell:has(.page-pulse[data-waiting="true"]) .toc-entry[aria-current="page"]::after {
+.app-shell:has(.page-pulse[data-waiting="true"]) .rail-link[aria-current="page"]::after {
   animation:nav-wait 1.55s ease-in-out infinite both;
 }
 @keyframes nav-wait {
@@ -433,7 +339,7 @@
   to { --wave-radius:115%; }
 }
 .main-col > .window-controls { z-index: 41; }
-.horizon-stars, .horizon-clouds { position: absolute; inset: 0; pointer-events: none; }
+.horizon-stars, .horizon-geese { position: absolute; inset: 0; pointer-events: none; }
 .horizon-stars i {
   position: absolute; width: 1.6px; height: 1.6px; border-radius: 50%;
   background: #ffe5b7; box-shadow: 0 0 4px #ffcc8caa; animation: glimmer 3.7s ease-in-out infinite;
@@ -441,27 +347,25 @@
 .horizon-stars i:nth-child(3n) { width: 2.4px; height: 2.4px; animation-duration: 5.3s; }
 .horizon-stars i:nth-child(4n) { animation-duration: 2.9s; }
 @keyframes glimmer { 0%,100% { opacity: .08; } 45% { opacity: .88; } 68% { opacity: .26; } }
-.horizon-clouds i {
-  position: absolute; width: 125%; height: 40%; margin-left: -62%; filter: blur(3px);
-  background: radial-gradient(ellipse 42% 30% at 43% 50%, #8fa59a66, transparent),
-    radial-gradient(ellipse 28% 45% at 66% 43%, #fffef7, transparent),
-    radial-gradient(ellipse 36% 28% at 25% 68%, #ffffffef, transparent);
-  animation: mist-drift 14s ease-in-out infinite alternate;
+.horizon-geese { overflow:hidden; animation: geese-pass 24s linear infinite; }
+.horizon-geese svg { position:absolute; overflow:visible; fill:#34433e; opacity:.85; }
+.horizon-geese svg:nth-child(2) { opacity:.64; }
+.horizon-geese svg:nth-child(3) { opacity:.46; }
+.horizon-geese path { transform-origin:14px 11px; animation: goose-glide 3.7s ease-in-out infinite; }
+@keyframes goose-glide {
+  0%,44%,100% {transform:scaleY(.72)}
+  57%,84% {transform:scaleY(-.38)}
+  70% {transform:scaleY(1)}
 }
-.horizon-clouds i:nth-child(2) { animation-duration: 19s; animation-direction: alternate-reverse; }
-.horizon-clouds i:nth-child(3) { animation-duration: 11s; }
-@keyframes mist-drift {
-  from { transform: translate(-32%,25%) scale(.86); opacity: .26; }
-  50% { opacity: .96; }
-  to { transform: translate(32%,-10%) scale(1.28); opacity: .15; }
+@keyframes geese-pass {
+  0% {transform:translate(-22%,9%);opacity:0}
+  19%,75% {opacity:1}
+  100% {transform:translate(23%,-6%);opacity:0}
 }
 @media (prefers-reduced-motion: reduce) {
-  .app-shell:has(.page-pulse) .toc-entry[aria-current="page"]::after { content:none; }
+  .app-shell:has(.page-pulse) .rail-link[aria-current="page"]::after { content:none; }
   .page-pulse { animation-duration: 1ms; pointer-events: none; }
   .page-pulse > i, .pulse-previous { display: none; }
-  .horizon-stars i, .horizon-clouds i { animation: none; opacity: .46; }
-}
-.nav-project {
-  font-size: 11px; font-weight: 400; color: var(--dim); margin-left: auto;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  .horizon-geese, .horizon-geese path { animation:none; }
+  .horizon-stars i { animation: none; opacity: .46; }
 }

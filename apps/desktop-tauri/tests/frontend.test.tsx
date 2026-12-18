@@ -74,6 +74,25 @@ describe("ProcessPanel", () => {
     expect(row?.textContent).toContain("[子代理]");
     expect(row?.textContent).toContain("✓ 数一下工作区文件（工具：file_list）［隔离·已合并 1 文件］");
   });
+
+  it("工具调用与结果合并为单行，右侧显示 done/failure 状态标记", () => {
+    const events: ProcEvent[] = [
+      { seq: 0, name: "tool_call", at: 0, data: { tool: "screen_capture" } },
+      { seq: 1, name: "tool_result", at: 1, data: { tool: "screen_capture", ok: true } },
+      { seq: 2, name: "tool_call", at: 2, data: { tool: "desktop_tree" } },
+      { seq: 3, name: "tool_result", at: 3, data: { tool: "desktop_tree", ok: false, error: "boom" } },
+    ];
+    const { container } = render(<ProcessPanel events={events} thinking="" live />);
+    const rows = container.querySelectorAll(".progress-action");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain("调用工具 screen_capture");
+    expect(rows[0]?.querySelector(".progress-status")?.textContent).toBe("done");
+    expect(rows[1]?.textContent).toContain("调用工具 desktop_tree");
+    expect(rows[1]?.querySelector(".progress-status")?.textContent).toBe("failure");
+    expect(rows[1]?.getAttribute("title")).toBe("boom");
+    expect(container.textContent).not.toContain("工具完成 screen_capture");
+    expect(container.textContent).not.toContain("工具出错 desktop_tree");
+  });
 });
 
 describe("Changes 撤销按钮", () => {

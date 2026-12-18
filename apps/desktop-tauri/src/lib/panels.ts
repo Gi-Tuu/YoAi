@@ -1,3 +1,4 @@
+import type { QueueAction, QueueView } from "../components/Queue";
 import { useEffect, useRef, useSyncExternalStore, type SetStateAction } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -5,7 +6,7 @@ import type { RunState } from "../hooks/useTaskStream";
 import type { SnapshotMsg } from "../types/ipc";
 import { ipc } from "./ipc";
 
-const ids = ["facts","goals","memory","browser","terminal","files","tools","wb-traffic","wb-notes","wb-quota","wb-keys","wb-memos"];
+const ids = ["queue","facts","goals","memory","browser","terminal","files","tools","wb-traffic","wb-notes","wb-quota","wb-keys","wb-memos"];
 const query = new URLSearchParams(location.search).get("panel") ?? "";
 export const panelId = ids.includes(query) ? query : "";
 export const nativePanels = "__TAURI_INTERNALS__" in window && typeof BroadcastChannel !== "undefined";
@@ -13,11 +14,12 @@ const bus = nativePanels ? new BroadcastChannel("yoai-panels-v1") : null;
 type Fields = Record<string, unknown>;
 type Frame = {width:number; height:number; saved?:number[]};
 export type Packet = {
+  queue?:QueueView;
   id:string; ready:boolean; theme:string; snap:Partial<SnapshotMsg>;
   runs:[string,Pick<RunState,"state"|"events"|"approval">][]; fields?:Fields;
 };
 type Message = {id:string} & (
-  {type:"ready"} | {type:"state"; value:Packet} |
+  {type:"queue"; action:QueueAction} | {type:"ready"} | {type:"state"; value:Packet} |
   {type:"edit"; field:string; value:unknown} |
   {type:"run"; command:string; runId:string} |
   {type:"approval"; runId:string; allow:boolean}
@@ -84,12 +86,16 @@ export function answerFromPanel(runId:string,allow:boolean) {
   bus?.postMessage({type:"approval",id:panelId,runId,allow});
 }
 
-type Host = { snap:SnapshotMsg|null; ready:boolean; theme:string; runs:Map<string,RunState>;
+export function queueFromPanel(action:QueueAction) {
+  bus?.postMessage({type:"queue",id:"queue",action});
+}
+type Host = { queue:QueueView; queueAction:(action:QueueAction)=>void; snap:SnapshotMsg|null; ready:boolean; theme:string; runs:Map<string,RunState>;
   run:(command:string,runId:string)=>string; clear:(runId:string)=>void;
   error:(message:string)=>void; returned:()=>void };
 function publish(id:string,host:Host,init=false) {
   const snap=host.snap;
   const value:Packet={id,theme:host.theme,ready:host.ready,runs:[],snap:{}};
+  if(id==="queue") value.queue=host.queue;
   if(id==="facts") value.snap.facts=snap?.facts;
   if(id==="goals") value.snap.goals=snap?.goals;
   if(id==="memory") value.snap.write_stats=snap?.write_stats;
@@ -109,6 +115,9 @@ export function usePanelHost(host:Host) {
   const current=useRef(host);
   current.current=host;
   const active=useDetached();
+  useEffect(()=>{
+    if(active.includes("queue")) publish("queue",current.current);
+  },[host.queue,active]);
   const lastTerminal=useRef<RunState[]>([]);
   useEffect(()=>{
     if(!bus) return;
@@ -118,6 +127,7 @@ export function usePanelHost(host:Host) {
       const h=current.current;
       if (m.type==="ready") { publish(m.id,h,true); return; }
       if(!detached.includes(m.id) && !pending.has(m.id)) return;
+      if(m.id==="queue" && m.type==="queue"){ h.queueAction(m.action);return; }
       if(m.type==="edit" && m.field.startsWith(m.id+".")) {
         fields[m.field]=m.value; notify();
       } else if(m.id==="terminal" && m.type==="run") {
@@ -133,13 +143,14 @@ export function usePanelHost(host:Host) {
     bus.addEventListener("message",handler);
     const off=listen<string>("workspace://closed",({payload:id})=>{
       if(!alive) return;
-      mark(id,false); current.current.returned();
+      mark(id,false);
+      if(id!=="queue" || current.current.queue.items.length) current.current.returned();
     });
     void off.then(()=>{
       if(!alive) return;
       try {
         const saved=JSON.parse(localStorage.getItem(layoutKey)??"[]");
-        for(const id of ids.filter(k=>saved.includes(k))) {
+        for(const id of ids.filter(k=>k!=="queue" && saved.includes(k))) {
           void popOut(id,{width:420,height:360},true).catch(e=>current.current.error(String(e)));
         }
       } catch { /* no saved windows */ }

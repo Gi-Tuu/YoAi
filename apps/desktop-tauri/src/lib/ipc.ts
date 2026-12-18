@@ -294,6 +294,15 @@ export class IpcClient {
       provider_id?: string }): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "model.config_test", ...cfg });
   }
+  async runModelFingerprint(cfg: { backend: string; base_url: string; api_key: string;
+      model: string; headers: Record<string, string>; context_window?: number | string;
+      provider_id?: string; provider_name?: string; samples?: number }): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "model.fingerprint_run", ...cfg });
+  }
+  async setModelFingerprintBaseline(key: string, snapshotId: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "model.fingerprint_baseline",
+      key, snapshot_id: snapshotId });
+  }
   async switchModelProvider(providerId: string): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "model.provider_switch", provider_id: providerId });
   }

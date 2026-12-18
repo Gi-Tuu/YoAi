@@ -2311,6 +2311,12 @@ let bootSim = null;
 function runBoot(speed = 1){
   const boot = $('#boot');
   if (!boot) return;
+  // YoAi 嵌入页（iframe）直接跳过整套开场动画，避免隐藏的 4.2s 延迟把正文压到看不见。
+  if (window.__YOAI_EMBED__) {
+    boot.remove();
+    document.getElementById('sky')?.classList.add('on');
+    return;
+  }
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (reduce){
     boot.remove();
@@ -4693,7 +4699,7 @@ document.addEventListener('click', e => {
 });
 
 setTimeout(() => { PSB.init(); PSB.refresh(document.querySelector('.view:not(.hide)')); }, 900);
-setTimeout(() => { loadUpdate(false); }, 1500);
+setTimeout(() => { if (!window.__YOAI_EMBED__) loadUpdate(false); }, 1500);
 
 (async () => {
   let t = '';

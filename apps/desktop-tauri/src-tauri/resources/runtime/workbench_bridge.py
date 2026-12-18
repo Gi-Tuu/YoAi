@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -104,6 +105,7 @@ EMBED_CSS = """
   html, body { height: 100%; margin: 0; }
   body { width: 100vw; height: 100vh; overflow: hidden; background: var(--paper); }
   main { width: 100%; height: 100%; min-width: 0; }
+  main.rise { animation: none !important; opacity: 1 !important; transform: none !important; }
   .view { height: 100%; padding: 22px 28px 26px 30px !important; scrollbar-width: auto !important; }
   #agDrawerBody { scrollbar-width: auto !important; }
   *::-webkit-scrollbar { width: 16px; height: 16px; }
@@ -122,6 +124,10 @@ EMBED_CSS = """
   }
   *::-webkit-scrollbar-thumb:hover { background-size: 16px 16px; }
 </style>
+"""
+
+EMBED_FLAG_SCRIPT = """
+<script id="yoai-embed-flag">window.__YOAI_EMBED__ = true;</script>
 """
 
 EMBED_SCRIPT = """
@@ -170,13 +176,23 @@ def make_handler(mod):
                 html = html_path.read_text(encoding="utf-8")
                 if EMBED_CSS not in html:
                     html = html.replace("</head>", EMBED_CSS + "\n</head>", 1)
+                if EMBED_FLAG_SCRIPT not in html:
+                    html = html.replace("</head>", EMBED_FLAG_SCRIPT + "\n</head>", 1)
                 if EMBED_SCRIPT not in html:
                     html = html.replace("</body>", EMBED_SCRIPT + "\n</body>", 1)
                 body = html.encode("utf-8")
+                etag = '"' + hashlib.sha1(body).hexdigest()[:16] + '"'
+                if self.headers.get("If-None-Match") == etag:
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", "private, no-cache")
+                    self.end_headers()
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "private, no-cache")
                 self.end_headers()
                 self.wfile.write(body)
                 return

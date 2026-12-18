@@ -1,3 +1,5 @@
+import { QueueContext } from "./components/Queue";
+import { queueFromPanel } from "./lib/panels";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { panelId } from "./lib/panels";
@@ -7,6 +9,7 @@ import App from "./App";
 import { OverlayBar, OverlayHighlightWindow } from "./components/OverlayBar";
 import "./styles/app.css";
 import "./styles/landscape.css";
+import { installWindowMotion } from "./lib/windowMotion";
 
 const overlay = new URLSearchParams(window.location.search).get("overlay");
 
@@ -17,7 +20,9 @@ if (overlay === "bar" || overlay === "highlight") {
 
 function PanelRoot() {
   const props = usePanelPacket();
-  return <ToolDock {...props} />;
+  return <QueueContext.Provider value={props.queue?{...props.queue,act:queueFromPanel}:null}>
+    <ToolDock {...props} />
+  </QueueContext.Provider>;
 }
 
 function Root() {
@@ -26,6 +31,8 @@ function Root() {
   if (overlay === "highlight") return <OverlayHighlightWindow />;
   return <App />;
 }
+
+if (!panelId && !overlay && "__TAURI_INTERNALS__" in window) installWindowMotion();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

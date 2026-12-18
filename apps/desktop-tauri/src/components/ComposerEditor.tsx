@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
 } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ClipboardEvent as ReactClipboardEvent, MouseEvent as ReactMouseEvent } from "react";
@@ -25,6 +26,8 @@ export interface ComposerEditorHandle {
 interface ComposerEditorProps {
   empty: boolean;
   placeholder: string;
+  /** 外部（例如覆盖层悬浮输入条）修改后的草稿文本；与 DOM 不一致时同步回来。 */
+  text?: string;
   onChange: (text: string, activeAttachmentIds: string[]) => void;
   onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
 }
@@ -107,7 +110,7 @@ function rangeInside(editor: HTMLElement, range: Range): boolean {
 }
 
 export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>(
-  function ComposerEditor({ empty, placeholder, onChange, onKeyDown }, ref) {
+  function ComposerEditor({ empty, placeholder, text, onChange, onKeyDown }, ref) {
     const editorRef = useRef<HTMLDivElement | null>(null);
     const savedRangeRef = useRef<Range | null>(null);
     const composingRef = useRef(false);
@@ -140,6 +143,17 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
       document.addEventListener("selectionchange", saveSelection);
       return () => document.removeEventListener("selectionchange", saveSelection);
     }, [saveSelection]);
+
+    // 悬浮输入条或页面切换改写了草稿时，同步到正文编辑器；用户正在编辑时不打断光标。
+    useLayoutEffect(() => {
+      const editor = editorRef.current;
+      if (!editor || text === undefined) return;
+      if (document.activeElement === editor) return;
+      if (readEditor(editor).text === text) return;
+      editor.replaceChildren();
+      if (text) editor.appendChild(document.createTextNode(text));
+      savedRangeRef.current = null;
+    }, [text]);
 
     const placeCaret = useCallback((range: Range) => {
       const sel = window.getSelection();

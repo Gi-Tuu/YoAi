@@ -4,6 +4,7 @@ use tauri::{
 
 fn title(id: &str) -> Result<&'static str, String> {
     match id {
+        "queue" => Ok("待发送队列"),
         "facts" => Ok("个人事实"),
         "goals" => Ok("长期目标"),
         "memory" => Ok("本轮记忆"),

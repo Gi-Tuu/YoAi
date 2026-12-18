@@ -1,0 +1,73 @@
+.queue-slot { position:relative; flex:1; min-width:0; pointer-events:none; }
+.paper-stack,.paper-window,.paper-flight {
+  --paper:color-mix(in srgb,var(--surface) 65%, var(--bg));
+  color:var(--ink); font:13px/1.45 var(--font);
+}
+.paper-stack {
+  position:absolute; right:0; bottom:3px; width:min(245px,100%); pointer-events:auto;
+  border-radius:10px; box-shadow:0 4px 12px #0001; isolation:isolate;
+}
+.paper-stack::before,.paper-stack::after {
+  content:""; display:none; position:absolute; inset:0 5px; z-index:-1;
+  background:var(--surface-2); border:1px solid var(--rule); border-radius:9px; transform:translateY(-4px) rotate(1deg);
+}
+.paper-stack[data-full=false]:has(.queue-tab:nth-child(2))::before,
+.paper-stack[data-full=false]:has(.queue-tab:nth-child(3))::after { display:block; }
+.paper-stack::after { inset-inline:11px; z-index:-2; transform:translateY(-8px) rotate(-.7deg); }
+.paper-head,.queue-tab,.paper-flight {
+  display:flex; align-items:center; gap:3px; padding:3px 6px;
+  border:1px solid var(--rule); border-radius:10px; background:var(--paper);
+}
+
+.paper-stack[data-full=true] .paper-head { box-shadow:0 3px 16px #0002; }
+.paper-stack .queue-tabs {
+  position:absolute; bottom:100%; right:0; width:min(388px,100cqw); padding:8px 0; max-height:min(44vh,345px);
+  display:flex; flex-direction:column-reverse; gap:6px; overflow:auto;
+  filter:drop-shadow(0 3px 5px #0002);
+}
+.paper-stack[data-full=false] .queue-tabs { display:none; }
+.paper-window { flex:1; min-height:0; display:flex; flex-direction:column; padding:7px; gap:6px; }
+.paper-window .queue-tabs { display:grid; gap:6px; overflow:auto; min-height:0; }
+.paper-window .paper-head { background:none; border:0; }
+.paper-head button,.queue-tab button {
+  background:none; color:var(--dim); display:inline-flex; align-items:center;
+  justify-content:center; padding:3px; min-width:22px; min-height:24px; border:0; border-radius:6px; font-size:12px;
+}
+.paper-head button:hover,.queue-tab button:hover { color:var(--accent); background:var(--accent-soft); }
+.paper-head .paper-label { flex:1; min-width:0; gap:6px; justify-content:flex-start; color:var(--ink); }
+.paper-label span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.paper-label span::before { content:attr(data-text); }
+.paper-head b,.paper-sort b {
+  flex:none; display:grid; place-items:center; font:12px/1 var(--mono); padding:3px; min-width:18px;
+  border-radius:4px 5px 3px 4px; color:var(--accent); background:var(--accent-soft);
+}
+[data-theme=dark] :is(.paper-head,.paper-sort) b { border-radius:50%; box-shadow:0 0 9px var(--accent-soft); }
+.paper-handle,.paper-sort,.paper-stack .paper-label { cursor:grab; touch-action:none; }
+.paper-sort svg { width:13px; }
+.queue-tab { flex:none; min-height:40px; }
+.queue-tab-text { flex:1; min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; max-height:5.8em; overflow:auto; }
+.queue-tab textarea { flex:1; min-width:0; resize:vertical; color:var(--ink); background:var(--bg); border:1px solid var(--rule); }
+.queue-tab[data-target=true] { border-color:var(--accent); }
+.q-sr { position:absolute; clip-path:inset(100%); width:1px; height:1px; overflow:hidden; }
+.paper-flight { position:fixed; pointer-events:none; z-index:80; overflow:hidden; white-space:nowrap; padding:6px 10px; box-shadow:0 5px 20px #0002; }
+@media (prefers-reduced-motion:no-preference) {
+
+  [data-motion=true] .queue-tab { animation:sheet-in .25s var(--ease) backwards; }
+  .paper-stack[data-motion=true] .paper-head { animation:sheet-in .28s var(--ease); }
+}
+@keyframes sheet-in { from { opacity:0; transform:translateY(10px) scale(.98) rotate(-1deg); } }
+@container (width < 310px) {
+  .paper-stack .paper-head { gap:0; padding-inline:2px; }
+  .paper-stack button[title="独立到桌面"] { display:none; }
+  .paper-stack .paper-label span { display:none; }
+}
+
+.paper-head .paper-handle { order:1; color:var(--weak); }
+.paper-head .paper-handle:hover { color:var(--accent); }
+@container (max-width:350px) {
+  .paper-stack button[title="独立到桌面"] { display:none; }
+}
+@container (max-width:225px) {
+  .composer-top-row .paper-stack { width:110px; bottom:36px; }
+}
+@media(prefers-reduced-motion:reduce) { .composer-tab span { transition:none; } }

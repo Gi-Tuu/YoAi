@@ -115,31 +115,95 @@ function RecordList({ events }: { events: ProcEvent[] }) {
     <div className="process-list">{events.map(event => <ProcessRow key={event.seq} event={event} />)}</div>;
 }
 
+function isToolResultFailed(data: Record<string, unknown>): boolean {
+  const status = String(data.status ?? "").trim().toLowerCase();
+  return data.ok === false || !!data.error ||
+    (!!status && !["ok", "success", "done", "completed", "succeeded", "cached"].includes(status));
+}
+
+type FeedRow =
+  | { kind: "tool"; call: ProcEvent; result?: ProcEvent }
+  | { kind: "result"; result: ProcEvent }
+  | { kind: "event"; event: ProcEvent };
+
+function buildFeedRows(steps: ProcEvent[]): FeedRow[] {
+  const rows: FeedRow[] = [];
+  const openCalls: { rowIndex: number; tool: string }[] = [];
+  for (const event of steps) {
+    if (event.name === "tool_call") {
+      rows.push({ kind: "tool", call: event });
+      openCalls.push({ rowIndex: rows.length - 1, tool: String(event.data.tool ?? "") });
+      continue;
+    }
+    if (event.name === "tool_result") {
+      const tool = String(event.data.tool ?? "");
+      let match = -1;
+      for (let i = openCalls.length - 1; i >= 0; i -= 1) {
+        const open = openCalls[i];
+        if (!open) continue;
+        const row = rows[open.rowIndex];
+        if (open.tool === tool && row?.kind === "tool" && !row.result) { match = i; break; }
+      }
+      const matched = match >= 0 ? openCalls[match] : undefined;
+      if (matched) {
+        const row = rows[matched.rowIndex];
+        if (row?.kind === "tool") row.result = event;
+        openCalls.splice(match, 1);
+        continue;
+      }
+    }
+    rows.push(event.name === "tool_result" ? { kind: "result", result: event } : { kind: "event", event });
+  }
+  return rows;
+}
+
 function ProgressFeed({ events, live }: { events: ProcEvent[]; live: boolean }) {
   const [all, setAll] = useState(false);
   const steps = events.filter(e => EVENT_LABELS[e.name] &&
     !["strategy_selected", "tier_changed", "done"].includes(e.name));
+  const rows = buildFeedRows(steps);
   return <div className="progress-feed">
-    {steps.length > VISIBLE_ROWS && !all &&
-      <button className="process-toggle" onClick={() => setAll(true)}>查看更早的 {steps.length - VISIBLE_ROWS} 条动态</button>}
-    {(all ? steps : steps.slice(-VISIBLE_ROWS)).map(e => {
-      const note = e.data.progressText;
-      const tool = String(e.data.tool ?? "");
+    {rows.length > VISIBLE_ROWS && !all &&
+      <button className="process-toggle" onClick={() => setAll(true)}>查看更早的 {rows.length - VISIBLE_ROWS} 条动态</button>}
+    {(all ? rows : rows.slice(-VISIBLE_ROWS)).map(row => {
+      if (row.kind === "tool") {
+        const call = row.call;
+        const tool = String(call.data.tool ?? "");
+        const action = actions[tool] ?? tool;
+        const note = call.data.progressText;
+        const result = row.result;
+        const failed = result ? isToolResultFailed(result.data) : false;
+        const status = result ? (failed ? "failure" : "done") : "";
+        const title = failed && result?.data.error ? String(result.data.error) : tool;
+        return <div key={call.seq}>
+          {typeof note === "string" && <p>{note}</p>}
+          <div className="progress-action" title={title}>
+            <span aria-hidden="true" className="progress-icon">›_</span>
+            <span className="progress-label">调用工具 {action}</span>
+            {status && <span className="progress-status" data-state={status}>{status}</span>}
+          </div>
+        </div>;
+      }
+      const event = row.kind === "result" ? row.result : row.event;
+      const result = event.name === "tool_result";
+      const failed = result && isToolResultFailed(event.data);
+      const note = event.data.progressText;
+      const tool = String(event.data.tool ?? "");
       const action = actions[tool] ?? tool;
-      const result = e.name === "tool_result";
-      const failed = result && (e.data.ok === false || !!e.data.error);
-      const failoverText = e.name === "model_failover"
-        ? `${String(e.data.from_name ?? e.data.from_id ?? "主供应商")} → ${String(e.data.to_name ?? e.data.to_id ?? "备用供应商")}`
+      const failoverText = event.name === "model_failover"
+        ? `${String(event.data.from_name ?? event.data.from_id ?? "主供应商")} → ${String(event.data.to_name ?? event.data.to_id ?? "备用供应商")}`
         : "";
-      return <div key={e.seq}>
-        {e.name === "tool_call" && typeof note === "string" && <p>{note}</p>}
-        <div className="progress-action" title={tool || failoverText}>
-          <span aria-hidden="true">{result ? failed ? "!" : "↳" : "›_"}</span>
-          {failed ? "工具出错" : EVENT_LABELS[e.name]} {e.name === "model_failover" ? failoverText : action}
+      const label = result ? (failed ? "工具出错" : "工具完成") : EVENT_LABELS[event.name];
+      return <div key={event.seq}>
+        {event.name === "tool_call" && typeof note === "string" && <p>{note}</p>}
+        <div className="progress-action" title={result && failed && event.data.error ? String(event.data.error) : tool || failoverText}>
+          <span aria-hidden="true" className="progress-icon">{result ? failed ? "!" : "↳" : "›_"}</span>
+          <span className="progress-label">{label} {event.name === "model_failover" ? failoverText : action}</span>
+          {result && <span className="progress-status" data-state={failed ? "failure" : "done"}>{failed ? "failure" : "done"}</span>}
         </div>
       </div>;
     })}
-    {live && <div className="progress-current">{steps[steps.length - 1]?.name === "tool_call" ? "正在执行…" : "处理中…"}</div>}
+    {live && <div className="progress-current">{[...events].reverse().find(e => EVENT_LABELS[e.name] && !["strategy_selected", "tier_changed", "done"].includes(e.name))?.name === "tool_call" ? "正在执行…" : "处理中…"}</div>}
   </div>;
 }
 

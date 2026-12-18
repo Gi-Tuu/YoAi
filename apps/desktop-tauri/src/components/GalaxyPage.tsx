@@ -1,78 +1,14 @@
-/** 星球系页：进化档案可视化（对齐旧 PySide6 端 GalaxyView）。
- *  恒星=根节点 · 行星=专家 · 同心轨道=血统深度 · 光晕色=生命周期。
- *  纯 SVG 实现，点击星球查看详情卡。 */
-
-import { useCallback, useEffect, useState } from "react";
+import { BoundaryPage } from "./BoundaryPage";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { GalaxyMap } from "./GalaxyMap";
+import { primaryTag, lineage, states } from "../lib/lineage";
+import "./Galaxy.css";
 import { ipc } from "../lib/ipc";
 import { Collapse } from "./Collapse";
-import { EmptyState } from "./EmptyState";
 import { Notice } from "./Notice";
 import type { ArchiveNode, TrialRecordMsgData, TrialReportMsgData } from "../types/ipc";
 
-const W = 760;
-const H = 520;
-const CX = W / 2;
-const CY = H / 2;
-
-/** 生命周期 → 填充色（纸墨主题语义，对齐旧端 Palette）。 */
-function lifecycleColor(lc: string): string {
-  switch (lc) {
-    case "active": return "var(--lc-active)";
-    case "probation": return "var(--lc-probation)";
-    case "candidate": return "var(--lc-candidate)";
-    case "retired": return "var(--lc-retired)";
-    default: return "var(--dim)";
-  }
-}
-
-function primaryTag(node: ArchiveNode): string {
-  try {
-    const parsed = JSON.parse(node.diff || "{}");
-    if (parsed && typeof parsed.tag === "string" && parsed.tag) return parsed.tag;
-  } catch { /* diff 可能是普通文本 */ }
-  return node.capability_tags.find((t) => t !== "root") || node.capability_tags[0] || "general";
-}
-
-interface Positioned {
-  node: ArchiveNode;
-  x: number;
-  y: number;
-  r: number;
-  ring: boolean;
-}
-
-function layout(nodes: ArchiveNode[]): { planets: Positioned[]; maxDepth: number } {
-  const maxDepth = nodes.reduce((m, n) => Math.max(m, n.depth), 0);
-  const base = Math.min(W, H) * 0.10;
-  const gap = (Math.min(W, H) * 0.30) / Math.max(1, maxDepth);
-  const byDepth = new Map<number, ArchiveNode[]>();
-  for (const n of nodes) {
-    const list = byDepth.get(n.depth) ?? [];
-    list.push(n);
-    byDepth.set(n.depth, list);
-  }
-  const planets: Positioned[] = [];
-  for (const [depth, list] of [...byDepth.entries()].sort((a, b) => a[0] - b[0])) {
-    const radius = base + gap * depth;
-    list.forEach((node, i) => {
-      if (depth === 0) {
-        planets.push({ node, x: CX, y: CY, r: 34, ring: true });
-        return;
-      }
-      const angle = -Math.PI / 2 + (2 * Math.PI * i) / Math.max(1, list.length);
-      planets.push({
-        node,
-        x: CX + radius * Math.cos(angle),
-        y: CY + radius * Math.sin(angle) * 0.78,
-        r: Math.max(12, 22 - depth * 2),
-        ring: false,
-      });
-    });
-  }
-  return { planets, maxDepth };
-}
-
-export function GalaxyPage() {
+export function GalaxyPage({dark=false,weak=0}:{dark?:boolean;weak?:number}={}) {
   const [nodes, setNodes] = useState<ArchiveNode[]>([]);
   const [sel, setSel] = useState<ArchiveNode | null>(null);
   const [loading, setLoading] = useState(true);
@@ -97,6 +33,7 @@ export function GalaxyPage() {
       }
       if (m.type === "trial.state") {
         setTrial(m.trial);
+        setTrialReport(prev=>prev?.trial_id===m.trial.id?prev:null);
         if (m.trial.status === "running") setNotice(`试用已开始：${m.trial.scope}`);
       }
       if (m.type === "trial.report") {
@@ -120,62 +57,91 @@ export function GalaxyPage() {
     return () => { off(); };
   }, []);
 
-  const { planets, maxDepth } = layout(nodes);
-  const base = Math.min(W, H) * 0.10;
-  const gap = (Math.min(W, H) * 0.30) / Math.max(1, maxDepth);
-
+  const [view,setView]=useState<"graph"|"list"|"boundary">("graph");
+  const [query,setQuery]=useState("");
+  const [state,setState]=useState("");
+  const [focus,setFocus]=useState("");
+  const [batch,setBatch]=useState<string[]>([]);
+  const {scope,matches,groups,byId}=useMemo(()=>lineage(nodes,query,state,focus),[nodes,query,state,focus]);
+  const members=batch.flatMap(id=>byId.get(id)??[]);
+  const open=!!sel||members.length>1;
+  const select=useCallback((items:ArchiveNode[])=>{
+    setSel(items.length===1?items[0]!:null);
+    setBatch(items.length>1?items.map(n=>n.id):[]);
+  },[]);
+  const clear=()=>{setQuery("");setState("");setFocus("");select([])};
+  function follow(node:ArchiveNode){
+    setFocus(node.id);setQuery("");setState("");setView("graph");select([]);
+  }
+  useEffect(()=>{
+    const escape=(e:KeyboardEvent)=>{if(e.key==="Escape"&&!e.defaultPrevented && !(e.target instanceof HTMLInputElement))select([])};
+    window.addEventListener("keydown",escape);
+    return ()=>window.removeEventListener("keydown",escape);
+  },[select]);
+  const focusNode=byId.get(focus);
+  const counts=focusNode?nodes.filter(n=>scope.has(n.id)):nodes;
+  const countsByState=Object.keys(states).map(key=>[key,counts.filter(n=>n.lifecycle===key).length] as const);
   return (
-    <div className="galaxy-page">
-      <div className="galaxy-canvas-wrap">
-        <svg className="galaxy-svg" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="xMidYMid meet">
-          {/* 轨道（虚线椭圆） */}
-          {Array.from({ length: maxDepth }, (_, i) => {
-            const r = base + gap * (i + 1);
-            return (
-              <ellipse key={i} cx={CX} cy={CY} rx={r} ry={r * 0.78}
-                       className="galaxy-orbit" />
-            );
-          })}
-          {/* 无节点时画淡淡的核心 */}
-          {planets.length === 0 && (
-            <circle cx={CX} cy={CY} r={20} className="galaxy-star" opacity={0.3} />
-          )}
-          {/* 星球 */}
-          {planets.map(({ node, x, y, r, ring }) => (
-            <g key={node.id} transform={`translate(${x},${y})`}
-               className={`galaxy-planet lc-${node.lifecycle} ${sel?.id === node.id ? "selected" : ""}`}
-               onClick={() => setSel(node)} role="button" tabIndex={0}>
-              {node.lifecycle === "active" && (
-                <circle r={r + 7} className="galaxy-glow" />
-              )}
-              <circle r={r} className="galaxy-body" fill={lifecycleColor(node.lifecycle)} />
-              {ring && <ellipse rx={r + 13} ry={(r + 13) * 0.32} className="galaxy-ring" />}
-              <text y={r + 13} className="galaxy-label">{node.name}</text>
-            </g>
-          ))}
-        </svg>
-        <button className="ghost galaxy-refresh" onClick={refresh}>
-          {loading ? "载入中…" : "↻ 刷新星图"}
-        </button>
-        <div className="galaxy-legend">
-          生命周期：● <span className="lc lc-active">active 运行中</span> ·
-          ● <span className="lc lc-probation">probation 试用</span> ·
-          ● <span className="lc lc-candidate">candidate 候选</span> ·
-          ● <span className="lc lc-retired">retired 已退役</span>
-          <div className="galaxy-sub">恒星=根节点 · 行星=专家 · 轨道=血统 · 光晕=生命周期</div>
+    <div className="galaxy-page" data-dark={dark}>
+      <header className="atlas-header">
+        <h2>进化谱系</h2>
+        <div className="atlas-switch">
+          <button aria-pressed={view==="graph"} onClick={()=>setView("graph")}>{dark?"星系":"古树"}</button>
+          <button aria-pressed={view==="list"} onClick={()=>setView("list")}>列表</button>
+          <button aria-pressed={view==="boundary"} onClick={()=>setView("boundary")}>能力边界{weak>0?" · "+weak:""}</button>
         </div>
+        {view!=="boundary"&&<>
+        <input type="search" aria-label="搜索进化节点" placeholder="搜索名称、能力或 ID" value={query}
+          onChange={e=>{setQuery(e.target.value);select([])}}/>
+        <button className="atlas-refresh" aria-label="刷新谱系" title="刷新谱系" onClick={refresh}>↻</button></>}
+      </header>
+      {view==="boundary"?<BoundaryPage/>:<>
+      <div className="atlas-states">
+        {[["",counts.length] as const,...countsByState].map(([key,count])=>
+          <button key={key} aria-pressed={state===key} onClick={()=>{setState(state===key?"":key);select([])}}>
+            {key&&<i className={"lc-"+key}/>}{states[key]||"全部"} <small>{count}</small>
+          </button>)}
       </div>
-
-      <aside className="galaxy-detail">
-        {notice && <Notice onClose={() => setNotice("")}>{notice}</Notice>}
-        <div className="comms-label">节点详情</div>
-        {!sel && <EmptyState text="点击一颗星球查看专家节点详情…" />}
+      {focusNode&&<div className="atlas-focus">当前谱系　{focusNode.name}<button onClick={clear}>返回全图 ×</button></div>}
+      {notice&&<Notice onClose={()=>setNotice("")}>{notice}</Notice>}
+      <div className="atlas-content" data-open={open}>
+        <section className="atlas-stage">
+          {!matches.length?<div className="atlas-empty">
+            <p>{loading?"载入进化档案…":nodes.length?"没有匹配的节点":"暂无进化档案"}</p>
+            {!!nodes.length&&<button onClick={clear}>清除筛选</button>}
+          </div>:view==="graph"?
+            <GalaxyMap groups={groups} matches={matches} dark={dark} selected={sel?.id??members[0]?.id??""} select={select}/>:
+            <div className="atlas-list">
+              <div className="atlas-row"><span>名称 / ID</span><span>状态</span><span>能力</span><span>父节点</span><span>证据</span></div>
+              {matches.map(n=><button key={n.id} className="atlas-row" aria-pressed={sel?.id===n.id} onClick={()=>select([n])}>
+                <span>{n.name}<small>{n.id}</small></span>
+                <span>{states[n.lifecycle]||n.lifecycle}</span>
+                <span>{primaryTag(n)}</span><span>{byId.get(n.parent_id)?.name||n.parent_id||"—"}</span><span>{n.evidence_count}</span>
+              </button>)}
+            </div>}
+          {view==="graph"&&!!matches.length&&<div className="atlas-foot">
+            {loading?"刷新中…":matches.length+" 个节点"}{groups.some(g=>g.length>1)?" · 同类候选已合并":""}
+            <span>　拖动平移 · 滚轮缩放</span>
+          </div>}
+        </section>
+        {open&&<aside className="galaxy-detail" key={sel?.id||batch[0]}>
+          <header>
+            {sel&&members.length>1?<button onClick={()=>setSel(null)}>‹ 候选组</button>:<b>{sel?"节点详情":"同类候选 · "+members.length}</b>}
+            <button aria-label="关闭节点详情" onClick={()=>select([])}>×</button>
+          </header>
+          {!sel&&members.map(n=><button key={n.id} className="atlas-member" onClick={()=>setSel(n)}>
+            {n.name}<small>{n.id} · v{n.version} · {n.evidence_count} 条证据</small>
+          </button>)}
+          {sel&&<div className="atlas-tools">
+            <button onClick={()=>follow(sel)}>聚焦这条谱系</button>
+            {byId.has(sel.parent_id)&&<button onClick={()=>{clear();select([byId.get(sel.parent_id)!]);setView("graph")}}>查看父节点</button>}
+          </div>}
         {sel && (
           <div className="node-detail">
             <Collapse title="身份" defaultOpen>
               <div className="node-line"><b>{sel.name}</b></div>
               <div className="node-line">ID：{sel.id}　版本：v{sel.version}</div>
-              <div className="node-line">生命周期：<span className={`lc lc-${sel.lifecycle}`}>{sel.lifecycle}</span></div>
+              <div className="node-line">生命周期：<span className={`lc lc-${sel.lifecycle}`}>{states[sel.lifecycle]||sel.lifecycle}</span></div>
               {sel.lifecycle === "candidate" && (
                 <button type="button" className="boundary-trigger"
                         title="用 held-out validation 证据做 child/parent 成对验证；不晋升"
@@ -197,7 +163,7 @@ export function GalaxyPage() {
                         查看试用报告
                       </button>
                       <button type="button" className="boundary-trigger"
-                              disabled={!trialReport?.passed}
+                              disabled={!trialReport?.passed || trialReport.trial_id!==trial.id}
                               onClick={() => void ipc.approveActive(trial.id, "本机所有者", "人工批准")}>
                         批准晋升 active
                       </button>
@@ -279,7 +245,8 @@ export function GalaxyPage() {
             </Collapse>
           </div>
         )}
-      </aside>
+      </aside>}
+      </div></>}
     </div>
   );
 }

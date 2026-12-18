@@ -28,3 +28,28 @@ def test_windows_tray_icon_keeps_handle_and_sets_icon():
     assert "builder.icon(icon.clone())" in lib_rs
     assert "let _ = TrayIconBuilder" not in lib_rs
     assert ".show_menu_on_left_click(false)" in lib_rs
+
+
+def test_windows_nsis_hook_restores_shortcuts_on_update():
+    cfg = json.loads(
+        (ROOT / "apps" / "desktop-tauri" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
+    )
+    nsis = cfg["bundle"]["windows"]["nsis"]
+    hook = nsis["installerHooks"]
+    hook_path = ROOT / "apps" / "desktop-tauri" / "src-tauri" / hook
+    assert hook_path.exists(), f"NSIS hook 不存在：{hook_path}"
+    content = hook_path.read_text(encoding="utf-8")
+    # 自动更新用 /P /UPDATE 静默安装时，Tauri 模板默认跳过快捷方式创建；
+    # 必须在 POSTINSTALL 主动补齐桌面和开始菜单快捷方式。
+    assert "NSIS_HOOK_POSTINSTALL" in content
+    assert "$DESKTOP" in content
+    assert "$SMPROGRAMS" in content
+
+
+def test_release_bundle_syncs_computer_control_dependencies():
+    script = (
+        ROOT / "apps" / "desktop-tauri" / "scripts" / "build-release.ps1"
+    ).read_text(encoding="utf-8")
+    assert "Sync-BundledRuntimeDeps" in script
+    for token in ("PIL", "uiautomation", "comtypes"):
+        assert token in script

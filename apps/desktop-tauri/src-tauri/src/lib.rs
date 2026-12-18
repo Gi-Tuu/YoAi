@@ -7,7 +7,7 @@ mod workbench;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -772,9 +772,57 @@ fn export_diagnostics(
     Ok(path.to_string_lossy().into_owned())
 }
 
+// Only acknowledge a pending OS/tray request. A stalled webview must never block exit.
+static CLOSE_SERIAL: AtomicU32 = AtomicU32::new(1);
+static PENDING_CLOSE: AtomicU32 = AtomicU32::new(0);
+
+fn complete_close(app: &tauri::AppHandle, ticket: u32) {
+    if ticket == 0 || PENDING_CLOSE.compare_exchange(ticket, 0, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        return;
+    }
+    if ticket & 1 == 1 {
+        QUITTING.store(true, Ordering::SeqCst);
+        shutdown_runtime(&app.state::<RuntimeState>());
+        app.exit(0);
+    } else if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+}
+
+#[tauri::command]
+fn finish_window_motion(window: tauri::WebviewWindow, ticket: u32) {
+    if window.label() == "main" {
+        complete_close(window.app_handle(), ticket);
+    }
+}
+
+fn request_close(app: &tauri::AppHandle, quit: bool) {
+    let ticket = (CLOSE_SERIAL.fetch_add(1, Ordering::SeqCst) << 1) | u32::from(quit);
+    // An explicit tray quit can supersede a pending hide.
+    if quit {
+        PENDING_CLOSE.store(ticket, Ordering::SeqCst);
+    } else if PENDING_CLOSE.compare_exchange(0, ticket, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        return;
+    }
+    let visible = app.get_webview_window("main").is_some_and(|w|
+        w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true));
+    if !visible || app.emit_to("main", "window://gather", ticket).is_err() {
+        complete_close(app, ticket);
+        return;
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1250));
+        complete_close(&handle, ticket);
+    });
+}
+
 /// 从托盘/单实例唤回主窗：先取消最小化再显示并聚焦，隐藏到后台后可正常恢复。
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        if !window.is_visible().unwrap_or(true) {
+            let _ = window.emit_to("main", "window://awaken", ());
+        }
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -805,6 +853,7 @@ pub fn run() {
                     "v": 1, "type": "error", "stage": "startup", "message": e
                 }));
             }
+            workbench::prewarm(app.handle().clone());
             create_overlay_windows(app.handle());
             // 托盘图标：必须显式设置图标并持有 TrayIcon 句柄（TrayIcon 是引用计数的，
             // 构建后立刻丢弃会导致图标被立即移除；没有图标的托盘在 Windows 上不可见）。
@@ -821,11 +870,7 @@ pub fn run() {
                             .menu(&menu)
                             .show_menu_on_left_click(false)
                             .on_menu_event(|app, event| match event.id().as_ref() {
-                                "quit" => {
-                                    QUITTING.store(true, Ordering::SeqCst);
-                                    shutdown_runtime(&app.state::<RuntimeState>());
-                                    app.exit(0);
-                                }
+                                "quit" => request_close(app, true),
                                 "show" => show_main_window(app),
                                 _ => {}
                             })
@@ -873,15 +918,7 @@ pub fn run() {
                         .try_state::<DesktopPrefs>()
                         .map(|prefs| prefs.close_to_tray.load(Ordering::SeqCst))
                         .unwrap_or(true);
-                    if close_to_tray {
-                        let _ = window.hide();
-                    } else {
-                        QUITTING.store(true, Ordering::SeqCst);
-                        if let Some(state) = window.try_state::<RuntimeState>() {
-                            shutdown_runtime(&state);
-                        }
-                        window.app_handle().exit(0);
-                    }
+                    request_close(window.app_handle(), !close_to_tray);
                 }
                 tauri::WindowEvent::Destroyed => {
                     if let Some(id) = window.label().strip_prefix("panel-") {
@@ -904,6 +941,7 @@ pub fn run() {
             runtime_status,
             get_autostart,
             set_autostart,
+            finish_window_motion,
             get_close_behavior,
             set_close_behavior,
             data_directory,

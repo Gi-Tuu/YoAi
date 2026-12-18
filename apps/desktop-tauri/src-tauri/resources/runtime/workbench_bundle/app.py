@@ -21,6 +21,7 @@ import threading
 import time
 import webbrowser
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
@@ -1673,12 +1674,21 @@ def build_traffic_payload() -> dict:
     token = cfg.get("token") or ""
     repos = cfg.get("repos") or []
     snaps = mod.load_snapshots()
+    fetched: dict = {}
+    if repos:
+        def fetch_one(full: str):
+            try:
+                return ("ok", mod.fetch_repo(full, token))
+            except Exception as exc:  # noqa: BLE001
+                return ("err", str(exc)[:160])
+        with ThreadPoolExecutor(max_workers=min(8, len(repos))) as pool:
+            for full, result in zip(repos, pool.map(fetch_one, repos)):
+                fetched[full] = result
     out = []
     for full in repos:
-        try:
-            raw = mod.fetch_repo(full, token)
-        except Exception as exc:  # noqa: BLE001
-            out.append({"name": full, "error": str(exc)[:160]})
+        status, raw = fetched.get(full, ("err", "未取到数据"))
+        if status == "err":
+            out.append({"name": full, "error": str(raw)[:160]})
             continue
         repo = raw.get("repo") or {}
         v = mod.views_summary(raw)
@@ -1755,20 +1765,78 @@ def build_traffic_payload() -> dict:
     return {"at": time.strftime("%H:%M:%S"), "repos": out}
 
 
-def traffic_cached() -> dict:
-    now = time.time()
-    with _TRAFFIC_LOCK:
-        if _TRAFFIC_CACHE["data"] and now - _TRAFFIC_CACHE["at"] < CACHE_SECONDS:
-            d = dict(_TRAFFIC_CACHE["data"])
-            d["cached"] = True
-            return d
+TRAFFIC_DISK_CACHE = DATA_DIR / "traffic-cache.json"
+_TRAFFIC_REFRESHING = False
+
+
+def load_traffic_disk_cache():
+    try:
+        data = json.loads(TRAFFIC_DISK_CACHE.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("repos"), list):
+            return data
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def save_traffic_disk_cache(data: dict) -> None:
+    try:
+        tmp = TRAFFIC_DISK_CACHE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, TRAFFIC_DISK_CACHE)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def traffic_refresh() -> dict:
     data = build_traffic_payload()
+    save_traffic_disk_cache(data)
     with _TRAFFIC_LOCK:
         _TRAFFIC_CACHE["data"] = data
         _TRAFFIC_CACHE["at"] = time.time()
     d = dict(data)
     d["cached"] = False
     return d
+
+
+def refresh_traffic_async() -> None:
+    global _TRAFFIC_REFRESHING
+    with _TRAFFIC_LOCK:
+        if _TRAFFIC_REFRESHING:
+            return
+        _TRAFFIC_REFRESHING = True
+
+    def run():
+        global _TRAFFIC_REFRESHING
+        try:
+            traffic_refresh()
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            with _TRAFFIC_LOCK:
+                _TRAFFIC_REFRESHING = False
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def traffic_cached() -> dict:
+    now = time.time()
+    with _TRAFFIC_LOCK:
+        if _TRAFFIC_CACHE["data"] is None:
+            disk = load_traffic_disk_cache()
+            if disk:
+                _TRAFFIC_CACHE["data"] = disk
+                _TRAFFIC_CACHE["at"] = 0.0
+        if _TRAFFIC_CACHE["data"] and now - _TRAFFIC_CACHE["at"] < CACHE_SECONDS:
+            d = dict(_TRAFFIC_CACHE["data"])
+            d["cached"] = True
+            return d
+        stale = dict(_TRAFFIC_CACHE["data"]) if _TRAFFIC_CACHE["data"] else None
+    if stale is not None:
+        stale["cached"] = True
+        refresh_traffic_async()
+        return stale
+    return traffic_refresh()
 
 
 _STAR_CACHE: dict = {}
@@ -2648,7 +2716,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._file(f, "image/png")
         if path == "/api/traffic":
             try:
-                return self._json(build_traffic_payload() if force else traffic_cached())
+                return self._json(traffic_refresh() if force else traffic_cached())
             except Exception as exc:  # noqa: BLE001
                 return self._json({"error": str(exc)[:240]}, 500)
         if path == "/api/traffic/config":

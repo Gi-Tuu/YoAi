@@ -692,6 +692,39 @@ class Runtime:
                 ))
                 return
 
+            if typ == "model.fingerprint_run":
+                # 测指纹：裸 API 固定探针 + 本地基线/历史；不落盘 key、不影响当前生效配置
+                from yoai.model_fingerprint import run_fingerprint
+                patch = {k: cmd.get(k, "") for k in
+                         ("backend", "base_url", "api_key", "model", "context_window")}
+                headers = cmd.get("headers") or {}
+                patch["headers"] = headers if isinstance(headers, dict) else {}
+                pid = str(cmd.get("provider_id", "") or "")
+                patch["api_key"] = cfg.resolve_key(pid, patch["api_key"])
+                result = await asyncio.to_thread(
+                    run_fingerprint, patch, _data_dir(),
+                    provider_id=pid,
+                    provider_name=str(cmd.get("provider_name", "") or ""),
+                    samples=cmd.get("samples", 1),
+                )
+                await self.send(model_config_ack(
+                    message=str(result.get("message") or "指纹测量完成"),
+                    config=self._model_config_view(cfg),
+                    fingerprint=result,
+                ))
+                return
+
+            if typ == "model.fingerprint_baseline":
+                from yoai.model_fingerprint import set_fingerprint_baseline
+                key = str(cmd.get("key", "") or "")
+                snapshot_id = str(cmd.get("snapshot_id", "") or "")
+                set_fingerprint_baseline(_data_dir(), key, snapshot_id)
+                await self.send(model_config_ack(
+                    message="已将本次指纹结果设为基线",
+                    config=self._model_config_view(cfg),
+                ))
+                return
+
             # model.config_set
             patch = {k: cmd.get(k, "") for k in
                      ("backend", "base_url", "api_key", "model", "context_window")}
@@ -2438,7 +2471,8 @@ class Runtime:
                 await self.send(mcp_state(status=self.mcp_manager.status()))
         elif typ in ("model.config_get", "model.config_set", "model.config_test",
                      "model.provider_switch", "model.provider_delete",
-                     "model.routing_set", "model.drill_failover"):
+                     "model.routing_set", "model.drill_failover",
+                     "model.fingerprint_run", "model.fingerprint_baseline"):
             await self._handle_model_config(typ, cmd)
         elif typ == "rsi.meta_status":
             if self.meta_evolution is None:

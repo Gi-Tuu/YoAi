@@ -1,7 +1,9 @@
+import { Glyph, QueueContext, type QueueAction, flyPaper } from "./components/Queue";
 import { usePagePulse, type PageId } from "./components/PagePulse";
 import { FinalAnswer } from "./components/FinalAnswer";
 import { OrbitScroll } from "./components/OrbitScroll";
 import { WorkScene } from "./components/ChatDetails";
+import { isWorkspace, savedPins, pinKey, type Destination } from "./lib/sidebar";
 import { SettingsGear, SettingsPage } from "./components/SettingsPage";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { useUpdater } from "./lib/useUpdater";
@@ -24,10 +26,11 @@ import { CONVERSATION_DRAG_MIME, hasDroppableText, readDroppedText } from "./lib
 import { useTaskStream, type RunState } from "./hooks/useTaskStream";
 import { ProcessPanel, formatDuration } from "./components/ProcessPanel";
 import { ComposerEditor, type ComposerEditorHandle } from "./components/ComposerEditor";
+import { MiniComposer } from "./components/MiniComposer";
 import { Markdown } from "./components/Markdown";
 import { usePanelHost } from "./lib/panels";
 import { ToolDock } from "./components/ToolDock";
-import { ProjectPanel } from "./components/ProjectPanel";
+import { ProjectPanel, Shortcuts } from "./components/ProjectPanel";
 import { Artifacts, Changes } from "./components/FileChanges";
 import { shrinkWindow, restoreWindow } from "./lib/capsuleWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -35,13 +38,7 @@ import { WindowControls } from "./components/WindowControls";
 import { InkSun } from "./components/InkSun";
 import { CommsPage } from "./components/CommsPage";
 import { GalaxyPage } from "./components/GalaxyPage";
-import { BoundaryPage } from "./components/BoundaryPage";
-import { UsagePage } from "./components/UsagePage";
-import { McpPage } from "./components/McpPage";
-import { SkillPage } from "./components/SkillPage";
-import { MetaPage } from "./components/MetaPage";
 import { SchedulerPage } from "./components/SchedulerPage";
-import { ModelConfigPage } from "./components/ModelConfigPage";
 import { InterruptedBanner } from "./components/InterruptedBanner";
 import { ModalConfirm, ModalInput } from "./components/Dialog";
 import { MessageActions } from "./components/MessageActions";
@@ -269,44 +266,6 @@ function useTheme() {
 }
 
 
-/** 目录页：功能按「卷」归档，新功能进卷内，不再往侧栏加一条。 */
-const VOLUMES: { id: string; name: string; items: { id: PageId; label: string; hint: string }[] }[] = [
-  { id: "gao", name: "会话与任务", items: [
-    { id: "chat", label: "对话", hint: "我的对话" },
-    { id: "usage", label: "用量", hint: "运行观察与成本" },
-  ] },
-  { id: "ji", name: "记忆与进化", items: [
-    { id: "galaxy", label: "星球", hint: "进化谱系" },
-    { id: "meta", label: "元策略", hint: "元策略" },
-    { id: "boundary", label: "边界", hint: "能力边界看板" },
-  ] },
-  { id: "qi", name: "工具与模型", items: [
-    { id: "mcp", label: "MCP", hint: "MCP 扩展" },
-    { id: "skill", label: "技能", hint: "技能包" },
-    { id: "model", label: "模型", hint: "模型配置" },
-  ] },
-  { id: "xu", name: "自动化与通讯", items: [
-    { id: "schedule", label: "定时", hint: "定时任务" },
-    { id: "comms", label: "通讯", hint: "通讯" },
-  ] },
-];
-
-/** 默认只展开「卷一」，其余折叠成一行索引（条目仍在、仍可点）。 */
-const DEFAULT_FOLD: Record<string, boolean> = { ji: true, qi: true, xu: true };
-
-function useFold() {
-  const [folded, setFolded] = useState<Record<string, boolean>>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem("yoai-toc-fold") ?? "null");
-      if (saved && typeof saved === "object") return saved as Record<string, boolean>;
-    } catch { /* 坏值回落默认 */ }
-    return DEFAULT_FOLD;
-  });
-  useEffect(() => { localStorage.setItem("yoai-toc-fold", JSON.stringify(folded)); }, [folded]);
-  const toggle = useCallback((id: string) => setFolded((prev) => ({ ...prev, [id]: !prev[id] })), []);
-  return [folded, toggle] as const;
-}
-
 interface QueuedMessage {
   id: string;
   text: string;
@@ -316,9 +275,11 @@ interface QueuedMessage {
 export default function App() {
   const [msgs, setMsgs] = useState<RuntimeMsg[]>([]);
   const [revealId, setRevealId] = useState("");
-  const [motion] = useState(() => localStorage.getItem("yoai-chat-motion") !== "off");
+  const [motion,setMotion] = useState(() => localStorage.getItem("yoai-chat-motion") !== "off");
   const [input, setInput] = useState("");
   const [pending, setPending] = useState<QueuedMessage[]>([]);
+  const [queueSlot,setQueueSlot] = useState<HTMLDivElement|null>(null);
+  const [paused,setPaused] = useState(false);
   const [queueBurst, setQueueBurst] = useState(0);
   const [editingQueuedId, setEditingQueuedId] = useState<string | null>(null);
   const [editingQueuedText, setEditingQueuedText] = useState("");
@@ -336,9 +297,15 @@ export default function App() {
   const savedWindow = useRef<Awaited<ReturnType<typeof shrinkWindow>> | null>(null);
   const changingWindow = useRef(false);
   const [page, setPage] = useState<PageId>("chat");
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [panelCovered, setPanelCovered] = useState(false);   // 对话被放大的工作面板盖住
+  const [settingsTarget,openSettings]=useState<Destination|null>(null);
+  const settingsOpen=settingsTarget!==null;
   const { begin: pulse, layer: pulseLayer } = usePagePulse();
-  const [folded, toggleFold] = useFold();
+  const [pins,setPins]=useState(savedPins);
+  const togglePin=useCallback((id:Destination)=>{
+    setPins(old=>old.includes(id)?old.filter(item=>item!==id):[...old,id]);
+  },[]);
+  useEffect(()=>{localStorage.setItem(pinKey,JSON.stringify(pins))},[pins]);
   const [snap, setSnap] = useState<SnapshotMsg | null>(null);
   const [interrupted, setInterrupted] = useState<InterruptedTurn[]>([]);   // S5-2 上次被打断的轮次
   const [checkpoints, setCheckpoints] = useState<CheckpointItem[]>([]);   // 失败/超时断点，可继续执行
@@ -349,7 +316,6 @@ export default function App() {
   const [commandPulse, setCommandPulse] = useState(0);
   const [commandTabPulling, setCommandTabPulling] = useState(false);
   const commandPullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [sessionsOpen, setSessionsOpen] = useState(false);
   const [dialog, setDialog] = useState<
     | { kind: "rename"; sessionId: string; initial: string }
     | { kind: "delete"; sessionId: string; name: string }
@@ -399,6 +365,7 @@ export default function App() {
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const contextBarRef = useRef<HTMLButtonElement>(null);
   const composerRef = useRef<ComposerEditorHandle | null>(null);
+  const miniActiveRef = useRef(false);
   const commandMatches = matchSlashCommands(input);
   const stickBottomRef = useRef(true);   // 用户是否在底部（主动上滚则暂停自动跟随）
   // 每个会话离开时的滚动位置：切回会话/从别的页面回到对话时原样恢复
@@ -415,6 +382,12 @@ export default function App() {
     for (const a of removed) {
       void ipc.removeAttachment(a.id).catch((e) => setErr(String(e)));
     }
+  }, []);
+
+  // 悬浮简化输入条用纯文本 textarea：删掉附件标记时同步移除 runtime 附件。
+  const onMiniComposerChange = useCallback((text: string) => {
+    setInput(text);
+    attachmentsRef.current = attachmentsRef.current.filter((a) => text.includes(`[附件：${a.name}]`));
   }, []);
 
   // 滚动跟随：内容变化/切会话/发消息时滚底；用户主动上滚时不打扰
@@ -479,7 +452,14 @@ export default function App() {
       if (m.type === "error" && (m.stage === "startup" || (m.stage === "protocol" && !m.run_id))) setErr(m.message);
       if (m.type === "attachment.ready") {
         attachmentsRef.current = [...attachmentsRef.current, m.attachment];
-        composerRef.current?.insertAttachment(m.attachment);
+        if (miniActiveRef.current) {
+          setInput((prev) => {
+            const sep = prev && !/\s$/.test(prev) ? " " : "";
+            return `${prev}${sep}[附件：${m.attachment.name}]`;
+          });
+        } else {
+          composerRef.current?.insertAttachment(m.attachment);
+        }
       }
       if (m.type === "message.updated") {
         setToast(m.kind === "retract" ? "已撤回该提问及其回答" :
@@ -566,6 +546,7 @@ export default function App() {
           setRevealId("");
           resetRuns();
           setPending([]);
+          setPaused(false);
           setEditingQueuedId(null);
           setEditingQueuedText("");
         }
@@ -583,7 +564,22 @@ export default function App() {
     restoreChatScroll();
   }, [page, floating, snap?.current_id, restoreChatScroll]);
 
-  const startTurn = useCallback((value: string, animate = true) => {
+  // 放大某个工作面板时会盖住对话区与主输入框，此时记录“对话被覆盖”，交给悬浮简化输入条接管。
+  useEffect(() => {
+    if (page !== "chat" || floating) { setPanelCovered(false); return; }
+    const workspace = document.querySelector<HTMLElement>(".main-col > .chat-layout .workspace");
+    if (!workspace) { setPanelCovered(false); return; }
+    const sync = () => setPanelCovered(!!workspace.querySelector('.ws-panel[data-max="true"]:not([hidden])'));
+    sync();
+    if (typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(sync);
+    observer.observe(workspace, {
+      subtree: true, childList: true, attributes: true, attributeFilter: ["data-max", "hidden"],
+    });
+    return () => observer.disconnect();
+  }, [page, floating]);
+
+  const startTurn = useCallback((value: string, animate = true, origin?:DOMRect) => {
     setRevealId("");
     const fly = animate && motion ? prepareFlight() : undefined;
     const taskId = newId("t"); const runId = newId("r");
@@ -594,6 +590,7 @@ export default function App() {
       scrollToBottom(true);
       const target = chatScrollRef.current?.querySelector<HTMLElement>(`[data-turn="${runId}"] .user-msg`);
       if (target) fly?.(target);
+      if (target && origin && motion) flyPaper(origin,target,value);
     });
     return ipc.startTask(taskId, runId, value).catch(error => {
       setErr(String(error));
@@ -611,7 +608,12 @@ export default function App() {
       `[附件：${a.name}]\n${a.content.trim() || "(二进制附件，已登记到本地，内容未抽取)"}`
     ).join("\n\n");
     const payload = !slash && attachmentBlock ? `${text}\n\n${attachmentBlock}` : text;
-    if (working) {
+    if (working || pending.length) {
+      const origin = motion ? document.querySelector(".composer-editor")?.getBoundingClientRect() : null;
+      if(origin) requestAnimationFrame(()=>{
+        const dest=document.querySelector<HTMLElement>(".paper-head");
+        if(dest) flyPaper(origin,dest,text);
+      });
       setPending(prev => [...prev, { id: newId("q"), text, payload }]);
       if (busy) setQueueBurst(n => n + 1);
     } else {
@@ -620,58 +622,49 @@ export default function App() {
     composerRef.current?.clear();
     attachmentsRef.current = [];
     setInput("");
-  }, [input, ready, working, busy, startTurn]);
+  }, [input, ready, working, busy, startTurn, pending.length, motion]);
 
-  // 当前轮次结束后，自动把页签队列里的第一条真正发出去
-  useEffect(() => {
-    if (working || pending.length === 0) return;
-    const next = pending[0]!;
-    setPending(prev => prev.filter(item => item.id !== next.id));
-    if (editingQueuedId === next.id) {
-      setEditingQueuedId(null);
-      setEditingQueuedText("");
-    }
-    void startTurn(next.payload, false);
-  }, [working, pending, editingQueuedId, startTurn]);
-
-  const removeQueued = useCallback((id: string) => {
-    setPending(prev => prev.filter(item => item.id !== id));
-    if (editingQueuedId === id) {
-      setEditingQueuedId(null);
-      setEditingQueuedText("");
-    }
-  }, [editingQueuedId]);
-
-  const beginEditQueued = useCallback((item: QueuedMessage) => {
-    setEditingQueuedId(item.id);
-    setEditingQueuedText(item.text);
-  }, []);
-
-  const commitEditQueued = useCallback((id: string) => {
-    const nextText = editingQueuedText.trim();
-    if (nextText) {
-      setPending(prev => prev.map(item => item.id === id
-        ? { ...item, text: nextText, payload: nextText } : item));
-    }
-    setEditingQueuedId(null);
-    setEditingQueuedText("");
-  }, [editingQueuedText]);
-
-  const sendQueuedNow = useCallback((id: string) => {
-    const item = pending.find(q => q.id === id);
-    if (!item) return;
-    setPending(prev => prev.filter(q => q.id !== id));
-    if (editingQueuedId === id) {
-      setEditingQueuedId(null);
-      setEditingQueuedText("");
-    }
-    const previous = runningRun;
-    void startTurn(item.payload, false).then(() => {
-      if (previous) {
-        return ipc.cancelTask(previous.taskId, previous.runId).catch(e => setErr(String(e)));
-      }
+  const dispatchQueued = useCallback((item:QueuedMessage, interrupt=false) => {
+    const row = document.querySelector<HTMLElement>(`[data-queue-id="${item.id}"]`);
+    const origin = (row?.offsetWidth ? row : document.querySelector(".paper-head"))?.getBoundingClientRect();
+    setPending(prev=>prev.filter(q=>q.id!==item.id));
+    void startTurn(item.payload,false,origin).then(()=>{
+      if(interrupt && runningRun) void ipc.cancelTask(runningRun.taskId,runningRun.runId).catch(e=>setErr(String(e)));
     });
-  }, [pending, editingQueuedId, runningRun, startTurn]);
+  },[runningRun,startTurn]);
+
+  // 只有主窗负责出队。编辑期间冻结自动发送，附件原文不进入独立窗口。
+  useEffect(()=>{
+    if(!working && !paused && !editingQueuedId && pending[0]) dispatchQueued(pending[0]);
+  },[working,paused,editingQueuedId,pending,dispatchQueued]);
+  const queueView=useMemo(()=>({
+    items:pending.map(({id,text})=>({id,text})),paused,editing:editingQueuedId,draft:editingQueuedText,motion
+  }),[pending,paused,editingQueuedId,editingQueuedText,motion]);
+  const queueAction=(action:QueueAction)=>{
+    if(action.kind==="pause"){setPaused(action.value);return;}
+    const item=pending.find(q=>q.id===action.id);
+    if(!item)return;
+    switch(action.kind){
+      case "move":
+        setPending(prev=>{
+          const next=prev.filter(q=>q.id!==item.id);
+          next.splice(Math.max(0,action.to),0,item);
+          return next;
+        });return;
+      case "edit": setEditingQueuedId(item.id);setEditingQueuedText(item.text);return;
+      case "draft": if(editingQueuedId===item.id)setEditingQueuedText(action.text);return;
+      case "save":{
+        const text=action.text.trim();
+        if(!text || editingQueuedId!==item.id)return;
+        setPending(prev=>prev.map(q=>q.id===item.id?{...q,text,payload:text+q.payload.slice(q.text.length)}:q));
+        break;
+      }
+      case "remove":setPending(prev=>prev.filter(q=>q.id!==item.id));break;
+      case "now":dispatchQueued(item,true);break;
+    }
+    if(action.kind==="remove" && pending.length===1)setPaused(false);
+    if(editingQueuedId===item.id){setEditingQueuedId(null);setEditingQueuedText("");}
+  };
 
   // 对话文本拖拽：选中文字后拖到输入区，插入到光标处（无光标时接在末尾）
   const onChatDragStart = useCallback((e: ReactDragEvent<HTMLDivElement>) => {
@@ -859,7 +852,6 @@ export default function App() {
   const lastAssistantIdx = history.reduce((acc, row, i) => (row.role === "assistant" ? i : acc), -1);
   const sessions = snap?.sessions ?? [];
   const projectName = (id?: string) => snap?.projects?.find(p => p.id === id)?.name;
-  const currentProject = projectName(sessions.find(s => s.id === snap?.current_id)?.project_id);
 
   const navigate = (next: PageId, source?: HTMLElement) => {
     if (page === "chat" && next !== "chat") saveChatScroll();
@@ -867,7 +859,6 @@ export default function App() {
     setPage(next);
   };
   const enterSession = (id: string, source?: HTMLElement, request = () => ipc.switchSession(id)) => {
-    setSessionsOpen(false);
     if (id === snap?.current_id) { navigate("chat", source); return; }
     const abort = pulse("chat", source?.isConnected ? source : undefined, id, snap?.current_id);
     setPage("chat");
@@ -901,12 +892,21 @@ export default function App() {
     }
   }, [saveChatScroll]);
 
-  usePanelHost({snap,ready,theme,runs,run:runTerminalCommand,clear:clearApproval,error:setErr,
+  usePanelHost({snap,ready,theme,runs,queue:queueView,queueAction,run:runTerminalCommand,clear:clearApproval,error:setErr,
     returned:()=>{ setPage("chat"); if(floating) void setCapsuleMode(false); }});
   const awaitingApproval = runList.some((run) => run.approval);
   useEffect(() => {
     if (floating && awaitingApproval) void setCapsuleMode(false);
   }, [awaitingApproval, floating, setCapsuleMode]);
+
+  // 只在对话页被放大的右侧工作面板盖住时，才用底部悬浮条接管主输入框。
+  const showMiniComposer = page === "chat" && panelCovered && !settingsOpen && !floating;
+  miniActiveRef.current = showMiniComposer;
+  useEffect(() => {
+    if (!showMiniComposer) return;
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && focused.closest(".chat-col .composer")) focused.blur();
+  }, [showMiniComposer]);
 
   if (floating) {
     const labels = { running: "执行中", done: "已完成", failed: "执行失败", cancelled: "已取消" };
@@ -929,8 +929,9 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell">
-      <nav className="toc" aria-label="目录">
+    <div className="app-shell" data-launch-ready={ready || !!err}
+         data-panel-covered={panelCovered ? "true" : undefined}>
+      <nav className="toc" aria-label="目录" {...(settingsOpen?{inert:""}:{})}>
         <div className="toc-masthead">
           <Landscape dark={theme === "dark"} />
           <img className="brand-mark" src={theme === "dark" ? nightLogo : dayLogo}
@@ -939,110 +940,34 @@ export default function App() {
         </div>
 
         <div className="toc-body">
-          {VOLUMES.map((vol) => {
-            const isFolded = !!folded[vol.id];
-            return (
-              <section key={vol.id} className={`toc-vol ${isFolded ? "is-folded" : ""}`}>
-                <button type="button" className="toc-vol-head" aria-expanded={!isFolded}
-                        onClick={() => toggleFold(vol.id)}>
-                  <span className="vol-mark" aria-hidden="true">{isFolded ? "▸" : "▾"}</span>
-                  <span className="vol-name">{vol.name}</span>
-                </button>
-                <div className="toc-items">
-                  {vol.items.map((item) => {
-                    const active = page === item.id;
-                    const dot = item.id === "boundary" && navFlags.weak > 0
-                      ? <span className="dot" aria-hidden="true" />
-                      : item.id === "schedule" && navFlags.schedulerOff
-                        ? <span className="dot warn" aria-hidden="true" />
-                        : item.id === "model" && offlineDemo
-                          ? <span className="dot warn" aria-hidden="true" />
-                          : null;
-                    const tip = item.id === "boundary" && navFlags.weak > 0
-                      ? `${item.hint} · ${navFlags.weak} 项薄弱`
-                      : item.id === "schedule" && navFlags.schedulerOff
-                        ? `${item.hint} · 已被 YOAI_SCHEDULER=0 关闭`
-                        : item.id === "model" && offlineDemo
-                          ? `${item.hint} · 当前是离线演示模式`
-                          : item.hint;
-                    const entry = (
-                      <button type="button" className="toc-entry" data-page={item.id} title={tip}
-                              aria-current={active ? "page" : undefined}
-                              onClick={e => navigate(item.id, e.currentTarget)}>
-                        <span className="entry-name">{item.label}</span>
-                        {dot}
-                      </button>
-                    );
-                    if (item.id !== "chat") return <div key={item.id}>{entry}</div>;
-                    return (
-                      <div key={item.id} className="session-nav"
-                           onPointerEnter={(event) => { if (event.pointerType !== "touch") setSessionsOpen(true); }}
-                           onPointerLeave={(event) => { if (event.pointerType !== "touch") setSessionsOpen(false); }}
-                           onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setSessionsOpen(false); }}
-                           onKeyDown={(event) => {
-                             if (event.key === "Escape" && sessionsOpen) {
-                               event.currentTarget.querySelector("button")?.focus();
-                               setSessionsOpen(false);
-                             }
-                           }}>
-                        <button type="button" className="toc-entry" data-page="chat" title={currentProject ? `当前项目：${currentProject}` : "我的对话"}
-                                aria-current={active ? "page" : undefined}
-                                aria-expanded={sessionsOpen} aria-controls="session-list-panel"
-                                onClick={e => { navigate("chat", e.currentTarget); setSessionsOpen(true); }}>
-                          <span className="entry-name">对话</span>
-                          {currentProject && <small className="nav-project">项目 · {currentProject}</small>}
-                        </button>
-                        {sessionsOpen && (
-                          <section id="session-list-panel" className="session-flyout" aria-label="会话">
-                            <ProjectPanel projects={snap?.projects ?? []} sessions={sessions}
-                              currentSessionId={snap?.current_id ?? ""} ready={ready} busy={busy}
-                              onError={setErr} onNew={(source, request) => enterSession("new", source, request)}
-                              renderSession={session => (
-                                <li key={session.id}>
-                                  <button className="session-pick" title={sessionLabel(session)}
-                                          aria-current={session.id === snap?.current_id ? "true" : undefined}
-                                          disabled={busy} onClick={e => enterSession(session.id, e.currentTarget)}>
-                                    <span>{session.name}</span>
-                                    {session.created_at && <small>{sessionLabel(session).slice(session.name.length + 3)}</small>}
-                                  </button>
-                                  <button className="session-icon ghost" title="重命名"
-                                          aria-label={`重命名 ${session.name}`} disabled={busy} onClick={() => {
-                                            setSessionsOpen(false);
-                                            setDialog({ kind: "rename", sessionId: session.id, initial: session.name });
-                                          }}>✎</button>
-                                  <button className="session-icon ghost" title="删除"
-                                          aria-label={`删除 ${session.name}`} disabled={busy} onClick={() => {
-                                            setSessionsOpen(false);
-                                            setDialog({ kind: "delete", sessionId: session.id, name: session.name });
-                                          }}>🗑︎</button>
-                                </li>
-                              )} />
-                          </section>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-            );
-          })}
+          <ProjectPanel projects={snap?.projects??[]} sessions={sessions}
+            currentSessionId={snap?.current_id??""} ready={ready} busy={busy}
+            onError={setErr} onNew={(source,request)=>enterSession("new",source,request)}
+            onPick={enterSession} sessionLabel={sessionLabel}
+            onEdit={(kind,s)=>setDialog(kind==="rename"
+              ?{kind,sessionId:s.id,initial:s.name}
+              :{kind,sessionId:s.id,name:s.name})}>
+            {page!=="chat"&&<button className="rail-link" onClick={e=>navigate("chat",e.currentTarget)}>← 返回对话</button>}
+            <Shortcuts pins={pins} page={page} weak={navFlags.weak} schedulerOff={navFlags.schedulerOff}
+              offlineDemo={offlineDemo} go={(id,source)=>isWorkspace(id)?navigate(id,source):openSettings(id)}/>
+          </ProjectPanel>
         </div>
-
-        <SettingsGear onClick={() => setSettingsOpen(true)} />
+        <SettingsGear onClick={()=>openSettings("general")} />
         <div className="toc-colophon">
-          <div aria-hidden="true" className={theme === "dark" ? "horizon-stars" : "horizon-clouds"}>
+          <div aria-hidden="true" className={theme === "dark" ? "horizon-stars" : "horizon-geese"}>
             {theme === "dark"
               ? HORIZON_STARS.map((star, i) =>
                   <i key={i} style={{ left: star.left, top: star.top, animationDelay: star.animationDelay }} />)
-              : Array.from({ length: 3 }, (_, i) =>
-                  <i key={i} style={{ left: (i * 37 + 7) % 97 + "%", top: (i * 11 + 5) % 58 + "%",
-                    animationDelay: -(i * 1.71) + "s" }} />)}
+              : [[62,14,18],[43,24,14],[27,16,10]].map(([left,top,width],i) =>
+                  <svg key={i} viewBox="0 0 28 14" width={width} style={{left:left+"%",top:top+"%"}}>
+                    <path style={{animationDelay:-i*.64+"s"}} d="M0 1Q8 2 14 9Q20 2 28 5Q19 5 15 13Q13 14 12 11Q9 5 0 1"/>
+                  </svg>)}
           </div>
           <InkSun dark={theme === "dark"} onToggle={toggleThemeFromSun} />
         </div>
       </nav>
 
-      <div className="main-col">
+      <div className="main-col" {...(settingsOpen?{inert:""}:{})}>
         <div className="window-drag-strip" data-tauri-drag-region aria-hidden="true" />
         <WindowControls onError={setErr} onFloat={() => void setCapsuleMode(true)} disabled={awaitingApproval} />
 
@@ -1062,6 +987,7 @@ export default function App() {
         ) : null}
 
         {page === "chat" && (
+          <QueueContext.Provider value={{...queueView,act:queueAction,slot:queueSlot}}>
           <main className="chat-layout">
             <div className="chat-col">
               <div className="chat-viewport">
@@ -1169,56 +1095,14 @@ export default function App() {
                 <div className="composer-top-row">
                   <div className="composer-tabs" role="group" aria-label="输入区工具">
                     <button type="button" className="composer-tab" title="添加附件"
-                            onClick={() => void pickAttachment()}>＋ 附件</button>
+                            onClick={() => void pickAttachment()} aria-label="＋ 附件"><Glyph name="attachment"/><span>＋ 附件</span></button>
                     <button type="button" className="composer-tab" title="导出当前会话"
-                            onClick={shareConversation}>分享会话</button>
+                            onClick={shareConversation} aria-label="分享会话"><Glyph name="share"/><span>分享会话</span></button>
                     <button type="button" className={`composer-tab${commandTabPulling ? " is-pulling" : ""}`}
                             title="斜杠指令（也可直接在输入框打 /）"
-                            onClick={openCommandPalette}>指令 /</button>
+                            aria-expanded={commandMatches.length>0} onClick={openCommandPalette} aria-label="指令 /"><Glyph name="command"/><span>指令 /</span></button>
                   </div>
-                  {pending.length > 0 && (
-                    <div className="queue-tabs" role="list" aria-label="待发送队列">
-                      {pending.map((item) => (
-                        <div key={item.id} className="queue-tab" role="listitem">
-                          {editingQueuedId === item.id ? (
-                            <input className="queue-tab-edit" value={editingQueuedText} autoFocus
-                                   aria-label="编辑待发送消息"
-                                   onChange={(e) => setEditingQueuedText(e.target.value)}
-                                   onKeyDown={(e) => {
-                                     if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                                       e.preventDefault();
-                                       commitEditQueued(item.id);
-                                     } else if (e.key === "Escape") {
-                                       e.preventDefault();
-                                       setEditingQueuedId(null);
-                                       setEditingQueuedText("");
-                                     }
-                                   }} />
-                          ) : (
-                            <span className="queue-tab-text" title={item.text}>{item.text}</span>
-                          )}
-                          <div className="queue-tab-actions">
-                            {editingQueuedId === item.id ? (
-                              <>
-                                <button type="button" onClick={() => commitEditQueued(item.id)}
-                                        disabled={!editingQueuedText.trim()}>保存</button>
-                                <button type="button" onClick={() => {
-                                  setEditingQueuedId(null);
-                                  setEditingQueuedText("");
-                                }}>取消</button>
-                              </>
-                            ) : (
-                              <>
-                                <button type="button" onClick={() => removeQueued(item.id)}>删除</button>
-                                <button type="button" onClick={() => beginEditQueued(item)}>编辑</button>
-                                <button type="button" onClick={() => sendQueuedNow(item.id)}>立马发送</button>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                  <div className="queue-slot" ref={setQueueSlot} />
                 </div>
                 {composerDropActive && (
                   <div className="composer-drop-hint" role="status">松开放入输入框</div>
@@ -1310,6 +1194,7 @@ export default function App() {
                   )}
                   <ComposerEditor ref={composerRef}
                                   empty={!input}
+                                  text={input}
                                   placeholder="输入任务或/指令"
                                   onChange={onComposerChange}
                                   onKeyDown={(e) => {
@@ -1335,6 +1220,7 @@ export default function App() {
                     dark={theme === "dark"}
                     busy={busy}
                     canSend={ready && !!input.trim()}
+                    motion={motion}
                     queueBurst={queueBurst}
                     onSend={send}
                     onStop={cancel}
@@ -1355,21 +1241,30 @@ export default function App() {
               <ToolDock snap={snap} runs={runs} ready={ready} onRunCommand={runTerminalCommand} onError={setErr} dark={theme === "dark"} />
             </div>
           </main>
+          </QueueContext.Provider>
         )}
 
         {page === "comms" && <CommsPage />}
-        {page === "galaxy" && <GalaxyPage />}
-        {page === "boundary" && <BoundaryPage />}
-        {page === "usage" && <UsagePage onOpenSession={sid => enterSession(sid)} />}
-        {page === "mcp" && <McpPage />}
-        {page === "skill" && <SkillPage />}
-        {page === "meta" && <MetaPage />}
-        {page === "model" && <ModelConfigPage />}
+        {page === "galaxy" && <GalaxyPage dark={theme==="dark"} weak={navFlags.weak} />}
         {page === "schedule" && (
           <SchedulerPage onOpenSession={sid => enterSession(sid)} />
         )}
         {pulseLayer}
       </div>
+
+      {showMiniComposer && (
+        <MiniComposer
+          value={input}
+          onChange={onMiniComposerChange}
+          onSend={send}
+          onStop={cancel}
+          onAttach={() => { void pickAttachment(); }}
+          busy={busy}
+          ready={ready}
+          motion={motion}
+          queueBurst={queueBurst}
+        />
+      )}
 
       {dialog?.kind === "rename" && (
         <ModalInput title="重命名会话" placeholder="会话名称" initial={dialog.initial}
@@ -1384,8 +1279,14 @@ export default function App() {
       )}
       {settingsOpen && (
         <SettingsPage
-          onClose={() => setSettingsOpen(false)}
-          onOpenPage={(next) => { setSettingsOpen(false); navigate(next); }}
+          initialTarget={settingsTarget} pins={pins} onTogglePin={togglePin}
+          theme={theme} onTheme={applyTheme}
+          motion={motion} onMotion={next=>{
+            setMotion(next);
+            localStorage.setItem("yoai-chat-motion",next?"on":"off");
+          }}
+          onSession={sid=>{openSettings(null);enterSession(sid)}}
+          onClose={()=>openSettings(null)}
           modelLabel={currentModelLabel}
           modelCount={modelOptions.filter(m => m.id !== "demo").length || modelOptions.length}
           offlineDemo={offlineDemo}

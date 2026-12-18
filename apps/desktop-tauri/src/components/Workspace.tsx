@@ -1,3 +1,5 @@
+import { createPortal } from "react-dom";
+import { QueueContext, QueueList } from "./Queue";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PointerEvent, ReactNode } from "react";
 import { nativePanels, popOut, useDetached } from "../lib/panels";
@@ -69,7 +71,10 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
   const canSplit = W >= 684;
   const detached = useDetached();
   const [failure,setFailure] = useState("");
-  const local = panels.filter(p=>!detached.includes(p.id));
+  const queue=useContext(QueueContext);
+  const count=queue?.items.length??0;
+  const queueCard=cards.find(c=>c.id==="queue");
+  const local = panels.filter(p=>!detached.includes(p.id) && (p.id!=="queue" || count>0));
   const visible = hidden ? [] : local;
   function detach(p:Panel) {
     clear(); setPreview(""); setHint(undefined); setFailure("");
@@ -271,6 +276,10 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     onPointerCancel={e=>end(e,true)} onLostPointerCapture={e=>end(e,true)}
     onPointerDownCapture={()=>{skipClick.current=false;}}
     onClickCapture={e=>{if(skipClick.current && e.detail){e.stopPropagation();skipClick.current=false;}}}>
+    {!!count && queue?.slot && queueCard && !detached.includes("queue") &&
+      !visible.some(p=>p.id==="queue") && createPortal(
+        <QueueList grab={e=>start(e,initial(queueCard),"",true)}
+          open={()=>openCard("queue")} pop={()=>detach(initial(queueCard))}/>,queue.slot)}
     <div className="ws-dock" data-drop={target==="return"}>
       {cards.filter(c => !c.dockHidden).map(c => {
         const external = detached.includes(c.id);
@@ -322,7 +331,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
       const docked=!!p.split && rows.some(r=>r.id===p.id);
       const maximize=()=>pin({...p,max:!p.max});
       return <section key={p.id} hidden={concealed} aria-label={c.panelTitle??c.title} className="ws-panel"
-        data-split={docked} data-pinned={pinned} style={{...box,zIndex:moving?.id===p.id?18:layers.get(p.id)!+(docked?0:9)}}
+        data-split={docked} data-pinned={pinned} data-max={p.max ? "true" : undefined} style={{...box,zIndex:moving?.id===p.id?18:layers.get(p.id)!+(docked?0:9)}}
         onPointerEnter={clear} onPointerLeave={()=>{if(!pinned) hover("");}}
         onClick={()=>pin(p)} onPointerDown={()=>{if(!drag.current) pin(p);}}
         onFocus={()=>{clear(); if(!pinned) pin(p);}}>

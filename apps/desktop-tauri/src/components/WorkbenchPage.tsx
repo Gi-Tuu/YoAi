@@ -3,6 +3,17 @@ import { invoke } from "@tauri-apps/api/core";
 
 export type WorkbenchView = "traffic" | "notes" | "quota" | "keys" | "memos";
 
+let workbenchBasePromise: Promise<string> | null = null;
+function loadWorkbenchBase(): Promise<string> {
+  if (!workbenchBasePromise) {
+    workbenchBasePromise = invoke<string>("workbench_url").catch((err) => {
+      workbenchBasePromise = null;
+      throw err;
+    });
+  }
+  return workbenchBasePromise;
+}
+
 const LABELS: Record<WorkbenchView, string> = {
   traffic: "流量",
   notes: "便利贴",
@@ -23,7 +34,7 @@ export function WorkbenchEmbed({ view, dark }: { view: WorkbenchView; dark: bool
       setError("私人工作台需要在桌面端中打开");
       return;
     }
-    invoke<string>("workbench_url")
+    loadWorkbenchBase()
       .then((url) => { if (alive) setBase(url); })
       .catch((err) => { if (alive) setError(String(err)); });
     return () => { alive = false; };

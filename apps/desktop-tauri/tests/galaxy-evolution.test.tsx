@@ -7,6 +7,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => {}),
 }));
 
+import { lineage, layout } from "../src/lib/lineage";
 import { GalaxyPage } from "../src/components/GalaxyPage";
 import { ipc } from "../src/lib/ipc";
 import type { ArchiveStateMsg } from "../src/types/ipc";
@@ -82,4 +83,45 @@ describe("星图进化审计", () => {
     fireEvent.click(screen.getByText("检查回滚"));
     expect(checkRollback).toHaveBeenCalledWith("n3");
   });
+});
+
+const root={...state.nodes[2]!,id:"root",parent_id:"",name:"YoAi",depth:0};
+const leaves=Array.from({length:160},(_,i)=>({...state.nodes[0]!,parent_id:"root",id:"draft-"+i,name:"记忆 "+i}));
+const archive=[root,...leaves,{...state.nodes[1]!,parent_id:"root"},{...state.nodes[2]!,parent_id:"root"}];
+
+it("聚合同父同能力的末端候选，祖先保留且恒星居中",()=>{
+  const result=lineage(archive,"","","");
+  expect(result.groups.map(g=>g.length)).toEqual([1,160,1,1]);
+  const sky=layout(result.groups,true);
+  expect(sky.lookup.get("root")).toMatchObject({x:0,y:0});
+  for(const item of sky.points.slice(1))expect(Math.hypot(item.x,item.y)).toBeGreaterThan(100);
+  const tree=layout(result.groups,false);
+  for(const item of tree.points.slice(1))expect(item.y).toBeLessThan(0);
+  const single=lineage(archive,"draft-127","candidate","");
+  expect(single.matches.map(n=>n.id)).toEqual(["draft-127"]);
+  expect(single.groups.flat().map(n=>n.id)).toEqual(["root","draft-127"]);
+});
+
+it("分支聚焦、候选组与列表切换保留正确的节点",async()=>{
+  render(<GalaxyPage dark/>);
+  await act(async()=>{ipc.inject({...state,nodes:archive});});
+  fireEvent.click(await screen.findByRole("button",{name:"memory × 160 · 候选"}));
+  fireEvent.click(screen.getByText("记忆 58"));
+  expect(screen.getByText(/ID：draft-58/)).toBeTruthy();
+  fireEvent.click(screen.getByText("聚焦这条谱系"));
+  expect(document.querySelectorAll(".atlas-node")).toHaveLength(2);
+  fireEvent.click(screen.getByText("列表"));
+  expect(document.querySelectorAll("button.atlas-row")).toHaveLength(1);
+  fireEvent.click(screen.getByText("返回全图 ×"));
+  fireEvent.change(screen.getByRole("searchbox"),{target:{value:"draft-127"}});
+  expect(screen.getByText("记忆 127")).toBeTruthy();
+  fireEvent.click(screen.getByText("已退役"));
+  expect(screen.getByText("没有匹配的节点")).toBeTruthy();
+});
+
+it("不会跨父节点聚合，谱系有环时可以返回",()=>{
+  const a={...leaves[0]!,id:"a",parent_id:"b"};
+  const b={...a,id:"b",parent_id:"a"};
+  expect(layout(lineage([a,b],"","","a").groups,false).points).toHaveLength(2);
+  expect(lineage([...leaves,{...a,parent_id:"other"}],"","","").groups).toHaveLength(2);
 });

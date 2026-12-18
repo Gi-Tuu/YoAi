@@ -1,0 +1,48 @@
+import type { PageId } from "../components/PagePulse";
+
+type Item = {id:PageId;label:string;hint:string};
+export const mainEntries = [
+  {id:"galaxy",label:"星球",hint:"进化谱系与能力边界"},
+  {id:"schedule",label:"定时",hint:"定时任务"},
+  {id:"comms",label:"通讯",hint:"通讯"},
+] as const satisfies readonly Item[];
+
+export const shortcuts = [
+  {id:"model",label:"模型",hint:"模型配置"},
+  {id:"usage",label:"用量",hint:"运行观察与成本"},
+  {id:"mcp",label:"MCP",hint:"MCP 扩展"},
+  {id:"skill",label:"技能",hint:"技能包"},
+  {id:"meta",label:"元策略",hint:"元策略与自我进化"},
+  {id:"boundary",label:"边界",hint:"能力边界看板"},
+] as const satisfies readonly Item[];
+export type Shortcut=typeof shortcuts[number]["id"];
+export const detailCategory:Record<Shortcut,string>={
+  model:"model",usage:"model",meta:"experiments",boundary:"experiments",skill:"extensions",mcp:"extensions",
+};
+export const destinations=[...mainEntries,...shortcuts,
+  {id:"general",label:"通用"},
+  {id:"appearance",label:"外观与动效"},
+  {id:"permissions",label:"权限与安全"},
+  {id:"extensions",label:"工具与扩展"},
+  {id:"experiments",label:"进化管理"},
+  {id:"data",label:"数据与隐私"},
+  {id:"about",label:"关于"},
+] as const;
+export type Destination=typeof destinations[number]["id"];
+export function isWorkspace(id:Destination):id is typeof mainEntries[number]["id"]{
+  return mainEntries.some(entry=>entry.id===id);
+}
+export function isShortcut(id:unknown):id is Shortcut{
+  return shortcuts.some(entry=>entry.id===id);
+}
+export const pinKey="yoai-sidebar-links";
+export function savedPins():Destination[]{
+  const defaults:Destination[]=mainEntries.map(item=>item.id);
+  try{
+    const links=localStorage.getItem(pinKey);
+    const stored:unknown=JSON.parse(links??localStorage.getItem("yoai-sidebar-pins")??"[]");
+    if(!Array.isArray(stored))return defaults;
+    if(links===null)return [...defaults,...new Set(stored.filter(isShortcut))];
+    return Array.from(new Set(stored.filter((id):id is Destination=>destinations.some(item=>item.id===id))));
+  }catch{return defaults}
+}

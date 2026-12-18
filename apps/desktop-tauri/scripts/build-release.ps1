@@ -25,6 +25,41 @@ function Sync-BundledPackage([string]$Source, [string]$Dest, [string]$Label) {
   return $true
 }
 
+# 发布包里的内嵌 Python 必须带上电脑操控依赖（截屏用 Pillow，控件树用 uiautomation/comtypes）。
+# 这些包体积大且不入库，prepare-python.ps1 会整体复制，但单独跑 build-release 时容易漏；
+# 因此构建前从 Core 的 venv 强制同步一次，并在打包前用内嵌解释器实测 import。
+function Sync-BundledRuntimeDeps([string]$Dest) {
+  $candidates = @()
+  if ($env:YOAI_PYTHON_SITE_PACKAGES) { $candidates += $env:YOAI_PYTHON_SITE_PACKAGES }
+  if ($env:YAI_CORE_SRC) {
+    $candidates += (Join-Path $env:YAI_CORE_SRC ".venv\Lib\site-packages")
+    $candidates += (Join-Path (Split-Path -Parent $env:YAI_CORE_SRC) ".venv\Lib\site-packages")
+  }
+  $candidates += (Join-Path (Split-Path -Parent $repo) "YAI Agent Core\.venv\Lib\site-packages")
+  $candidates += (Join-Path $repo ".venv\Lib\site-packages")
+  $source = $candidates | Where-Object {
+    $_ -and (Test-Path -LiteralPath (Join-Path $_ "PIL")) -and
+    (Test-Path -LiteralPath (Join-Path $_ "uiautomation"))
+  } | Select-Object -First 1
+  if (-not $source) {
+    Write-Warning "[release] 未找到 Pillow/uiautomation 依赖源，跳过同步（安装包的电脑操控依赖可能不全）。"
+    return
+  }
+  foreach ($pattern in @("PIL", "pillow-*", "uiautomation", "uiautomation-*", "comtypes", "comtypes-*")) {
+    $items = Get-ChildItem -LiteralPath $source -Filter $pattern -ErrorAction SilentlyContinue
+    if (-not $items) {
+      Write-Warning "[release] 依赖源缺少 $pattern（$source）"
+      continue
+    }
+    foreach ($item in $items) {
+      $target = Join-Path $Dest $item.Name
+      if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+      Copy-Item -LiteralPath $item.FullName -Destination $target -Recurse -Force
+    }
+  }
+  Write-Host "[release] Synced bundled runtime deps (Pillow/uiautomation/comtypes) from $source"
+}
+
 if (-not $NoBuild) {
   $sitePackages = Join-Path $appDir "src-tauri\resources\python\Lib\site-packages"
   if (Test-Path -LiteralPath (Join-Path $sitePackages "yoai")) {
@@ -43,6 +78,16 @@ if (-not $NoBuild) {
   if ($yaiCoreSource -and (Test-Path -LiteralPath (Join-Path $sitePackages "yai_core"))) {
     $null = Sync-BundledPackage $yaiCoreSource (Join-Path $sitePackages "yai_core") "yai_core"
   }
+  Sync-BundledRuntimeDeps $sitePackages
+  $bundledPython = Join-Path $appDir "src-tauri\resources\python\python.exe"
+  if (-not (Test-Path -LiteralPath $bundledPython)) {
+    throw "Bundled Python is missing: $bundledPython"
+  }
+  & $bundledPython -c "import PIL, PIL.ImageGrab, uiautomation, comtypes"
+  if ($LASTEXITCODE -ne 0) {
+    throw "Bundled Python dependency check failed (Pillow/uiautomation/comtypes)"
+  }
+  Write-Host "[release] Verified bundled Python computer-control deps (Pillow/uiautomation/comtypes)"
 
   if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
     $defaultUpdaterKey = Join-Path $env:USERPROFILE ".yoai\updater.key"
@@ -59,10 +104,12 @@ if (-not $NoBuild) {
 }
 
 $bundle = Join-Path $appDir "src-tauri\target\release\bundle"
+$conf = Get-Content (Join-Path $appDir "src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json
+$version = [string]$conf.version
 $targets = @(
   (Join-Path $appDir "src-tauri\target\release\yoai-desktop-tauri.exe"),
-  (Join-Path $bundle "nsis\YoAi_0.1.0_x64-setup.exe"),
-  (Join-Path $bundle "msi\YoAi_0.1.0_x64_en-US.msi")
+  (Join-Path $bundle "nsis\YoAi_${version}_x64-setup.exe"),
+  (Join-Path $bundle "msi\YoAi_${version}_x64_en-US.msi")
 ) | Where-Object { Test-Path $_ }
 
 $signtool = $null

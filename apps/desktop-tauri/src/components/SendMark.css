@@ -1,0 +1,40 @@
+.composer-actions .action-square {
+  position:relative; display:grid; place-items:center; width:44px; height:44px;
+  padding:0; border:none; border-radius:50%; background:none; color:var(--ink);
+  transition:transform .2s var(--ease),opacity .2s;
+}
+.composer-actions .action-square:disabled { opacity:.84; cursor:default; }
+.composer-actions .action-square:not(:disabled):hover { background:var(--accent-soft);transform:scale(1.08); }
+.composer-actions .action-square:not(:disabled):active {transform:scale(.91);}
+.action-svg {width:100%;height:100%;overflow:visible;transform:scale(var(--surge,1));}
+.action-svg .mark-disc {opacity:var(--disc,0);}
+.action-svg .mark-rest {opacity:var(--mark,1);}
+.action-svg {
+  --blend:calc(var(--morph,0) * 100%);
+  --center:#202e2b; --mid:#202e2b; --rim:#15201f; --destination:#bc4028;
+}
+.is-dark .action-svg {
+  --center:#fffaf0; --mid:#f5e4c8; --rim:#d8ad78; --destination:#0c0909;
+}
+.mark-core {stop-color:color-mix(in srgb,var(--destination) var(--blend),var(--center));}
+.mark-middle {stop-color:color-mix(in srgb,var(--destination) var(--blend),var(--mid));}
+.mark-edge {stop-color:color-mix(in srgb,var(--destination) var(--blend),var(--rim));}
+.mark-body,.send-dark-stars {opacity:var(--solid,1);}
+.send-dark-halo {opacity:calc(.78 * var(--mark,1) * var(--solid,1));}
+.nova {display:none;}
+.finish-art-dark .nova {display:inline;}
+.nova-flash {opacity:var(--flash,0);}
+.nova-sparks {opacity:var(--debris,0);}
+.mark-disc,.send-dark-stars {transform-origin:24px 24px;}
+.mark-disc {transform:scale(calc(.65 + .35 * var(--morph,0)));}
+.send-dark-stars {transform:rotate(var(--spin,0deg)) scale(calc(1 + .09 * var(--morph,0)));}
+.is-burst .mark-disc {filter:brightness(1.28);}
+@media (prefers-reduced-motion:no-preference) {
+  [data-motion=true] .star-glint {animation:send-glint ease-in-out infinite alternate;}
+}
+@keyframes send-glint {
+  0% {opacity:.32;transform:scale(.7)}
+  60%,100% {opacity:1;transform:scale(1.12)}
+}
+.action-svg .finish-ink-dot {opacity:var(--scatter,0);transform:translate(24px,24px) scale(var(--radius,1));}
+@media(prefers-reduced-motion:reduce){.composer-actions .action-square,.composer-tab span{transition:none}}

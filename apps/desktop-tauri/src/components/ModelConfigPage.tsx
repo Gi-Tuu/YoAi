@@ -6,8 +6,23 @@ import { ipc } from "../lib/ipc";
 import { Notice } from "./Notice";
 import type {
   ModelConfigInfo, ModelConfigAckMsg, ModelConfigMsg, ModelProviderInfo,
-  ModelHealthInfo, ModelDrillResult,
+  ModelHealthInfo, ModelDrillResult, ModelFingerprintResult,
 } from "../types/ipc";
+
+const FP_VERDICT_LABEL: Record<string, string> = {
+  baseline: "基线已建立",
+  stable: "与基线一致",
+  notice: "轻微偏移",
+  suspicious: "明显偏移",
+};
+
+function formatSnapshotTime(value: string): string {
+  if (!value) return "";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value;
+  return d.toLocaleString("zh-CN", { hour12: false, month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit" });
+}
 
 const NEW_ID = "__new__";
 
@@ -100,7 +115,10 @@ export function ModelConfigPage() {
   const [roles, setRoles] = useState<RoutingRoles>({ compaction: "", subagent: "", vision: "" });
   const [fallbackIds, setFallbackIds] = useState<string[]>([]);
   const [drillResult, setDrillResult] = useState<ModelDrillResult | null>(null);
-  const pending = useRef<"" | "test" | "save" | "switch" | "delete" | "routing" | "drill">("");
+  const [fingerprintResult, setFingerprintResult] = useState<ModelFingerprintResult | null>(null);
+  const [fingerprintSamples, setFingerprintSamples] = useState(3);
+  const pending = useRef<"" | "test" | "save" | "switch" | "delete" | "routing" | "drill"
+    | "fingerprint" | "fingerprint_baseline">("");
 
   const hydrate = useCallback((config: ModelConfigInfo) => {
     const picked = pickActive(config);
@@ -123,13 +141,32 @@ export function ModelConfigPage() {
       }
       if (m.type === "model.config_ack") {
         const ack = m as ModelConfigAckMsg;
+        const action = pending.current;
         setNotice(ack.message);
         if (ack.drill) setDrillResult(ack.drill);
+        if (ack.fingerprint) setFingerprintResult(ack.fingerprint);
+        if (action === "fingerprint_baseline") {
+          setFingerprintResult((prev) => {
+            if (!prev || !prev.snapshot) return prev;
+            const s = prev.snapshot;
+            return {
+              ...prev,
+              comparison: {
+                verdict: "baseline", baseline_id: s.id, baseline_at: s.created_at,
+                baseline_passed: s.passed, baseline_total: s.total,
+                baseline_pass_rate: s.pass_rate, passed_delta: 0, pass_rate_delta: 0,
+                latency_delta_ms: 0, reasoning_tokens_delta: 0, reasoning_chars_delta: 0,
+                refusal_delta: 0, truncated_delta: 0,
+                reasons: ["已将本次结果设为基线"], baseline_created: true,
+              },
+            };
+          });
+        }
         if (ack.config) {
           const config = { ...EMPTY, ...ack.config };
           setCfg(config);
-          // 测试连接不覆盖用户正在编辑但还没保存的内容
-          if (pending.current !== "test") hydrate(config);
+          // 测试连接 / 测指纹 / 设基线都不覆盖用户正在编辑但还没保存的内容
+          if (!["test", "fingerprint", "fingerprint_baseline"].includes(action)) hydrate(config);
         }
         pending.current = "";
         setBusy(false);
@@ -137,6 +174,7 @@ export function ModelConfigPage() {
       if (m.type === "error" && m.stage === "model") {
         setNotice(m.message);
         if (pending.current === "drill") setDrillResult(null);
+        if (pending.current === "fingerprint") setFingerprintResult(null);
         pending.current = "";
         setBusy(false);
       }
@@ -158,12 +196,14 @@ export function ModelConfigPage() {
   const selectProvider = (p: ModelProviderInfo) => {
     setSelectedId(p.id);
     setDraft(draftFromProvider(p));
+    setFingerprintResult(null);
     setNotice("");
   };
 
   const startNew = () => {
     setSelectedId(NEW_ID);
     setDraft({ ...EMPTY_DRAFT });
+    setFingerprintResult(null);
     setNotice("");
   };
 
@@ -225,6 +265,27 @@ export function ModelConfigPage() {
     void ipc.drillModelFailover("main")
       .catch((e) => { pending.current = ""; setNotice(String(e)); setBusy(false); });
   };
+  const fingerprint = () => {
+    pending.current = "fingerprint";
+    const eta = fingerprintSamples <= 1 ? "约 20 秒" : fingerprintSamples <= 3 ? "约 1 分钟" : "约 1 分半";
+    setNotice(`正在测指纹：8 个固定短探针 × ${fingerprintSamples} 次采样，${eta}…`);
+    setFingerprintResult(null);
+    setBusy(true);
+    void ipc.runModelFingerprint({
+      ...draftPayload(),
+      provider_id: providerIdForDraft,
+      provider_name: draft.name.trim(),
+      samples: fingerprintSamples,
+    }).catch((e) => { pending.current = ""; setNotice(String(e)); setBusy(false); });
+  };
+  const saveFingerprintBaseline = () => {
+    if (!fingerprintResult?.snapshot) return;
+    pending.current = "fingerprint_baseline";
+    setNotice("正在保存指纹基线…");
+    setBusy(true);
+    void ipc.setModelFingerprintBaseline(fingerprintResult.key, fingerprintResult.snapshot.id)
+      .catch((e) => { pending.current = ""; setNotice(String(e)); setBusy(false); });
+  };
   const toggleFallback = (id: string, checked: boolean) => {
     setFallbackIds((prev) => checked
       ? (prev.includes(id) ? prev : [...prev, id])
@@ -253,6 +314,7 @@ export function ModelConfigPage() {
     .map((id) => providers.find((p) => p.id === id))
     .filter((p): p is ModelProviderInfo => Boolean(p));
   const fallbackRows = [...orderedFallback, ...fallbackCandidates];
+  const fpSnap = fingerprintResult?.snapshot ?? null;
 
   return (
     <div className="model-config-page">
@@ -384,6 +446,20 @@ export function ModelConfigPage() {
                     disabled={busy || !draft.base_url.trim() || !draft.model.trim()}>
               测试连接
             </button>
+            <button type="button" onClick={fingerprint}
+                    disabled={busy || !draft.base_url.trim() || !draft.model.trim()}
+                    title="发送固定短探针，保存行为基线并检测降级/换模型">
+              测指纹
+            </button>
+            <label className="fp-samples-pick" title="每道探针重复采样次数；次数越多越稳，耗时与 token 等比例增加">
+              <span>每题采样</span>
+              <select aria-label="测指纹采样次数" value={fingerprintSamples} disabled={busy}
+                      onChange={(e) => setFingerprintSamples(Number(e.target.value))}>
+                <option value={1}>1 次（最快）</option>
+                <option value={3}>3 次（推荐）</option>
+                <option value={5}>5 次（更稳）</option>
+              </select>
+            </label>
             <button type="button" className="primary" onClick={save}
                     disabled={busy || !draft.base_url.trim() || !draft.model.trim()}>
               保存并生效
@@ -392,9 +468,95 @@ export function ModelConfigPage() {
           <p className="model-config-hint">
             保存后该供应商会立即设为当前生效，无需重启。留空 API Key 表示保持该供应商已保存的 key 不变。
             测试连接不会修改当前生效配置。上下文窗口用于按模型对齐自动压缩预算（预算≈窗口的 80%，达到 85% 触发压缩）；留空时按模型名自动推断。
+            「测指纹」只发固定合成探针（不带 YoAi 系统提示词和工具），首次自动保存基线，之后对比基线发现换模型、降智或推理预算缩水；每题多次采样按通过率与每次请求均值统计，比单次更稳。
           </p>
         </section>
       </div>
+
+      {fingerprintResult && (
+        <section className={`model-fingerprint-card verdict-${fingerprintResult.comparison?.verdict ?? "error"}`}
+                 aria-label="模型指纹结果">
+          <div className="fp-head">
+            <h3>模型指纹</h3>
+            {fingerprintResult.snapshot && fingerprintResult.comparison && (
+              <span className={`fp-badge is-${fingerprintResult.comparison.verdict}`}>
+                {FP_VERDICT_LABEL[fingerprintResult.comparison.verdict] ?? "已测量"}
+              </span>
+            )}
+            {!fingerprintResult.ok && <span className="fp-badge is-suspicious">测量失败</span>}
+            <span className="fp-target">
+              {fingerprintResult.provider.name || fingerprintResult.provider.host || "当前供应商"}
+              {" · "}{fingerprintResult.provider.model || "未填模型"}
+            </span>
+            {fingerprintResult.snapshot && (
+              <span className="fp-time">{formatSnapshotTime(fingerprintResult.snapshot.created_at)}</span>
+            )}
+            {fingerprintResult.ok && fingerprintResult.snapshot && (
+              <button type="button" className="fp-baseline-btn" onClick={saveFingerprintBaseline}
+                      disabled={busy || fingerprintResult.comparison?.verdict === "baseline"}>
+                {fingerprintResult.comparison?.verdict === "baseline" ? "已是基线" : "设为基线"}
+              </button>
+            )}
+          </div>
+          {!fingerprintResult.ok || !fingerprintResult.snapshot ? (
+            <p className="fp-error">{fingerprintResult.message || fingerprintResult.error}</p>
+          ) : (
+            <>
+              <div className="fp-summary">
+                <span>
+                  通过 <strong>{fingerprintResult.snapshot.passed}/{fingerprintResult.snapshot.total}</strong>
+                  {fingerprintResult.snapshot.samples_per_probe && fingerprintResult.snapshot.samples_per_probe > 1
+                    ? `（每题 ${fingerprintResult.snapshot.samples_per_probe} 次）` : ""}
+                </span>
+                <span>平均延迟 <strong>{fingerprintResult.snapshot.avg_latency_ms}ms</strong></span>
+                <span>平均输出 <strong>{fingerprintResult.snapshot.avg_completion_tokens ?? fingerprintResult.snapshot.completion_tokens} tok/次</strong></span>
+                {((fingerprintResult.snapshot.avg_reasoning_tokens ?? 0) > 0
+                  || (fingerprintResult.snapshot.avg_reasoning_chars ?? fingerprintResult.snapshot.reasoning_chars) > 0) && (
+                  <span>
+                    平均推理 <strong>{(fingerprintResult.snapshot.avg_reasoning_tokens ?? 0) > 0
+                      ? `${fingerprintResult.snapshot.avg_reasoning_tokens} tok/次`
+                      : `${Math.round(fingerprintResult.snapshot.avg_reasoning_chars ?? fingerprintResult.snapshot.reasoning_chars)} 字/次`}</strong>
+                  </span>
+                )}
+                <span>返回模型 <strong>{fingerprintResult.snapshot.meta.returned_models.join(" / ") || "未返回"}</strong></span>
+              </div>
+              {fingerprintResult.comparison && (
+                <ul className="fp-reasons">
+                  {fingerprintResult.comparison.reasons.map((reason, i) => (
+                    <li key={i}>{reason}</li>
+                  ))}
+                </ul>
+              )}
+              <details className="fp-details">
+                <summary>查看 {fingerprintResult.snapshot.probes.length} 个探针详情</summary>
+                <div className="fp-probes">
+                  {fingerprintResult.snapshot.probes.map((p) => (
+                    <div key={p.id} className={`fp-probe ${p.passed ? "is-ok" : "is-fail"}`}>
+                      <span className="fp-probe-dot" aria-hidden="true" />
+                      <strong className="fp-probe-label">{p.label}</strong>
+                      <span className="fp-probe-status">
+                        {p.samples > 1 ? `${p.passed_count}/${p.samples} 通过` : (p.passed ? "通过" : "未通过")}
+                      </span>
+                      <span className="fp-probe-latency">{p.latency_ms}ms</span>
+                      <small className="fp-probe-answer">
+                        {p.error_count
+                          ? `错误 ${p.error_count}/${p.samples}：${p.error}`
+                          : `回答：${p.answer || "（空）"}`}
+                      </small>
+                    </div>
+                  ))}
+                </div>
+              </details>
+              <p className="fp-foot">
+                裸 API 探针：不带 YoAi 系统提示词、不带工具、temperature 0，每题 {fpSnap?.samples_per_probe ?? 1} 次采样。
+                {fingerprintResult.comparison?.baseline_at && ` 基线时间 ${formatSnapshotTime(fingerprintResult.comparison.baseline_at)}。`}
+                {` 历史 ${fingerprintResult.history_count} 次。`}
+                按通过率与每次请求均值对比；单轮结果仅作筛查，建议在固定时段连续复测确认。
+              </p>
+            </>
+          )}
+        </section>
+      )}
 
       <section className="model-orchestration" aria-label="模型编排">
         <div className="orchestration-head">

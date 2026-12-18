@@ -33,6 +33,64 @@ function emit(m: unknown) { for (const l of listeners) l(m); }
 describe("App snapshot 消费", () => {
   beforeEach(() => { listeners.clear(); localStorage.clear(); });
 
+  it("新对话和按顺序固定的快捷入口，重开后保留并过滤无效项",()=>{
+    const app=render(<App/>);
+    const entries=()=>Array.from(document.querySelectorAll<HTMLElement>(".toc .rail-link[data-page]"),b=>b.dataset.page);
+    const base=["chat","galaxy","schedule","comms"];
+    expect(entries()).toEqual(base);
+    fireEvent.click(screen.getByRole("button",{name:"设置"}));
+    fireEvent.click(screen.getByLabelText("固定技能"));
+    fireEvent.click(screen.getByLabelText("固定模型"));
+    fireEvent.click(screen.getByText("← 返回应用"));
+    expect(entries()).toEqual([...base,"skill","model"]);
+    expect(JSON.parse(localStorage.getItem("yoai-sidebar-links")!)).toEqual(["galaxy","schedule","comms","skill","model"]);
+    app.unmount();
+    localStorage.setItem("yoai-sidebar-pins",JSON.stringify(["skill","chat","old","skill","model"]));
+    render(<App/>);
+    expect(entries()).toEqual([...base,"skill","model"]);
+    fireEvent.click(screen.getByRole("button",{name:"设置"}));
+    fireEvent.click(screen.getByLabelText("固定技能"));
+    fireEvent.keyDown(window,{key:"Escape"});
+    expect(entries()).toEqual([...base,"model"]);
+  });
+
+  it("只有右侧工作面板放大盖住对话时才出现精简悬浮输入条，其他页面不出现", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const inv = vi.mocked(invoke);
+    render(<App />);
+    await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
+    emit({ v: 1, type: "ready", tools: [], sessions: [], config: {} });
+    emit(snap);
+    await waitFor(() => expect(document.querySelector(".boot-bar")).toBeNull());
+    expect(screen.queryByRole("textbox", { name: "快速输入任务" })).toBeNull();
+
+    // 星球/定时/通讯页面不显示悬浮输入条
+    fireEvent.click(document.querySelector<HTMLElement>('.toc .rail-link[data-page="schedule"]')!);
+    expect(screen.queryByRole("textbox", { name: "快速输入任务" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "← 返回对话" }));
+
+    const main = await screen.findByRole("textbox", { name: "输入任务" });
+    main.textContent = "还没写完的草稿";
+    fireEvent.input(main);
+    fireEvent.click(screen.getByRole("button", { name: "个人事实" }));
+    expect(screen.queryByRole("textbox", { name: "快速输入任务" })).toBeNull();
+    fireEvent.click(screen.getByTitle("放大"));
+
+    const mini = await screen.findByRole("textbox", { name: "快速输入任务" }) as HTMLTextAreaElement;
+    expect(mini.value).toBe("还没写完的草稿");
+    fireEvent.change(mini, { target: { value: "在放大面板时发布任务" } });
+    inv.mockClear();
+    fireEvent.keyDown(mini, { key: "Enter" });
+    await waitFor(() => expect(inv.mock.calls.some((call) =>
+      JSON.stringify(call).includes("task.start") && JSON.stringify(call).includes("在放大面板时发布任务"))).toBe(true));
+    expect(mini.value).toBe("");
+
+    fireEvent.change(mini, { target: { value: "第二段草稿" } });
+    fireEvent.click(screen.getByTitle("还原"));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "快速输入任务" })).toBeNull());
+    expect(screen.getByRole("textbox", { name: "输入任务" }).textContent).toBe("第二段草稿");
+  });
+
   it("目录题头只展示品牌图标和本地时钟", () => {
     const { container } = render(<App />);
     const header = container.querySelector(".toc-masthead")!;
@@ -133,6 +191,36 @@ describe("App snapshot 消费", () => {
     const buttons = screen.getAllByText("重新生成");
     expect(buttons).toHaveLength(1);
     expect(buttons[0]?.closest(".chat-run")?.textContent).toContain("答二");
+  });
+
+  it("队列移到分屏后可插队、暂停、编辑，恢复时只发送新的第一条", async () => {
+    render(<App />);
+    await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
+    emit({ v:1,type:"ready",tools:[],sessions:[],config:{} });
+    emit(snap);
+    await waitFor(()=>expect(document.querySelector(".boot-bar")).toBeNull());
+    const editor=screen.getByRole("textbox",{name:"输入任务"});
+    const send=(text:string)=>{ editor.textContent=text; fireEvent.input(editor); fireEvent.keyDown(editor,{key:"Enter"}); };
+    send("执行中");
+    const run=document.querySelector<HTMLElement>("[data-turn]")!.dataset.turn!;
+    emit({v:1,type:"status",task_id:"t",run_id:run,state:"running",seq:0});
+    await screen.findByRole("button",{name:"停止"});
+    send("等一等");send("先做这个");
+    fireEvent.click(screen.getByTitle("展开为浮窗"));
+    fireEvent.click(screen.getByTitle("右侧分屏"));
+    expect(document.querySelector(".ws-panel[data-split=true] .queue-tabs")).toBeTruthy();
+    fireEvent.click(screen.getByTitle("移到下一条，不中断当前任务"));
+    fireEvent.click(screen.getByTitle("暂停队列"));
+    fireEvent.doubleClick(screen.getByText("先做这个"));
+    fireEvent.change(screen.getByLabelText("编辑待发送消息"),{target:{value:"改后优先"}});
+    emit({v:1,type:"status",task_id:"t",run_id:run,state:"done",seq:1});
+    await screen.findByRole("button",{name:"发送"});
+    fireEvent.click(screen.getByText("保存"));
+    expect(document.querySelectorAll("[data-turn]").length).toBe(1);
+    fireEvent.click(screen.getByTitle("继续发送"));
+    await waitFor(()=>expect(document.querySelectorAll("[data-turn]").length).toBe(2));
+    expect(document.querySelectorAll(".user-msg")[1]?.textContent).toContain("改后优先");
+    expect(screen.getByText("等一等")).toBeTruthy();
   });
 
   it("运行中继续发送显示为待发送页签，支持删除/编辑并在结束后自动发送", async () => {
@@ -253,9 +341,16 @@ describe("App snapshot 消费", () => {
     await waitFor(() => expect(document.querySelector(".blackhole-art")).toBeTruthy(), { timeout: 1200 });
     expect(document.querySelector(".bh-halo")).toBeTruthy();
 
+    const outline=document.querySelector(".blackhole-art polygon");
+    expect(document.querySelector(".send-dark-stars")).toBeTruthy();
+    const inv=vi.mocked((await import("@tauri-apps/api/core")).invoke);
+    const before=inv.mock.calls.length;
     editor.textContent = "排队一问";
     fireEvent.input(editor);
-    fireEvent.keyDown(editor, { key: "Enter" });
+    fireEvent.click(screen.getByRole("button",{name:"加入待发送队列"}));
+    expect(screen.getByText("排队一问")).toBeTruthy();
+    expect(inv.mock.calls.slice(before).some(call=>JSON.stringify(call).includes("task.cancel"))).toBe(false);
+    expect(document.querySelector(".blackhole-art polygon")).toBe(outline);
     expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
     await waitFor(() => expect(document.querySelector(".bh-burst-layer")).toBeTruthy());
     expect(document.querySelector(".action-square.stop")?.classList.contains("is-burst")).toBe(true);
@@ -264,11 +359,15 @@ describe("App snapshot 消费", () => {
     emit({ v: 1, type: "final", task_id: "t1", run_id: run1, seq: 1, text: "答一" });
     emit({ v: 1, type: "status", task_id: "t1", run_id: run1, state: "done", seq: 2 });
     await waitFor(() => expect(document.querySelector(".finish-art-dark")).toBeTruthy());
-    await waitFor(() => expect(document.querySelector(".send-art-dark")).toBeTruthy(), { timeout: 1600 });
+    const sparks=document.querySelector(".nova-sparks path")!;
+    const first=sparks.getAttribute("d");
+    expect(first?.split("M")).toHaveLength(33);
+    await waitFor(()=>expect(sparks.getAttribute("d")).not.toBe(first));
+    await waitFor(() => expect(document.querySelector(".send-art-dark")).toBeTruthy(), { timeout: 2100 });
     expect(document.querySelector(".finish-art-dark")).toBeNull();
   });
 
-  it("亮色：水墨三角切墨日祥云，排队提交触发祥云加速，完成后聚点展开三角", async () => {
+  it("亮色：三角形变为朱日，追加时墨环加速，完成后复原", async () => {
     render(<App />);
     await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
     emit({ v: 1, type: "ready", tools: [], sessions: [], config: {} });
@@ -285,7 +384,7 @@ describe("App snapshot 消费", () => {
     await screen.findByRole("button", { name: "停止" });
     expect(document.querySelector(".enter-art-light")).toBeTruthy();
     await waitFor(() => expect(document.querySelector(".ink-sun-art")).toBeTruthy(), { timeout: 1200 });
-    expect(document.querySelector(".cloud-orbit")).toBeTruthy();
+    expect(document.querySelector(".ink-orbit")).toBeTruthy();
 
     editor.textContent = "排队一问";
     fireEvent.input(editor);
@@ -345,17 +444,20 @@ describe("App snapshot 消费", () => {
       emit(snap);
       await new Promise((r) => setTimeout(r, 50));  // 等 requestAnimationFrame 批量 flush
     });
-    expect(screen.queryByRole("region", { name: "会话" })).toBeNull();
-    fireEvent.pointerEnter(screen.getByRole("button", { name: "对话" }));
+
     const sessions = await screen.findByRole("region", { name: "会话" });
     expect(sessions.querySelector('[aria-current="true"]')?.textContent).toContain("测试会话");
-    expect(screen.getByRole("button", { name: /新建/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "重命名 测试会话" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "删除 测试会话" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button",{name:"会话操作 测试会话"}));
+    expect(screen.getByRole("button", { name: "重命名" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "删除会话" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button",{name:"置顶"}));
+    expect(screen.getByRole("region",{name:"置顶"}).textContent).toContain("测试会话");
+    fireEvent.click(screen.getByLabelText("会话操作 测试会话"));
+    fireEvent.click(screen.getByRole("button",{name:"取消置顶"}));
     expect(screen.queryByText(/模型 · spark-x2\.6/)).toBeNull();
     expect(screen.queryByText("就绪")).toBeNull();
     expect(screen.queryByText("我的对话")).toBeNull();
-    expect(screen.getByRole("button", { name: "对话" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("button",{name:"新对话"})).toBeTruthy();
     const orb = screen.getByRole("button", { name: "进入悬浮窗" });
     expect(orb.closest(".window-controls")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "悬浮窗" })).toBeNull();
@@ -589,6 +691,7 @@ describe("项目模式 UI", () => {
     expect(screen.getByRole("region", { name: "daily" }).querySelectorAll("li")).toHaveLength(1);
     expect(screen.getByRole("region", { name: "普通会话" }).querySelectorAll("li")).toHaveLength(1);
     expect(screen.getByRole("region", { name: "项目未关联" }).textContent).toContain("旧项目");
+    fireEvent.click(screen.getByRole("button",{name:"搜索会话或项目"}));
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "daily" } });
     expect(screen.getAllByText("同名")).toHaveLength(1);
     expect(screen.queryByText("普通会话")).toBeNull();
@@ -601,8 +704,8 @@ describe("项目模式 UI", () => {
     render(<ProjectPanel projects={projects} sessions={sessions}
            currentSessionId="s1" ready={true} busy={false} onError={() => {}} />);
     expect(screen.getByText("我的项目")).toBeTruthy();
-    expect(screen.getByText(/当前：我的项目/)).toBeTruthy();
-    expect(screen.getByText("＋ 创建项目")).toBeTruthy();
+    expect(screen.getByRole("button",{name:"我的项目"}).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button",{name:"创建项目"})).toBeTruthy();
   });
 
   it("聊天模式会话不显示当前项目条", async () => {
@@ -611,7 +714,7 @@ describe("项目模式 UI", () => {
     render(<ProjectPanel projects={[]} sessions={sessions}
            currentSessionId="s1" ready={true} busy={false} onError={() => {}} />);
     expect(screen.queryByText(/当前：/)).toBeNull();
-    expect(screen.getByText(/暂无项目/)).toBeTruthy();
+    expect(screen.getByText("最近对话")).toBeTruthy();
   });
 
   it("final 后收到 evidence.recorded 才显示已计入证据", async () => {

@@ -879,6 +879,97 @@ export interface ModelDrillResult {
   message: string;
 }
 
+export interface ModelFingerprintProbe {
+  id: string;
+  label: string;
+  passed: boolean;
+  passed_count: number;
+  samples: number;
+  pass_rate: number;
+  answer: string;
+  expected: string | number | boolean | Record<string, unknown>;
+  latency_ms: number;
+  truncated: boolean;
+  truncated_count?: number;
+  refusal_count?: number;
+  empty_count?: number;
+  error_count?: number;
+  error: string;
+}
+
+export interface ModelFingerprintSnapshot {
+  id: string;
+  version: number;
+  protocol: {
+    probe_version: number;
+    mode: string;
+    system_prompt: string;
+    tools: string;
+    temperature: number;
+    samples_per_probe: number;
+    max_tokens: number;
+  };
+  created_at: string;
+  key: string;
+  provider: { id: string; name: string; host: string; backend: string; model: string };
+  ok: boolean;
+  samples_per_probe?: number;
+  probes_count?: number;
+  passed: number;
+  total: number;
+  pass_rate: number;
+  elapsed_ms: number;
+  avg_latency_ms: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  reasoning_tokens: number;
+  reasoning_chars: number;
+  avg_prompt_tokens?: number;
+  avg_completion_tokens?: number;
+  avg_reasoning_tokens?: number;
+  avg_reasoning_chars?: number;
+  avg_answer_chars: number;
+  refusal_count: number;
+  truncated_count: number;
+  empty_count: number;
+  error_count?: number;
+  meta: {
+    returned_models: string[];
+    system_fingerprints: string[];
+    headers: string[];
+  };
+  probes: ModelFingerprintProbe[];
+}
+
+export interface ModelFingerprintComparison {
+  verdict: "baseline" | "stable" | "notice" | "suspicious";
+  baseline_id: string;
+  baseline_at: string;
+  baseline_passed: number;
+  baseline_total: number;
+  baseline_pass_rate: number;
+  passed_delta: number;
+  pass_rate_delta: number;
+  latency_delta_ms: number;
+  reasoning_tokens_delta: number;
+  reasoning_chars_delta: number;
+  refusal_delta: number;
+  truncated_delta: number;
+  reasons: string[];
+  baseline_created: boolean;
+}
+
+export interface ModelFingerprintResult {
+  ok: boolean;
+  key: string;
+  provider: { id: string; name: string; host: string; backend: string; model: string };
+  message: string;
+  error: string;
+  snapshot: ModelFingerprintSnapshot | null;
+  comparison: ModelFingerprintComparison | null;
+  history_count: number;
+}
+
 export interface ModelConfigMsg extends BaseMsg {
   type: "model.config";
   config: ModelConfigInfo;
@@ -889,6 +980,7 @@ export interface ModelConfigAckMsg extends BaseMsg {
   message: string;
   config?: ModelConfigInfo;
   drill?: ModelDrillResult;
+  fingerprint?: ModelFingerprintResult;
 }
 
 export type RuntimeMsg =
@@ -1000,6 +1092,10 @@ export type Command =
   | { v: 1; type: "model.provider_delete"; provider_id: string }
   | { v: 1; type: "model.routing_set"; roles: Record<string, string>; fallback_ids: string[] }
   | { v: 1; type: "model.drill_failover"; role?: string }
+  | { v: 1; type: "model.fingerprint_run"; backend: string; base_url: string; api_key: string;
+      model: string; headers: Record<string, string>; context_window?: number | string;
+      provider_id?: string; provider_name?: string; samples?: number }
+  | { v: 1; type: "model.fingerprint_baseline"; key: string; snapshot_id: string }
   | { v: 1; type: "config.get" }
   | { v: 1; type: "config.set"; patch: Record<string, unknown> }
   | { v: 1; type: "approval.reply"; task_id: string; run_id: string; allow: boolean }

@@ -1,13 +1,21 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { PageId } from "./PagePulse";
+import { destinations, detailCategory, isShortcut, type Destination, type Shortcut } from "../lib/sidebar";
+import { ManagementPage } from "./ManagementPage";
 import type { PermissionLevel } from "../types/ipc";
 import type { UpdateState } from "../lib/updater";
 import "./SettingsPage.css";
 
 type SettingsPageProps = {
   onClose: () => void;
-  onOpenPage: (page: PageId) => void;
+  initialTarget?:Destination;
+  pins: Destination[];
+  onTogglePin: (id:Destination)=>void;
+  theme: "dark"|"light";
+  onTheme: (next:"dark"|"light")=>void;
+  motion: boolean;
+  onMotion: (next:boolean)=>void;
+  onSession: (id:string)=>void;
   modelLabel: string;
   modelCount: number;
   offlineDemo: boolean;
@@ -66,7 +74,7 @@ const ICONS: Record<string, ReactNode> = {
   general: <><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="15" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></>,
   model: <><path d="M12 3l2.6 5.4L20.5 9l-4.2 4.1 1 5.9L12 16.2 6.7 19l1-5.9L3.5 9l5.9-.6Z" /></>,
   permissions: <><path d="M12 3 4.5 6v5.4c0 4.6 3.2 7.6 7.5 9.1 4.3-1.5 7.5-4.5 7.5-9.1V6Z"/><path d="m9 12 2 2 4-4"/></>,
-  automation: <><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3.2 2" /></>,
+  appearance: <><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor"/></>,
   extensions: <><path d="M9 3v4M15 3v4M7 7h10v5a5 5 0 0 1-10 0Z"/><path d="M12 17v4" /></>,
   experiments: <><path d="M9 3h6M10 3v6l-4.5 8.5A1.8 1.8 0 0 0 7.1 20h9.8a1.8 1.8 0 0 0 1.6-2.5L14 9V3"/><path d="M8.3 15h7.4"/></>,
   data: <><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></>,
@@ -100,14 +108,16 @@ function LinkButton({ children, onClick, disabled }: { children: ReactNode; onCl
   return <button type="button" className="settings-link" onClick={onClick} disabled={disabled}>{children}</button>;
 }
 
-export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offlineDemo, schedulerOff,
+export function SettingsPage({ initialTarget="general", onClose, pins, onTogglePin, theme, onTheme, motion, onMotion, onSession, modelLabel, modelCount, offlineDemo, schedulerOff,
   permissionLevel, permissionDesc, permissionDefault, onPermissionChange, onPermissionDefaultChange,
   updateState = { phase: "idle" }, onCheckUpdate = () => {}, onInstallUpdate = () => {},
   autoCheckUpdate = true, onToggleAutoCheckUpdate = () => {} }: SettingsPageProps) {
+  const [detail,setDetail]=useState<Shortcut|null>(isShortcut(initialTarget)?initialTarget:null);
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState("general");
+  const [active, setActive] = useState<string>(isShortcut(initialTarget)?detailCategory[initialTarget]:initialTarget);
   const [ready, setReady] = useState(false);
   const [autostart, setAutostart] = useState(false);
+  const [windowMotion,setWindowMotion]=useState(()=>localStorage.getItem("yoai-window-motion")!=="off");
   const [closeToTray, setCloseToTray] = useState(true);
   const [dataDir, setDataDir] = useState("");
   const [backups, setBackups] = useState<BackupInfo[]>([]);
@@ -123,11 +133,14 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if(event.key!=="Escape"||event.isComposing||event.defaultPrevented)return;
+      event.stopImmediatePropagation();
+      if(detail)setDetail(null);
+      else onClose();
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [detail,onClose]);
 
   useEffect(() => {
     if (!tauri) return;
@@ -249,11 +262,25 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
 
   const categories: SettingCategory[] = useMemo(() => [
     {
-      id: "general", label: "通用", title: "通用", subtitle: "启动方式与窗口行为",
+      id: "general", label: "通用", title: "通用", subtitle: "侧边栏、启动与窗口行为",
       rows: [
         {
+          title: "侧边栏固定入口",
+          desc: "新对话和更多始终保留。按点选顺序添加快捷入口，配置项直接进入对应设置。",
+          keywords: "侧栏 导航 快捷方式 固定 取消 模型 用量 MCP 技能 元策略 边界",
+          control: <div className="settings-pins">
+            {destinations.map(item=>{
+              const rank=pins.indexOf(item.id);
+              return <button type="button" key={item.id} aria-label={"固定"+item.label} aria-pressed={rank>=0}
+                title={rank>=0?"取消固定"+item.label:"固定"+item.label} onClick={()=>onTogglePin(item.id)}>
+                <span aria-hidden="true">{rank>=0?rank+1:"＋"}</span>{item.label}
+              </button>;
+            })}
+          </div>,
+        },
+        {
           title: "开机自启（托盘后台）",
-          desc: "登录 Windows 后自动静默启动到托盘，不弹出主窗口；定时任务和事件监听随之上线。",
+          desc: schedulerOff?"登录 Windows 后静默启动到托盘。定时任务已被 YOAI_SCHEDULER=0 关闭。":"登录 Windows 后静默启动到托盘，定时任务和事件监听随之上线。",
           keywords: "startup autostart 自启动",
           control: <Switch checked={autostart} disabled={!tauri || !ready || autostartBusy}
                            label="开机自启" onChange={next => void changeAutostart(next)} />,
@@ -274,13 +301,40 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
       ],
     },
     {
-      id: "model", label: "模型", title: "模型", subtitle: "当前模型与供应商配置",
+      id: "appearance", label: "外观与动效", title: "外观与动效", subtitle: "主题、对话与窗口动画",
+      rows: [
+        {
+          title: "主题", desc: "也可以点击主窗口左下角的太阳或星球切换。",
+          keywords: "深色 暗色 浅色 亮色 水墨 星夜",
+          control: <div className="settings-themes">
+            <button aria-pressed={theme==="light"} onClick={()=>onTheme("light")}>水墨</button>
+            <button aria-pressed={theme==="dark"} onClick={()=>onTheme("dark")}>星夜</button>
+          </div>,
+        },
+        {
+          title:"对话动效", desc:"控制消息入场、逐字显示、输入框与发送按钮动画。",
+          keywords:"竹子 逐字 星点 动画",
+          control:<Switch label="对话动效" checked={motion} onChange={onMotion}/>,
+        },
+        {
+          title: "开屏与关闭动画",
+          desc: "启动时让太阳或星球落入左下角，关闭时收回界面。按 Esc 或点击可跳过开屏。",
+          keywords: "启动 动效 开屏 动画 motion",
+          control: <Switch checked={windowMotion} label="开屏与关闭动画" onChange={next=>{
+            localStorage.setItem("yoai-window-motion",next?"on":"off");
+            setWindowMotion(next);
+          }} />,
+        },
+      ],
+    },
+    {
+      id: "model", label: "模型与用量", title: "模型与用量", subtitle: "默认模型、供应商与运行成本",
       rows: [
         {
           title: "当前模型",
           desc: offlineDemo
             ? "还没有配置真实模型，当前使用离线演示模型；回答会比较简单。"
-            : "默认使用的模型；也可以在输入框上方随时切换。",
+            : "默认使用的模型；也可以点击输入框左侧的上下文进度条切换。",
           keywords: "model 默认 模型 供应商",
           control: <span className="settings-value">
             {offlineDemo && <i className="settings-dot warn" aria-hidden="true" />}
@@ -291,18 +345,18 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
           title: "供应商与模型配置",
           desc: `已保存 ${modelCount} 个可用模型；在这里管理多个供应商、密钥和默认模型。`,
           keywords: "provider api key 供应商 密钥",
-          control: <LinkButton onClick={() => onOpenPage("model")}>打开模型配置 →</LinkButton>,
+          control: <LinkButton onClick={() => setDetail("model")}>打开模型配置 →</LinkButton>,
         },
         {
           title: "用量与成本",
           desc: "查看今日与近 7 天的 token、模型调用、工具耗时、失败率和每日预算提醒；数据只保存在本机。",
           keywords: "usage cost token budget 用量 成本 预算 统计",
-          control: <LinkButton onClick={() => onOpenPage("usage")}>打开用量 →</LinkButton>,
+          control: <LinkButton onClick={() => setDetail("usage")}>打开用量 →</LinkButton>,
         },
       ],
     },
     {
-      id: "permissions", label: "权限与工具", title: "权限与工具", subtitle: "工具调用与审批方式",
+      id: "permissions", label: "权限与安全", title: "权限与安全", subtitle: "工具调用与审批方式",
       rows: [
         {
           title: "当前会话权限档位",
@@ -328,67 +382,39 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
             <option value="full">完全访问</option>
           </select>,
         },
-        {
-          title: "工具与扩展",
-          desc: "MCP 外部工具和技能包在各自的管理页查看与配置。",
-          keywords: "tools mcp skill 工具 技能",
-          control: <div className="settings-inline-links">
-            <LinkButton onClick={() => onOpenPage("mcp")}>MCP →</LinkButton>
-            <LinkButton onClick={() => onOpenPage("skill")}>技能 →</LinkButton>
-          </div>,
-        },
       ],
     },
     {
-      id: "automation", label: "自动化", title: "自动化", subtitle: "定时任务与后台运行",
-      rows: [
-        {
-          title: "定时任务",
-          desc: schedulerOff
-            ? "定时任务当前被环境变量 YOAI_SCHEDULER=0 关闭。"
-            : "应用在托盘后台时会按计划执行；关机期间错过的任务，下次启动时补跑一次。",
-          keywords: "schedule cron timer 定时 任务 补跑",
-          control: <LinkButton onClick={() => onOpenPage("schedule")}>打开定时任务 →</LinkButton>,
-        },
-      ],
-    },
-    {
-      id: "extensions", label: "扩展与通讯", title: "扩展与通讯", subtitle: "MCP、技能包与外部智能体",
+      id: "extensions", label: "工具与扩展", title: "工具与扩展", subtitle: "管理外部工具与技能包",
       rows: [
         {
           title: "MCP 扩展",
           desc: "管理 stdio / Streamable HTTP / SSE 外部工具；当前暂不支持 OAuth。",
           keywords: "mcp tools 工具 扩展",
-          control: <LinkButton onClick={() => onOpenPage("mcp")}>打开 MCP →</LinkButton>,
+          control: <LinkButton onClick={() => setDetail("mcp")}>打开 MCP →</LinkButton>,
         },
         {
           title: "技能包",
           desc: "安装和管理本地或远程技能包，按需启用脚本和资源。",
           keywords: "skill 技能 插件",
-          control: <LinkButton onClick={() => onOpenPage("skill")}>打开技能 →</LinkButton>,
-        },
-        {
-          title: "外部智能体通讯",
-          desc: "管理群聊与外部智能体接入，区分可自动回答和只能唤起的连接。",
-          keywords: "comms agent 通讯 外部智能体",
-          control: <LinkButton onClick={() => onOpenPage("comms")}>打开通讯 →</LinkButton>,
+          control: <LinkButton onClick={() => setDetail("skill")}>打开技能 →</LinkButton>,
         },
       ],
     },
     {
-      id: "experiments", label: "实验功能", title: "实验功能", subtitle: "尚未作为稳定能力承诺的实验项",
+      id: "experiments", label: "进化管理", title: "进化管理", subtitle: "元策略与能力评估",
       rows: [
         {
           title: "元策略与自我进化",
           desc: "RSI 自我进化链路；自动触发默认关闭，晋升必须人工批准。",
           keywords: "rsi meta evolution 进化 元策略",
-          control: <LinkButton onClick={() => onOpenPage("meta")}>打开元策略 →</LinkButton>,
+          control: <LinkButton onClick={() => setDetail("meta")}>打开元策略 →</LinkButton>,
         },
         {
-          title: "进化谱系与能力边界",
-          desc: "查看星球谱系、候选分支和能力边界看板。",
+          title: "能力边界",
+          desc: "查看各项能力的样本量与薄弱项，也可以从星球页进入。",
           keywords: "galaxy boundary 星球 边界 进化",
-          control: <LinkButton onClick={() => onOpenPage("galaxy")}>打开星球 →</LinkButton>,
+          control: <LinkButton onClick={() => setDetail("boundary")}>打开能力边界 →</LinkButton>,
         },
       ],
     },
@@ -513,7 +539,7 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
         },
       ],
     },
-  ], [autostart, autostartBusy, closeToTray, closeBusy, offlineDemo, modelLabel, modelCount, schedulerOff, ready, tauri, onOpenPage,
+  ], [windowMotion, autostart, autostartBusy, closeToTray, closeBusy, offlineDemo, modelLabel, modelCount, schedulerOff, ready, tauri, pins, onTogglePin, theme, onTheme, motion, onMotion,
       permissionLevel, permissionDesc, permissionDefault, onPermissionChange, onPermissionDefaultChange, dataDir,
       backups, dataBusy, dataMsg, confirmRestore, updateState, onCheckUpdate, onInstallUpdate, appVersion,
       autoCheckUpdate, onToggleAutoCheckUpdate]);
@@ -538,14 +564,14 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
           <span className="settings-search-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5" /></svg>
           </span>
-          <input value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索设置" aria-label="搜索设置" />
+          <input value={query} onChange={e => { setDetail(null); setQuery(e.target.value); }} placeholder="搜索设置" aria-label="搜索设置" />
         </label>
         <nav aria-label="设置分类">
           {navCategories.map(category => (
             <button key={category.id} type="button"
                     className={`settings-nav-item${!q && category.id === activeCategory.id ? " is-active" : ""}`}
                     aria-current={!q && category.id === activeCategory.id ? "page" : undefined}
-                    onClick={() => { setQuery(""); setActive(category.id); }}>
+                    onClick={() => { setDetail(null); setQuery(""); setActive(category.id); }}>
               <span className="settings-nav-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
                   {ICONS[category.id]}
@@ -559,7 +585,15 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
         <div className="settings-nav-foot" aria-hidden="true">YoAi · 本地设置</div>
       </aside>
 
-      <main className="settings-content">
+      {detail?<main className="settings-detail" key={detail}>
+        <div className="settings-detail-bar">
+          <button onClick={()=>setDetail(null)}>← {q?"搜索结果":activeCategory.label}</button>
+          <button aria-pressed={pins.includes(detail)} onClick={()=>onTogglePin(detail)}>
+            {pins.includes(detail)?"取消固定":"固定到侧边栏"}
+          </button>
+        </div>
+        <ManagementPage id={detail} onSession={onSession}/>
+      </main>:<main className="settings-content" key={activeCategory.id}>
         <div className="settings-content-inner">
           {error && <p className="settings-page-error" role="alert">{error}</p>}
           {q && showing.length > 0 && (
@@ -598,7 +632,7 @@ export function SettingsPage({ onClose, onOpenPage, modelLabel, modelCount, offl
             </div>
           )}
         </div>
-      </main>
+      </main>}
     </div>
   );
 }

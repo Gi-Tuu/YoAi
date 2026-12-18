@@ -1,3 +1,4 @@
+import { QueueList } from "./Queue";
 /** 右侧工具方格：浏览器 / 终端 / 查看文件。
  *
  * 设计边界：
@@ -149,6 +150,7 @@ export function ToolDock({ snap = null, runs, ready, onRunCommand, onError, dark
   const crumbs = path ? path.split("/").filter(Boolean) : [];
 
   const toolCards = [
+    { id:"queue",title:"待发送队列",icon:"≡",width:368,height:265,dockHidden:true,body:<QueueList/> },
     { id: "tools", title: "工具", panelTitle: "工具", icon: "⚒", width: 286, height: 332, body: <ToolsLauncher /> },
     ...WORKBENCH_TOOLS.map(tool => ({
       id: tool.id, title: tool.title, icon: tool.icon, width: tool.width, height: tool.height,

@@ -1,0 +1,95 @@
+/* 放大面板盖住对话时隐藏原输入区，避免上下文竖条等高层元素穿透面板。 */
+.app-shell[data-panel-covered="true"] .chat-col .composer {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.mini-composer {
+  position: fixed;
+  left: var(--rail-w);
+  right: 0;
+  bottom: 16px;
+  margin-inline: auto;
+  width: min(440px, calc(100vw - var(--rail-w) - 48px));
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px 7px;
+  color: #f2ede4;
+  background: color-mix(in srgb, #201b17 93%, transparent);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 18px;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.28), 0 2px 7px rgba(0, 0, 0, 0.14);
+  backdrop-filter: blur(18px);
+  animation: mini-composer-in 200ms var(--ease) both;
+}
+:root[data-theme="dark"] .mini-composer {
+  background: color-mix(in srgb, #1b1714 95%, transparent);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.46), 0 2px 7px rgba(0, 0, 0, 0.3);
+}
+@keyframes mini-composer-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.mini-composer:focus-within {
+  border-color: rgba(255, 255, 255, 0.26);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.34), 0 2px 7px rgba(0, 0, 0, 0.16);
+}
+.mini-composer-input {
+  width: 100%;
+  min-height: 20px;
+  max-height: 76px;
+  padding: 1px 3px;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  color: inherit;
+  font: 13px/1.5 var(--font);
+  caret-color: #f7e6c8;
+  scrollbar-width: none;
+}
+.mini-composer-input::-webkit-scrollbar { display: none; }
+.mini-composer-input::placeholder { color: rgba(242, 237, 228, 0.44); }
+.mini-composer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mini-composer-attach {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.09);
+  color: #f2ede4;
+  display: grid;
+  place-items: center;
+  transition: background var(--fast) var(--ease), transform var(--fast) var(--ease);
+}
+.mini-composer-attach svg { width: 12px; height: 12px; }
+.mini-composer-attach:hover { background: rgba(255, 255, 255, 0.18); border-color: transparent; }
+.mini-composer-attach:active { transform: scale(0.94); }
+.mini-composer .composer-actions .action-square {
+  width: 30px;
+  height: 30px;
+}
+.mini-composer .composer-actions .action-square:not(:disabled):hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+.mini-composer .composer-actions .action-square:disabled { opacity: 0.42; }
+@media (max-width: 720px) {
+  .mini-composer {
+    left: 0;
+    width: calc(100vw - 24px);
+    bottom: 10px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mini-composer { animation: none; }
+}
