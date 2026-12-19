@@ -1,8 +1,10 @@
+import { Bookmark } from "./ChatAtlas";
 /** 消息动作条：按消息归属显示，不把智能体专属动作混给用户消息。 */
 
 interface Props {
   role: "user" | "assistant";
   busy?: boolean;
+  idx?:number;
   onCopy: () => void;
   onShare: () => void;
   onEdit?: () => void;
@@ -11,7 +13,7 @@ interface Props {
   onFeedback?: (kind: string) => void;
 }
 
-export function MessageActions({ role, busy, onCopy, onShare,
+export function MessageActions({ role, idx, busy, onCopy, onShare,
   onEdit, onRetract, onRegenerate, onFeedback }: Props) {
   const act = (kind: string, fn: () => void) => () => {
     onFeedback?.(kind);
@@ -31,6 +33,7 @@ export function MessageActions({ role, busy, onCopy, onShare,
                 onClick={act("regenerate", onRegenerate)}>重新生成</button>
       )}
       <button type="button" title="导出这条消息" onClick={act("share", onShare)}>分享</button>
+      <Bookmark idx={idx}/>
     </div>
   );
 }

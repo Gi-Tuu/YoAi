@@ -348,3 +348,10 @@
 `rsi.meta.ack`、`rsi.promoted`、`rsi.validated`、`rsi.triggered`、`skill.market.state`、
 `skill.state`、`schedule.state`、`schedule.ack`、`schedule.run_started`、
 `schedule.run_finished`、`schedule.run_interrupted`、`schedule.job_disabled`、`schedule.runs`。
+
+
+### 全局搜索
+
+`search.local` 接受 `ticket`、`query` 和 `scope`（`all`、`messages` 或 `files`）。空查询取消上次任务。当前会话、项目、个人事实、目标和设置由前端从现有状态筛选。运行时只读查询其余已登记会话可见正文，并按当前工作区的相对路径查找文件。不会调用模型。
+
+`search.results` 通过相同的 `ticket` 返回 `hits`（sid、idx、role、text）、`files` 和 `partial`。每次最多返回 80 条跨会话摘要、60 个文件，目录和文件扫描上限 16,000 项，跳过常见依赖目录、符号链接和目录联接。结果只在搜索面板内使用。

@@ -53,6 +53,18 @@ describe("右侧工具方格", () => {
     expect(submitted).toContain("shell_run");
     expect(submitted).toContain("dir");
     expect(screen.getByText("命令输出 ok")).toBeTruthy();
+    const input=screen.getByLabelText("命令") as HTMLInputElement;
+    fireEvent.change(input,{target:{value:"草稿"}});
+    fireEvent.keyDown(input,{key:"ArrowUp"});
+    expect(input.value).toBe("dir");
+    fireEvent.keyDown(input,{key:"ArrowDown"});
+    expect(input.value).toBe("草稿");
+    fireEvent.click(screen.getByTitle("填入输入框，不执行"));
+    expect(input.value).toBe("dir");
+    expect(onRunCommand).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByLabelText("筛选命令与输出"),{target:{value:"none"}});
+    expect(screen.queryByText("命令输出 ok")).toBeNull();
+    fireEvent.change(screen.getByLabelText("筛选命令与输出"),{target:{value:"输出"}});
     onRunCommand.mockReturnValue("r2");
     fireEvent.click(screen.getByText("重新执行"));
     expect(onRunCommand).toHaveBeenCalledTimes(2);
@@ -84,6 +96,14 @@ describe("右侧工具方格", () => {
       await new Promise((r) => setTimeout(r, 50));
     });
     expect(screen.getByText("文件内容")).toBeTruthy();
+    fireEvent.click(screen.getByTitle("增大字号"));
+    expect(document.querySelector<HTMLElement>(".file-page")?.style.fontSize).toBe("15px");
+    fireEvent.click(screen.getByTitle("自动换行"));
+    expect(document.querySelector(".file-page")?.getAttribute("data-wrap")).toBe("false");
+    fireEvent.click(screen.getByText("专注"));
+    expect(document.querySelector(".tool-files")?.getAttribute("data-focus")).toBe("true");
+    fireEvent.click(screen.getByTitle("关闭预览"));
+    expect(document.querySelector(".file-page")).toBeNull();
   });
 
   it("浏览器内嵌网址，系统打开交给 runtime 校验", () => {
@@ -98,6 +118,13 @@ describe("右侧工具方格", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "系统打开" }));
     expect(openSpy).toHaveBeenCalledWith("https://example.com/");
+    const previous=screen.getByTitle("内置浏览器");
+    fireEvent.click(screen.getByTitle("刷新网页"));
+    expect(screen.getByTitle("内置浏览器")).not.toBe(previous);
+    fireEvent.click(screen.getByLabelText("关闭标签"));
+    expect(screen.queryByTitle("内置浏览器")).toBeNull();
+    fireEvent.click(screen.getByText("恢复标签"));
+    expect(screen.getByTitle("内置浏览器").getAttribute("src")).toBe("https://example.com/");
   });
 });
 

@@ -69,6 +69,8 @@ describe("被打断的对话横幅", () => {
     setup(many);
     expect(screen.getAllByText("忽略")).toHaveLength(3);
     expect(screen.getAllByText(/…」$/)).toHaveLength(3);
+    fireEvent.click(screen.getByText("查看全部中断任务"));
+    expect(screen.getAllByText("忽略")).toHaveLength(4);
   });
 
   it("失败/超时断点：当前会话可继续执行，忙碌时禁用", () => {
@@ -100,4 +102,18 @@ describe("被打断的对话横幅", () => {
     fireEvent.click(screen.getByText("忽略"));
     expect(onDismissCheckpoint).toHaveBeenCalledWith("cp1");
   });
+});
+
+it("恢复时等待实际启动，断点移除后仍可看到重连", () => {
+  const props = {items:[],checkpoints:[cp()],currentSessionId:"s1",busy:false,
+    onResend:vi.fn(),onResume:vi.fn(),onSwitch:vi.fn(),onDismiss:vi.fn(),onDismissCheckpoint:vi.fn()};
+  const {rerender} = render(<InterruptedBanner {...props} link="waiting"/>);
+  fireEvent.click(screen.getByText("查看断点"));
+  expect(screen.getByText("grep_search → file_patch")).toBeTruthy();
+  fireEvent.click(screen.getByText("继续执行"));
+  expect(props.onResume).not.toHaveBeenCalled();
+  rerender(<InterruptedBanner {...props} checkpoints={[]} link="queued"/>);
+  expect(screen.queryByText("已开始执行")).toBeNull();
+  rerender(<InterruptedBanner {...props} checkpoints={[]} link="joined"/>);
+  expect(screen.getByText("已开始执行")).toBeTruthy();
 });

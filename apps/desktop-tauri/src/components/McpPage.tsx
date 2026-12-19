@@ -101,7 +101,7 @@ export function McpPage() {
         <section className="mcp-card">
           <h3>服务器</h3>
           {servers.length === 0 && (
-            <EmptyState text="还没有配置 MCP server。" hint="在下方「高级」里登记 servers.json 后保存并重载。" />
+            !status?<EmptyState loading text="正在读取扩展…"/>:<EmptyState text="还没有配置 MCP server。" hint="在下方「高级」里登记 servers.json 后保存并重载。" />
           )}
           {servers.map(([name, info]) => (
             <div key={name} className="mcp-server">
@@ -125,7 +125,7 @@ export function McpPage() {
           <h3>{active||"已注册工具"} · {filtered.length}</h3>
           <input className="tool-search" type="search" aria-label="搜索工具" placeholder="搜索工具" value={query} onChange={e=>search(e.target.value)}/>
           {!!tools.length&&!filtered.length&&<p>没有匹配的工具</p>}
-          {tools.length === 0 && <EmptyState text="暂无 MCP 工具。" />}
+          {status && tools.length === 0 && <EmptyState text="暂无 MCP 工具。" />}
           <div className="mcp-tools">
             {filtered.map((tool) => <code key={tool}>{tool}</code>)}
           </div>

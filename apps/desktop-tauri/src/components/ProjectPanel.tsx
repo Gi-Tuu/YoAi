@@ -31,6 +31,7 @@ function Icon({name}:{name:string}){
 interface Props {
   projects: ProjectInfo[]; sessions: SessionInfo[]; currentSessionId: string;
   ready:boolean;busy:boolean;onError:(message:string)=>void;
+  onSearch?:()=>void;
   onNew?:(source:HTMLElement,request:()=>Promise<void>)=>void;
   onPick?:(id:string,source:HTMLElement)=>void;
   onEdit?:(action:"rename"|"delete",s:SessionInfo)=>void;
@@ -174,7 +175,7 @@ function readFavorites():string[]{
   }catch{return []}
 }
 
-export function ProjectPanel({projects,sessions,currentSessionId,ready,busy,onError,onNew,onPick,onEdit,sessionLabel,children}:Props&{children?:ReactNode}){
+export function ProjectPanel({projects,sessions,currentSessionId,ready,busy,onError,onSearch,onNew,onPick,onEdit,sessionLabel,children}:Props&{children?:ReactNode}){
   const [query,setQuery]=useState("");
   const [search,setSearch]=useState(false);
   const [favorites,setFavorites]=useState(readFavorites);
@@ -289,7 +290,7 @@ export function ProjectPanel({projects,sessions,currentSessionId,ready,busy,onEr
     <div className="rail-new">
       <button className="rail-link" data-page="chat" disabled={!ready||busy}
         onClick={e=>create(e.currentTarget,()=>ipc.createSession("新会话"))}><Icon name="chat"/>新对话</button>
-      <button aria-label="搜索会话或项目" title="搜索会话或项目" aria-expanded={search} onClick={()=>{setQuery("");setSearch(!search)}}><Icon name="search"/></button>
+      <button aria-label="搜索会话或项目" title="全局搜索 · Ctrl + K" onClick={onSearch??(()=>{setQuery("");setSearch(!search)})}><Icon name="search"/></button>
     </div>
     {search?<input autoFocus type="search" className="rail-search" aria-label="搜索会话或项目" placeholder="搜索会话或项目"
       value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==="Escape"){setSearch(false);setQuery("")}}}/>:children}

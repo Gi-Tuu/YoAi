@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { RunState } from "../hooks/useTaskStream";
 import type { SnapshotMsg } from "../types/ipc";
-import { ipc } from "./ipc";
+
 
 const ids = ["reader","delivery","queue","facts","goals","memory","browser","terminal","files","tools","wb-traffic","wb-notes","wb-quota","wb-keys","wb-memos"];
 const query = new URLSearchParams(location.search).get("panel") ?? "";
@@ -18,13 +18,13 @@ export type Packet = {
   delivery?:Delivery|null;
   queue?:QueueView;
   id:string; ready:boolean; theme:string; snap:Partial<SnapshotMsg>;
-  runs:[string,Pick<RunState,"startedAt"|"endedAt"|"state"|"events"|"approval">][]; fields?:Fields;
+  runs:[string,Pick<RunState,"startedAt"|"endedAt"|"state"|"events"|"approval"|"receipt">][]; fields?:Fields;
 };
 type Message = {id:string} & (
   {type:"revert";session:string;change:string} | {type:"queue"; action:QueueAction} | {type:"ready"} | {type:"state"; value:Packet} |
   {type:"edit"; field:string; value:unknown} |
   {type:"run"; command:string; runId:string} |
-  {type:"approval"; runId:string; allow:boolean}
+  {type:"approval"; runId:string; seq:number; allow:boolean}
 );
 const fields: Fields = {};
 const changes = new Set<()=>void>();
@@ -108,8 +108,8 @@ export function runFromPanel(command:string) {
   bus?.postMessage({type:"run",id:panelId,command,runId});
   return runId;
 }
-export function answerFromPanel(runId:string,allow:boolean) {
-  bus?.postMessage({type:"approval",id:panelId,runId,allow});
+export function answerFromPanel(runId:string,allow:boolean,seq:number) {
+  bus?.postMessage({type:"approval",id:panelId,runId,allow,seq});
 }
 
 export function queueFromPanel(action:QueueAction) {
@@ -119,7 +119,7 @@ export function revertFromPanel(session:string,change:string){
   bus?.postMessage({type:"revert",id:"delivery",session,change});
 }
 type Host = { delivery:Delivery|null;revert:(session:string,id:string)=>void;queue:QueueView; queueAction:(action:QueueAction)=>void; snap:SnapshotMsg|null; ready:boolean; theme:string; runs:Map<string,RunState>;
-  run:(command:string,runId:string)=>string; clear:(runId:string)=>void;
+  run:(command:string,runId:string)=>string; answer:(runId:string,allow:boolean,seq:number)=>void;
   error:(message:string)=>void; returned:()=>void };
 function publish(id:string,host:Host,init=false) {
   const snap=host.snap;
@@ -135,7 +135,7 @@ function publish(id:string,host:Host,init=false) {
     const entries=(fields["terminal.history"]??[]) as {runId:string}[];
     for(const {runId} of entries) {
       const r=host.runs.get(runId);
-      if(r) value.runs.push([runId,{startedAt:r.startedAt,endedAt:r.endedAt,state:r.state,approval:r.approval,
+      if(r) value.runs.push([runId,{startedAt:r.startedAt,endedAt:r.endedAt,state:r.state,approval:r.approval,receipt:r.receipt,
         events:r.events.filter(e=>["tool_result","error","permission_denied","budget_exceeded"].includes(e.name))}]);
     }
   }
@@ -176,8 +176,7 @@ export function usePanelHost(host:Host) {
         const r=h.runs.get(m.runId);
         const entries=(fields["terminal.history"]??[]) as {runId:string}[];
         if(!r?.approval || !entries.some(entry=>entry.runId===m.runId)) return;
-        h.clear(m.runId);
-        void ipc.replyApproval(r.taskId,r.runId,m.allow).catch(e=>h.error(String(e)));
+        if (r.approval.seq === m.seq) h.answer(m.runId,m.allow,m.seq);
       }
     };
     bus.addEventListener("message",handler);

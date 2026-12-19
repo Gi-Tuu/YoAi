@@ -81,7 +81,7 @@ export function BoundaryPage() {
 
   const refresh = useCallback(() => {
     setLoading(true);
-    void ipc.getBoundary();
+    void ipc.getBoundary().catch(() => setLoading(false));
   }, []);
 
   useEffect(() => {
@@ -135,7 +135,7 @@ export function BoundaryPage() {
         <input type="search" aria-label="搜索能力标签" placeholder="搜索标签" value={search} onChange={e=>setSearch(e.target.value)}/>
       </div>}
       {visible.length>0&&<AbilityAtlas key={filter+search} rows={visible}/>}
-      {rows.length>0&&!visible.length?<EmptyState text="没有匹配的能力标签。"/>:rows.length === 0 ? (
+      {!report ? <EmptyState loading={loading} kind={loading?"data":"error"} text={loading?"正在读取能力边界…":"读取能力边界失败"} retry={loading?undefined:refresh}/> : rows.length>0&&!visible.length?<EmptyState text="没有匹配的能力标签。"/>:rows.length === 0 ? (
         <EmptyState text="还没有能力边界数据。"
                     hint="完成任务并产生用户反馈后，这里会按能力标签点亮。" />
       ) : (

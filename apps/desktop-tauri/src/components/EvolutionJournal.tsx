@@ -1,3 +1,4 @@
+import { EmptyState } from "./EmptyState";
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import {ipc} from "../lib/ipc";
 import {states} from "../lib/lineage";
@@ -138,7 +139,7 @@ export function EvolutionJournal({open,onLocate}:{open:(target:"meta"|"boundary"
       <button disabled={phase==="refresh:wait"} onClick={refresh}><DeskAction phase={phase} name="refresh"/>刷新</button>
     </div>
     {error&&<p role="alert">{error}</p>}
-    {!nodes?!error&&<p>正在读取进化档案…</p>:!all.length?<p>还没有产生分支。出现首个候选后，这里会记录它的来源和验证结果。</p>:<>
+    {!nodes?!error&&<EmptyState kind="seed" loading text="正在读取进化档案…"/>:!all.length?<EmptyState kind="seed" text="还没有产生分支。" hint="出现首个候选后，这里会记录它的来源和验证结果。"/>:<>
       <div className="journal-states" role="group" aria-label="按当前状态筛选">
         {["","candidate","probation","active","retired"].map(key=>
           <button key={key} aria-pressed={key===state} onClick={()=>{reset();setState(key)}}>

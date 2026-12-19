@@ -129,7 +129,7 @@ export function SkillPage() {
         </div>
 
       </details>
-      {!shown.length&&<EmptyState text={names.length?"没有匹配的技能":"还没有技能"} hint="展开「管理来源」登记本地包或添加远程源。"/>}
+      {!status?<EmptyState loading kind="file" text="正在读取技能…"/>:!shown.length&&<EmptyState text={names.length?"没有匹配的技能":"还没有技能"} hint="展开「管理来源」登记本地包或添加远程源。"/>}
       <div className={"shelf"+(compact?" compact":"")}>
         {shown.map(name=>{
           const skill=local.get(name),item=catalog.get(name),expanded=opened===name;
@@ -185,7 +185,7 @@ export function SkillPage() {
       </div>
       <section className="mcp-card">
           <h3>技能工具（{tools.length}）</h3>
-          {tools.length === 0 && <EmptyState text="暂无技能工具。" />}
+          {status && tools.length === 0 && <EmptyState text="暂无技能工具。" />}
           <div className="mcp-tools">{tools.map((t) => <code key={t}>{t}</code>)}</div>
       </section>
 

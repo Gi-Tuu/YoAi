@@ -1,3 +1,4 @@
+import { EmptyState } from "./EmptyState";
 import { panelId } from "../lib/panels";
 import { DesktopPanel } from "./DesktopPanel";
 import { Workspace, type Card } from "./Workspace";
@@ -30,7 +31,7 @@ export function SideCards({ snap, extraCards = [], onFilesOpen, toolNotice }: {
           <span className="side-key">{k}</span>
           <span className="side-val">{v}</span>
         </div>
-      )) : <div className="side-empty">还没有个人事实。</div>,
+      )) : <EmptyState kind="seed" text="还没有个人事实。"/>,
     },
     {
       id: "goals", title: "长期目标", count: goals.length,
@@ -45,7 +46,7 @@ export function SideCards({ snap, extraCards = [], onFilesOpen, toolNotice }: {
           <span className="side-val">{g.title}</span>
           <small className="goal-state">{{ pending:"待开始", active:"进行中", done:"已完成", cancelled:"已取消" }[g.status] ?? g.status}</small>
         </div>
-      ))}</> : <div className="side-empty">还没有长期目标。</div>,
+      ))}</> : <EmptyState kind="seed" text="还没有长期目标。"/>,
     },
     {
       id: "memory", title: "本轮记忆", count: events,

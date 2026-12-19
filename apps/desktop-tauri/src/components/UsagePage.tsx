@@ -377,7 +377,7 @@ export function UsagePage({ onOpenSession }: { onOpenSession?: (sessionId: strin
             <p>用量与成本中心 · 只读本地运行日志</p>
           </div>
         </header>
-        <EmptyState text="正在读取本地用量记录…" />
+        <EmptyState loading text="正在读取本地用量记录…" />
       </div>
     );
   }

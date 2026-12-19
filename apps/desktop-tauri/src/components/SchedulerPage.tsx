@@ -1,3 +1,4 @@
+import { EmptyState } from "./EmptyState";
 import { Calendar, Sky, slots, minutes, offset, clock, stamp } from "./ScheduleSky";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ipc } from "../lib/ipc";
@@ -300,7 +301,7 @@ function RunsSection({ title, runs, showJob }: { title: string; runs: ScheduleRu
 }
 
 function RunList({ runs, showJob }: { runs: ScheduleRun[]; showJob: boolean }) {
-  if (runs.length === 0) return <div className="side-empty">还没有运行记录。</div>;
+  if (runs.length === 0) return <EmptyState kind="dial" text="还没有运行记录。"/>;
   return (
     <ul className="sched-runs">
       {runs.map((r) => (
@@ -324,6 +325,7 @@ function RunList({ runs, showJob }: { runs: ScheduleRun[]; showJob: boolean }) {
 
 export function SchedulerPage({ onOpenSession }: { onOpenSession?: (sessionId: string) => void }) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [loaded,setLoaded] = useState(false);
   const [jobs, setJobs] = useState<ScheduleJob[]>([]);
   const [session, setSession] = useState({ id: "", name: "⏰ 定时任务" });
   const [selected, selectId] = useState<string | null>(null);   // job id / "new" / null
@@ -344,6 +346,7 @@ export function SchedulerPage({ onOpenSession }: { onOpenSession?: (sessionId: s
     const off = ipc.onMessage((m) => {
       if (m.type === "schedule.state") {
         setEnabled(m.enabled);
+        setLoaded(true);
         setJobs(m.jobs);
         setSession({ id: m.session_id, name: m.session_name || "⏰ 定时任务" });
       } else if (m.type === "schedule.runs") {
@@ -532,9 +535,9 @@ export function SchedulerPage({ onOpenSession }: { onOpenSession?: (sessionId: s
             <input aria-label="搜索任务" placeholder="搜索" value={query} onChange={(e) => setQuery(e.target.value)} />
           </div>
           {visible.length === 0 && (
-            <div className="side-empty">
-              {jobs.length === 0 ? "还没有定时任务。也可以直接在对话里说「每天 9 点提醒我看目标」。" : "没有符合条件的任务。"}
-            </div>
+            <EmptyState loading={!loaded} retry={!loaded?()=>void ipc.getScheduleState():undefined} kind={jobs.length?"search":"dial"}
+              text={!loaded?"正在读取日程…":jobs.length?"没有符合条件的任务。":"还没有定时任务。"}
+              hint={loaded&&!jobs.length?"也可以直接在对话里说「每天 9 点提醒我看目标」。":undefined}/>
           )}
           {rows.map(({job:j,point,times,group},index) => {
             const movable=point&&!j.trigger.tz&&["daily","weekly","once"].includes(j.trigger.kind)&&!readOnly;

@@ -1,3 +1,4 @@
+import { EmptyState } from "./EmptyState";
 import {useEffect,useRef,useState} from "react";
 import {fileMime,showReader,usePanelField,type ReadView} from "../lib/panels";
 import {ipc} from "../lib/ipc";
@@ -6,7 +7,32 @@ import type {FileEntry} from "../types/ipc";
 
 function Preview({doc,close}:{doc:ReadView;close?:()=>void}){
   const [raw,setRaw]=useState(false);
-  const ext=doc.path.split(".").pop()?.toLowerCase()??"";
+  const [size,scale]=useState(14);
+  const [wrap,setWrap]=useState(true);
+  const [copied,copy]=useState("");
+  useEffect(()=>{
+    if(!copied)return;
+    const timer=window.setTimeout(()=>copy(""),1800);
+    return ()=>clearTimeout(timer);
+  },[copied]);
+  const page=useRef<HTMLDivElement>(null);
+  const progress=useRef<HTMLDivElement>(null);
+  const binary=doc.text.includes("\0");
+  useEffect(()=>{
+    const el=page.current;
+    if(!el)return;
+    const measure=()=>{
+      const max=el.scrollHeight-el.clientHeight;
+      if(progress.current)progress.current.style.transform="scaleX("+(max>0?el.scrollTop/max:0)+")";
+    };
+    measure();
+    const watcher=typeof ResizeObserver==="undefined"?null:new ResizeObserver(measure);
+    watcher?.observe(el);
+    if(el.firstElementChild)watcher?.observe(el.firstElementChild);
+    el.addEventListener("scroll",measure);
+    return ()=>{watcher?.disconnect();el.removeEventListener("scroll",measure)};
+  },[size,wrap,raw,doc.text]);
+  const ext=doc.path.split("/").pop()?.match(/\.([^.]+)$/)?.[1]?.toLowerCase()??"";
   const md=["md","markdown"].includes(ext);
   const lang=["tsx","jsx","ts","js","py","json","yaml","html","css","java","rs","sql","sh","cpp","go","xml","toml"].includes(ext)?ext:"";
   const fence="~".repeat((doc.text.match(/~{3,}/g)??[]).reduce((n,s)=>Math.max(n,s.length+1),3));
@@ -16,8 +42,17 @@ function Preview({doc,close}:{doc:ReadView;close?:()=>void}){
       {(md||lang)&&<button onClick={()=>setRaw(!raw)}>{raw?"预览":"原文"}</button>}
       {close&&<><button title="独立预览" onClick={()=>showReader(doc)}>↗</button><button title="关闭预览" onClick={close}>×</button></>}
     </div>
-    <div className="file-page">{doc.text.includes("\0")?"二进制文件暂不支持文本预览":!raw&&(md||lang)?
+    <div className="file-progress" ref={progress}/>
+    <div className="file-page" ref={page} data-wrap={wrap} style={{fontSize:size}}>{binary?"二进制文件暂不支持文本预览":!raw&&(md||lang)?
       <Markdown local text={md?doc.text:fence+lang+"\n"+doc.text+"\n"+fence}/>:<pre>{doc.text||"空文件"}</pre>}</div>
+    {!binary&&<div className="file-read-controls">
+      <span>{ext.toUpperCase().slice(0,9)||"文本"} · {doc.text?doc.text.split("\n").length:0} 行</span>
+      <button title="减小字号" disabled={size<=11} onClick={()=>scale(size-1)}>A−</button>
+      <button title="增大字号" disabled={size>=24} onClick={()=>scale(size+1)}>A＋</button>
+      {(!md||raw)&&<button aria-pressed={wrap} title="自动换行" onClick={()=>setWrap(!wrap)}>换行</button>}
+      <button title="复制已载入的文件内容" onClick={()=>void navigator.clipboard.writeText(doc.text)
+        .then(()=>copy("已复制")).catch(()=>copy("复制失败"))}>{copied||"复制"}</button>
+    </div>}
   </div>;
 }
 
@@ -41,19 +76,28 @@ export function FileDesk({ready,report,session}:{session:string;ready:boolean;re
   const [tree,fill]=useState<Record<string,FileEntry[]>>({});
   const [open,expand]=useState<string[]>([]);
   const [query,search]=useState("");
+  const [reading,loading]=useState("");
+  const [error,fail]=useState("");
+  const [focus,zen]=useState(false);
   const [doc,preview]=usePanelField<ReadView|null>("files","content",null);
   const [,remember]=usePanelField("files","drag",{token:"",root:"",path:""});
   const request=useRef({path:"",pop:false});
   const crumbs=path.split("/").filter(Boolean);
-  const list=(p:string)=>void ipc.listFiles(p).catch(e=>report(String(e)));
+  const list=(p:string)=>{
+    fail("");
+    void ipc.listFiles(p).catch(e=>fail(String(e)));
+  };
   useEffect(()=>ipc.onMessage(m=>{
+    if(m.type==="error"&&m.stage==="file"&&!m.ticket){
+      loading("");fail(m.message);request.current={path:"",pop:false};
+    }
     if(m.type==="file.tree"){
       setBase({root:m.root,label:m.label});
       fill(prev=>({...prev,[m.path]:m.entries}));
     }
     if(m.type==="file.content"&&m.root===base.root&&request.current.path===m.path){
       const next={path:m.path,text:m.content,truncated:m.truncated};
-      preview(next);
+      loading("");fail("");preview(next);
       if(request.current.pop)showReader(next);
       request.current={path:"",pop:false};
     }
@@ -64,14 +108,18 @@ export function FileDesk({ready,report,session}:{session:string;ready:boolean;re
     else {setOwner(session);list(path)}
   },[ready,session]);
   function go(p:string){
-    request.current={path:"",pop:false};preview(null);setPath(p);search("");list(p);
+    request.current={path:"",pop:false};loading("");zen(false);expand([]);preview(null);setPath(p);search("");list(p);
+  }
+  const matches=(item:FileEntry)=>item.name.toLowerCase().includes(query.trim().toLowerCase());
+  function count(dir:string):number{
+    return tree[dir]?.reduce((n,item)=>n+(item.is_dir?(open.includes(item.path)?count(item.path):0):Number(matches(item))),0)??0;
   }
   function rows(dir:string,level:number):React.ReactNode{
     return tree[dir]?.map(item=>{
       const opened=open.includes(item.path);
-      if(query&&!item.is_dir&&!item.name.toLowerCase().includes(query.toLowerCase()))return null;
+      if(query&&!item.is_dir&&!matches(item))return null;
       return <div key={item.path}>
-        <button className="tool-entry" data-path={item.path} aria-expanded={item.is_dir?opened:undefined}
+        <button className="tool-entry" data-path={item.path} aria-current={doc?.path===item.path} aria-expanded={item.is_dir?opened:undefined}
           title={item.is_dir?"单击展开，双击进入目录":"双击独立预览 · 拖到输入框添加附件"}
           style={{paddingLeft:8+level*14}} draggable={!item.is_dir}
           onDragStart={e=>{
@@ -85,8 +133,10 @@ export function FileDesk({ready,report,session}:{session:string;ready:boolean;re
               expand(old=>opened?old.filter(x=>x!==item.path):[...old,item.path]);
               if(!opened)list(item.path);
             }else{
-              request.current={path:item.path,pop:false};
-              void ipc.readFile(item.path).catch(e=>report(String(e)));
+              loading(item.path);fail("");request.current={path:item.path,pop:false};
+              void ipc.readFile(item.path).catch(e=>{
+                if(request.current.path===item.path){loading("");fail(String(e));report(String(e))}
+              });
             }
           }}
           onDoubleClick={()=>{
@@ -100,16 +150,22 @@ export function FileDesk({ready,report,session}:{session:string;ready:boolean;re
       </div>
     });
   }
-  return <div className="tool-files">
+  const total=query?count(path):0;
+  return <div className="tool-files" data-focus={focus&&!!doc}>
     <div className="tool-pathbar">
       <button title={base.root||"当前文件根目录"} onClick={()=>go("")}>{base.label}</button>
-      {crumbs.map((name,i)=><span key={i}> / <button onClick={()=>go(crumbs.slice(0,i+1).join("/"))}>{name}</button></span>)}
+      <div className="file-crumbs">{crumbs.map((name,i)=><span key={i}> / <button onClick={()=>go(crumbs.slice(0,i+1).join("/"))}>{name}</button></span>)}</div>
+      {reading&&<button title="取消预览" onClick={()=>{request.current={path:"",pop:false};loading("")}}>取消</button>}
+      {doc&&!reading&&<button className="file-focus" aria-pressed={focus} onClick={()=>zen(!focus)}>{focus?"目录":"专注"}</button>}
       <button title="刷新目录" onClick={()=>{list(path);open.forEach(list)}}>↻</button>
     </div>
     <div className="file-index">
       <input type="search" aria-label="筛选文件" placeholder="筛选已展开目录中的文件" value={query} onChange={e=>search(e.target.value)}/>
-      <div className="tool-tree">{tree[path]?.length?rows(path,0):<div className="tool-empty">{tree[path]?"这个目录是空的。":"正在读取目录…"}</div>}</div>
+      {query&&<small className="file-count">{total?total+" 个匹配文件":"没有匹配的文件"}</small>}
+      <div className="tool-tree">{error&&!tree[path]?<EmptyState kind="error" text="读取目录失败" retry={()=>list(path)}/>:tree[path]?.length?rows(path,0):<EmptyState kind="file" loading={!tree[path]} text={tree[path]?"这个目录是空的。":"正在读取目录…"}/>}</div>
     </div>
-    {doc&&<Preview key={doc.path} doc={doc} close={()=>preview(null)}/>}
+    {error&&<div className="file-alert" role="alert">{error}<button aria-label="关闭文件提示" onClick={()=>fail("")}>×</button></div>}
+    {reading?<div className="tool-file-content"><EmptyState loading kind="file" text={"正在读取 "+reading}/></div>:
+      doc&&<Preview key={doc.path} doc={doc} close={()=>{preview(null);zen(false)}}/>}
   </div>;
 }

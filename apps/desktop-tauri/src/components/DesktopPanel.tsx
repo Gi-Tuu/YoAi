@@ -1,3 +1,4 @@
+import { DeskMark } from "./DeskMark";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -78,7 +79,7 @@ export function DesktopPanel({card,onFilesOpen,notice}:{
       }} onPointerMove={move} onPointerUp={e=>finish(e)} onLostPointerCapture={e=>finish(e,true)}
         onPointerCancel={e=>finish(e,true)}
         onDoubleClick={e=>{if(!(e.target as Element).closest("button")) void win.toggleMaximize().catch(report);}}>
-        <strong>{over?"松开吸附到工作台":card.title} {card.count??""}</strong>
+        <strong><DeskMark id={card.id}/>{over?"松开吸附到工作台":card.title} {card.count??""}</strong>
         <div className="ws-buttons">
           <button title="吸附回工作台" onClick={dock}>↙</button>
           <button title="置顶" aria-pressed={top} onClick={()=>void win.setAlwaysOnTop(!top).then(()=>setTop(!top)).catch(report)}>◇</button>

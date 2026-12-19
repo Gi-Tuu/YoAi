@@ -8,8 +8,8 @@ type SavedWindow = {
 };
 
 const CAPSULE = { width: 72, height: 72 };
-export type Shape="ball"|"pill"|"panel";
-export const frames={ball:CAPSULE,pill:{width:254,height:72},panel:{width:366,height:232}};
+export type Shape="search"|"ball"|"pill"|"panel";
+export const frames={search:{width:438,height:460},ball:CAPSULE,pill:{width:254,height:72},panel:{width:366,height:232}};
 type Corner={right:boolean;bottom:boolean};
 let corner:Corner={right:false,bottom:false};
 let pending=Promise.resolve();

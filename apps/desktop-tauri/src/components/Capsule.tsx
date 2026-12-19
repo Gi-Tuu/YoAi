@@ -7,6 +7,7 @@ import type {AttachmentInfo} from "../types/ipc";
 import "./capsule.css";
 
 type Props={
+  approval?:boolean; searching:boolean;onSearch:()=>void;
   state:string;steps:number;ready:boolean;motion:boolean;error:string;queued:number;
   input:string;attachments:AttachmentInfo[];editor:RefObject<ComposerEditorHandle>;
   change:(text:string,ids:string[])=>void;send:()=>void;cancel:()=>void;restore:()=>void;attach:()=>Promise<void>;
@@ -25,7 +26,7 @@ export function Capsule(p:Props){
   const mode=useRef<Shape>("ball");
   const active=p.state==="running";
   const message=error||p.error;
-  const label=loading?"正在添加附件":message?"需要查看":labels[p.state]??"待命";
+  const label=p.approval?"等待授权":loading?"正在添加附件":message?"需要查看":labels[p.state]??"待命";
   const task=p.attachments.reduce((text,file)=>text.replace("[附件："+file.name+"]",""),p.input).trim();
   const canSend=p.ready&&!loading&&!!task&&!(p.attachments.length&&p.input.trim().startsWith("/"));
   function change(next:Shape){
@@ -55,6 +56,18 @@ export function Capsule(p:Props){
       void off.then(remove=>remove());
     };
   },[]);
+  const prior=useRef<Shape>("ball");
+  useEffect(()=>{
+    if(p.searching){prior.current=mode.current;change("search")}
+    else if(mode.current==="search")change(prior.current==="panel"?"panel":"ball");
+  },[p.searching]);
+  useEffect(()=>{
+    if(!p.approval||p.searching||mode.current!=="ball"||dragging.current)return;
+    clearTimeout(timer.current);
+    change("pill");
+    timer.current=window.setTimeout(()=>{if(mode.current==="pill")change("ball")},4600);
+    return ()=>clearTimeout(timer.current);
+  },[p.approval,p.searching]);
   const last=useRef(p.state);
   useEffect(()=>{
     if(last.current==="running"&&!active&&mode.current==="ball"&&!dragging.current){
@@ -77,7 +90,7 @@ export function Capsule(p:Props){
     if(!canSend)return;
     p.send();report("");change("ball");
   }
-  return <main className="satellite" data-mode={shape} data-right={corner.right} data-bottom={corner.bottom}
+  return <main style={p.searching?{visibility:"hidden"}:undefined} className="satellite" data-approval={!!p.approval} data-mode={shape} data-right={corner.right} data-bottom={corner.bottom}
     data-state={p.state} data-over={over} data-motion={p.motion}
     onKeyDown={e=>{if(e.key==="Escape"&&!loading&&!e.nativeEvent.isComposing)change("ball")}}
     onPointerEnter={()=>{
@@ -98,7 +111,7 @@ export function Capsule(p:Props){
     onDrop={e=>{e.preventDefault();highlight(false);void drop(Array.from(e.dataTransfer.files))}}>
     <section className="sat-shell">
       <header className="sat-head">
-        <button className="sat-orb" aria-label={shape==="panel"?"收起任务面板":"快速发布任务"} title="点击输入 · 拖动移动 · 拖入文件添加附件"
+        <button className="sat-orb" aria-label={p.approval?"查看待审批操作":shape==="panel"?"收起任务面板":"快速发布任务"} title={p.approval?"等待授权 · 点击查看申请":"点击输入 · 拖动移动 · 拖入文件添加附件"}
           onPointerDown={e=>{
             if(e.button!==0)return;
             clearTimeout(timer.current);pressed.current={x:e.screenX,y:e.screenY};
@@ -115,13 +128,17 @@ export function Capsule(p:Props){
           }}
           onPointerCancel={()=>{pressed.current=null}}
           onPointerUp={()=>{pressed.current=null}}
-          onClick={()=>{if(!dragging.current&&!loading)change(shape==="panel"?"ball":"panel")}}>
+          onClick={()=>{if(!dragging.current&&!loading)p.approval?p.restore():change(shape==="panel"?"ball":"panel")}}>
+          {p.approval&&<span className="sat-alert" role="status">!</span>}
           <span className="sat-core"><i/><b/><em key={p.state}/></span>
         </button>
         <div className="sat-info" aria-hidden={shape==="ball"}>
-          <button onClick={()=>change("panel")} tabIndex={shape==="ball"?-1:0}>
+          <button onClick={()=>p.approval?p.restore():change("panel")} tabIndex={shape==="ball"?-1:0}>
             <strong>{over?"松开添加附件":label}</strong>
-            <small>{p.queued?p.queued+" 条待发":active?p.steps+" 步":p.input?"继续草稿":"点击输入 · 拖入文件"}</small>
+            <small>{p.approval?"点击查看申请":p.queued?p.queued+" 条待发":active?p.steps+" 步":p.input?"继续草稿":"点击输入 · 拖入文件"}</small>
+          </button>
+          <button className="sat-search" title="全局搜索 · Ctrl + K" aria-label="全局搜索" disabled={loading} tabIndex={shape==="ball"?-1:0} onClick={p.onSearch}>
+            <svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.8" fill="none"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
           </button>
           {active&&<button title="停止任务" onClick={p.cancel}>■</button>}
           <button aria-label="恢复主窗口" disabled={loading} tabIndex={shape==="ball"?-1:0} onClick={p.restore}>↗</button>

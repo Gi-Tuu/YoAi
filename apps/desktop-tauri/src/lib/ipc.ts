@@ -111,8 +111,8 @@ export class IpcClient {
     await this.send({ v: PROTOCOL_VERSION, type: "task.cancel", task_id: taskId, run_id: runId });
   }
 
-  async replyApproval(taskId: string, runId: string, allow: boolean): Promise<void> {
-    await this.send({ v: PROTOCOL_VERSION, type: "approval.reply", task_id: taskId, run_id: runId, allow });
+  async replyApproval(taskId: string, runId: string, allow: boolean, request_seq:number): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "approval.reply", request_seq, task_id: taskId, run_id: runId, allow });
   }
 
   // ---- v1 扩展：会话管理 ----

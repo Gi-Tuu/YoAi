@@ -1,3 +1,4 @@
+import { DeskMark } from "./DeskMark";
 import type { DeliveryCommand } from "./FileChanges";
 import { createPortal } from "react-dom";
 import { QueueContext, QueueList } from "./Queue";
@@ -353,6 +354,17 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     setHidden(false);
     pin(panels.find(item => item.id === id) ?? initial(c));
   };
+  useLayoutEffect(()=>{
+    function open(event:Event){
+      const id=(event as CustomEvent<string>).detail;
+      const card=cards.find(c=>c.id===id);
+      if(!card)return;
+      if(detached.includes(id))detach(initial(card));
+      else openCard(id);
+    }
+    window.addEventListener("yoai:open-tool",open);
+    return ()=>window.removeEventListener("yoai:open-tool",open);
+  });
   return <OpenCardContext.Provider value={openCard}>
   <aside ref={root} className="workspace" aria-label="会话资料与工具"
     data-switching={switching} data-drag={!!moving || adjusting} onPointerMove={move} onPointerUp={e=>end(e)}
@@ -436,7 +448,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
         <div className="side-card-surface">
           <header onPointerDown={e=>start(e,p)} title="拖动移动 · 双击放大"
             onDoubleClick={e=>{if(!(e.target as Element).closest("button")) maximize();}}>
-            <strong>{c.panelTitle??c.title} {c.count ?? ""}</strong>
+            <strong><DeskMark id={c.id}/>{c.panelTitle??c.title} {c.count ?? ""}</strong>
             <div onClick={e=>e.stopPropagation()} className="ws-buttons">
               {nativePanels && <button title="独立到桌面" onClick={()=>detach(p)}>↗</button>}
               {(docked || stack.length<capacity) && <button title={docked?"退出分屏":"右侧分屏"} onClick={()=>pin({...p,max:false,slot:docked?undefined:p.slot,split:docked?undefined:split?.split??.46})}>◫</button>}

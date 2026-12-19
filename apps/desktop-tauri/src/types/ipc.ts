@@ -315,7 +315,7 @@ export type EventName =
   | "tool_composed" | "code_tool_created" | "code_tool_retired"
   | "context_compacted" | "memories_recalled" | "host_state"
   | "plan_revised" | "tier_changed" | "budget_exceeded" | "error" | "done"
-  | "thinking" | "delta" | "model_failover";
+  | "approval_resolved" | "thinking" | "delta" | "model_failover";
 
 export interface EventMsg extends BaseMsg {
   type: "event";
@@ -356,12 +356,14 @@ export interface ApprovalRequestMsg extends BaseMsg {
 }
 
 export interface ErrorMsg extends BaseMsg {
+  ticket?:string;
   type: "error";
   stage: "startup" | "runtime" | "protocol" | "file" | "browser" | "message" | "share" | "mcp" | "skill" | "model";
   message: string;
 }
 
 export interface AttachmentReadyMsg extends BaseMsg {
+  ticket?:string;
   type: "attachment.ready";
   attachment: AttachmentInfo;
 }
@@ -1189,7 +1191,13 @@ export interface ModelFingerprintEventMsg extends BaseMsg {
   trend?: ModelFingerprintTrend;
 }
 
+export interface SearchResults extends BaseMsg {
+  type:"search.results";ticket:string;partial:boolean;files:string[];
+  hits:{sid:string;idx:number;role:string;text:string}[];
+}
+
 export type RuntimeMsg =
+  | SearchResults
   | ReadyMsg | StatusMsg | EventMsg | FinalMsg | EvidenceRecordedMsg | ApprovalRequestMsg | ErrorMsg
   | SnapshotMsg | ChatStateMsg | ChatMsgMsg | ChatAckMsg | ArchiveStateMsg | PermissionStateMsg
   | FileChangedMsg | BrowserOpenedMsg | FileTreeMsg | FileContentMsg
@@ -1208,6 +1216,7 @@ export type RuntimeMsg =
 
 // ---- 命令（前端 → Python）----
 export type Command =
+  | {v:1;type:"search.local";query:string;ticket:string;scope:string}
   | { v: 1; type: "hello"; client: string; protocol: number }
   | { v: 1; type: "task.start"; task_id: string; run_id: string; input: string }
   | { v: 1; type: "task.cancel"; task_id: string; run_id: string }
@@ -1326,6 +1335,6 @@ export type Command =
       interval_minutes: number; samples?: number }
   | { v: 1; type: "config.get" }
   | { v: 1; type: "config.set"; patch: Record<string, unknown> }
-  | { v: 1; type: "approval.reply"; task_id: string; run_id: string; allow: boolean }
+  | { v: 1; type: "approval.reply"; request_seq:number; task_id: string; run_id: string; allow: boolean }
   | { v: 1; type: "clarify.reply"; task_id: string; run_id: string; answer: string }
   | { v: 1; type: "shutdown" };

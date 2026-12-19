@@ -1,3 +1,4 @@
+import { EmptyState } from "./EmptyState";
 import { Notice } from "./Notice";
 /** 消息通道设置：Telegram 双向对话（含内联按钮审批）+ 群机器人出站推送
  *  （飞书 / 钉钉 / 企业微信 / Discord）。密钥只写不读回：留空表示保持原值。 */
@@ -176,8 +177,7 @@ export function ChannelSettings({motion=true}:{motion?:boolean}) {
   if (!cfg) {
     return (
       <div className="channel-settings">
-        <p className="channel-empty">{notice||"正在读取消息通道配置…"}</p>
-        {notice&&<button onClick={refresh}>重试</button>}
+        <EmptyState kind={notice?"error":"letter"} loading={!notice} text={notice||"正在读取消息通道配置…"} retry={notice?refresh:undefined}/>
       </div>
     );
   }

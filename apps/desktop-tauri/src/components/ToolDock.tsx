@@ -1,3 +1,5 @@
+import { DeskScene } from "./DeskMark";
+import { Approval } from "./Approval";
 import { FileDesk,Reader } from "./FileDesk";
 import { BrowserDesk } from "./BrowserDesk";
 import "./toolDesks.css";
@@ -12,7 +14,7 @@ import { QueueList } from "./Queue";
  * - 查看文件：runtime 只读 fs.list/fs.read，路径限制在项目根或工作区内。
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { panelId, answerFromPanel, usePanelField } from "../lib/panels";
 import { SideCards } from "./SideCards";
 import { useOpenCard } from "./Workspace";
@@ -81,6 +83,10 @@ export function ToolDock({ snap = null, runs, ready, onRunCommand, onError, dark
 
   // 终端
   const [command, setCommand] = usePanelField("terminal","command","");
+  const commandInput=useRef<HTMLInputElement>(null);
+  const journal=useRef<HTMLDivElement>(null);
+  const recall=useRef({index:-1,draft:""});
+  const [filter,filterLog]=useState("");
   const [terminal, setTerminal] = usePanelField<TerminalEntry[]>("terminal","history",[]);
 
   useEffect(() => {
@@ -105,15 +111,34 @@ export function ToolDock({ snap = null, runs, ready, onRunCommand, onError, dark
       .filter((e) => e.name === "error" || e.name === "permission_denied" || e.name === "budget_exceeded")
       .map((e) => String(e.data.error ?? e.data.reason ?? e.data.message ?? "执行出错"))
       .join("\n");
-    return { ...entry, elapsed:run?.endedAt!=null?Math.max(0,run.endedAt-run.startedAt):undefined, approval:run?.approval, state: run?.state ?? "queued", output: [results,errors].filter(Boolean).join("\n") };
+    return { ...entry, elapsed:run?.endedAt!=null?Math.max(0,run.endedAt-run.startedAt):undefined, approval:run?.approval, receipt:run?.receipt, state: run?.state ?? "queued", output: [results,errors].filter(Boolean).join("\n") };
   }), [terminal, runs]);
 
+  function editCommand(value:string){
+    recall.current.index=-1;
+    setCommand(value);
+    commandInput.current?.focus();
+  }
+  function recallCommand(step:number){
+    const cursor=recall.current;
+    if(cursor.index===-1)cursor.draft=command;
+    cursor.index=Math.min(terminal.length-1,Math.max(-1,cursor.index+step));
+    setCommand(terminal[terminal.length-1-cursor.index]?.command??cursor.draft);
+    requestAnimationFrame(()=>{
+      const input=commandInput.current;
+      if(input)input.setSelectionRange(input.value.length,input.value.length);
+    });
+  }
+  const matching=terminalLines.filter(line=>line.approval||!filter.trim()||
+    (line.command+" "+line.output).toLowerCase().includes(filter.trim().toLowerCase()));
   function submitCommand(raw=command) {
     const text = raw.trim();
     if (!text || !ready) return;
     const runId = onRunCommand(TERMINAL_HINT + text);
     setTerminal((prev) => [...prev.slice(-19), { runId, command: text }]);
     if(raw===command)setCommand("");
+    filterLog("");recall.current.index=-1;
+    if(journal.current)journal.current.scrollTop=0;
     setNotice(panelId ? "已提交给 YoAi" : "已提交给 YoAi；如需审批请在对话区确认。");
   }
 
@@ -125,33 +150,48 @@ export function ToolDock({ snap = null, runs, ready, onRunCommand, onError, dark
       id: tool.id, title: tool.title, icon: tool.icon, width: tool.width, height: tool.height,
       dockHidden: true, body: <WorkbenchEmbed view={tool.view} dark={dark} />,
     })),
-    { id: "browser", title: "浏览器", panelTitle: "内置浏览器", icon: "◎", width: 512, height: 428, body: (
+    { id: "browser", title: "浏览器", panelTitle: "内置浏览器", icon: "◎", width: 560, height: 460, body: (
       <BrowserDesk report={setNotice}/>
     ) },
-    { id: "terminal", title: "终端", icon: "›_", width: 380, height: 300, body: (
+    { id: "terminal", title: "终端", icon: "›_", width: 432, height: 348, body: (
       <div className="tool-terminal">
         <div className="tool-urlbar">
-          <span className="cmd-mark">❯</span><input value={command} onChange={(e) => setCommand(e.target.value)}
-                 onKeyDown={(e) => { if (e.key === "Enter"&&!e.nativeEvent.isComposing) submitCommand(); }}
+          <span className="cmd-mark">❯</span><input ref={commandInput} value={command} onChange={e=>editCommand(e.target.value)}
+                 onKeyDown={e=>{
+                   if(e.nativeEvent.isComposing)return;
+                   if(e.key==="Enter")submitCommand();
+                   if(e.key==="ArrowUp"||e.key==="ArrowDown"){
+                     e.preventDefault();recallCommand(e.key==="ArrowUp"?1:-1);
+                   }
+                 }}
                  placeholder="要执行的命令（仍走审批）" aria-label="命令" />
           <button type="button" disabled={!ready || !command.trim()} onClick={()=>submitCommand()}>执行</button>
         </div>
-        <div className="tool-log">
-          {terminalLines.length === 0 && <div className="tool-empty">命令沿用当前权限设置，需要审批时会提示确认。</div>}
-          {terminalLines.slice().reverse().map((entry) => (
+        {!!terminal.length&&<div className="cmd-filter" data-filtered={!!filter}>
+          <span>执行记录 · {matching.length}</span>
+          <input aria-label="筛选命令与输出" type="search" placeholder="查找命令或输出" value={filter}
+            onChange={e=>filterLog(e.target.value)}/>
+          {filter&&<button title="清除筛选" onClick={()=>filterLog("")}>×</button>}
+        </div>}
+        <div className="tool-log" ref={journal}>
+          {!terminal.length&&<div className="desk-start">
+            <DeskScene kind="terminal"/>
+            <strong>命令工作台</strong>
+            <small>交由 YoAi 执行，沿用当前审批设置</small>
+            <small>↑ ↓ 调用历史命令　·　Enter 执行</small>
+          </div>}
+          {!!terminal.length&&!matching.length&&<div className="tool-empty">没有匹配的执行记录</div>}
+          {matching.slice().reverse().map((entry) => (
             <div key={entry.runId} className="tool-log-entry">
               <div className="cmd-actions" data-state={entry.state}>
                 <span>{entry.approval?"等待审批":({done:"已完成",failed:"失败",running:"执行中",cancelled:"已取消",queued:"排队中"} as Record<string,string>)[entry.state]??entry.state}
                   {entry.elapsed!=null&&" · "+(entry.elapsed/1000).toFixed(1)+" 秒"}</span>
+                <button title="填入输入框，不执行" onClick={()=>editCommand(entry.command)}>编辑</button>
                 <button title="复制命令与输出" onClick={()=>void navigator.clipboard.writeText([entry.command,entry.output].filter(Boolean).join("\n")).then(()=>setNotice("已复制")).catch(()=>setNotice("复制失败"))}>复制</button>
                 <button disabled={!ready||!!entry.approval||["running","queued"].includes(entry.state)} onClick={()=>submitCommand(entry.command)}>重新执行</button>
               </div>
-              {panelId && entry.approval && <div className="approval-box">
-                <p>{entry.approval.question} <code>{entry.approval.tool}</code></p>
-                <pre className="approval-detail">{entry.approval.detail}</pre>
-                <button onClick={()=>answerFromPanel(entry.runId,true)}>允许执行</button>
-                <button onClick={()=>answerFromPanel(entry.runId,false)}>拒绝</button>
-              </div>}
+              {panelId && <Approval item={entry.approval} receipt={entry.receipt}
+                answer={allow=>entry.approval && answerFromPanel(entry.runId,allow,entry.approval.seq)}/>}
               <details open><summary className="tool-log-head">{entry.command}</summary>
                 <pre>{entry.output || (["running","queued"].includes(entry.state)?"等待执行结果…":"没有返回命令输出")}</pre>
               </details>
@@ -161,7 +201,7 @@ export function ToolDock({ snap = null, runs, ready, onRunCommand, onError, dark
       </div>
     ) },
     { id:"reader", title:"文件预览", icon:"▧", width:480,height:440,dockHidden:true,body:<Reader/> },
-    { id:"files", title:"查看文件", icon:"▤",width:425,height:440,body:<FileDesk session={snap?.current_id??""} key={snap?.current_id} ready={ready&&filesOpen} report={setNotice}/> },
+    { id:"files", title:"查看文件", icon:"▤",width:520,height:460,body:<FileDesk session={snap?.current_id??""} key={snap?.current_id} ready={ready&&filesOpen} report={setNotice}/> },
   ];
   return <SideCards snap={snap} extraCards={toolCards} onFilesOpen={setFilesOpen} toolNotice={notice} />;
 }

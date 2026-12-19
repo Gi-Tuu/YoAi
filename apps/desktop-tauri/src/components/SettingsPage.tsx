@@ -192,7 +192,7 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if(event.key!=="Escape"||event.isComposing||event.defaultPrevented)return;
-      if(document.querySelector(".fc-panel,.modal-overlay,.heat-tip")||document.activeElement?.matches('.ring-list [aria-pressed="true"]'))return;
+      if(document.querySelector(".finder-veil,.fc-panel,.modal-overlay,.heat-tip")||document.activeElement?.matches('.ring-list [aria-pressed="true"]'))return;
       event.stopImmediatePropagation();
       if(confirmRestore){setConfirmRestore("");return;}
       if(detail)setDetail(null);

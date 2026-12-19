@@ -1,3 +1,6 @@
+import { ChatAtlas } from "./components/ChatAtlas";
+import { Approval } from "./components/Approval";
+import { Palette, focusMessage, type Action as SearchAction } from "./components/Palette";
 import { Welcome } from "./components/Welcome";
 import { useToasts } from "./components/Notice";
 import { Glyph, QueueContext, type QueueAction, flyPaper } from "./components/Queue";
@@ -105,10 +108,10 @@ function UserMessage({ text, at, idx, onCopy, onShare, onEdit, onRetract, onFeed
   onRetract?: (index: number) => void;
   onFeedback: (kind: string, text: string) => void;
 }) {
-  return <div className="user-turn">
+  return <div className="user-turn" data-history={idx}>
     <MessageTime at={at} />
     <div className="user-msg">{text}</div>
-    <MessageActions role="user" onCopy={() => onCopy(text)} onShare={() => onShare(text)}
+    <MessageActions idx={idx} role="user" onCopy={() => onCopy(text)} onShare={() => onShare(text)}
       onEdit={onEdit ? () => onEdit(idx ?? -1, text) : undefined}
       onRetract={onRetract && idx !== undefined ? () => onRetract(idx) : undefined}
       onFeedback={(kind) => onFeedback(kind, text)} />
@@ -146,7 +149,7 @@ function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate, onCopy
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <article className="chat-run history-run">
+    <article className="chat-run history-run" data-history={idx}>
       <header className="run-head"><span className="who">YoAi</span><MessageTime at={at} /></header>
       {(durationMs != null || thinking?.text?.trim()) && (
         <div className="history-think">
@@ -164,15 +167,15 @@ function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate, onCopy
         </div>
       )}
       <div className="final-answer"><Markdown text={text} /></div>
-      <MessageActions role="assistant" onCopy={() => onCopy(text)} onShare={() => onShare(text)}
+      <MessageActions idx={idx} role="assistant" onCopy={() => onCopy(text)} onShare={() => onShare(text)}
         onRegenerate={idx === undefined || !canRegenerate ? undefined : () => onRegenerate(idx, text)}
         onFeedback={(kind) => onFeedback(kind, text)} />
     </article>
   );
 }
 
-function ChatRun({ run, revealing, finish, follow, canRegenerate, onApproval, onCopy, onShare, onRegenerate, onFeedback }: {
-  run: RunState; revealing: boolean; finish: () => void; follow: () => void; canRegenerate?: boolean; onApproval: (runId: string, allow: boolean) => void;
+function ChatRun({ assistantIndex,run, revealing, finish, follow, canRegenerate, onApproval, onCopy, onShare, onRegenerate, onFeedback }: {
+  assistantIndex?:number;run: RunState; revealing: boolean; finish: () => void; follow: () => void; canRegenerate?: boolean; onApproval: (runId: string, allow: boolean, seq:number) => void;
   onCopy: (text: string) => void; onShare: (text: string) => void;
   onRegenerate: (index: number, text: string) => void;
   onFeedback: (kind: string, text: string) => void;
@@ -184,7 +187,7 @@ function ChatRun({ run, revealing, finish, follow, canRegenerate, onApproval, on
     : run.state === "queued" ? "排队中" : run.state;
 
   return (
-    <article className="chat-run">
+    <article className="chat-run" data-history={run.historyIndex==null?undefined:assistantIndex}>
       <header className="run-head">
         <span className="who">YoAi</span>
         <span className="state" data-state={hadError && run.state === "done" ? "failed" : run.state}>
@@ -198,7 +201,7 @@ function ChatRun({ run, revealing, finish, follow, canRegenerate, onApproval, on
 
       {run.state === "queued"
         ? <div className="queued-wait">排队中，等上一条完成后自动发送</div>
-        : <ProcessPanel key={run.runId} events={run.events} thinking={run.thinking}
+        : <ProcessPanel key={run.runId} events={run.events} thinking={run.thinking} awaiting={!!run.approval}
                         live={run.endedAt == null && !run.finalText}
                         elapsed={run.endedAt == null ? undefined : run.endedAt - run.startedAt} />}
 
@@ -229,22 +232,14 @@ function ChatRun({ run, revealing, finish, follow, canRegenerate, onApproval, on
 
       {run.finalText && <FinalAnswer text={run.finalText} revealing={revealing} finish={finish} follow={follow} />}
       {!revealing && run.finalText && (
-        <MessageActions role="assistant" onCopy={() => onCopy(run.finalText)}
+        <MessageActions idx={assistantIndex} role="assistant" onCopy={() => onCopy(run.finalText)}
           onShare={() => onShare(run.finalText)}
           onRegenerate={canRegenerate ? () => onRegenerate(-1, run.input) : undefined}
           onFeedback={(kind) => onFeedback(kind, run.input)} />
       )}
 
-      {run.approval && (
-        <div className="approval-box">
-          <p>{run.approval.question} <code>{run.approval.tool}</code></p>
-          {run.approval.detail && <pre className="approval-detail">{run.approval.detail}</pre>}
-          <div>
-            <button onClick={() => onApproval(run.runId, true)}>允许执行</button>
-            <button onClick={() => onApproval(run.runId, false)}>拒绝</button>
-          </div>
-        </div>
-      )}
+      <Approval item={run.approval} receipt={run.receipt}
+                answer={allow=>run.approval && onApproval(run.runId,allow,run.approval.seq)}/>
     </article>
   );
 }
@@ -304,6 +299,7 @@ export default function App() {
   const [msgs, setMsgs] = useState<RuntimeMsg[]>([]);
   const [revealId, setRevealId] = useState("");
   const [motion,setMotion] = useState(() => localStorage.getItem("yoai-chat-motion") !== "off");
+  useEffect(()=>{document.documentElement.dataset.taskMotion=String(motion)},[motion]);
   const [input, setInput] = useState("");
   const [pending, setPending] = useState<QueuedMessage[]>(() => loadPendingQueue());
   const [queueSlot,setQueueSlot] = useState<HTMLDivElement|null>(null);
@@ -338,6 +334,13 @@ export default function App() {
   },[]);
   useEffect(()=>{localStorage.setItem(pinKey,JSON.stringify(pins))},[pins]);
   const [snap, setSnap] = useState<SnapshotMsg | null>(null);
+  const recovery = useRef<{id:string; resend?:string} | null>(null);
+  const [link, setLink] = useState<"waiting"|"queued"|"joined"|"failed"|null>(null);
+  useEffect(() => {
+    if (link !== "joined" && link !== "failed") return;
+    const timer = window.setTimeout(() => setLink(null), link === "joined" ? 1800 : 4200);
+    return () => clearTimeout(timer);
+  }, [link]);
   const [interrupted, setInterrupted] = useState<InterruptedTurn[]>([]);   // S5-2 上次被打断的轮次
   const [checkpoints, setCheckpoints] = useState<CheckpointItem[]>([]);   // 失败/超时断点，可继续执行
   const [permission, setPermission] = useState<{
@@ -406,7 +409,7 @@ export default function App() {
       switchNow();
     }
   }, [theme, applyTheme]);
-  const { runs, activeRunId, beginRun, clearApproval, resetRuns } = useTaskStream(msgs);
+  const { runs, activeRunId, beginRun, resetRuns } = useTaskStream(msgs);
   const runList = useMemo(() => [...runs.values()], [runs]);
   const runningRun = runList.find((run) => run.state === "running");
   const active = runningRun ?? runs.get(activeRunId);
@@ -491,6 +494,18 @@ export default function App() {
 
   useEffect(() => {
     const off = ipc.onMessage((m) => {
+      if(m.type==="search.results")return;
+      const pending = recovery.current;
+      if (pending && m.type === "status" && m.run_id === pending.id) {
+        if (m.state === "queued") setLink("queued");
+        else {
+          recovery.current = null;
+          const started = m.state === "running" || m.state === "done";
+          setLink(started ? "joined" : "failed");
+          if (started && pending.resend)
+            void ipc.dismissInterrupted(pending.resend).catch(e => setErr(String(e)));
+        }
+      }
       if (m.type === "final" && m.text) setRevealId(m.run_id);
       setMsgs((prev) => [...prev, m]);
       if (m.type === "ready") {
@@ -769,27 +784,28 @@ export default function App() {
     insertComposerText(dropped);
   }, [insertComposerText]);
 
-  // S5-2：被打断的轮次用同样的输入重新发送（Core 没有断点续跑，不假装从中间继续）
-  const resendInterrupted = useCallback((item: InterruptedTurn) => {
-    if (!ready) return;
-    void ipc.dismissInterrupted(item.run_id).catch((e) => setErr(String(e)));
-    const taskId = newId("t"); const runId = newId("r");
-    beginRun(taskId, runId, item.input);
+  const recover = useCallback((item: InterruptedTurn | CheckpointItem) => {
+    if (!ready || recovery.current || item.session_id !== snap?.current_id) return;
+    const taskId = newId("t"), runId = newId("r");
+    const restart = "input" in item;
+    if (restart && item.truncated) return;
+    recovery.current = {id:runId, resend:restart ? item.run_id : undefined};
+    setLink("waiting");
+    beginRun(taskId, runId, restart ? item.input : "继续执行：" + item.input_preview);
     setMsgs([]);
     stickBottomRef.current = true;
     requestAnimationFrame(() => scrollToBottom(true));
-    void ipc.startTask(taskId, runId, item.input).catch((e) => setErr(String(e)));
-  }, [ready, beginRun, scrollToBottom]);
-
-  const resumeCheckpoint = useCallback((cp: CheckpointItem) => {
-    if (!ready) return;
-    const taskId = newId("t"); const runId = newId("r");
-    beginRun(taskId, runId, `继续执行：${cp.input_preview}`);
-    setMsgs([]);
-    stickBottomRef.current = true;
-    requestAnimationFrame(() => scrollToBottom(true));
-    void ipc.resumeCheckpoint(taskId, runId, cp.run_id).catch((e) => setErr(String(e)));
-  }, [ready, beginRun, scrollToBottom]);
+    const request = restart ? ipc.startTask(taskId, runId, item.input)
+      : ipc.resumeCheckpoint(taskId, runId, item.run_id);
+    void request.catch(error => {
+      if (recovery.current?.id !== runId) return;
+      recovery.current = null;
+      setLink("failed");
+      setErr(String(error));
+      setMsgs(prev => [...prev, { v: 1, type: "status", task_id: taskId, run_id: runId,
+        seq: -1, state: "failed", detail: String(error) }]);
+    });
+  }, [ready, snap?.current_id, beginRun, scrollToBottom]);
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => scrollToBottom());
@@ -918,6 +934,15 @@ export default function App() {
       return !represented;
     });
   }, [runList, snap]);
+  const assistantByUser=useMemo(()=>{
+    const indices=new Map<number,number>();
+    let user:number|undefined;
+    for(const h of snap?.history??[]){
+      if(h.role==="user")user=h.idx;
+      else if(user!=null&&h.idx!=null)indices.set(user,h.idx);
+    }
+    return indices;
+  },[snap?.history]);
   const lastUser = [...history].reverse().find(row => row.role === "user");
   const lastAssistantIdx = history.reduce((acc, row, i) => (row.role === "assistant" ? i : acc), -1);
   const sessions = snap?.sessions ?? [];
@@ -992,12 +1017,27 @@ export default function App() {
     if(!session||session!==snap?.current_id||!files.some(r=>r.id===id))return;
     void ipc.revertFile(session,id).catch(e=>setErr(String(e)));
   }
-  usePanelHost({delivery,revert,snap,ready,theme,runs,queue:queueView,queueAction,run:runTerminalCommand,clear:clearApproval,error:setErr,
+  function answerApproval(id:string,allow:boolean,seq:number) {
+    const run = runs.get(id);
+    if (run?.approval?.seq !== seq) return;
+    void ipc.replyApproval(run.taskId,id,allow,seq).catch(e=>setErr(String(e)));
+  }
+  usePanelHost({delivery,revert,snap,ready,theme,runs,queue:queueView,queueAction,run:runTerminalCommand,answer:answerApproval,error:setErr,
     returned:()=>{ setPage("chat"); if(floating) void setCapsuleMode(false); }});
-  const awaitingApproval = runList.some((run) => run.approval);
-  useEffect(() => {
-    if (floating && awaitingApproval) void setCapsuleMode(false);
-  }, [awaitingApproval, floating, setCapsuleMode]);
+  const awaitingApproval = runList.some(run=>run.approval);
+  function restoreFromBall(){
+    if(awaitingApproval){
+      setSettingsTarget(null);
+      setPage("chat");
+      stickBottomRef.current=true;
+    }
+    void setCapsuleMode(false);
+  }
+  useEffect(()=>{
+    if (!awaitingApproval || floating || settingsOpen || page!=="chat") return;
+    const frame=requestAnimationFrame(()=>chatScrollRef.current?.querySelector(".permit")?.scrollIntoView?.({block:"nearest"}));
+    return ()=>cancelAnimationFrame(frame);
+  },[awaitingApproval,floating,settingsOpen,page]);
 
   // 只在对话页被放大的右侧工作面板盖住时，才用底部悬浮条接管主输入框。
   const showMiniComposer = page === "chat" && panelCovered && !settingsOpen && !floating;
@@ -1008,10 +1048,68 @@ export default function App() {
     if (focused instanceof HTMLElement && focused.closest(".chat-col .composer")) focused.blur();
   }, [showMiniComposer]);
 
-  if (floating) return <Capsule state={active?.state??"idle"} steps={active?.events.length??0}
+  const [finding,find]=useState(false);
+  const [jump,jumpTo]=useState<Extract<SearchAction,{kind:"chat"}>|null>(null);
+  const [tool,launch]=useState("");
+  const [settingsKey,rekey]=useState(0);
+  useEffect(()=>{
+    function key(event:KeyboardEvent){
+      if(event.isComposing||event.repeat||!(event.ctrlKey||event.metaKey)||event.code!=="KeyK")return;
+      if(document.querySelector("dialog[open],.modal-overlay,.fc-panel"))return;
+      event.preventDefault();event.stopImmediatePropagation();
+      find(old=>!old);
+    }
+    window.addEventListener("keydown",key,true);
+    return ()=>window.removeEventListener("keydown",key,true);
+  },[]);
+  useEffect(()=>{if(awaitingApproval)find(false)},[awaitingApproval]);
+  useEffect(()=>{
+    if(!tool||floating||settingsOpen||page!=="chat")return;
+    window.dispatchEvent(new CustomEvent("yoai:open-tool",{detail:tool}));
+    launch("");
+  },[tool,floating,settingsOpen,page]);
+  useEffect(()=>{
+    if(!jump)return;
+    const timeout=setTimeout(()=>jumpTo(null),7000);
+    if(floating||settingsOpen||page!=="chat"||snap?.current_id!==jump.sid)return ()=>clearTimeout(timeout);
+    const frame=requestAnimationFrame(()=>{
+      const log=chatScrollRef.current;
+      if(!log)return;
+      const target=log.querySelector<HTMLElement>('[data-history="'+jump.idx+'"]');
+      if(target){
+        stickBottomRef.current=false;
+        focusMessage(log,target,jump.query??"",motion);
+      }else setErr("这条消息已更新，请重新搜索。");
+      jumpTo(null);
+    });
+    return ()=>{clearTimeout(timeout);cancelAnimationFrame(frame)};
+  },[jump,floating,settingsOpen,page,snap?.current_id,motion]);
+  async function chooseResult(a:SearchAction){
+    find(false);
+    if(a.kind==="theme"){applyTheme(theme==="dark"?"light":"dark");return}
+    if(floating){await setCapsuleMode(false);if(savedWindow.current)return}
+    if(a.kind==="page"&&!isWorkspace(a.id)){
+      if(settingsOpen)rekey(n=>n+1);
+      openSettings(a.id);return;
+    }
+    const go=()=>{
+      if(a.kind==="page"&&isWorkspace(a.id))navigate(a.id);
+      if(a.kind==="new")enterSession("new",undefined,()=>ipc.createSession("新会话"));
+      if(a.kind==="chat"){
+        if(a.idx!=null)jumpTo(a);
+        enterSession(a.sid);
+      }
+      if(a.kind==="tool"){navigate("chat");launch(a.id)}
+    };
+    if(settingsOpen)openSettings(null,go);else go();
+  }
+  const finder=finding?<Palette snap={snap} busy={!ready||working||pending.length>0} compact={floating}
+    close={()=>find(false)} choose={chooseResult} motion={motion}/>:null;
+
+  if (floating) return <><Capsule approval={awaitingApproval} searching={finding} onSearch={()=>find(true)} state={active?.state??"idle"} steps={active?.events.length??0}
     ready={ready} error={err} motion={motion} queued={pending.length} input={input}
     attachments={attachmentsRef.current} editor={composerRef} change={onComposerChange}
-    send={send} cancel={cancel} restore={()=>void setCapsuleMode(false)} attach={pickAttachment}/>;
+    send={send} cancel={cancel} restore={restoreFromBall} attach={pickAttachment}/>{finder}</>;
 
   const horizon = (<div className="toc-colophon">
           <div aria-hidden="true" className={theme === "dark" ? "horizon-stars" : "horizon-geese"}>
@@ -1025,10 +1123,11 @@ export default function App() {
           </div>
           <InkSun dark={theme === "dark"} onToggle={toggleThemeFromSun} />
         </div>);
-  const windowControls = <WindowControls onError={setErr} onFloat={() => void setCapsuleMode(true)} disabled={awaitingApproval} />;
+  const windowControls = <WindowControls onError={setErr} onFloat={() => void setCapsuleMode(true)} />;
   return (
     <div className="app-shell" data-launch-ready={ready || !!err}
          data-panel-covered={panelCovered ? "true" : undefined}>
+      {finder}
       <nav className="toc" aria-label="目录" {...(settingsOpen?{inert:""}:{})}>
         <div className="toc-masthead">
           <Landscape dark={theme === "dark"} />
@@ -1040,7 +1139,7 @@ export default function App() {
         <div className="rail-scroll">
           <div id="rail-list" className="rail-viewport" ref={railScrollRef}>
           <div className="toc-body">
-          <ProjectPanel projects={snap?.projects??[]} sessions={sessions}
+          <ProjectPanel onSearch={()=>find(true)} projects={snap?.projects??[]} sessions={sessions}
             currentSessionId={snap?.current_id??""} ready={ready} busy={busy}
             onError={setErr} onNew={(source,request)=>enterSession("new",source,request)}
             onPick={enterSession} sessionLabel={sessionLabel}
@@ -1093,7 +1192,8 @@ export default function App() {
           <QueueContext.Provider value={{...queueView,act:queueAction,slot:queueSlot}}>
           <main className="chat-layout">
             <div className="chat-col">
-              <div className="chat-viewport">
+              <ChatAtlas viewport={chatScrollRef} session={snap?.current_id??""} history={snap?.history}
+                         dark={theme==="dark"} motion={motion} enabled={!settingsOpen&&!finding} onError={setErr}>
               <div id="chat-log" className="chat-scroll" ref={chatScrollRef} onScroll={onChatScroll}
                    onDragStart={onChatDragStart}>
                 <div className="chat-content">
@@ -1145,30 +1245,25 @@ export default function App() {
                       onEdit={run === runList[runList.length - 1] && !working && run.historyIndex !== undefined ? startEdit : undefined}
                       onRetract={run === runList[runList.length - 1] && !working ? retract : undefined}
                       onFeedback={recordFeedback} />
-                    <ChatRun run={run} revealing={motion && run.runId === revealId}
+                    <ChatRun assistantIndex={run.historyIndex==null?undefined:assistantByUser.get(run.historyIndex)} run={run} revealing={motion && run.runId === revealId}
                              finish={finishReveal} follow={scrollToBottom}
                              canRegenerate={ri === runList.length - 1}
                              onCopy={copyText} onShare={shareSingle} onRegenerate={regenerate}
                              onFeedback={recordFeedback}
-                             onApproval={(runId, allow) => {
-                               clearApproval(runId);   // 点了立即消失
-                               void ipc.replyApproval(run.taskId, run.runId, allow)
-                                 .catch((e) => setErr(String(e)));
-                             }} />
+                             onApproval={answerApproval} />
                   </div>
                 ))}
                 </div>
               </div>
-              <OrbitScroll viewport={chatScrollRef} />
-              </div>
+              </ChatAtlas>
 
               <InterruptedBanner
                 items={interrupted}
                 checkpoints={checkpoints}
                 currentSessionId={snap?.current_id ?? ""}
-                busy={runList.some((run) => run.state === "running" || run.state === "queued")}
-                onResend={resendInterrupted}
-                onResume={resumeCheckpoint}
+                busy={!ready || runList.some((run) => run.state === "running" || run.state === "queued")}
+                link={link} motion={motion} onResend={recover}
+                onResume={recover}
                 onSwitch={sid => enterSession(sid)}
                 onDismiss={(runId) => { void ipc.dismissInterrupted(runId).catch((e) => setErr(String(e))); }}
                 onDismissCheckpoint={(id) => { void ipc.dismissCheckpoint(id).catch((e) => setErr(String(e))); }}
@@ -1378,7 +1473,7 @@ export default function App() {
                      onOk={() => { void ipc.deleteSession(dialog.sessionId); setDialog(null); }} />
       )}
       {settingsOpen && (
-        <SettingsPage horizon={horizon} windowControls={windowControls}
+        <SettingsPage key={settingsKey} horizon={horizon} windowControls={windowControls}
           onLocate={id=>openSettings(null,()=>{setArchiveTarget(id);setPage("galaxy")})}
           initialTarget={settingsTarget} pins={pins} onTogglePin={togglePin}
           theme={theme} onTheme={applyTheme}

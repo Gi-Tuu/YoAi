@@ -62,3 +62,109 @@
 @keyframes web-star{from{translate:-100%}to{translate:260%}}
 @keyframes cmd-stamp{from{opacity:0;transform:scale(1.9) rotate(-15deg)}60%{transform:scale(.82)}}
 @keyframes cmd-charge{from{box-shadow:0 0 20px 6px var(--ok);scale:1.35;opacity:.15}}
+
+/* 三个工具共用窗口边缘与操作区，窄分屏按面板自身尺寸收拢。 */
+.ws-panel:has(.desk-mark) {
+  --desk-tone:#386258;
+  --desk-glaze:color-mix(in srgb,var(--desk-tone) 9%,var(--surface));
+}
+[data-theme=dark] .ws-panel:has(.desk-mark) {--desk-tone:#e3ae7d}
+.ws-panel:has(.desk-mark)>.side-card-surface>header {
+  background:linear-gradient(110deg,var(--desk-glaze),var(--surface) 80%);
+  padding:8px 9px 8px 14px;gap:6px;flex:none;
+}
+.ws-panel:has(.desk-mark)>.side-card-surface>header strong {font:600 14px/1.5 var(--font);letter-spacing:.04em}
+.desk-mark {margin-right:8px;vertical-align:-3px;color:var(--desk-tone)}
+.ws-panel:has(.desk-mark) .ws-buttons button {border-radius:8px}
+.ws-panel:has(.desk-mark) .ws-buttons button:last-child:hover {background:var(--accent);color:var(--bg)}
+.ws-panel .desk-start {
+  margin:auto;min-height:0;width:100%;display:flex;flex-direction:column;align-items:center;
+  gap:5px;overflow:auto;text-align:center;padding:6px;color:var(--weak);
+}
+.desk-start strong {font:600 17px var(--font);letter-spacing:.08em;color:var(--ink)}
+.desk-start small {font:12px/1.65 var(--font)}
+.desk-scene {width:min(85%,276px);height:clamp(42px,22cqh,95px);flex:none;color:var(--desk-tone)}
+.desk-night,[data-theme=dark] .desk-day {display:none}
+[data-theme=dark] .desk-night {display:inline}
+.ws-panel .desk-links {display:flex;gap:5px;flex-wrap:wrap;justify-content:center;margin-top:6px}
+.ws-panel .desk-links button {border:1px solid var(--rule);max-width:132px;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.ws-panel .tool-browser .web-tabs {gap:3px;padding-top:1px;scrollbar-width:thin}
+.ws-panel .web-tabs>div {border-radius:10px 10px 3px 3px;border:1px solid transparent;flex:0 1 155px;min-width:100px}
+.ws-panel .web-tabs>div[data-picked=true] {background:var(--desk-glaze);border-color:var(--rule);box-shadow:inset 0 -2px var(--desk-tone)}
+.ws-panel .web-tabs>div[data-picked=true] button:first-child {color:var(--desk-tone);font-weight:600}
+.ws-panel .web-tabs .desk-new-tab {position:sticky;right:0;flex:none;background:var(--surface);box-shadow:-3px 0 6px var(--surface)}
+.ws-panel .web-meta button {font-size:11.5px}
+.ws-panel .tool-browser .web-marks {padding:5px;background:var(--surface);border:1px solid var(--rule);border-radius:10px}
+.ws-panel .tool-browser .tool-frame {background:var(--bg);border-radius:10px}
+.ws-panel .tool-browser iframe[hidden] {display:none}
+.ws-panel .tool-terminal .tool-urlbar {order:3;flex-wrap:nowrap;box-shadow:0 2px 7px #0000000b}
+.ws-panel .tool-terminal .tool-urlbar:focus-within {border-color:var(--desk-tone)}
+.ws-panel .tool-terminal .tool-urlbar button,.ws-panel .tool-browser .tool-urlbar button:nth-of-type(4) {
+  background:var(--desk-glaze);color:var(--desk-tone);font-weight:600;padding-inline:11px;white-space:nowrap;
+}
+.cmd-filter {display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--weak)}
+.cmd-filter span {white-space:nowrap;padding-left:5px}
+.cmd-filter input {flex:1;max-width:210px;min-width:0;background:var(--surface);color:var(--ink);border:1px solid var(--rule);border-radius:9px;padding:5px 8px;font-size:12px}
+.ws-panel .tool-terminal .tool-log {padding-right:4px}
+.ws-panel .tool-terminal .tool-log-entry {background:var(--surface);border-color:var(--rule);border-radius:11px}
+.ws-panel .cmd-actions {flex-wrap:wrap;gap:1px;padding:4px 5px 4px 10px;background:var(--desk-glaze)}
+.ws-panel .cmd-actions[data-state=running] span:before {content:"";display:inline-block;width:6px;height:6px;background:var(--desk-tone);border-radius:50%;margin-right:6px}
+.ws-panel .tool-terminal .tool-log-head {font:600 13px/1.65 var(--mono);padding:9px 12px;user-select:text}
+.ws-panel .tool-terminal .tool-log-entry details pre {font-size:12px;max-height:55cqh;padding:10px 12px;border-top:1px dashed var(--rule);background:var(--bg);color:var(--ink)}
+.ws-panel .tool-terminal .permit header {cursor:auto;user-select:text;background:transparent;padding:0;touch-action:auto}
+.ws-panel .tool-terminal .permit button:last-child {color:var(--bg);background:var(--ink)}
+.ws-panel .tool-files {position:relative}
+.ws-panel .tool-files .tool-pathbar {flex-wrap:nowrap;gap:1px;min-width:0}
+.ws-panel .tool-pathbar button {white-space:nowrap}
+.file-crumbs {display:flex;flex:1;min-width:0;overflow:auto;scrollbar-width:thin;direction:rtl;flex-direction:row-reverse}
+.file-crumbs span {direction:ltr;white-space:nowrap;color:var(--weak)}
+.file-index {min-width:0}
+.file-count {color:var(--weak);padding-inline:4px}
+.ws-panel .tool-files .tool-entry {position:relative;border-radius:7px;font-size:12.5px;line-height:1.55;transition:background .18s}
+.ws-panel .tool-files .tool-entry[aria-current=true] {color:var(--desk-tone);background:var(--desk-glaze);box-shadow:inset 2px 0 var(--desk-tone)}
+.ws-panel .tool-entry[aria-expanded] {font-weight:600}
+.ws-panel .tool-entry-icon {color:var(--desk-tone)}
+.ws-panel .tool-file-content .file-page {padding:14px 16px;overscroll-behavior:contain}
+.ws-panel .file-page :is(.md-body,pre,code,.reading) {font-size:inherit}
+.ws-panel .file-page pre {padding:0;background:transparent}
+.ws-panel .file-page[data-wrap=true] pre,.ws-panel .file-page[data-wrap=true] pre code {white-space:pre-wrap;overflow-wrap:anywhere}
+.ws-panel .file-page[data-wrap=false] pre {white-space:pre;word-break:normal}
+.ws-panel .file-page>pre {overflow:visible}
+.file-progress {transform-origin:left;transform:scaleX(0);height:2px;background:var(--desk-tone);flex:none}
+.file-read-controls {display:flex;align-items:center;justify-content:end;gap:1px;border-top:1px solid var(--rule);padding:3px 6px;flex:none}
+.file-read-controls span {color:var(--weak);font:11px var(--mono);margin-right:auto;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.ws-panel .file-read-controls button {flex:none;padding-inline:5px}
+.ws-panel .file-read-controls button[aria-pressed=true] {background:var(--desk-glaze);color:var(--desk-tone)}
+.file-alert {position:absolute;z-index:1;bottom:10px;left:8px;right:8px;padding:7px;color:var(--bad);background:var(--surface);border:1px solid var(--rule);border-radius:9px;max-height:30%;overflow:auto}
+.ws-panel .tool-files[data-focus=true]:has(.tool-file-content) {display:flex}
+.ws-panel .tool-files[data-focus=true] .file-index {display:none}
+@container (width < 480px) or (height < 220px){
+  .ws-panel .tool-files:has(.tool-file-content) .file-index,.ws-panel .file-focus {display:none}
+  .ws-panel .tool-files:has(.tool-file-content) .tool-file-content {flex:1}
+}
+@container (width < 330px){
+  .ws-panel .tool-urlbar button,.ws-panel .cmd-actions button {padding-inline:4px!important}
+  .ws-panel .cmd-actions span {flex-basis:100%}
+  .ws-panel .tool-file-head button {padding-inline:4px}
+  .ws-panel .tool-browser .web-meta {gap:0}
+}
+@container (height < 250px){
+  .ws-panel .desk-scene,.ws-panel .cmd-filter[data-filtered=false] {display:none}
+  .ws-panel :is(.tool-terminal,.tool-browser,.tool-files) {gap:4px;padding:4px 6px}
+  .ws-panel .tool-browser .web-meta {margin:0}
+}
+@media (prefers-reduced-motion:no-preference){
+  :root:not([data-task-motion=false]) .desk-night circle:not(:first-of-type) {animation:desk-star 3s infinite alternate}
+  :root:not([data-task-motion=false]) .desk-day path:last-child {animation:desk-geese 8s ease-in-out infinite alternate}
+  :root:not([data-task-motion=false]) .web-tabs>div[data-picked=true] {transform-origin:bottom left;animation:desk-tab .27s ease-out}
+  :root:not([data-task-motion=false]) .file-page {animation:desk-paper .28s ease-out}
+  :root:not([data-task-motion=false]) .tool-log-entry {animation:desk-line .22s ease-out}
+  :root:not([data-task-motion=false]) .cmd-actions[data-state=running] span:before {animation:desk-star .85s ease-in-out infinite alternate}
+  :root[data-theme=dark]:not([data-task-motion=false]) .web-tabs>div[data-picked=true] {animation:desk-glow .4s ease-out}
+}
+@keyframes desk-star {from{opacity:.48}to{opacity:1;filter:drop-shadow(0 0 3px #ffbd83)}}
+@keyframes desk-geese {to{transform:translate(17px,-5px)}}
+@keyframes desk-tab {from{opacity:.5;transform:perspective(220px) rotateX(-44deg)}}
+@keyframes desk-glow {from{box-shadow:inset 0 -1px #ffd487,0 0 9px #ffbd835c}}
+@keyframes desk-paper {from{opacity:.35;transform:translateX(10px)}}
+@keyframes desk-line {from{opacity:.4;transform:translateY(6px)}}

@@ -25,7 +25,8 @@ export interface RunState {
   events: ProcEvent[];
   thinking: string;                  // 累积思考（默认折叠）
   finalText: string;
-  approval: { tool: string; question: string; detail: string } | null;
+  receipt?: {seq:number; tool:string; allow:boolean; at:number};
+  approval: { seq:number; tool: string; question: string; detail: string } | null;
   evidenceId: string;          // 证据落盘确认后回填（""=未确认）
   evidenceRecorded: boolean;   // 收到 evidence.recorded 且 recorded=true
   fileChanges: import("../types/ipc").FileChangeRecord[];  // 本轮产物/文件改动
@@ -80,14 +81,21 @@ export function useTaskStream(messages: RuntimeMsg[]) {
           const s = msg as StatusMsg;
           const key = s.run_id;
           const run = next.get(key) ?? emptyRun(s.task_id, s.run_id, "");
-          next.set(key, { ...run, state: s.state, detail: s.detail,
+          next.set(key, { ...run, state: s.state, approval: ["queued","running"].includes(s.state) ? run.approval : null, detail: s.detail,
                           endedAt: s.state === "done" || s.state === "failed" || s.state === "cancelled" ? Date.now() : undefined });
           setActiveRunId(key);
         } else if (msg.type === "event") {
           const e = msg as EventMsg;
           const run = next.get(e.run_id) ?? emptyRun(e.task_id, e.run_id, "");
           if (e.event === "delta") continue;
-          if (e.event === "thinking") {
+          if (e.event === "approval_resolved") {
+            const a = run.approval;
+            if (!a || a.seq !== e.data.request_seq || run.taskId !== e.task_id) continue;
+            const at = Date.now();
+            next.set(e.run_id, {...run, approval:null,
+              receipt:{seq:a.seq, tool:a.tool, allow:e.data.allow === true, at},
+              events:[...run.events,{seq:e.seq,name:e.event,data:e.data,at}]});
+          } else if (e.event === "thinking") {
             next.set(e.run_id, { ...run, thinking: run.thinking + String(e.data.text ?? "") });
           } else {
             // 过程事件：追加，不重解析既有
@@ -105,7 +113,7 @@ export function useTaskStream(messages: RuntimeMsg[]) {
         } else if (msg.type === "approval.request") {
           const run = next.get(msg.run_id) ?? emptyRun(msg.task_id, msg.run_id, "");
           next.set(msg.run_id, { ...run, approval: {
-            tool: msg.tool, question: msg.question, detail: msg.detail,
+            seq: msg.seq, tool: msg.tool, question: msg.question, detail: msg.detail,
           } });
         } else if (msg.type === "file.changed") {
           if (msg.change.action === "revert" && msg.change.reverts) {
@@ -153,23 +161,13 @@ export function useTaskStream(messages: RuntimeMsg[]) {
     setActiveRunId(runId);
   }, []);
 
-  const clearApproval = useCallback((runId: string) => {
-    setRuns((prev) => {
-      const run = prev.get(runId);
-      if (!run) return prev;
-      const next = new Map(prev);
-      next.set(runId, { ...run, approval: null });
-      return next;
-    });
-  }, []);
-
   /** 切换会话/清空视图：丢弃全部 run 状态（历史由 snapshot.history 承担）。 */
   const resetRuns = useCallback(() => {
     setRuns(new Map());
     setActiveRunId("");
   }, []);
 
-  return { runs, activeRunId, beginRun, clearApproval, resetRuns };
+  return { runs, activeRunId, beginRun, resetRuns };
 }
 
 /** 只在用户停留底部时自动跟随新内容。 */

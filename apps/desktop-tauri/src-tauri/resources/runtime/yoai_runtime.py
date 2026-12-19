@@ -64,7 +64,7 @@ for _p in _candidates:
 
 from protocol import (  # noqa: E402  (自举后导入)
     PROTOCOL_VERSION, Seq, approval_recorded, approval_request, archive_state,
-    attachment_ready, boundary_state, browser_opened, chat_ack, chat_msg, chat_state,
+    search_results, attachment_ready, boundary_state, browser_opened, chat_ack, chat_msg, chat_state,
     encode, error, event, evidence_recorded, file_changed, file_content, file_tree, final,
     evolution_report, feedback_recorded, mcp_ack, mcp_config, mcp_state,
     message_updated, model_config, model_config_ack, model_fingerprint_event,
@@ -160,6 +160,68 @@ def _log(msg: str) -> None:
     print(f"[yoai-runtime] {msg}", file=sys.stderr, flush=True)
 
 
+def search_local(query, history_dir, sessions, actions, root, cancelled):
+    """Search visible history by original ordinal and workspace names without switching agents."""
+    import sqlite3
+    from contextlib import closing
+    from yoai.bootstrap import clean_final_text
+
+    hits, files = [], []
+    needle = query.lower()
+    partial = False
+    for sid in sessions:
+        if cancelled.is_set() or len(hits) >= 80:
+            partial = True
+            break
+        db = history_dir / (sid + ".db")
+        if db.parent != history_dir or not db.is_file() or db.is_symlink():
+            continue
+        try:
+            raw = str(db.resolve())
+            if raw.startswith("\\\\?\\"):
+                raw = raw[4:]
+            with closing(sqlite3.connect(Path(raw).as_uri()+"?mode=ro", uri=True, timeout=.15)) as conn:
+                conn.execute("BEGIN")
+                count = conn.execute("SELECT count(*) FROM history WHERE scope=?", (sid,)).fetchone()[0]
+                hidden = actions.hidden_indices(sid, count)
+                rows = conn.execute("SELECT role,content FROM history WHERE scope=? ORDER BY id DESC", (sid,))
+                for n, (role, content) in enumerate(rows):
+                    if cancelled.is_set() or len(hits) >= 80:
+                        partial = True
+                        break
+                    idx = count-1-n
+                    if idx in hidden or role not in ("user","assistant") or not isinstance(content, str):
+                        continue
+                    text = clean_final_text(content) if role == "assistant" else content
+                    pos = text.lower().find(needle)
+                    if pos >= 0:
+                        hits.append(dict(sid=sid, idx=idx, role=role,
+                                         text=text[max(0,pos-36):pos+len(query)+70]))
+        except (sqlite3.Error, OSError):
+            partial = True
+
+    if root:
+        visited = 0
+        skipped = {".git","node_modules","__pycache__",".venv","target"}
+        for directory, dirs, names in os.walk(root):
+            if cancelled.is_set() or visited >= 16000 or len(files) >= 60:
+                partial = True
+                break
+            dirs[:] = [d for d in dirs if d not in skipped and not (Path(directory)/d).is_symlink()
+                       and not getattr(Path(directory)/d, "is_junction", lambda: False)()]
+            visited += 1
+            for name in names:
+                visited += 1
+                if cancelled.is_set() or visited > 16000 or len(files) >= 60:
+                    partial = True
+                    break
+                path = Path(directory)/name
+                rel = path.relative_to(root).as_posix()
+                if needle in rel.lower() and not path.is_symlink():
+                    files.append(rel)
+    return dict(hits=hits, files=files, partial=partial)
+
+
 class Runtime:
     def __init__(self) -> None:
         self.seq = Seq()
@@ -181,6 +243,7 @@ class Runtime:
         self._queue_store: Any = None      # TaskQueueStore（对话队列落盘，重启/崩溃可恢复）
         self._active_chat_run: str | None = None
         self._queue_pumping = False
+        self._approval_lock = asyncio.Lock()
         self.pending_approvals: dict[str, asyncio.Future] = {}
         self.stream_text: dict[str, str] = {}  # run_id -> 累积流式文本（final 空时兜底）
         self.think_buffer: dict[str, str] = {}  # run_id -> 累积 thinking（落盘用）
@@ -437,10 +500,16 @@ class Runtime:
         await self.send({"v": PROTOCOL_VERSION, "type": "task.checkpoints", "items": items})
 
     async def _request_host(self, kind: str, payload: dict[str, Any]) -> Any:
+        if kind == "approval/request":
+            # 只展示一个待签请求，后续请求等待本次决定。
+            async with self._approval_lock:
+                return await self._wait_for_host(kind, payload)
+        return await self._wait_for_host(kind, payload)
+
+    async def _wait_for_host(self, kind: str, payload: dict[str, Any]) -> Any:
         """SidecarChannel 回调：把审批/澄清发到前端并等待回答。"""
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         key = f"{kind}:{id(fut)}"
-        self.pending_approvals[key] = fut
         if kind == "approval/request":
             task_id = self._current_task_id()
             run_id = self._current_run_id()
@@ -450,6 +519,8 @@ class Runtime:
             if (tool in _HIGH_RISK_TOOLS or tool.startswith("mcp__")) and not reason.startswith("⚠"):
                 reason = ("⚠ 高风险操作：可能执行代码、控制系统或访问外部服务，请核对参数。"
                           + (reason or "确认执行？"))
+            key = f"{kind}:" + json.dumps([task_id, run_id, seq])
+            self.pending_approvals[key] = fut
             await self.send(approval_request(
                 task_id, run_id, seq, tool,
                 reason or "确认执行该操作？",
@@ -457,6 +528,7 @@ class Runtime:
             ))
         # clarify 走通用 event，前端用输入框回 reply
         elif kind == "clarify/request":
+            self.pending_approvals[key] = fut
             await self.send(event(
                 self._current_task_id(), self._current_run_id(),
                 self.seq.for_run(self._current_task_id(), self._current_run_id()),
@@ -465,6 +537,9 @@ class Runtime:
         try:
             result = await fut
             if kind == "approval/request":
+                await self.send(event(task_id, run_id, self.seq.for_run(task_id, run_id),
+                                      "approval_resolved", {"request_seq": seq, "allow": result is True,
+                                                            "tool": tool}))
                 try:
                     from yoai.security import audit_security
                     audit_security(_data_dir(), "approval",
@@ -2247,6 +2322,32 @@ class Runtime:
         task_id = str(cmd.get("task_id", ""))
         run_id = str(cmd.get("run_id", ""))
 
+        if typ == "search.local":
+            import threading
+            previous = getattr(self, "_search_stop", None)
+            if previous:
+                previous.set()
+            query = str(cmd.get("query", "")).strip()[:120]
+            if not query:
+                return True
+            stop = self._search_stop = threading.Event()
+            ticket = str(cmd.get("ticket", ""))
+            sid = self._session_id()
+            scope = cmd.get("scope")
+            ids = [s.id for s in self.sessions.list_sessions() if s.id != sid and scope != "files"]
+            root = None if scope == "messages" else self._file_root()[0]
+
+            async def lookup():
+                try:
+                    data = await asyncio.to_thread(search_local, query, self.sessions.data_dir / "history",
+                                                   ids, self.actions, root, stop)
+                except Exception as exc:
+                    _log(f"search failed: {type(exc).__name__}")
+                    data = dict(files=[], hits=[], partial=True)
+                if not stop.is_set() and self._session_id() == sid:
+                    await self.send(search_results(ticket, **data))
+            self._search_task = asyncio.create_task(lookup())
+            return True
         if typ == "hello":
             self._ensure_agent()
             await self.send(ready(tools=[], sessions=[], config={},
@@ -2285,7 +2386,8 @@ class Runtime:
             cp_id = str(cmd.get("checkpoint_id") or cmd.get("run_id") or "")
             cp = self.checkpoints.get(cp_id) if self.checkpoints is not None else None
             if cp is None:
-                await self.send(error("protocol", "断点不存在或已被清理"))
+                await self.send(status(task_id, run_id, -1, "failed", "断点不存在或已被清理"))
+                await self._push_checkpoints()
             else:
                 target_sid = str(cp.get("session_id") or "")
                 if target_sid and target_sid != self._session_id():
@@ -2296,14 +2398,16 @@ class Runtime:
                         await self._push_snapshot()
                         await self._push_permission_state()
                     except Exception as exc:  # noqa: BLE001
-                        await self.send(error("protocol", f"切回原会话失败：{exc}"))
+                        await self.send(status(task_id, run_id, -1, "failed", f"切回原会话失败：{exc}"))
                         await self._push_checkpoints()
                         return True
                 from yoai.run_checkpoints import build_resume_input
                 resume_prompt = build_resume_input(cp)
-                self.checkpoints.remove(cp_id)
-                await self._push_checkpoints()
                 await self.start_task(task_id, run_id, resume_prompt)
+                # 启动失败或队列已满时，保留原断点供下次尝试。
+                if self._active_chat_run == run_id or any(row[1] == run_id for row in self.task_queue):
+                    self.checkpoints.remove(cp_id)
+                    await self._push_checkpoints()
         elif typ == "task.interrupted_dismiss":
             self._ensure_agent()
             if self.inflight is not None:
@@ -2314,14 +2418,28 @@ class Runtime:
         elif typ == "task.cancel":
             await self.cancel_task(task_id, run_id)
         elif typ == "approval.reply" or typ == "clarify.reply":
-            # 找到最早的待回复 future（前端一次只交互一项）
+            approval = typ == "approval.reply"
+            if approval and type(cmd.get("allow")) is not bool:
+                return True
             for key, fut in list(self.pending_approvals.items()):
-                if not fut.done():
-                    value: Any = cmd.get("allow") if typ == "approval.reply" else cmd.get("answer", "")
-                    if typ == "approval.reply":
-                        value = bool(cmd.get("allow", False))
-                    fut.set_result(value)
-                    break
+                if fut.done():
+                    continue
+                if approval:
+                    if not key.startswith("approval/request:"):
+                        continue
+                    # 无任务标识的旧版调用只匹配无任务的请求。
+                    expected_task, expected_run, expected_seq = json.loads(key.split(":", 1)[1])
+                    if (task_id, run_id) != (expected_task, expected_run):
+                        continue
+                    if task_id or run_id or "request_seq" in cmd:
+                        if type(cmd.get("request_seq")) is not int or cmd["request_seq"] != expected_seq:
+                            continue
+                    fut.set_result(cmd["allow"])
+                elif key.startswith("clarify/request:"):
+                    fut.set_result(cmd.get("answer", ""))
+                else:
+                    continue
+                break
         elif typ in ("session.list", "session.state"):
             await self._push_snapshot()
         elif typ == "session.create":

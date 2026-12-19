@@ -5,7 +5,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import type { ProcEvent } from "../hooks/useTaskStream";
 
 const EVENT_LABELS: Record<string, string> = {
-  strategy_selected: "路由", plan_created: "制定计划", tool_call: "调用工具",
+  approval_resolved:"授权决定", strategy_selected: "路由", plan_created: "制定计划", tool_call: "调用工具",
   tool_result: "工具完成", permission_asked: "请求授权", permission_denied: "拒绝授权",
   clarify_requested: "需要澄清", capability_missing: "能力缺口",
   tool_discovered: "发现工具", tool_composed: "组合工具",
@@ -58,6 +58,7 @@ function formatValue(value: unknown): string {
 interface Props {
   events: ProcEvent[];
   thinking: string;
+  awaiting?: boolean;
   live?: boolean;
   elapsed?: number;
 }
@@ -157,12 +158,25 @@ function buildFeedRows(steps: ProcEvent[]): FeedRow[] {
   return rows;
 }
 
-function ProgressFeed({ events, live }: { events: ProcEvent[]; live: boolean }) {
+function Plan({data}:{data:Record<string,unknown>}) {
+  const source=data.steps??data.plan;
+  if(typeof source==="string")return <p>{source}</p>;
+  if(!Array.isArray(source))return null;
+  return <ol className="route-plan">{source.map((entry,i)=>{
+    const text=typeof entry==="string"?entry:entry?.title??entry?.description??entry?.task??entry?.text;
+    if(typeof text!=="string")return null;
+    const state=typeof entry==="string"?"":entry?.status;
+    const mark=state==="done"||state==="completed"?"✓":state==="running"?"◉":state==="failed"?"!":"○";
+    return <li key={i}>{mark}　{text}</li>;
+  })}</ol>;
+}
+
+function ProgressFeed({ events, live, awaiting }: { events: ProcEvent[]; live: boolean; awaiting?:boolean }) {
   const [all, setAll] = useState(false);
   const steps = events.filter(e => EVENT_LABELS[e.name] &&
     !["strategy_selected", "tier_changed", "done"].includes(e.name));
   const rows = buildFeedRows(steps);
-  return <div className="progress-feed">
+  return <div className="progress-feed" data-live={live}>
     {rows.length > VISIBLE_ROWS && !all &&
       <button className="process-toggle" onClick={() => setAll(true)}>查看更早的 {rows.length - VISIBLE_ROWS} 条动态</button>}
     {(all ? rows : rows.slice(-VISIBLE_ROWS)).map(row => {
@@ -175,7 +189,7 @@ function ProgressFeed({ events, live }: { events: ProcEvent[]; live: boolean }) 
         const failed = result ? isToolResultFailed(result.data) : false;
         const status = result ? (failed ? "failure" : "done") : "";
         const title = failed && result?.data.error ? String(result.data.error) : tool;
-        return <div key={call.seq}>
+        return <div className="route-node" data-phase={status||(!live?"idle":awaiting?"waiting":"working")} key={call.seq}>
           {typeof note === "string" && <p>{note}</p>}
           <div className="progress-action" title={title}>
             <span aria-hidden="true" className="progress-icon">›_</span>
@@ -194,20 +208,23 @@ function ProgressFeed({ events, live }: { events: ProcEvent[]; live: boolean }) 
         ? `${String(event.data.from_name ?? event.data.from_id ?? "主供应商")} → ${String(event.data.to_name ?? event.data.to_id ?? "备用供应商")}`
         : "";
       const label = result ? (failed ? "工具出错" : "工具完成") : EVENT_LABELS[event.name];
-      return <div key={event.seq}>
-        {event.name === "tool_call" && typeof note === "string" && <p>{note}</p>}
+      const decision=event.name==="approval_resolved";
+      const bad=failed||["error","permission_denied","budget_exceeded"].includes(event.name)||(decision&&!event.data.allow);
+      return <div className="route-node" data-phase={bad?"failure":"done"} key={event.seq}>
+        {typeof note === "string" && <p>{note}</p>}
         <div className="progress-action" title={result && failed && event.data.error ? String(event.data.error) : tool || failoverText}>
           <span aria-hidden="true" className="progress-icon">{result ? failed ? "!" : "↳" : "›_"}</span>
-          <span className="progress-label">{label} {event.name === "model_failover" ? failoverText : action}</span>
+          <span className="progress-label">{decision?(event.data.allow?"已授权":"已拒绝"):label} {event.name === "model_failover" ? failoverText : action}</span>
           {result && <span className="progress-status" data-state={failed ? "failure" : "done"}>{failed ? "failure" : "done"}</span>}
         </div>
+        {["plan_created","plan_revised"].includes(event.name)&&<Plan data={event.data}/>}
       </div>;
     })}
-    {live && <div className="progress-current">{[...events].reverse().find(e => EVENT_LABELS[e.name] && !["strategy_selected", "tier_changed", "done"].includes(e.name))?.name === "tool_call" ? "正在执行…" : "处理中…"}</div>}
+    {live && <div className="progress-current">{awaiting?"等待你的授权…":[...events].reverse().find(e => EVENT_LABELS[e.name] && !["strategy_selected", "tier_changed", "done"].includes(e.name))?.name === "tool_call" ? "正在执行…" : "处理中…"}</div>}
   </div>;
 }
 
-export function ProcessPanel({ events, thinking, live = false, elapsed }: Props) {
+export function ProcessPanel({ events, thinking, awaiting, live = false, elapsed }: Props) {
   const [folded, setFolded] = useState(false);
   const [review, setReview] = useState(false);
   const [thinkOpen, setThinkOpen] = useState(false);
@@ -231,7 +248,7 @@ export function ProcessPanel({ events, thinking, live = false, elapsed }: Props)
       </div>
       {thinkOpen && thinking.trim() && <div className="think-block">[思考] {thinking}</div>}
       {expanded && (live || elapsed != null ? <>
-        <ProgressFeed events={events} live={live} />
+        <ProgressFeed awaiting={awaiting} events={events} live={live} />
         {!!events.length && <div className="progress-details">
           <button type="button" className="process-toggle" aria-expanded={details}
                   onClick={() => setDetails(v => !v)}>技术明细 {details ? "⌄" : "›"}</button>

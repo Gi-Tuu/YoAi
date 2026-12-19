@@ -151,3 +151,117 @@ def test_tool_file_drop_checks_workspace(tmp_path):
                                              workspace=str(workspace), ticket="test")))
     assert [m["type"] for m in replies] == ["error", "error", "attachment.ready"]
     assert replies[-1]["attachment"]["content"] == "hello"
+
+
+
+@pytest.mark.asyncio
+async def test_local_search_visible_ordinals_and_workspace(tmp_path):
+    import sqlite3
+    from yoai_runtime import Runtime
+    from yoai.conversation_actions import ConversationActions
+
+    history = tmp_path / "history"
+    history.mkdir()
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    (workspace / "月亮.md").write_text("demo", encoding="utf-8")
+    (workspace / "node_modules").mkdir()
+    (workspace / "node_modules" / "月亮.md").touch()
+    db = history / "older.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE history(id INTEGER PRIMARY KEY,scope TEXT,role TEXT,content TEXT)")
+    conn.executemany("INSERT INTO history(scope,role,content) VALUES (?,?,?)", [
+        ("older", "user", "月亮撤回"), ("older", "tool", "月亮工具"),
+        ("other", "user", "月亮越界"), ("older", "assistant", "月亮可见")])
+    conn.commit()
+    conn.close()
+    original = db.read_bytes()
+    actions = ConversationActions(tmp_path)
+    actions.add(session_id="older", kind="retract", hide_from=0, hide_until=1)
+    replies = []
+
+    async def send(message):
+        replies.append(message)
+
+    host = SimpleNamespace(actions=actions, _session_id=lambda: "current", send=send,
+                           _file_root=lambda: (workspace, "work"),
+                           sessions=SimpleNamespace(data_dir=tmp_path, list_sessions=lambda: [
+                               SimpleNamespace(id="current"), SimpleNamespace(id="older"),
+                               SimpleNamespace(id="unused")]))
+    await Runtime.handle(host, {"type":"search.local", "query":"月亮", "ticket":"t1"})
+    await host._search_task
+    result, = replies
+    assert result["ticket"] == "t1" and not result["partial"]
+    assert result["hits"] == [{"sid":"older", "idx":2, "role":"assistant", "text":"月亮可见"}]
+    assert result["files"] == ["月亮.md"]
+    assert db.read_bytes() == original and not (history / "unused.db").exists()
+    await Runtime.handle(host, {"type":"search.local", "query":"月亮", "ticket":"t2"})
+    await Runtime.handle(host, {"type":"search.local", "query":"", "ticket":"t3"})
+    await host._search_task
+    assert len(replies) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["missing", "full", "queued", "busy_session"])
+async def test_resume_admission(tmp_path, case):
+    import yoai_runtime as yr
+    from yoai.run_checkpoints import RunCheckpoints
+
+    rt = yr.Runtime()
+    rt._ensure_agent = lambda: None
+    rt._session_id = lambda: "s"
+    rt.checkpoints = RunCheckpoints(tmp_path)
+    sent = []
+
+    async def capture(message):
+        sent.append(message)
+
+    rt.send = capture
+    if case != "missing":
+        rt.checkpoints.save(run_id="old", task_id="t", session_id="s", session_name="test",
+                            input="测试", reason="timeout", error="timeout", tools=[], partial_text="")
+    if case == "busy_session":
+        rt.scheduler = SimpleNamespace(is_session=lambda sid: True, busy=lambda: True)
+    else:
+        rt._active_chat_run = "other"
+        rt._MAX_TASK_QUEUE = 0 if case == "full" else 1
+        rt._persist_task_queue = lambda: None
+    await rt.handle({"type": "task.checkpoints_resume", "checkpoint_id": "old",
+                     "task_id": "t2", "run_id": "new"})
+    result = next(m for m in sent if m["type"] == "status")
+    assert result["run_id"] == "new"
+    assert result["state"] == ("queued" if case == "queued" else "failed")
+    assert bool(rt.checkpoints.get("old")) == (case in {"full", "busy_session"})
+
+
+@pytest.mark.asyncio
+async def test_approval_matching_and_receipts(tmp_path, monkeypatch):
+    import asyncio
+    import yoai_runtime as yr
+
+    monkeypatch.setattr(yr, "_data_dir", lambda: tmp_path)
+    rt = yr.Runtime()
+    rt._active_task_id, rt._active_run_id = "t", "r"
+    sent = asyncio.Queue()
+    rt.send = sent.put
+    async def message():
+        return await asyncio.wait_for(sent.get(), 1)
+    first = asyncio.create_task(rt._request_host("approval/request", {"tool":"file_write"}))
+    request = await message()
+    second = asyncio.create_task(rt._request_host("approval/request", {"tool":"shell_run"}))
+    cmd = dict(type="approval.reply", task_id="t", run_id="r", request_seq=request["seq"], allow=True)
+    await rt.handle(dict(cmd, run_id="other"))
+    await rt.handle(dict(cmd, allow="false"))
+    await asyncio.sleep(0)
+    assert not first.done() and sent.empty()
+    await rt.handle(cmd)
+    assert await asyncio.wait_for(first, 1) is True
+    assert (await message())["data"]["allow"] is True
+    next_request = await message()
+    await rt.handle(cmd)
+    await asyncio.sleep(0)
+    assert not second.done()
+    await rt.handle(dict(cmd, request_seq=next_request["seq"], allow=False))
+    assert await asyncio.wait_for(second, 1) is False
+    assert (await message())["data"]["allow"] is False
+    assert not rt.pending_approvals

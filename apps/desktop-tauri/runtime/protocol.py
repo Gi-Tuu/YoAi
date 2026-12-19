@@ -390,3 +390,9 @@ def usage_state(*, report: dict[str, Any]) -> dict[str, Any]:
     return {
         "v": PROTOCOL_VERSION, "type": "usage.state", "report": report,
     }
+
+
+def search_results(ticket: str, *, hits: list, files: list[str], partial: bool) -> dict[str, Any]:
+    """本地检索结果只返回可见消息摘要和相对文件路径。"""
+    return {"v": PROTOCOL_VERSION, "type": "search.results", "ticket": ticket,
+            "hits": hits, "files": files, "partial": partial}

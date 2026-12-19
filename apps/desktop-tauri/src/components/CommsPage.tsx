@@ -340,7 +340,7 @@ export function CommsPage() {
             </button>
           ))}
           {conversations.length === 0 && (
-            <EmptyState text={query?"没有匹配会话":"还没有会话。"} hint={query?"":"建群或选择智能体开始单聊"} />
+            <EmptyState loading={!state} retry={!state?()=>void ipc.chatState():undefined} kind={query?"search":"letter"} text={!state?"正在读取通讯录…":query?"没有匹配会话":"还没有会话。"} hint={!state||query?"":"建群或选择智能体开始单聊"} />
           )}
         </div>
         <div className="comms-btns">
@@ -393,7 +393,7 @@ export function CommsPage() {
             </div>
           ))}
           {external.length === 0 && (
-            <EmptyState text={query?"没有匹配智能体":"没有外部智能体。"} hint={query?"":"点「＋ 新建」接入一个。"} />
+            <EmptyState loading={!state} retry={!state?()=>void ipc.chatState():undefined} kind={query?"search":"letter"} text={!state?"正在读取通讯录…":query?"没有匹配智能体":"没有外部智能体。"} hint={!state||query?"":"点「＋ 新建」接入一个。"} />
           )}
           {(state?.hidden_builtin ?? 0) > 0 && (
             <button className="comms-restore" onClick={() => void ipc.chatRestoreBuiltins()}>

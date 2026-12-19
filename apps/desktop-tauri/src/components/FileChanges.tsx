@@ -1,3 +1,4 @@
+import { EmptyState } from "./EmptyState";
 /** 产物 / 文件改动卡片（对齐主流 IDE Agent 的 change set UI）。
  *  - 产物：新建文件，可预览/下载（图1）
  *  - 改动：已有文件修改，逐文件 +X/-Y，点击开展行级 diff（图2）
@@ -53,7 +54,7 @@ export function DeliveryPanel(){
   return <div className="delivery-body">
     {view&&<div className="delivery-source">{view.name}{view.readonly?" · 已切换会话，仅供查阅":""}</div>}
     {view?.records.length?<FileGroup key={view.session+":"+view.run} records={view.records} embedded/>:
-      <div className="side-empty">暂无文件，可从对话中拖入整组产物。</div>}
+      <EmptyState kind="file" text="暂无文件，可从对话中拖入整组产物。"/>}
   </div>;
 }
 

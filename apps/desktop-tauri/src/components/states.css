@@ -1,0 +1,52 @@
+.empty-state.scene-state {
+  display:grid;justify-items:center;gap:4px;place-content:center;
+  padding:clamp(12px,2.4vh,26px) 10px;border:0;overflow-wrap:anywhere;
+  background:radial-gradient(ellipse at 50% 38%,color-mix(in srgb,var(--ink) 4%,transparent),transparent 63%);
+}
+.scene-state svg {width:46px;fill:#b3402c;color:var(--ink);opacity:.84}
+.scene-state path {fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.scene-state button {margin-top:6px;border-radius:8px}
+[data-theme="dark"] .scene-state svg {fill:#ffdfac;color:#e8ac87;filter:drop-shadow(0 0 5px #f197613b)}
+[data-theme="dark"] .scene-state path {stroke-width:1.4}
+.interrupted-banner[data-motion] {
+  max-height:min(32vh,300px);overflow:auto;flex:none;border:1px solid var(--rule);
+  border-radius:15px;box-shadow:0 6px 16px #120e0810;padding:4px;
+}
+.interrupted-banner .interrupted-item {flex-wrap:wrap;padding:10px;gap:10px}
+.interrupted-banner .interrupted-text {flex:1 1 210px;gap:2px 9px}
+.interrupted-text :is(details,small,.interrupted-input) {width:100%;overflow-wrap:anywhere}
+.interrupted-text :is(details,small) {color:var(--weak);font-size:var(--fs-cap)}
+.interrupted-text summary {cursor:pointer;width:fit-content}
+.interrupted-actions {margin-left:auto;max-width:100%}
+.interrupted-actions button {border-radius:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.interrupted-actions button:first-child:not(:only-child) {background:var(--ink);color:var(--bg)}
+.recovery-note {display:flex;align-items:center;gap:10px;padding:5px 12px;font-size:var(--fs-note)}
+.recovery-trace {width:74px;fill:currentColor;color:var(--ink);flex:none}
+.recovery-trace .orbit,[data-theme="dark"] .recovery-trace .brush {display:none}
+[data-theme="dark"] .recovery-trace .orbit {display:inline}
+[data-theme="dark"] .recovery-trace {color:#efaf85;filter:drop-shadow(0 0 4px #f7995966)}
+.recovery-trace .recovery-stroke {stroke-dasharray:1;stroke-dashoffset:1}
+.recovery-trace[data-phase="joined"] .recovery-stroke {stroke-dashoffset:0}
+.trace-tip {opacity:0;fill:#b33724}
+[data-theme="dark"] .trace-tip {fill:#fff4ce;filter:drop-shadow(0 0 4px #ffd39e)}
+@media (prefers-reduced-motion:no-preference) {
+  .scene-state[data-loading="true"] {animation:state-in .22s .14s both}
+  .scene-state[data-loading="true"] path {stroke-dasharray:.68 .32;animation:state-draw 1.9s ease-in-out infinite}
+  .scene-state[data-loading="true"] circle {animation:trace-wait 1.2s infinite alternate}
+  [data-motion="true"] :is([data-phase="waiting"],[data-phase="queued"]) .trace-tip {animation:trace-wait .85s infinite alternate}
+  [data-motion="true"] [data-phase="joined"] .recovery-stroke {animation:trace-draw .68s ease-in-out both}
+  [data-motion="true"] [data-phase="joined"] .trace-tip {animation:trace-join .68s ease-in-out both}
+  [data-motion="true"] .recovery-note:has([data-phase="joined"]) {animation:trace-out .36s 1.42s both}
+}
+@keyframes state-in {from{opacity:0;transform:translateY(3px)}}
+@keyframes state-draw {to{stroke-dashoffset:-1}}
+@keyframes trace-wait {from{opacity:.18}to{opacity:1}}
+@keyframes trace-draw {from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+[data-theme="dark"] .trace-tip {--tip-y:5px}
+@keyframes trace-join {
+  0% {opacity:0;transform:translate(-12px,var(--tip-y,-3px))}
+  45% {opacity:1;transform:translate(0,0)}
+  78% {opacity:1;transform:translate(12px,calc(-1 * var(--tip-y,-5px)))}
+  100% {opacity:0;transform:translate(12px,calc(-1 * var(--tip-y,-5px)))}
+}
+@keyframes trace-out {to{opacity:0;transform:translateY(-4px)}}
