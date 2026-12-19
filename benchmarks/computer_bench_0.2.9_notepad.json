@@ -1,0 +1,256 @@
+{
+  "summary": {
+    "model": "deepseek/deepseek-v4.1-flash-1214-free",
+    "vision_configured": false,
+    "timestamp": "2026-12-19 21:26:18",
+    "total": 1,
+    "ran": 1,
+    "ok_count": 1,
+    "verify_pass": 1,
+    "total_tokens": 27809,
+    "total_calls": 5,
+    "total_elapsed_s": 83.4
+  },
+  "results": [
+    {
+      "name": "notepad_save",
+      "goal": "在记事本里输入文字：YoAi真实基准 2026 ，然后保存到文件 C:\\Users\\sheng\\AppData\\Local\\Temp\\yoai_bench\\save\\notepad.txt（另存为对话框可清空文件名框后输入完整路径）",
+      "ok": true,
+      "elapsed_s": 83.38,
+      "reported_elapsed_s": 83.37,
+      "steps": 5,
+      "summary": "已在记事本中输入“YoAi真实基准 2026”并另存为 C:\\Users\\sheng\\AppData\\Local\\Temp\\yoai_bench\\save\\notepad.txt，状态显示已保存（13 个字符，未修改）。",
+      "error": "",
+      "perception": {
+        "mode": "ondemand",
+        "source": "default",
+        "needs_vision": false,
+        "vision_attachments": 0,
+        "monitor": false,
+        "monitor_interval_s": null,
+        "monitor_error": "",
+        "hits": []
+      },
+      "usage": {
+        "calls": 5,
+        "prompt_tokens": 26511,
+        "completion_tokens": 1298,
+        "total_tokens": 27809,
+        "cached_tokens": 0,
+        "reasoning_tokens": 713
+      },
+      "actions": [
+        "click",
+        "wait",
+        "click",
+        "type",
+        "wait",
+        "press",
+        "wait",
+        "press",
+        "wait",
+        "type",
+        "wait",
+        "press",
+        "wait_until",
+        "click",
+        "press",
+        "type",
+        "wait",
+        "click",
+        "wait"
+      ],
+      "batches": [
+        {
+          "actions": [
+            {
+              "tool": "click",
+              "ref": "e15"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.6
+            },
+            {
+              "tool": "click",
+              "ref": "e1"
+            },
+            {
+              "tool": "type",
+              "text": "YoAi真实基准 2026"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.5
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 5,
+            "total": 5
+          }
+        },
+        {
+          "actions": [
+            {
+              "tool": "press",
+              "keys": "ctrl+z"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.4
+            },
+            {
+              "tool": "press",
+              "keys": "ctrl+n"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.8
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 4,
+            "total": 4
+          }
+        },
+        {
+          "actions": [
+            {
+              "tool": "type",
+              "text": "YoAi真实基准 2026"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.4
+            },
+            {
+              "tool": "press",
+              "keys": "ctrl+shift+s"
+            },
+            {
+              "tool": "wait_until",
+              "condition": "window",
+              "title": "另存为",
+              "timeout_s": 5
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 4,
+            "total": 4
+          }
+        },
+        {
+          "actions": [
+            {
+              "tool": "click",
+              "ref": "e22"
+            },
+            {
+              "tool": "press",
+              "keys": "ctrl+a"
+            },
+            {
+              "tool": "type",
+              "text": "C:\\Users\\sheng\\AppData\\Local\\Temp\\yoai_bench\\save\\notepad.txt"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.3
+            },
+            {
+              "tool": "click",
+              "ref": "e2"
+            },
+            {
+              "tool": "wait",
+              "seconds": 1
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 6,
+            "total": 6
+          }
+        }
+      ],
+      "step_details": [
+        {
+          "step": 1,
+          "thought": "记事本当前打开 notepad.txt 且有弹窗（有“确定”按钮），先关闭弹窗、点击编辑区，再输入文字。",
+          "actions": 5,
+          "done": false,
+          "ok": true,
+          "executed": 5,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.25386,
+            "settled": true,
+            "fg_changed": false,
+            "fg_title": "*支付宝密钥.txt - Notepad",
+            "change_event": null
+          }
+        },
+        {
+          "step": 2,
+          "thought": "文字误输入到了支付宝密钥.txt，先撤销，再新建标签页输入并另存。",
+          "actions": 4,
+          "done": false,
+          "ok": true,
+          "executed": 4,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.21528,
+            "settled": true,
+            "fg_changed": false,
+            "fg_title": "无标题 - Notepad",
+            "change_event": null
+          }
+        },
+        {
+          "step": 3,
+          "thought": "已在新标签页，直接输入文字后打开另存为对话框。",
+          "actions": 4,
+          "done": false,
+          "ok": true,
+          "executed": 4,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.1304,
+            "settled": true,
+            "fg_changed": true,
+            "fg_title": "另存为",
+            "change_event": null
+          }
+        },
+        {
+          "step": 4,
+          "thought": "另存为对话框已打开，清空文件名框并输入完整路径后保存。",
+          "actions": 6,
+          "done": false,
+          "ok": true,
+          "executed": 6,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.13117,
+            "settled": true,
+            "fg_changed": true,
+            "fg_title": "notepad.txt - Notepad",
+            "change_event": null
+          }
+        },
+        {
+          "step": 5,
+          "thought": "已成功将 13 个字符的内容“YoAi真实基准 2026”保存为 notepad.txt，标签页显示“未修改”，任务完成。",
+          "actions": 0,
+          "done": true,
+          "ok": true
+        }
+      ],
+      "verify_ok": true,
+      "verify": "文件内容='YoAi真实基准 2026'"
+    }
+  ]
+}

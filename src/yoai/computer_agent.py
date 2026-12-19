@@ -86,6 +86,18 @@ def _sig_digest(sig: bytes | None) -> str:
     return hashlib.sha1(sig).hexdigest()[:16]
 
 
+def _attempt_count(value: Any, default: int = 0) -> int:
+    """兼容两种 attempts 口径：适配器给次数（int），同步 failover 给尝试记录列表。"""
+    if isinstance(value, (list, tuple)):
+        return len(value) if value else default
+    if value is None or value == "":
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def _resolve_ref(ref: str) -> dict[str, Any]:
     """把元素引用（e1/e2...）解析成屏幕像素坐标；过期/窗口变了/控件消失抛 ValueError。
 
@@ -889,7 +901,7 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
             call_meta.setdefault("elapsed_ms", int(round((time.monotonic() - call_started) * 1000)))
             model_stats["calls"] += 1
             model_stats["total_ms"] += int(call_meta.get("elapsed_ms") or 0)
-            if int(call_meta.get("attempts") or 1) > 1:
+            if _attempt_count(call_meta.get("attempts"), default=1) > 1:
                 model_stats["retried_calls"] += 1
         except Exception as exc:  # noqa: BLE001
             model_failures += 1
@@ -902,7 +914,7 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
             model_stats["calls"] += 1
             model_stats["failures"] += 1
             model_stats["total_ms"] += int(call_meta.get("elapsed_ms") or 0)
-            if int(call_meta.get("attempts") or 0) > 1:
+            if _attempt_count(call_meta.get("attempts"), default=0) > 1:
                 model_stats["retried_calls"] += 1
             trace.append({"step": step, "model_error": last_result, "observe": obs_meta,
                           "model": call_meta, "elapsed_s": round(time.time() - t0, 2)})

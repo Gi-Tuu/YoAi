@@ -545,6 +545,28 @@ def test_loop_model_budget_error_stops_with_timeout_reason_code(monkeypatch):
     assert res["model_stats"]["failures"] == 1
 
 
+def test_loop_accepts_failover_attempts_list_in_model_meta(monkeypatch):
+    """sync_caller 成功 meta 的 attempts 是尝试记录列表，遥测不能把它当 int 而崩掉。"""
+    _patch_desktop(monkeypatch)
+    monkeypatch.setattr(ct, "computer_batch", lambda steps: json.dumps({
+        "ok": True, "executed": 0, "total": 0}))
+
+    def fake_default(messages, *, deadline_monotonic=None):
+        ca._LAST_MODEL_META = {
+            "ok": True, "source": "failover_sync", "elapsed_ms": 12,
+            "attempts": [{"provider": "p-a", "ok": False}, {"provider": "p-b", "ok": True}],
+            "call": {"attempts": 1, "elapsed_ms": 12},
+        }
+        return json.dumps({"thought": "完成", "actions": [], "done": True, "summary": "ok"})
+
+    monkeypatch.setattr(ca, "_default_model_call", fake_default)
+    res = json.loads(computer_task("x", max_steps=2, time_limit_s=30))
+    assert res["ok"] is True and res["reason_code"] == "done"
+    assert len(res["trace"][0]["model"]["attempts"]) == 2
+    assert res["model_stats"]["calls"] == 1
+    assert res["model_stats"]["retried_calls"] == 1
+
+
 def test_collect_uia_nodes_marks_password():
     rect = type("R", (), {"left": 0, "top": 0, "right": 100, "bottom": 30})()
 

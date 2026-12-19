@@ -1,0 +1,633 @@
+{
+  "summary": {
+    "model": "deepseek/deepseek-v4.1-flash-1214-free",
+    "vision_configured": false,
+    "timestamp": "2026-12-19 21:31:42",
+    "total": 4,
+    "ran": 4,
+    "ok_count": 3,
+    "verify_pass": 3,
+    "total_tokens": 67917,
+    "total_calls": 16,
+    "total_elapsed_s": 305.1
+  },
+  "results": [
+    {
+      "name": "explorer_rename",
+      "goal": "在当前文件资源管理器窗口里新建一个文件夹，并把它重命名为 yoai_bench_renamed",
+      "ok": true,
+      "elapsed_s": 80.85,
+      "reported_elapsed_s": 80.84,
+      "steps": 5,
+      "summary": "已在当前 explorer 窗口新建文件夹并成功重命名为 yoai_bench_renamed（列表项已确认）。",
+      "error": "",
+      "perception": {
+        "mode": "ondemand",
+        "source": "default",
+        "needs_vision": false,
+        "vision_attachments": 0,
+        "monitor": false,
+        "monitor_interval_s": null,
+        "monitor_error": "",
+        "hits": []
+      },
+      "usage": {
+        "calls": 5,
+        "prompt_tokens": 25227,
+        "completion_tokens": 1008,
+        "total_tokens": 26235,
+        "cached_tokens": 0,
+        "reasoning_tokens": 513
+      },
+      "actions": [
+        "click",
+        "press",
+        "wait",
+        "activate_window",
+        "wait",
+        "click",
+        "press",
+        "wait",
+        "press",
+        "type",
+        "wait",
+        "press",
+        "wait"
+      ],
+      "batches": [
+        {
+          "actions": [
+            {
+              "tool": "click",
+              "ref": "e31"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.3
+            },
+            {
+              "tool": "drag",
+              "x": 850,
+              "y": 900,
+              "x2": 1950,
+              "y2": 900,
+              "coord": "screen"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.5
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 4,
+            "total": 4
+          }
+        },
+        {
+          "actions": [
+            {
+              "tool": "click",
+              "ref": "e44"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.3
+            },
+            {
+              "tool": "drag",
+              "x": 900,
+              "y": 1000,
+              "x2": 1900,
+              "y2": 1000,
+              "coord": "screen"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.8
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 4,
+            "total": 4
+          }
+        }
+      ],
+      "step_details": [
+        {
+          "step": 1,
+          "thought": "在文件列表空白处聚焦后，用 Ctrl+Shift+N 新建文件夹，下一步再确认是否进入重命名状态。",
+          "actions": 3,
+          "done": false,
+          "ok": true,
+          "executed": 3,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.01698,
+            "settled": true,
+            "fg_changed": false,
+            "fg_title": "explorer - 文件资源管理器",
+            "change_event": null
+          }
+        },
+        {
+          "step": 2,
+          "thought": "新文件夹已创建并处于重命名编辑状态，全选后输入新名称并回车确认。",
+          "actions": 5,
+          "done": false
+        },
+        {
+          "step": 3,
+          "thought": "前台窗口变成了任务栏相关窗口，需先重新激活文件资源管理器，再确认重命名是否生效。",
+          "actions": 2,
+          "done": false,
+          "ok": true,
+          "executed": 2,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.1929,
+            "settled": true,
+            "fg_changed": true,
+            "fg_title": "explorer - 文件资源管理器",
+            "change_event": null
+          }
+        },
+        {
+          "step": 4,
+          "thought": "资源管理器中已有“新建文件夹”，选中后按 F2 重命名并确认。",
+          "actions": 8,
+          "done": false,
+          "ok": true,
+          "executed": 8,
+          "verify": {
+            "changed": false,
+            "changed_pct": 0.00077,
+            "settled": true,
+            "fg_changed": false,
+            "fg_title": "explorer - 文件资源管理器",
+            "change_event": null
+          }
+        },
+        {
+          "step": 5,
+          "thought": "文件列表中已显示文件夹名为 yoai_bench_renamed，重命名成功。",
+          "actions": 0,
+          "done": true,
+          "ok": true
+        }
+      ],
+      "verify_ok": true,
+      "verify": "已重命名为 yoai_bench_renamed"
+    },
+    {
+      "name": "calc_math",
+      "goal": "用计算器计算 123 * 456，让屏幕显示出结果",
+      "ok": true,
+      "elapsed_s": 43.05,
+      "reported_elapsed_s": 43.04,
+      "steps": 3,
+      "summary": "计算器已显示 123 × 456 = 56,088。",
+      "error": "",
+      "perception": {
+        "mode": "ondemand",
+        "source": "default",
+        "needs_vision": true,
+        "vision_attachments": 0,
+        "monitor": false,
+        "monitor_interval_s": null,
+        "monitor_error": "",
+        "hits": []
+      },
+      "usage": {
+        "calls": 3,
+        "prompt_tokens": 10217,
+        "completion_tokens": 367,
+        "total_tokens": 10584,
+        "cached_tokens": 0,
+        "reasoning_tokens": 122
+      },
+      "actions": [
+        "click",
+        "click",
+        "click",
+        "click",
+        "click",
+        "click",
+        "click",
+        "click"
+      ],
+      "batches": [
+        {
+          "actions": [
+            {
+              "tool": "click",
+              "ref": "e31"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.3
+            },
+            {
+              "tool": "drag",
+              "x": 850,
+              "y": 900,
+              "x2": 1950,
+              "y2": 900,
+              "coord": "screen"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.5
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 4,
+            "total": 4
+          }
+        },
+        {
+          "actions": [
+            {
+              "tool": "click",
+              "ref": "e44"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.3
+            },
+            {
+              "tool": "drag",
+              "x": 900,
+              "y": 1000,
+              "x2": 1900,
+              "y2": 1000,
+              "coord": "screen"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.8
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 4,
+            "total": 4
+          }
+        }
+      ],
+      "step_details": [
+        {
+          "step": 1,
+          "thought": "计算器显示为 0，需要依次点击 1、2、3、×、4、5、6，再按等号。",
+          "actions": 7,
+          "done": false,
+          "ok": true,
+          "executed": 7,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.00231,
+            "settled": true,
+            "fg_changed": false,
+            "fg_title": "计算器",
+            "change_event": null
+          }
+        },
+        {
+          "step": 2,
+          "thought": "已输入 123×456，现在点击等号计算结果。",
+          "actions": 1,
+          "done": false,
+          "ok": true,
+          "executed": 1,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.00309,
+            "settled": true,
+            "fg_changed": false,
+            "fg_title": "计算器",
+            "change_event": null
+          }
+        },
+        {
+          "step": 3,
+          "thought": "计算器显示 56,088，表达式为 123 × 456 =，结果正确。",
+          "actions": 0,
+          "done": true,
+          "ok": true
+        }
+      ],
+      "verify_ok": true,
+      "verify": "界面含 56088"
+    },
+    {
+      "name": "wait_delayed_notepad",
+      "goal": "先等标题含“Notepad”或“记事本”的窗口出现（可用 wait_until 条件等待），然后在里面输入 arrived，再按 Ctrl+A 全选并 Ctrl+C 复制",
+      "ok": false,
+      "elapsed_s": 120.8,
+      "reported_elapsed_s": 120.67,
+      "steps": 6,
+      "summary": "模型调用失败：RuntimeError: 模型调用超时：剩余时间预算不足（模型调用超时：剩余时间预算不足（TimeoutError: The read operation timed out））",
+      "error": "",
+      "perception": {
+        "mode": "realtime",
+        "source": "keyword",
+        "needs_vision": false,
+        "vision_attachments": 0,
+        "monitor": true,
+        "monitor_interval_s": 0.12,
+        "monitor_error": "",
+        "hits": [
+          "等待"
+        ]
+      },
+      "usage": {
+        "calls": 5,
+        "prompt_tokens": 18385,
+        "completion_tokens": 977,
+        "total_tokens": 19362,
+        "cached_tokens": 0,
+        "reasoning_tokens": 634
+      },
+      "actions": [
+        "press",
+        "click",
+        "type",
+        "press",
+        "press",
+        "activate_window",
+        "activate_window"
+      ],
+      "batches": [
+        {
+          "actions": [
+            {
+              "tool": "click",
+              "ref": "e31"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.3
+            },
+            {
+              "tool": "drag",
+              "x": 850,
+              "y": 900,
+              "x2": 1950,
+              "y2": 900,
+              "coord": "screen"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.5
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 4,
+            "total": 4
+          }
+        },
+        {
+          "actions": [
+            {
+              "tool": "click",
+              "ref": "e44"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.3
+            },
+            {
+              "tool": "drag",
+              "x": 900,
+              "y": 1000,
+              "x2": 1900,
+              "y2": 1000,
+              "coord": "screen"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.8
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 4,
+            "total": 4
+          }
+        }
+      ],
+      "step_details": [
+        {
+          "step": 1,
+          "thought": "当前前台是系统托盘溢出窗口，还没有记事本窗口，先等待标题含 Notepad 的窗口出现。",
+          "actions": 1,
+          "done": false
+        },
+        {
+          "step": 2,
+          "thought": "Notepad 窗口已出现，当前是空白的 notepad.txt 文档；先按 Esc 关掉可能存在的弹窗，再点击编辑区输入 arrived 并全选复制。",
+          "actions": 5,
+          "done": false,
+          "ok": true,
+          "executed": 5,
+          "verify": {
+            "changed": false,
+            "changed_pct": 0.00154,
+            "settled": true,
+            "fg_changed": false,
+            "fg_title": "notepad.txt - Notepad",
+            "change_event": false
+          }
+        },
+        {
+          "step": 3,
+          "thought": "状态栏仍显示 0 个字符，说明输入没有生效；重新点击编辑区并稍等后再输入。",
+          "actions": 4,
+          "done": false
+        },
+        {
+          "step": 4,
+          "thought": "前台被豆包窗口抢占，先激活 Notepad 窗口再重新输入。",
+          "actions": 1,
+          "done": false,
+          "ok": false,
+          "executed": 1,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.00772,
+            "settled": true,
+            "fg_changed": false,
+            "fg_title": "yoai电脑 - 豆包工作",
+            "change_event": true
+          }
+        },
+        {
+          "step": 5,
+          "thought": "按完整标题激活失败，改用更短的标题片段再试。",
+          "actions": 1,
+          "done": false,
+          "ok": false,
+          "executed": 1,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.00772,
+            "settled": true,
+            "fg_changed": false,
+            "fg_title": "yoai电脑 - 豆包工作",
+            "change_event": false
+          }
+        }
+      ],
+      "verify_ok": false,
+      "verify": "剪贴板=''"
+    },
+    {
+      "name": "paint_drag_line",
+      "goal": "在画图程序的白色画布上，用拖拽从左侧空白处拖到右侧空白处画一条线",
+      "ok": true,
+      "elapsed_s": 60.43,
+      "reported_elapsed_s": 60.37,
+      "steps": 3,
+      "summary": "已选择画图程序的直线/铅笔工具，并在白色画布上从左侧拖拽到右侧画出一条线。",
+      "error": "",
+      "perception": {
+        "mode": "realtime",
+        "source": "keyword",
+        "needs_vision": true,
+        "vision_attachments": 0,
+        "monitor": true,
+        "monitor_interval_s": 0.12,
+        "monitor_error": "",
+        "hits": [
+          "拖拽",
+          "画图",
+          "画布"
+        ]
+      },
+      "usage": {
+        "calls": 3,
+        "prompt_tokens": 10567,
+        "completion_tokens": 1169,
+        "total_tokens": 11736,
+        "cached_tokens": 0,
+        "reasoning_tokens": 824
+      },
+      "actions": [
+        "click",
+        "wait",
+        "drag",
+        "wait",
+        "click",
+        "wait",
+        "drag",
+        "wait"
+      ],
+      "batches": [
+        {
+          "actions": [
+            {
+              "tool": "click",
+              "ref": "e31"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.3
+            },
+            {
+              "tool": "drag",
+              "x": 850,
+              "y": 900,
+              "x2": 1950,
+              "y2": 900,
+              "coord": "screen"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.5
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 4,
+            "total": 4
+          }
+        },
+        {
+          "actions": [
+            {
+              "tool": "click",
+              "ref": "e44"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.3
+            },
+            {
+              "tool": "drag",
+              "x": 900,
+              "y": 1000,
+              "x2": 1900,
+              "y2": 1000,
+              "coord": "screen"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.8
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 4,
+            "total": 4
+          }
+        }
+      ],
+      "step_details": [
+        {
+          "step": 1,
+          "thought": "画图已打开，先选择铅笔工具，然后在白色画布上从左到右拖拽画线。",
+          "actions": 4,
+          "done": false,
+          "ok": true,
+          "executed": 4,
+          "verify": {
+            "changed": false,
+            "changed_pct": 0.00154,
+            "settled": true,
+            "fg_changed": false,
+            "fg_title": "无标题 - 画图",
+            "change_event": false
+          }
+        },
+        {
+          "step": 2,
+          "thought": "上轮拖拽后画面无变化，可能铅笔未生效或拖拽线条太细未被采样；改用“直线”工具并在画布中间从左到右重新拖拽。",
+          "actions": 4,
+          "done": false,
+          "ok": true,
+          "executed": 4,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.01157,
+            "settled": true,
+            "fg_changed": false,
+            "fg_title": "无标题 - 画图",
+            "change_event": true
+          }
+        },
+        {
+          "step": 3,
+          "thought": "工具栏已切换为形状工具的“形状轮廓/大小”选项，说明直线工具已选中，上轮拖拽应已画出直线，任务完成。",
+          "actions": 0,
+          "done": true,
+          "ok": true
+        }
+      ],
+      "verify_ok": true,
+      "verify": "drag=True, mode=realtime"
+    }
+  ]
+}
