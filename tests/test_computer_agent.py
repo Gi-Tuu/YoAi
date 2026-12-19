@@ -502,6 +502,49 @@ def test_loop_wait_action_does_not_trip_stuck_guard(monkeypatch):
     assert "达到步数上限 4" in res["reason"] and res["steps"] == 4
 
 
+def test_loop_trace_records_tools_model_and_batch_failure(monkeypatch):
+    _patch_desktop(monkeypatch)
+    monkeypatch.setattr(ct, "computer_batch", lambda steps: json.dumps({
+        "ok": False, "executed": 1, "total": 2,
+        "results": [
+            {"index": 0, "tool": "click", "ok": True},
+            {"index": 1, "tool": "type", "ok": False, "error": "输入框未聚焦"},
+        ],
+    }))
+    ca.set_model_caller(lambda m: json.dumps({
+        "thought": "先点再输入",
+        "actions": [
+            {"tool": "click", "x": 1, "y": 1, "coord": "screen"},
+            {"tool": "type", "text": "hi"},
+        ],
+        "done": True, "summary": "试过了",
+    }))
+    res = json.loads(computer_task("x", max_steps=2, time_limit_s=30))
+    step = res["trace"][0]
+    assert step["tools"] == ["click", "type"]
+    assert step["model"]["source"] == "custom" and step["model"]["elapsed_ms"] >= 0
+    assert step["batch"]["ok"] is False and step["batch"]["executed"] == 1
+    assert step["batch"]["total"] == 2 and step["batch"]["elapsed_ms"] >= 0
+    assert "输入框未聚焦" in step["batch"]["error"]
+    assert step["batch"]["failed"][0]["tool"] == "type"
+    assert res["model_stats"]["calls"] == 1 and res["model_stats"]["failures"] == 0
+    assert res["tools_executed"] == 1 and res["reason_code"] == "done"
+
+
+def test_loop_model_budget_error_stops_with_timeout_reason_code(monkeypatch):
+    _patch_desktop(monkeypatch)
+
+    def boom(m):
+        raise RuntimeError("模型调用超时：剩余时间预算不足（deadline exceeded）")
+
+    ca.set_model_caller(boom)
+    res = json.loads(computer_task("x", max_steps=3, time_limit_s=30))
+    assert res["ok"] is False and res["steps"] == 1
+    assert res["reason_code"] == "timeout" and "预算不足" in res["reason"]
+    assert res["trace"][0]["model"]["ok"] is False
+    assert res["model_stats"]["failures"] == 1
+
+
 def test_collect_uia_nodes_marks_password():
     rect = type("R", (), {"left": 0, "top": 0, "right": 100, "bottom": 30})()
 

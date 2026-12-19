@@ -107,6 +107,10 @@ class OpenAICompatAdapter(PeerAdapter):
 
     RETRYABLE_HTTP_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504, 524})
 
+    # 预算不足时不再发起注定失败的尝试/重试；保证单次调用能被 deadline 截断。
+    MIN_ATTEMPT_TIMEOUT_S = 1.0
+    MIN_RETRY_REMAINDER_S = 2.0
+
     def __init__(
         self,
         name: str = "OpenAI 兼容网关",
@@ -152,6 +156,8 @@ class OpenAICompatAdapter(PeerAdapter):
         # 401/402/403 等认证/额度错误绝不重试，避免放大问题。
         self.transport_retries = max(0, transport_retries)
         self.last_status = ""
+        # 最近一次 send 的可观测指标（不含任何密钥）：耗时、首 token、重试次数、是否触发预算截断。
+        self.last_call: dict[str, Any] = {}
         # 流式 outbox（2026-11-24）：OpenAI 兼容 SSE 增量暂存，
         # YoAiAgent.poller drain 成 delta 事件 → UI 逐字显示。
         # 网关不支持 stream 时设 YOAI_STREAM=0 回退一次性 post_json。
@@ -193,24 +199,67 @@ class OpenAICompatAdapter(PeerAdapter):
     def capabilities(self) -> list[str]:
         return ["chat", "auto_reply", "openai_compat", "usage", "tool_calls"]
 
+    @staticmethod
+    def _is_timeout_text(text: str) -> bool:
+        low = str(text or "").lower()
+        return any(k in low for k in ("timeout", "timed out", "超时", "deadline"))
+
+    def _record_call(self, *, ok: bool, status: str, started: float,
+                     attempts: int, timeout_s: float, ttft_ms: int | None,
+                     deadline_hit: bool, stream: bool) -> dict[str, Any]:
+        """记录最近一次调用的指标（无密钥），并返回快照供 meta 透传。"""
+        import time as _time
+        self.last_call = {
+            "ok": bool(ok),
+            "status": status,
+            "attempts": int(attempts),
+            "elapsed_ms": int(round((_time.monotonic() - started) * 1000)),
+            "ttft_ms": ttft_ms,
+            "timeout_s": round(float(timeout_s), 2),
+            "deadline_hit": bool(deadline_hit),
+            "stream": bool(stream),
+        }
+        return dict(self.last_call)
+
+    def _remaining_budget(self, deadline_monotonic: float | None) -> float | None:
+        if deadline_monotonic is None:
+            return None
+        import time as _time
+        return float(deadline_monotonic) - _time.monotonic()
+
     def send(
         self,
         message: str,
         *,
         tools: list[dict[str, Any]] | None = None,
         messages: list[dict[str, Any]] | None = None,
+        deadline_monotonic: float | None = None,
     ) -> AdapterResult:
         """发送。tools 为 OpenAI 形状工具 schema；messages 为完整对话（含 tool 结果）。
 
         messages 优先于 message —— Core 的工具循环会把 tool 结果放进历史，
         必须原样透传，模型才能基于工具结果给最终答案。
+
+        deadline_monotonic：可选的总预算截止点（``time.monotonic()`` 口径）。
+        设置后每次尝试的 socket 超时都会被剩余预算裁剪，预算不足时不再发起
+        注定失败的请求或退避等待，保证单次调用不会越过任务截止时间。
         """
+        import time as _time
+        started = _time.monotonic()
         if not self.enabled:
-            return AdapterResult(False, level=self.level, detail="适配器已禁用")
+            call = self._record_call(ok=False, status="disabled", started=started,
+                                     attempts=0, timeout_s=self.timeout_s, ttft_ms=None,
+                                     deadline_hit=False, stream=bool(self.stream))
+            return AdapterResult(False, level=self.level, detail="适配器已禁用",
+                                 meta={"call": call})
         base, key, model = self._config()
         if not (base and key and model):
+            call = self._record_call(ok=False, status="unconfigured", started=started,
+                                     attempts=0, timeout_s=self.timeout_s, ttft_ms=None,
+                                     deadline_hit=False, stream=bool(self.stream))
             return AdapterResult(False, level=self.level,
-                                 detail="缺少 OPENAI_BASE_URL / API_KEY / LLM_MODEL 配置")
+                                 detail="缺少 OPENAI_BASE_URL / API_KEY / LLM_MODEL 配置",
+                                 meta={"call": call})
         payload: dict[str, Any] = {
             "model": model,
             "messages": messages if messages is not None else [{"role": "user", "content": message}],
@@ -222,15 +271,30 @@ class OpenAICompatAdapter(PeerAdapter):
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
         if self.stream:
-            return self._send_stream(base, key, payload)
+            return self._send_stream(base, key, payload,
+                                     deadline_monotonic=deadline_monotonic, started=started)
         data = None
         http_error: ModelHTTPError | None = None
         transport_error: ModelTransportError | None = None
+        attempts = 0
+        deadline_hit = False
+        attempt_timeout = float(self.timeout_s)
         for attempt in range(self.transport_retries + 1):
+            remaining = self._remaining_budget(deadline_monotonic)
+            if remaining is not None:
+                if remaining <= self.MIN_ATTEMPT_TIMEOUT_S:
+                    deadline_hit = True
+                    if transport_error is None and http_error is None:
+                        transport_error = ModelTransportError("deadline exceeded before request")
+                    break
+                attempt_timeout = max(0.2, min(float(self.timeout_s), remaining))
+            else:
+                attempt_timeout = float(self.timeout_s)
+            attempts += 1
             try:
                 data = post_json(
                     base + "/chat/completions", payload,
-                    {"Authorization": "Bearer " + key}, self.timeout_s,
+                    {"Authorization": "Bearer " + key}, attempt_timeout,
                 )
                 http_error = None
                 transport_error = None
@@ -239,39 +303,73 @@ class OpenAICompatAdapter(PeerAdapter):
                 http_error = exc
                 if exc.status not in self.RETRYABLE_HTTP_STATUS or attempt >= self.transport_retries:
                     break
-                import sys as _sys
-                import time as _time
                 delay = retry_delay(exc, attempt)
+                remaining = self._remaining_budget(deadline_monotonic)
+                if remaining is not None:
+                    if remaining <= delay + 0.2:
+                        deadline_hit = True
+                        break
+                    delay = min(delay, max(0.0, remaining - 0.2))
                 print(f"[yoai-adapter] HTTP {exc.status} 限流/瞬态错误，第 {attempt + 1} 次重试前等待 {delay:.1f}s",
-                      file=_sys.stderr, flush=True)
+                      file=sys.stderr, flush=True)
                 _time.sleep(delay)
             except ModelTransportError as exc:
                 transport_error = exc
                 if attempt >= self.transport_retries:
                     break
-                import time as _time
-                _time.sleep(retry_delay(exc, attempt))
+                delay = retry_delay(exc, attempt)
+                remaining = self._remaining_budget(deadline_monotonic)
+                if remaining is not None:
+                    if remaining <= delay + self.MIN_ATTEMPT_TIMEOUT_S:
+                        deadline_hit = True
+                        break
+                    delay = min(delay, max(0.0, remaining - self.MIN_ATTEMPT_TIMEOUT_S))
+                _time.sleep(delay)
         if http_error is not None:
             self.last_status = f"http_{http_error.status}"
+            call = self._record_call(ok=False, status=self.last_status, started=started,
+                                     attempts=attempts, timeout_s=attempt_timeout, ttft_ms=None,
+                                     deadline_hit=deadline_hit, stream=False)
             return AdapterResult(False, level=self.level,
                                  detail=friendly_http_error(http_error.status, http_error.message),
-                                 meta={"http_status": http_error.status})
+                                 meta={"http_status": http_error.status, "call": call,
+                                       "attempts": attempts})
         if data is None:
-            self.last_status = "transport_error"
-            detail = f"网关连接失败：{transport_error}" if transport_error else "网关连接失败"
-            return AdapterResult(False, level=self.level, detail=detail + "（已重试）")
+            msg = str(transport_error or "")
+            is_timeout = self._is_timeout_text(msg)
+            self.last_status = "timeout" if is_timeout else "transport_error"
+            call = self._record_call(ok=False, status=self.last_status, started=started,
+                                     attempts=attempts, timeout_s=attempt_timeout, ttft_ms=None,
+                                     deadline_hit=deadline_hit, stream=False)
+            if is_timeout:
+                if deadline_hit:
+                    detail = f"模型调用超时：剩余时间预算不足（{msg or 'deadline exceeded'}）"
+                else:
+                    detail = f"网关连接失败：{transport_error}（已重试）"
+            else:
+                detail = (f"网关连接失败：{transport_error}（已重试）"
+                          if transport_error else "网关连接失败")
+            return AdapterResult(False, level=self.level, detail=detail,
+                                 meta={"call": call, "timeout": is_timeout,
+                                       "attempts": attempts, "deadline_hit": deadline_hit})
 
         text, usage = _extract_text(data)
         tool_calls = _extract_tool_calls(data)
         self.add_usage(usage)   # 旁路统计，不影响答题
         self.last_status = "ok"
+        call = self._record_call(ok=True, status="ok", started=started,
+                                 attempts=attempts, timeout_s=attempt_timeout, ttft_ms=None,
+                                 deadline_hit=deadline_hit, stream=False)
+        meta = {"usage": usage, "call": call}
         if not text and not tool_calls:
-            return AdapterResult(False, level=self.level, detail="网关返回空文本", meta={"usage": usage})
-        return AdapterResult(True, text=text, level=self.level, meta={"usage": usage},
+            return AdapterResult(False, level=self.level, detail="网关返回空文本", meta=meta)
+        return AdapterResult(True, text=text, level=self.level, meta=meta,
                              tool_calls=tool_calls)
 
 
-    def _send_stream(self, base: str, key: str, payload: dict[str, Any]) -> AdapterResult:
+    def _send_stream(self, base: str, key: str, payload: dict[str, Any], *,
+                     deadline_monotonic: float | None = None,
+                     started: float | None = None) -> AdapterResult:
         """OpenAI 兼容 SSE 流式发送：增量推 outbox，聚合结果走既有提取逻辑。
 
         网关实测（讯飞 spark-x2.6）：思考模型的增量在 delta.reasoning_content，
@@ -279,15 +377,20 @@ class OpenAICompatAdapter(PeerAdapter):
         tool_calls 的 arguments 以 JSON 片段增量出现，按 index 聚合。
 
         重连：transport 失败按 transport_retries 指数退避重放，失败轮已推入
-        outbox 的增量会回滚，避免 UI 重复显示半截回答。这里**不设总时长上限**：
-        "卡住"由 socket 读超时（timeout_s，连续无增量即失败）发现，"重连"由
-        本重试承担；正常长推理持续出流时不会被硬截断。
+        outbox 的增量会回滚，避免 UI 重复显示半截回答。默认**不设总时长上限**：
+        "卡住"由 socket 读超时（timeout_s，连续无增量即失败）发现；调用方显式
+        传入 deadline_monotonic 时，每次尝试与退避都会受剩余预算约束。
         """
         import json as _json
         import time as _time
         import urllib.error as _urlerr
         import urllib.request as _urlreq
 
+        started = started if started is not None else _time.monotonic()
+        attempt_timeout = float(self.timeout_s)
+        attempts = 0
+        deadline_hit = False
+        ttft_ms: int | None = None
         self.stream_round += 1
         round_id = self.stream_round
         payload = {**payload, "stream": True}
@@ -306,14 +409,26 @@ class OpenAICompatAdapter(PeerAdapter):
         last_transport_error: Exception | None = None
 
         for attempt in range(self.transport_retries + 1):
+            remaining = self._remaining_budget(deadline_monotonic)
+            if remaining is not None:
+                if remaining <= self.MIN_ATTEMPT_TIMEOUT_S:
+                    deadline_hit = True
+                    if last_transport_error is None and last_http_error is None:
+                        last_transport_error = TimeoutError("deadline exceeded before request")
+                    break
+                attempt_timeout = max(0.2, min(float(self.timeout_s), remaining))
+            else:
+                attempt_timeout = float(self.timeout_s)
+            attempts += 1
             # 每次重连整轮重放，聚合状态与 UI 增量都从零开始
             content_parts = []
             reasoning_parts = []
             tool_calls = {}
             usage = {}
+            first_delta_at: float | None = None
             outbox_mark = (len(self.text_outbox), len(self.thinking_outbox))
             try:
-                with _urlreq.urlopen(req, timeout=self.timeout_s) as resp:
+                with _urlreq.urlopen(req, timeout=attempt_timeout) as resp:
                     for raw_line in resp:
                         line = raw_line.decode("utf-8", "replace").strip()
                         if not line.startswith("data:"):
@@ -333,13 +448,16 @@ class OpenAICompatAdapter(PeerAdapter):
                         delta = (choices[0] or {}).get("delta") or {}
                         text = delta.get("content") or ""
                         reasoning = delta.get("reasoning_content") or ""
+                        delta_calls = delta.get("tool_calls") or []
+                        if (text or reasoning or delta_calls) and first_delta_at is None:
+                            first_delta_at = _time.monotonic()
                         if text:
                             content_parts.append(text)
                             self.text_outbox.append((round_id, text))
                         if reasoning:
                             reasoning_parts.append(reasoning)
                             self.thinking_outbox.append(reasoning)
-                        for call in delta.get("tool_calls") or []:
+                        for call in delta_calls:
                             idx = int(call.get("index", 0))
                             slot = tool_calls.setdefault(idx, {
                                 "id": "", "type": "function",
@@ -354,6 +472,8 @@ class OpenAICompatAdapter(PeerAdapter):
                                 slot["function"]["arguments"] += fn["arguments"]
                 last_transport_error = None
                 last_http_error = None
+                if first_delta_at is not None:
+                    ttft_ms = int(round((first_delta_at - started) * 1000))
                 break
             except _urlerr.HTTPError as exc:
                 # 流式 urlopen 抛的是 HTTPError，之前误当成 transport 盲目重试。
@@ -372,36 +492,70 @@ class OpenAICompatAdapter(PeerAdapter):
                 del self.thinking_outbox[outbox_mark[1]:]
                 if last_http_error.status not in self.RETRYABLE_HTTP_STATUS or attempt >= self.transport_retries:
                     break
-                _time.sleep(retry_delay(last_http_error, attempt))
+                delay = retry_delay(last_http_error, attempt)
+                remaining = self._remaining_budget(deadline_monotonic)
+                if remaining is not None:
+                    if remaining <= delay + 0.2:
+                        deadline_hit = True
+                        break
+                    delay = min(delay, max(0.0, remaining - 0.2))
+                _time.sleep(delay)
             except ModelHTTPError as exc:
                 last_http_error = exc
                 del self.text_outbox[outbox_mark[0]:]
                 del self.thinking_outbox[outbox_mark[1]:]
                 if exc.status not in self.RETRYABLE_HTTP_STATUS or attempt >= self.transport_retries:
                     break
-                _time.sleep(retry_delay(exc, attempt))
+                delay = retry_delay(exc, attempt)
+                remaining = self._remaining_budget(deadline_monotonic)
+                if remaining is not None:
+                    if remaining <= delay + 0.2:
+                        deadline_hit = True
+                        break
+                    delay = min(delay, max(0.0, remaining - 0.2))
+                _time.sleep(delay)
             except (Exception,) as exc:  # noqa: BLE001 - 含 URLError/socket.timeout
                 last_transport_error = exc
                 del self.text_outbox[outbox_mark[0]:]
                 del self.thinking_outbox[outbox_mark[1]:]
                 if attempt >= self.transport_retries:
                     break
-                _time.sleep(retry_delay(exc, attempt))
+                delay = retry_delay(exc, attempt)
+                remaining = self._remaining_budget(deadline_monotonic)
+                if remaining is not None:
+                    if remaining <= delay + self.MIN_ATTEMPT_TIMEOUT_S:
+                        deadline_hit = True
+                        break
+                    delay = min(delay, max(0.0, remaining - self.MIN_ATTEMPT_TIMEOUT_S))
+                _time.sleep(delay)
 
         if last_http_error is not None:
             self.last_status = f"http_{last_http_error.status}"
+            call = self._record_call(ok=False, status=self.last_status, started=started,
+                                     attempts=attempts, timeout_s=attempt_timeout, ttft_ms=None,
+                                     deadline_hit=deadline_hit, stream=True)
             return AdapterResult(False, level=self.level,
                                  detail=friendly_http_error(last_http_error.status,
                                                             last_http_error.message),
-                                 meta={"http_status": last_http_error.status})
+                                 meta={"http_status": last_http_error.status, "call": call,
+                                       "attempts": attempts})
         if last_transport_error is not None:
-            self.last_status = "transport_error"
-            return AdapterResult(False, level=self.level,
-                                 detail=f"网关连接失败：{type(last_transport_error).__name__}: "
-                                        f"{last_transport_error}（已重试）"
-                                 if self.transport_retries else
-                                 f"网关连接失败：{type(last_transport_error).__name__}: "
-                                 f"{last_transport_error}")
+            msg = f"{type(last_transport_error).__name__}: {last_transport_error}"
+            is_timeout = self._is_timeout_text(msg)
+            self.last_status = "timeout" if is_timeout else "transport_error"
+            call = self._record_call(ok=False, status=self.last_status, started=started,
+                                     attempts=attempts, timeout_s=attempt_timeout, ttft_ms=None,
+                                     deadline_hit=deadline_hit, stream=True)
+            if is_timeout:
+                detail = (f"模型调用超时：剩余时间预算不足（{msg}）" if deadline_hit
+                          else f"网关连接失败：{msg}（已重试）")
+            elif self.transport_retries:
+                detail = f"网关连接失败：{msg}（已重试）"
+            else:
+                detail = f"网关连接失败：{msg}"
+            return AdapterResult(False, level=self.level, detail=detail,
+                                 meta={"call": call, "timeout": is_timeout,
+                                       "attempts": attempts, "deadline_hit": deadline_hit})
 
         # 聚合：content 缺失时用 reasoning_content（与非流式 _extract_text 同语义）
         full_text = "".join(content_parts).strip() or "".join(reasoning_parts).strip()
@@ -414,10 +568,16 @@ class OpenAICompatAdapter(PeerAdapter):
         self.add_usage(usage_norm)
         self.last_status = "ok"
         if not full_text and not calls:
+            call = self._record_call(ok=False, status="empty", started=started,
+                                     attempts=attempts, timeout_s=attempt_timeout, ttft_ms=ttft_ms,
+                                     deadline_hit=deadline_hit, stream=True)
             return AdapterResult(False, level=self.level, detail="网关返回空文本",
-                                 meta={"usage": usage_norm})
+                                 meta={"usage": usage_norm, "call": call})
+        call = self._record_call(ok=True, status="ok", started=started,
+                                 attempts=attempts, timeout_s=attempt_timeout, ttft_ms=ttft_ms,
+                                 deadline_hit=deadline_hit, stream=True)
         return AdapterResult(True, text=full_text, level=self.level,
-                             meta={"usage": usage_norm}, tool_calls=calls)
+                             meta={"usage": usage_norm, "call": call}, tool_calls=calls)
 
     def drain_text(self) -> list[tuple[int, str]]:
         """取走并清空流式文本增量 [(round, delta), ...]（UI 逐字显示用）。"""

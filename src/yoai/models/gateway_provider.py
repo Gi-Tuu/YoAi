@@ -39,9 +39,35 @@ class GatewayModelProvider:
         # 只在最终返回失败响应时非空；stall 重试失败仍回原成功响应时保持 None。
         self.last_error: dict[str, Any] | None = None
         self._attempt_error: dict[str, Any] | None = None
+        # 最近一次底层适配器调用的指标（耗时/尝试次数/首 token），供路由写健康记录。
+        self.last_call_meta: dict[str, Any] = {}
+        # 最近一次出站上下文治理统计（截断/折叠/丢弃条数、节省 token），供 trace 观测。
+        self.last_governance: dict[str, Any] = {}
+        self._context_governor: Any = None
         # 真实 token 用量累计：Core 的 DONE 只在配置 Budget 时带 usage，
         # 未配置时宿主可从这里读（来自真实 ModelResponse.usage，不臆造）。
         self.total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+    def _govern_outbound(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """模型调用前做工具输出/上下文预算治理；治理异常不阻断主调用。"""
+        if not isinstance(messages, list) or not messages:
+            self.last_governance = {}
+            return messages
+        try:
+            if self._context_governor is None:
+                from yoai.context_governor import ContextGovernor
+                from yoai.model_context import provider_model_name
+                try:
+                    model_name = provider_model_name(self.adapter)
+                except Exception:  # noqa: BLE001
+                    model_name = ""
+                self._context_governor = ContextGovernor(model_name=model_name)
+            governed, stats = self._context_governor.govern(messages)
+            self.last_governance = stats
+            return governed
+        except Exception:  # noqa: BLE001 - 治理失败不能拖垮模型请求
+            self.last_governance = {}
+            return messages
 
     def accumulate_usage(self, usage: TokenUsage | None) -> None:
         if usage is None:
@@ -58,6 +84,9 @@ class GatewayModelProvider:
         """发一次请求。返回 (响应, 网关是否出错)。"""
         self.calls += 1
         self._attempt_error = None
+        self.last_call_meta = {}
+        self.last_governance = {}
+        messages = self._govern_outbound(messages)
         if self.tool_mode:
             # 工具模式：透传完整对话与工具 schema，保留 tool 结果轮次
             result = await asyncio.to_thread(
@@ -66,6 +95,18 @@ class GatewayModelProvider:
         else:
             prompt = self._render(messages)
             result = await asyncio.to_thread(self.adapter.send, prompt)
+        raw_call = getattr(self.adapter, "last_call", None)
+        if isinstance(raw_call, dict):
+            self.last_call_meta = dict(raw_call)
+        if self.last_governance.get("changed"):
+            self.last_call_meta["context"] = {
+                k: self.last_governance.get(k) for k in (
+                    "saved_tokens", "messages_in", "messages_out",
+                    "messages_dropped", "messages_shrunk",
+                    "tool_results_truncated", "tool_results_folded",
+                    "tool_args_folded", "over_budget",
+                )
+            }
 
         usage: TokenUsage | None = None
         raw_usage = result.meta.get("usage") if isinstance(result.meta, dict) else None

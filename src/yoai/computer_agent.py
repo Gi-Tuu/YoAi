@@ -181,6 +181,10 @@ def _should_attach_vision(task_info: dict[str, Any], obs_meta: dict[str, Any],
 
 # 测试/宿主可替换：fn(messages: list[dict]) -> str（模型原始文本）
 _MODEL_CALLER: Callable[[list[dict[str, Any]]], str] | None = None
+# 最近一次模型调用的可观测指标（耗时/重试/供应商/是否触及时间预算），写进 trace。
+_LAST_MODEL_META: dict[str, Any] = {}
+# 给动作执行留的余量：模型调用最多用到任务截止前 0.5s，避免刚返回就超时来不及落盘。
+_MODEL_DEADLINE_MARGIN_S = 0.5
 
 _SYSTEM_PROMPT = """你是 YoAi 的 Windows 电脑操作代理。你要通过键盘鼠标工具完成用户目标。
 
@@ -247,24 +251,47 @@ def set_model_caller(fn: Callable[[list[dict[str, Any]]], str] | None) -> None:
     _MODEL_CALLER = fn
 
 
-def _default_model_call(messages: list[dict[str, Any]]) -> str:
-    """默认走 YoAi 的 OpenAI 兼容适配器（非流式，独立实例，不污染主对话 outbox）。"""
-    from yoai.models.openai_compat_adapter import OpenAICompatAdapter
+def _default_model_call(messages: list[dict[str, Any]], *,
+                        deadline_monotonic: float | None = None) -> str:
+    """默认走同步韧性调用层：按供应商链故障转移，受任务剩余预算约束。"""
+    global _LAST_MODEL_META
+    from yoai.models.sync_caller import ModelCallError, call_chat_with_failover
 
-    adapter = OpenAICompatAdapter(timeout_s=90.0, max_tokens=3000, transport_retries=1)
-    adapter.stream = False
-    res = adapter.send("", messages=messages)
-    if not res.ok:
-        raise RuntimeError(res.detail or "模型调用失败")
-    return str(res.text or "")
+    try:
+        text, meta = call_chat_with_failover(
+            messages, deadline_monotonic=deadline_monotonic,
+            timeout_s=90.0, max_tokens=3000,
+        )
+    except ModelCallError as exc:
+        _LAST_MODEL_META = dict(exc.meta)
+        raise RuntimeError(str(exc)) from None
+    _LAST_MODEL_META = dict(meta)
+    return str(text or "")
 
 
-def _call_model(messages: list[dict[str, Any]], use_vision: bool = False) -> str:
+def _call_model(messages: list[dict[str, Any]], use_vision: bool = False, *,
+                deadline_monotonic: float | None = None) -> str:
+    global _LAST_MODEL_META
     if _MODEL_CALLER is not None:
-        return str(_MODEL_CALLER(messages) or "")
+        started = time.monotonic()
+        try:
+            text = str(_MODEL_CALLER(messages) or "")
+        except Exception as exc:
+            _LAST_MODEL_META = {
+                "ok": False, "source": "custom", "status": "exception",
+                "elapsed_ms": int(round((time.monotonic() - started) * 1000)),
+                "attempts": 1, "error": f"{type(exc).__name__}: {exc}"[:200],
+            }
+            raise
+        _LAST_MODEL_META = {
+            "ok": True, "source": "custom", "status": "ok",
+            "elapsed_ms": int(round((time.monotonic() - started) * 1000)),
+            "attempts": 1,
+        }
+        return text
     if use_vision:
-        return _vision_model_call(messages)
-    return _default_model_call(messages)
+        return _vision_model_call(messages, deadline_monotonic=deadline_monotonic)
+    return _default_model_call(messages, deadline_monotonic=deadline_monotonic)
 
 
 def _vision_settings() -> dict[str, str] | None:
@@ -316,18 +343,58 @@ def _messages_with_image(messages: list[dict[str, Any]], image_path: str) -> lis
     return out
 
 
-def _vision_model_call(messages: list[dict[str, Any]]) -> str:
-    """调用视觉网关（OpenAI 兼容 chat/completions，非流式）。"""
+def _vision_model_call(messages: list[dict[str, Any]], *,
+                       deadline_monotonic: float | None = None) -> str:
+    """调用视觉网关（OpenAI 兼容 chat/completions，非流式，受剩余预算约束）。"""
+    global _LAST_MODEL_META
     from yoai.models.http_base import post_json
 
+    started = time.monotonic()
     cfg = _vision_settings()
     if cfg is None:
+        _LAST_MODEL_META = {
+            "ok": False, "source": "vision_gateway", "status": "unconfigured",
+            "elapsed_ms": 0, "attempts": 0,
+        }
         raise RuntimeError("未配置 YOAI_VISION_BASE_URL/API_KEY/MODEL")
+    timeout_s = 120.0
+    if deadline_monotonic is not None:
+        remaining = deadline_monotonic - time.monotonic()
+        if remaining <= 0.5:
+            _LAST_MODEL_META = {
+                "ok": False, "source": "vision_gateway", "status": "timeout",
+                "elapsed_ms": int(round((time.monotonic() - started) * 1000)),
+                "timeout_s": round(max(0.0, remaining), 2), "attempts": 0,
+                "ttft_ms": None, "deadline_hit": True,
+            }
+            raise RuntimeError("模型调用超时：剩余时间预算不足")
+        timeout_s = max(0.5, min(timeout_s, remaining))
     payload = {"model": cfg["model"], "messages": messages, "max_tokens": 3000}
-    data = post_json(cfg["base"] + "/chat/completions", payload,
-                     {"Authorization": "Bearer " + cfg["key"]}, 120.0)
+    try:
+        data = post_json(cfg["base"] + "/chat/completions", payload,
+                         {"Authorization": "Bearer " + cfg["key"]}, timeout_s)
+    except Exception as exc:
+        msg = f"{type(exc).__name__}: {exc}"
+        low = msg.lower()
+        is_timeout = any(k in low for k in ("timeout", "timed out", "超时"))
+        _LAST_MODEL_META = {
+            "ok": False, "source": "vision_gateway",
+            "status": "timeout" if is_timeout else "error",
+            "elapsed_ms": int(round((time.monotonic() - started) * 1000)),
+            "timeout_s": round(timeout_s, 2), "attempts": 1, "ttft_ms": None,
+            "deadline_hit": False, "error": msg[:200],
+        }
+        if is_timeout:
+            raise RuntimeError(f"模型调用超时：{exc}") from None
+        raise RuntimeError(f"视觉模型调用失败：{exc}") from None
     from yoai.models.openai_compat_adapter import _extract_text
     text, _usage = _extract_text(data)
+    _LAST_MODEL_META = {
+        "ok": True, "source": "vision_gateway", "status": "ok",
+        "elapsed_ms": int(round((time.monotonic() - started) * 1000)),
+        "timeout_s": round(timeout_s, 2), "attempts": 1, "ttft_ms": None,
+        "deadline_hit": False,
+    }
     return str(text or "")
 
 
@@ -758,6 +825,11 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
     vision_escalate = False
     last_vision_sig = ""
     no_change_streak = 0
+    task_deadline_mono = time.monotonic() + max(0.1, float(time_limit_s))
+    model_stats: dict[str, Any] = {
+        "calls": 0, "failures": 0, "retried_calls": 0, "total_ms": 0,
+    }
+    tool_executed_total = 0
 
     for step in range(1, max_steps + 1):
         if ct.is_estopped():
@@ -806,22 +878,49 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
                     last_vision_sig = str(obs_meta.get("screen_sig") or "")
                     if vision_escalate:
                         vision_escalate = False  # 已附图一次；若仍无变化会再次升级
+        call_started = time.monotonic()
+        call_deadline = task_deadline_mono - _MODEL_DEADLINE_MARGIN_S
+        call_meta: dict[str, Any]
         try:
-            raw = _call_model(call_messages, use_vision=bool(attach))
+            raw = _call_model(call_messages, use_vision=bool(attach),
+                              deadline_monotonic=call_deadline)
             model_failures = 0
+            call_meta = dict(_LAST_MODEL_META)
+            call_meta.setdefault("elapsed_ms", int(round((time.monotonic() - call_started) * 1000)))
+            model_stats["calls"] += 1
+            model_stats["total_ms"] += int(call_meta.get("elapsed_ms") or 0)
+            if int(call_meta.get("attempts") or 1) > 1:
+                model_stats["retried_calls"] += 1
         except Exception as exc:  # noqa: BLE001
             model_failures += 1
             raw = ""
             last_result = f"模型调用失败：{type(exc).__name__}: {exc}"
-            trace.append({"step": step, "model_error": last_result, "observe": obs_meta})
-            if model_failures >= 2:
+            call_meta = dict(_LAST_MODEL_META)
+            call_meta.setdefault("ok", False)
+            call_meta.setdefault("elapsed_ms", int(round((time.monotonic() - call_started) * 1000)))
+            call_meta.setdefault("error", f"{type(exc).__name__}: {exc}"[:200])
+            model_stats["calls"] += 1
+            model_stats["failures"] += 1
+            model_stats["total_ms"] += int(call_meta.get("elapsed_ms") or 0)
+            if int(call_meta.get("attempts") or 0) > 1:
+                model_stats["retried_calls"] += 1
+            trace.append({"step": step, "model_error": last_result, "observe": obs_meta,
+                          "model": call_meta, "elapsed_s": round(time.time() - t0, 2)})
+            deadline_exhausted = bool(
+                call_meta.get("deadline_hit")
+                or "预算不足" in last_result
+                or time.time() - t0 > time_limit_s
+            )
+            if model_failures >= 2 or deadline_exhausted:
                 reason = last_result
                 break
             continue
         if not raw.strip():
             model_failures += 1
+            model_stats["failures"] += 1
             last_result = "模型返回为空，请直接输出 JSON。"
-            trace.append({"step": step, "model_error": "empty", "observe": obs_meta})
+            trace.append({"step": step, "model_error": "empty", "observe": obs_meta,
+                          "model": call_meta, "elapsed_s": round(time.time() - t0, 2)})
             if model_failures >= 2:
                 reason = "模型连续返回空"
                 break
@@ -842,7 +941,8 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
         if decision is None:
             last_result = ("你上一轮输出不是合法 JSON。请只输出一个 JSON 对象："
                            '{"thought":"...","actions":[...],"done":false,"summary":""}')
-            trace.append({"step": step, "parse_error": raw[:200], "observe": obs_meta})
+            trace.append({"step": step, "parse_error": raw[:200], "observe": obs_meta,
+                          "model": call_meta, "elapsed_s": round(time.time() - t0, 2)})
             continue
 
         thought = str(decision.get("thought") or "")[:300]
@@ -856,9 +956,15 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
             dropped += len(valid_actions) - _MAX_ACTIONS_PER_TURN
             valid_actions = valid_actions[:_MAX_ACTIONS_PER_TURN]
 
-        step_record: dict[str, Any] = {"step": step, "thought": thought,
-                                       "actions": len(valid_actions), "observe": obs_meta,
-                                       "done": bool(decision.get("done"))}
+        tool_names = [str(a.get("tool", "")).strip()[:40] for a in valid_actions]
+        step_record: dict[str, Any] = {
+            "step": step, "thought": thought,
+            "actions": len(valid_actions), "tools": tool_names,
+            "observe": obs_meta, "done": bool(decision.get("done")),
+            "model": call_meta, "elapsed_s": round(time.time() - t0, 2),
+        }
+        if dropped:
+            step_record["dropped_actions"] = dropped
         trace.append(step_record)
 
         if valid_actions:
@@ -899,13 +1005,43 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
                     rev_before = None
             old_hook = ct._ACTION_HOOK
             ct._ACTION_HOOK = _on_action_step
+            batch_started = time.monotonic()
             try:
                 out_raw = ct.computer_batch(json.dumps(valid_actions, ensure_ascii=False))
             finally:
                 ct._ACTION_HOOK = old_hook
+            batch_ms = int(round((time.monotonic() - batch_started) * 1000))
             out = _jloads(out_raw)
             step_record["ok"] = bool(out.get("ok"))
             step_record["executed"] = out.get("executed")
+            batch_summary: dict[str, Any] = {
+                "ok": bool(out.get("ok")),
+                "executed": out.get("executed"),
+                "total": out.get("total", len(valid_actions)),
+                "elapsed_ms": batch_ms,
+            }
+            results = out.get("results")
+            failed_items: list[dict[str, Any]] = []
+            if isinstance(results, list):
+                for item in results:
+                    if isinstance(item, dict) and item.get("ok") is False:
+                        failed_items.append({
+                            "index": item.get("index"),
+                            "tool": str(item.get("tool") or "")[:40],
+                            "error": str(item.get("error") or item.get("raw") or "动作失败")[:200],
+                        })
+            if failed_items:
+                batch_summary["error"] = failed_items[0]["error"]
+                batch_summary["failed"] = failed_items[:3]
+            elif not out.get("ok"):
+                err = out.get("error") or out.get("detail") or out_raw
+                batch_summary["error"] = str(err or "动作执行失败")[:200]
+            step_record["batch"] = batch_summary
+            if out.get("executed"):
+                try:
+                    tool_executed_total += int(out.get("executed") or 0)
+                except (TypeError, ValueError):
+                    pass
             last_result = (f"（已执行 {out.get('executed', 0)}/{out.get('total', len(valid_actions))} 步）\n"
                            + out_raw)
             if side_effect and int(out.get("executed") or 0) > 0:
@@ -957,14 +1093,35 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
     ok = bool(done and not failed)
     if not summary:
         summary = reason or ("已完成" if ok else "未完成")
+    if ok:
+        reason_code = "done"
+    elif "急停" in reason:
+        reason_code = "cancelled"
+    elif "时间上限" in reason or "预算不足" in reason or "超时" in reason:
+        reason_code = "timeout"
+    elif "卡住" in reason:
+        reason_code = "stuck"
+    elif "模型" in reason:
+        reason_code = "model_error"
+    elif "步数上限" in reason:
+        reason_code = "max_steps"
+    else:
+        reason_code = "failed"
+    model_stats["avg_ms"] = (
+        int(round(model_stats["total_ms"] / model_stats["calls"]))
+        if model_stats.get("calls") else 0
+    )
     result = {
         "ok": ok,
         "done": done,
         "failed": failed,
         "reason": reason,
+        "reason_code": reason_code,
         "summary": summary,
         "steps": len(trace),
         "elapsed_s": elapsed,
+        "model_stats": model_stats,
+        "tools_executed": tool_executed_total,
         "perception": {
             "mode": task_info.get("mode", "ondemand"),
             "source": task_info.get("source", "default"),
@@ -979,7 +1136,10 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
     }
     ct._audit("computer_task", {"goal": goal[:300], "max_steps": max_steps}, ok,
               json.dumps({"summary": summary, "steps": len(trace), "elapsed_s": elapsed,
-                          "reason": reason}, ensure_ascii=False))
+                          "reason": reason, "reason_code": reason_code,
+                          "model_calls": model_stats.get("calls", 0),
+                          "model_ms": model_stats.get("total_ms", 0),
+                          "tools_executed": tool_executed_total}, ensure_ascii=False))
     final_status = "done" if ok else ("stopped" if "急停" in reason else "failed")
     _overlay_write(active=False, status=final_status, target=None, action="",
                    message=str(summary)[:160], summary=summary)

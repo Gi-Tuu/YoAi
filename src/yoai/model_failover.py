@@ -138,7 +138,8 @@ class ModelHealthStore:
 
     def record(self, *, provider_id: str, provider_name: str, model: str,
                role: str, ok: bool, status: str, latency_ms: int,
-               error: str = "", failover_from: str = "") -> dict[str, Any]:
+               error: str = "", failover_from: str = "",
+               attempts: int = 0, ttft_ms: int | None = None) -> dict[str, Any]:
         rec = {
             "at": time.time(),
             "time": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -153,6 +154,10 @@ class ModelHealthStore:
         }
         if failover_from:
             rec["failover_from"] = str(failover_from)
+        if attempts:
+            rec["attempts"] = max(0, int(attempts or 0))
+        if ttft_ms is not None:
+            rec["ttft_ms"] = max(0, int(ttft_ms or 0))
         if self.path is not None:
             try:
                 with self._lock:
@@ -175,7 +180,8 @@ class ModelHealthStore:
         def bucket(pid: str) -> dict[str, Any]:
             return stats.setdefault(pid, {
                 "attempts": 0, "successes": 0, "failures": 0,
-                "latency_sum": 0, "latency_count": 0, "last": None,
+                "latency_sum": 0, "latency_count": 0,
+                "ttft_sum": 0, "ttft_count": 0, "last": None,
             })
 
         if self.path is not None and self.path.exists():
@@ -212,6 +218,12 @@ class ModelHealthStore:
                         b["latency_count"] += 1
                     except (TypeError, ValueError):
                         pass
+                    if rec.get("ttft_ms") is not None:
+                        try:
+                            b["ttft_sum"] += max(0, int(rec.get("ttft_ms") or 0))
+                            b["ttft_count"] += 1
+                        except (TypeError, ValueError):
+                            pass
                     prev = b["last"]
                     if prev is None or at_f >= float(prev.get("at", 0) or 0):
                         b["last"] = rec
@@ -246,10 +258,13 @@ class ModelHealthStore:
                 "success_rate": round(100.0 * successes / attempts, 1) if attempts else None,
                 "avg_latency_ms": (round(b["latency_sum"] / b["latency_count"])
                                    if b["latency_count"] else None),
+                "avg_ttft_ms": (round(b["ttft_sum"] / b["ttft_count"])
+                                if b["ttft_count"] else None),
                 "last_status": str(last.get("status", "") or ""),
                 "last_error": str(last.get("error", "") or ""),
                 "last_at": last.get("at"),
                 "last_latency_ms": last.get("latency_ms"),
+                "last_ttft_ms": last.get("ttft_ms"),
                 "cooldown_remaining_s": round(remaining, 1),
                 "consecutive_failures": int(cd.get("consecutive_failures", 0) or 0),
                 "state": state,
@@ -500,6 +515,7 @@ class ModelRouterProvider:
                 continue
             gateway: GatewayModelProvider = entry["gateway"]
             forced = forced_fail.get(cid) if forced_fail else None
+            call_meta: dict[str, Any] = {}
             if forced is not None:
                 status = str(forced.get("status", "http_402") or "http_402")
                 detail = _safe_error(forced.get("detail", "演练注入失败"))
@@ -513,6 +529,9 @@ class ModelRouterProvider:
                 try:
                     response = await gateway.achat(messages, tools, tier=tier)
                     err = getattr(gateway, "last_error", None)
+                    raw_meta = getattr(gateway, "last_call_meta", None)
+                    if isinstance(raw_meta, dict):
+                        call_meta = dict(raw_meta)
                 except Exception as exc:  # noqa: BLE001 - 防御性兜底，任何异常都走回退
                     response = ModelResponse(
                         content=f"[模型网关错误] {type(exc).__name__}: {exc}", usage=None)
@@ -531,19 +550,26 @@ class ModelRouterProvider:
                 br.record_success(cid)
                 if emit_notice:
                     self._last_provider[role] = cid
+                call_attempts = int(call_meta.get("attempts", 0) or 0)
+                call_ttft = call_meta.get("ttft_ms")
                 hs.record(
                     provider_id=cid, provider_name=entry["name"], model=entry["model"],
                     role=role, ok=True, status="ok", latency_ms=latency_ms,
                     failover_from=from_id,
+                    attempts=call_attempts, ttft_ms=call_ttft,
                 )
                 if trace is not None:
-                    trace.append({
+                    rec = {
                         "id": cid, "name": entry["name"], "model": entry["model"],
                         "ok": True, "status": "ok", "detail": "",
                         "latency_ms": latency_ms, "failover_from": from_id,
+                        "attempts": call_attempts, "ttft_ms": call_ttft,
                         "simulated": forced is not None,
                         "mock": entry.get("backend") == "drill_mock",
-                    })
+                    }
+                    if isinstance(call_meta.get("context"), dict):
+                        rec["context"] = dict(call_meta["context"])
+                    trace.append(rec)
                 if failed and emit_notice:
                     first = failed[0]
                     notice = {
@@ -573,10 +599,11 @@ class ModelRouterProvider:
                 return response
 
             cooldown_s = br.record_failure(cid, status)
+            call_attempts = int(call_meta.get("attempts", 0) or 0)
             hs.record(
                 provider_id=cid, provider_name=entry["name"], model=entry["model"],
                 role=role, ok=False, status=status, latency_ms=latency_ms,
-                error=detail,
+                error=detail, attempts=call_attempts,
             )
             failed.append({
                 "id": cid, "name": entry["name"], "model": entry["model"],
@@ -587,6 +614,7 @@ class ModelRouterProvider:
                     "id": cid, "name": entry["name"], "model": entry["model"],
                     "ok": False, "status": status, "detail": detail,
                     "latency_ms": latency_ms, "failover_from": from_id,
+                    "attempts": call_attempts,
                     "simulated": forced is not None,
                     "mock": entry.get("backend") == "drill_mock",
                 })
