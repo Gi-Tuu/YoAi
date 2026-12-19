@@ -25,6 +25,7 @@ MAX_TITLE = 120
 MAX_CONTENT = 20000
 MAX_TAGS = 12
 MAX_EDGES_PER_ENTRY = 60
+MAX_CANDIDATES = 100
 
 _LOCK = threading.RLock()
 _SCOPE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -102,6 +103,11 @@ def _clean_importance(raw: Any) -> int:
     return max(1, min(5, value))
 
 
+def _norm_text(text: Any) -> str:
+    """去重用的归一化：小写、去掉空白与标点，只保留文字/数字。"""
+    return re.sub(r"[\W_]+", "", str(text or "").lower(), flags=re.UNICODE)
+
+
 def _tokens(text: str) -> list[str]:
     raw = str(text or "").lower()
     out: list[str] = []
@@ -128,6 +134,7 @@ class KnowledgeStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self._entries: dict[str, dict[str, Any]] = {}
         self._edges: dict[str, dict[str, Any]] = {}
+        self._candidates: list[dict[str, Any]] = []
         self._load()
 
     # ---------------- 持久化 ----------------
@@ -138,6 +145,7 @@ class KnowledgeStore:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             entries = raw.get("entries") if isinstance(raw, dict) else []
             edges = raw.get("edges") if isinstance(raw, dict) else []
+            candidates = raw.get("candidates") if isinstance(raw, dict) else []
             self._entries = {
                 str(e["id"]): dict(e)
                 for e in (entries or [])
@@ -148,8 +156,10 @@ class KnowledgeStore:
                 for e in (edges or [])
                 if isinstance(e, dict) and e.get("id") and e.get("source") and e.get("target")
             }
+            self._candidates = [dict(c) for c in (candidates or [])
+                                if isinstance(c, dict) and c.get("id")]
         except (OSError, ValueError, TypeError, KeyError):
-            self._entries, self._edges = {}, {}
+            self._entries, self._edges, self._candidates = {}, {}, []
             try:
                 self.path.replace(self.path.with_suffix(".json.corrupt"))
             except OSError:
@@ -162,6 +172,7 @@ class KnowledgeStore:
             "updated_at": _now(),
             "entries": list(self._entries.values()),
             "edges": list(self._edges.values()),
+            "candidates": list(self._candidates),
         }
         fd, tmp = tempfile.mkstemp(dir=str(self.root), prefix=".knowledge-", suffix=".tmp")
         try:
@@ -336,6 +347,191 @@ class KnowledgeStore:
             self._save()
             return True
 
+    # ---------------- 候选收件箱 / 自动沉淀 ----------------
+    def _find_duplicate(self, title: str, content: str, scope: str) -> dict[str, Any] | None:
+        nt, nc = _norm_text(title), _norm_text(content)
+        for entry in self._entries.values():
+            es = str(entry.get("scope") or "global")
+            if es not in (scope, "global"):
+                continue
+            et, ec = _norm_text(entry.get("title")), _norm_text(entry.get("content"))
+            if nc and ec and nc == ec:
+                return entry
+            if es == scope and nt and et == nt and (
+                    not nc or not ec or nc in ec or ec in nc):
+                return entry
+        return None
+
+    def _find_pending_duplicate(self, title: str, content: str,
+                                scope: str) -> dict[str, Any] | None:
+        nt, nc = _norm_text(title), _norm_text(content)
+        for cand in self._candidates:
+            if str(cand.get("scope") or "global") != scope:
+                continue
+            if nt and _norm_text(cand.get("title")) == nt:
+                return cand
+            if nc and _norm_text(cand.get("content")) == nc:
+                return cand
+        return None
+
+    def capture(self, candidate: dict[str, Any]) -> dict[str, Any]:
+        """提交一条自动提取的知识候选。
+
+        - 与已有条目/待确认候选重复 → 跳过，不重复打扰。
+        - auto=True（用户明确要求记住）→ 直接写入条目（source 标记来源）。
+        - auto=False（启发式检测到决策/约定）→ 进入待确认收件箱。
+        """
+        with _LOCK:
+            self._load()
+            try:
+                scope = _clean_scope(candidate.get("scope") or "global")
+                title = _clean_title(candidate.get("title", ""))
+                content = _clean_content(candidate.get("content", ""))
+                kind = _clean_kind(candidate.get("kind") or "note")
+                tags = _clean_tags(candidate.get("tags"))
+            except KnowledgeError as exc:
+                return {"action": "invalid", "error": str(exc)}
+            if not content:
+                return {"action": "invalid", "error": "候选内容为空"}
+            existing = self._find_duplicate(title, content, scope)
+            if existing is not None:
+                return {"action": "duplicate", "entry": dict(existing)}
+            if self._find_pending_duplicate(title, content, scope) is not None:
+                return {"action": "duplicate_candidate"}
+            source = str(candidate.get("source") or "auto")[:40]
+            reason = str(candidate.get("reason") or "")[:160]
+            try:
+                confidence = max(0.0, min(1.0, float(candidate.get("confidence", 0.7))))
+            except (TypeError, ValueError):
+                confidence = 0.7
+            auto = bool(candidate.get("auto"))
+            if auto:
+                importance = candidate.get("importance")
+                if importance is None:
+                    importance = 4 if kind in ("decision", "convention") else 3
+                entry = self.add(title, content, kind=kind, tags=tags, scope=scope,
+                                 source=source, importance=importance, pinned=False)
+                return {"action": "saved", "entry": entry}
+            item = {
+                "id": "cand-" + uuid.uuid4().hex[:10],
+                "title": title, "content": content, "kind": kind, "tags": tags,
+                "scope": scope, "source": source, "reason": reason,
+                "confidence": round(confidence, 2), "created_at": _now(),
+            }
+            self._candidates.append(item)
+            if len(self._candidates) > MAX_CANDIDATES:
+                self._candidates.sort(key=lambda c: c.get("created_at", ""), reverse=True)
+                self._candidates = self._candidates[:MAX_CANDIDATES]
+            self._save()
+            return {"action": "pending", "candidate": dict(item)}
+
+    def list_candidates(self, scope: str | None = None) -> list[dict[str, Any]]:
+        with _LOCK:
+            self._load()
+            items = [dict(c) for c in self._candidates
+                     if not scope or c.get("scope") == scope]
+        items.sort(key=lambda c: c.get("created_at", ""), reverse=True)
+        return items
+
+    def accept_candidate(self, candidate_id: str) -> dict[str, Any] | None:
+        """保留一条候选为正式知识；若已存在相同条目则合并（不重复创建）。"""
+        with _LOCK:
+            self._load()
+            cid = str(candidate_id or "")
+            idx = next((i for i, c in enumerate(self._candidates) if c.get("id") == cid), -1)
+            if idx < 0:
+                return None
+            cand = self._candidates.pop(idx)
+            try:
+                scope = _clean_scope(cand.get("scope") or "global")
+                title = _clean_title(cand.get("title", ""))
+                content = _clean_content(cand.get("content", ""))
+                kind = _clean_kind(cand.get("kind") or "note")
+                tags = _clean_tags(cand.get("tags"))
+            except KnowledgeError:
+                self._save()
+                return None
+            self._save()
+            existing = self._find_duplicate(title, content, scope)
+            if existing is not None:
+                return {"entry": dict(existing), "created": False}
+            importance = 4 if kind in ("decision", "convention") else 3
+            try:
+                entry = self.add(title, content, kind=kind, tags=tags, scope=scope,
+                                 source=str(cand.get("source") or "suggested")[:40],
+                                 importance=importance, pinned=False)
+            except KnowledgeError:
+                return None
+            return {"entry": entry, "created": True}
+
+    def dismiss_candidate(self, candidate_id: str) -> bool:
+        with _LOCK:
+            self._load()
+            cid = str(candidate_id or "")
+            before = len(self._candidates)
+            self._candidates = [c for c in self._candidates if c.get("id") != cid]
+            if len(self._candidates) == before:
+                return False
+            self._save()
+            return True
+
+    def accept_all_candidates(self, scope: str | None = None) -> dict[str, int]:
+        targets = [c["id"] for c in self.list_candidates(scope) if c.get("id")]
+        created = merged = 0
+        for cid in targets:
+            result = self.accept_candidate(cid)
+            if result is None:
+                continue
+            if result.get("created"):
+                created += 1
+            else:
+                merged += 1
+        return {"accepted": created + merged, "created": created, "merged": merged}
+
+    def import_personal_facts(self, facts: dict[str, Any], *, scope: str = "global",
+                              tag: str = "个人事实") -> dict[str, Any]:
+        """把 PersonalContext 的键值事实幂等回填为知识条目（按标题跳过已存在）。"""
+        with _LOCK:
+            self._load()
+            try:
+                target = _clean_scope(scope)
+            except KnowledgeError:
+                target = "global"
+            created: list[str] = []
+            skipped = 0
+            for key, raw in (facts or {}).items():
+                title = " ".join(str(key or "").split()).strip()[:MAX_TITLE]
+                if raw is None:
+                    skipped += 1
+                    continue
+                if isinstance(raw, str):
+                    content = raw.strip()
+                else:
+                    try:
+                        content = json.dumps(raw, ensure_ascii=False, indent=2)
+                    except (TypeError, ValueError):
+                        content = str(raw)
+                if not title or not content:
+                    skipped += 1
+                    continue
+                nt = _norm_text(title)
+                exists = any(
+                    str(e.get("scope") or "global") == target and _norm_text(e.get("title")) == nt
+                    for e in self._entries.values()
+                )
+                if exists:
+                    skipped += 1
+                    continue
+                try:
+                    entry = self.add(title, content[:MAX_CONTENT], kind="fact",
+                                     tags=tag, scope=target, source="personal-facts",
+                                     importance=3, pinned=False)
+                except KnowledgeError:
+                    skipped += 1
+                    continue
+                created.append(entry["id"])
+            return {"imported": len(created), "skipped": skipped, "ids": created}
+
     # ---------------- 关系 ----------------
     def link(self, source: str, target: str, relation: str = "related",
              weight: float = 1.0) -> dict[str, Any]:
@@ -500,15 +696,19 @@ class KnowledgeStore:
             edges = [dict(edge) for edge in self._edges.values()
                      if edge.get("source") in ids and edge.get("target") in ids]
             total_entries = len(self._entries)
+            candidates = [dict(c) for c in self._candidates]
+        candidates.sort(key=lambda c: c.get("created_at", ""), reverse=True)
         return {
             "entries": entries,
             "edges": edges,
+            "candidates": candidates,
             "graph": self.graph(scope=scope, limit=180),
             "stats": {
                 "entries": total_entries,
                 "shown": len(entries),
                 "edges": len(edges),
                 "tags": len({t for e in entries for t in (e.get("tags") or [])}),
+                "candidates": len(candidates),
             },
         }
 

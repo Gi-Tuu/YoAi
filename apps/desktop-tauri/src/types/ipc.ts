@@ -823,16 +823,38 @@ export interface KnowledgeGraph {
   truncated?: boolean;
 }
 
+export interface KnowledgeCandidate {
+  id: string;
+  title: string;
+  content: string;
+  kind: KnowledgeKind;
+  tags: string[];
+  scope: string;
+  source: string;
+  reason: string;
+  confidence: number;
+  created_at: string;
+}
+
 export interface KnowledgeStateMsg extends BaseMsg {
   type: "knowledge.state";
   scope: string;
   projects: { id: string; name: string }[];
   entries: KnowledgeEntry[];
   edges: KnowledgeEdge[];
+  candidates?: KnowledgeCandidate[];
   graph: KnowledgeGraph;
-  stats: { entries: number; shown: number; edges: number; tags: number };
+  stats: { entries: number; shown: number; edges: number; tags: number; candidates?: number };
   imported?: number;
   error?: string;
+}
+
+export interface KnowledgeChangedMsg extends BaseMsg {
+  type: "knowledge.changed";
+  scope?: string;
+  saved?: string[];
+  pending?: string[];
+  message?: string;
 }
 
 export interface KnowledgeAckMsg extends BaseMsg {
@@ -842,6 +864,10 @@ export interface KnowledgeAckMsg extends BaseMsg {
   id?: string;
   edge_id?: string;
   imported?: number;
+  skipped?: number;
+  accepted?: number;
+  created?: boolean | number;
+  merged?: number;
   message?: string;
 }
 
@@ -1362,7 +1388,7 @@ export type RuntimeMsg =
   | SkillAckMsg | SkillCtResultMsg | SkillMarketStateMsg
   | RsiMetaStateMsg | RsiMetaAckMsg
   | ScheduleStateMsg | ScheduleAckMsg | ScheduleRunEventMsg | ScheduleJobDisabledMsg | ScheduleRunsMsg
-  | KnowledgeStateMsg | KnowledgeAckMsg
+  | KnowledgeStateMsg | KnowledgeAckMsg | KnowledgeChangedMsg
   | TaskInterruptedMsg
   | TaskCheckpointsMsg;
 
@@ -1481,6 +1507,10 @@ export type Command =
   | { v: 1; type: "knowledge.link"; source: string; target: string; relation?: string; scope?: string }
   | { v: 1; type: "knowledge.unlink"; edge_id?: string; source?: string; target?: string; scope?: string }
   | { v: 1; type: "knowledge.import"; text: string; scope?: string; tags?: string; kind?: string }
+  | { v: 1; type: "knowledge.inbox_accept"; id: string; scope?: string }
+  | { v: 1; type: "knowledge.inbox_dismiss"; id: string; scope?: string }
+  | { v: 1; type: "knowledge.inbox_accept_all"; scope?: string }
+  | { v: 1; type: "knowledge.backfill_facts"; scope?: string }
   | { v: 1; type: "model.config_get" }
   | { v: 1; type: "model.config_set"; backend: string; base_url: string; api_key: string;
       model: string; headers: Record<string, string>; context_window?: number | string;

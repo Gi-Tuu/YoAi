@@ -1,8 +1,10 @@
 # 项目记忆 / 个人知识库（Knowledge Graph）
 
-> 代码：`src/yoai/knowledge.py`、`apps/desktop-tauri/src/components/KnowledgePage.tsx`、
+> 代码：`src/yoai/knowledge.py`、`src/yoai/knowledge_capture.py`、
+> `apps/desktop-tauri/src/components/KnowledgePage.tsx`、
 > `KnowledgeGraphCanvas.tsx`、`knowledge.css`、`apps/desktop-tauri/runtime/yoai_runtime.py`。
-> 测试：`tests/test_knowledge.py`、`apps/desktop-tauri/tests/knowledge-page.test.tsx`。
+> 测试：`tests/test_knowledge.py`、`tests/test_knowledge_capture.py`、
+> `apps/desktop-tauri/tests/knowledge-page.test.tsx`。
 
 ## 目标与边界
 
@@ -34,9 +36,19 @@
     "id": "e-xxxxxxxxxx", "source": "k-a", "target": "k-b",
     "relation": "related",           // related/mentions/depends_on/part_of/decided/source/contradicts
     "weight": 1.0, "created_at": "…"
+  }],
+  "candidates": [{
+    "id": "cand-xxxxxxxxxx",
+    "title": "包管理器约定", "content": "以后都用 pnpm",
+    "kind": "convention", "tags": ["约定"], "scope": "global",
+    "source": "rule-heuristic",      // rule-heuristic / assistant-summary / …
+    "reason": "检测到约定 / 规范类表述",
+    "confidence": 0.78, "created_at": "…"
   }]
 }
 ```
+
+- 候选收件箱（`candidates`）最多保留 100 条，按 `created_at` 保留最新；旧版 `graph.json` 缺少该字段时自动按空列表加载。
 
 - 原子写（临时文件 + `fsync` + `os.replace`），线程锁保护；损坏文件备份为 `graph.json.corrupt` 后从空库恢复。
 - 条目上限 2000；超出返回可读错误。每对节点只保留一条边；显式 `link` 会更新关系类型，自动提及不会覆盖显式关系。
@@ -63,6 +75,21 @@
   - 定时任务无人值守：`scheduler/policy.READ_ONLY_TOOLS` 加入 `kb_search/kb_get`；写入工具**不**进入 `DEFAULT_UNATTENDED`（不擅自改长期事实/知识）。
 - 运行时轻量隔离与模块化：`KnowledgeStore` 可单独注入 `YoAiAgent(knowledge=..., knowledge_scope=...)`，便于测试与后续外接。
 
+## 自动沉淀与待确认收件箱
+
+- 提取器 `src/yoai/knowledge_capture.py` 为确定性启发式（零模型调用、可测试）：
+  - **明确“记住”**（`记住：…` / `帮我记一下…` / `remember …`）→ 高置信度（0.95），`auto=True`，直接写入当前会话作用域（项目会话为 project id，其余 `global`）。
+  - **指代上一轮**（“记住刚才的结论 / 记住这个”）→ 从本轮助手最终回复截取摘要，`auto=False` 进待确认（`source=assistant-summary`，0.62）。
+  - **规则启发式**（`以后都用 / 以后统一 / 统一用 / 约定： / 决定 / 改为 / 采用 / 我习惯…`）→ 进待确认（`source=rule-heuristic`，0.64–0.78）；问句、闲聊、slash 命令、普通任务不产生候选。
+- 写入统一走 `KnowledgeStore.capture(candidate)`：
+  - 与已有条目重复 → `duplicate`；与待确认候选重复 → `duplicate_candidate`；
+  - `auto=True` → `saved` 直接入条目（decision/convention 默认重要度 4，其余 3）；
+  - `auto=False` → `pending` 进入收件箱。
+- 待确认处理：`accept_candidate(id)`（接受时再次查重，已存在则合并 `created=False`）、`dismiss_candidate(id)`、`accept_all_candidates(scope=None)`；接受后的条目保留候选原 `source` 便于审计。
+- **个人事实回填**：`import_personal_facts(facts, scope="global")` 把 `PersonalContext` 键值事实转为 `kind=fact`、`source=personal-facts`、标签 `个人事实` 的条目，按同范围归一化标题幂等跳过；空值/空键计入 `skipped`，非字符串值 JSON 序列化。
+- **runtime 接线**：正常对话结束发送 `status done` 后调用 `_capture_knowledge_after_run()`；跳过定时任务会话、跳过本轮已调用 `kb_remember` 的回合；有自动写入或新候选时推送 `knowledge.changed {scope, saved, pending, message}`。失败只记日志，不影响对话。
+- `snapshot(scope)` 增加 `candidates`（全部待确认，按时间倒序）与 `stats.candidates`。
+
 ## Runtime 协议（前端 ↔ Python）
 
 | 命令 | 行为 |
@@ -74,13 +101,19 @@
 | `knowledge.link {source, target, relation?}` | 显式关联 → ack + state |
 | `knowledge.unlink {edge_id? | source+target}` | 删除关系 → ack + state |
 | `knowledge.import {text, scope?, tags?, kind?}` | Markdown `#` 标题拆条，否则按空行分段，最多 200 条 → ack(`imported`) + state |
+| `knowledge.inbox_accept {id, scope?}` | 保留候选为条目（重复则合并）→ ack(`created`) + state |
+| `knowledge.inbox_dismiss {id, scope?}` | 丢弃候选 → ack + state |
+| `knowledge.inbox_accept_all {scope?}` | 批量保留（`scope=""` 全部）→ ack(`accepted/created/merged`) + state |
+| `knowledge.backfill_facts {scope?}` | 读取 `PersonalContext` 回填个人事实到知识库 → ack(`imported/skipped`) + state |
+| `knowledge.changed {scope, saved[], pending[], message}` | 后端主动推送（对话自动沉淀后），前端提示并刷新当前范围 |
 
 - 错误通过统一 `error` 消息返回（`source="knowledge"`），页面用 toast 展示；非法 scope/标签/标题由 `KnowledgeError` 拦截。
 
 ## 前端「记忆」页
 
 - 侧栏主页入口：`galaxy / knowledge / schedule / comms`（`lib/sidebar.ts`）；`PagePulse` 信号 `knowledge.state`。
-- 头部：范围 tab（全部 / 个人知识库 / 项目列表）、统计（条目 / 关系 / 标签）、搜索、导入、新建条目。
+- 头部：范围 tab（全部 / 个人知识库 / 项目列表）、统计（条目 / 关系 / 标签 / 待确认）、搜索、回填个人事实（仅全部/个人范围）、待确认 pill/弹层（逐条保留/丢弃、全部保留；候选清空后自动收起）、导入、新建条目。
+- 收件箱弹层展示候选标题、类型、正文、置信度、归属范围、命中原因与来源；监听 `knowledge.changed` 提示并重新拉取当前范围。
 - 关系图谱（`KnowledgeGraphCanvas`，纯 Canvas 2D）：
   - 深色星图风格（黑底、白灰条目节点、空心标签枢纽、细灰连线、微弱星空点阵与辉光）。
   - 力导向布局（斥力 + 弹簧 + 中心引力 + 碰撞），增量更新保留已有节点位置；新节点才重新热启动。
@@ -93,6 +126,6 @@
 
 ## 验证与同步
 
-- 后端：`tests/test_knowledge.py`（存储/关系/搜索/上下文/工具/权限/子代理过滤/runtime 协议）。
-- 前端：`apps/desktop-tauri/tests/knowledge-page.test.tsx`（画布/筛选/增删改/关系/导入/入口）。
-- 改动 `agent.py` / `knowledge.py` / `runtime/yoai_runtime.py` 后需同步随包副本（runtime 4 处 + `resources/python/Lib/site-packages/yoai` 两处）并跑 `tests/test_runtime_copies.py`。
+- 后端：`tests/test_knowledge.py`（存储/关系/搜索/上下文/工具/权限/子代理过滤/runtime 协议）、`tests/test_knowledge_capture.py`（候选提取/收件箱/去重/回填/runtime 自动捕获与跳过规则）。
+- 前端：`apps/desktop-tauri/tests/knowledge-page.test.tsx`（画布/筛选/增删改/关系/导入/收件箱/回填/`knowledge.changed` 刷新）。
+- 改动 `agent.py` / `knowledge.py` / `knowledge_capture.py` / `runtime/yoai_runtime.py` 后需同步随包副本（runtime 4 处 + `resources/python/Lib/site-packages/yoai` 两处）并跑 `tests/test_runtime_copies.py`。

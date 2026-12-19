@@ -2588,6 +2588,8 @@ class Runtime:
                     await self.send(status(task_id, run_id,
                                            self.seq.for_run(task_id, run_id),
                                            "done"))
+                    await self._capture_knowledge_after_run(
+                        user_input, text, run_session_id, run_id)
                     await self._push_snapshot()   # 刷新侧栏（记忆/事实/目标）
                     if self.checkpoints is not None:
                         self.checkpoints.remove(run_id)
@@ -3702,8 +3704,10 @@ class Runtime:
         if store is None:
             await self.send({"v": PROTOCOL_VERSION, "type": "knowledge.state",
                              "scope": "", "projects": [], "entries": [], "edges": [],
+                             "candidates": [],
                              "graph": {"nodes": [], "edges": []},
-                             "stats": {"entries": 0, "shown": 0, "edges": 0, "tags": 0},
+                             "stats": {"entries": 0, "shown": 0, "edges": 0, "tags": 0,
+                                       "candidates": 0},
                              "error": "知识库模块未加载"})
             return
         snap = store.snapshot(scope=scope or None)
@@ -3717,8 +3721,52 @@ class Runtime:
             payload.update(extra)
         await self.send(payload)
 
+    async def _capture_knowledge_after_run(self, user_input: str, final_text: str,
+                                          session_id: str = "", run_id: str = "") -> None:
+        """对话结束后的自动沉淀：明确"记住"直接入库，启发式候选进待确认收件箱。
+
+        失败只记日志，不影响对话；定时任务会话与已调用 kb_remember 的轮次跳过。
+        """
+        store = getattr(self, "knowledge", None)
+        if store is None:
+            return
+        try:
+            if run_id and "kb_remember" in (getattr(self, "_run_tools", {}) or {}).get(run_id, []):
+                return
+            if self.scheduler is not None and self.scheduler.is_session(session_id):
+                return
+            scope = "global"
+            if self.sessions is not None and session_id:
+                sess = self.sessions.get(session_id)
+                if (sess is not None and getattr(sess, "mode", "chat") == "project"
+                        and getattr(sess, "project_id", "")):
+                    scope = str(sess.project_id)
+            from yoai.knowledge_capture import extract_candidates
+            candidates = extract_candidates(user_input, final_text, scope=scope)
+            saved: list[str] = []
+            pending: list[str] = []
+            for cand in candidates[:3]:
+                result = store.capture(cand)
+                if result.get("action") == "saved":
+                    saved.append(str(result["entry"].get("title", "")))
+                elif result.get("action") == "pending":
+                    pending.append(str(result["candidate"].get("title", "")))
+            if not saved and not pending:
+                return
+            parts: list[str] = []
+            if saved:
+                parts.append(f"已自动记入知识库：{saved[0]}"
+                             + (f" 等 {len(saved)} 条" if len(saved) > 1 else ""))
+            if pending:
+                parts.append(f"有 {len(pending)} 条知识候选待确认")
+            await self.send({"v": PROTOCOL_VERSION, "type": "knowledge.changed",
+                             "scope": scope, "saved": saved, "pending": pending,
+                             "message": "；".join(parts)})
+        except Exception as exc:  # noqa: BLE001
+            _log(f"knowledge auto capture failed: {exc}")
+
     async def _handle_knowledge(self, typ: str, cmd: dict[str, Any]) -> None:
-        """项目记忆 / 个人知识库：查询、增删改、关系维护、文本导入。"""
+        """项目记忆 / 个人知识库：查询、增删改、关系维护、导入、收件箱与个人事实回填。"""
         from yoai.knowledge import KnowledgeError
         store = getattr(self, "knowledge", None)
         if store is None:
@@ -3821,6 +3869,59 @@ class Runtime:
                 ack["imported"] = len(created)
                 ack["ids"] = created
                 ack["message"] = f"已导入 {len(created)} 条知识"
+            elif typ == "knowledge.inbox_accept":
+                cid = str(cmd.get("id", ""))
+                res = store.accept_candidate(cid)
+                if res is None:
+                    raise KnowledgeError("候选不存在或已被处理")
+                entry = res["entry"]
+                ack["id"] = entry["id"]
+                ack["created"] = bool(res.get("created"))
+                ack["message"] = (f"已保留「{entry['title']}」到知识库" if res.get("created")
+                                  else f"「{entry['title']}」已存在，已合并处理")
+            elif typ == "knowledge.inbox_dismiss":
+                cid = str(cmd.get("id", ""))
+                if not store.dismiss_candidate(cid):
+                    raise KnowledgeError("候选不存在或已被处理")
+                ack["id"] = cid
+                ack["message"] = "已丢弃该候选"
+            elif typ == "knowledge.inbox_accept_all":
+                result = store.accept_all_candidates(scope)
+                ack["accepted"] = result["accepted"]
+                ack["created"] = result["created"]
+                ack["merged"] = result["merged"]
+                if result["accepted"]:
+                    msg = f"已保留 {result['accepted']} 条候选"
+                    if result["merged"]:
+                        msg += f"（其中 {result['merged']} 条与已有条目合并）"
+                else:
+                    msg = "没有待确认的候选"
+                ack["message"] = msg
+            elif typ == "knowledge.backfill_facts":
+                facts: dict[str, Any] = {}
+                try:
+                    agent = getattr(self, "agent", None)
+                    ctx = getattr(agent, "context", None) if agent is not None else None
+                    if ctx is not None:
+                        facts = dict(ctx.list_all() or {})
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"personal facts load failed: {exc}")
+                if not facts:
+                    ack["imported"] = 0
+                    ack["skipped"] = 0
+                    ack["message"] = "还没有可回填的个人事实"
+                else:
+                    result = store.import_personal_facts(facts, scope=scope or "global")
+                    ack["imported"] = result["imported"]
+                    ack["skipped"] = result["skipped"]
+                    ack["ids"] = result["ids"]
+                    if result["imported"]:
+                        msg = f"已从个人事实回填 {result['imported']} 条"
+                        if result["skipped"]:
+                            msg += f"（跳过 {result['skipped']} 条已存在/空值）"
+                    else:
+                        msg = f"个人事实已全部在知识库中（跳过 {result['skipped']} 条）"
+                    ack["message"] = msg
             else:
                 await self.send(error("knowledge", f"unknown knowledge command: {typ}"))
                 return

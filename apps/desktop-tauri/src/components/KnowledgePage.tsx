@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ipc } from "../lib/ipc";
 import type {
-  KnowledgeEntry, KnowledgeGraph, KnowledgeKind, KnowledgeStateMsg,
+  KnowledgeCandidate, KnowledgeEntry, KnowledgeGraph, KnowledgeKind, KnowledgeStateMsg,
 } from "../types/ipc";
 import { KnowledgeGraphCanvas } from "./KnowledgeGraphCanvas";
 import "./knowledge.css";
@@ -206,6 +206,7 @@ export function KnowledgePage() {
   const [modal, setModal] = useState<
     | { kind: "entry"; entry?: KnowledgeEntry }
     | { kind: "import" }
+    | { kind: "inbox" }
     | { kind: "delete"; entry: KnowledgeEntry }
     | null
   >(null);
@@ -239,6 +240,9 @@ export function KnowledgePage() {
           setSelectedId(null);
           setModal((prev) => (prev?.kind === "delete" ? null : prev));
         }
+      } else if (msg.type === "knowledge.changed") {
+        if (msg.message) setNotice({ ok: true, text: msg.message });
+        void ipc.getKnowledgeState(scopeRef.current);
       }
     });
     void ipc.getKnowledgeState(scopeRef.current);
@@ -253,15 +257,29 @@ export function KnowledgePage() {
 
   const entries = data?.entries ?? [];
   const projects = data?.projects ?? [];
+  const candidates = data?.candidates ?? [];
   const graph = data?.graph ?? EMPTY_GRAPH;
   const edges = data?.edges ?? [];
   const stats = data?.stats ?? { entries: 0, shown: 0, edges: 0, tags: 0 };
+
+  // 收件箱里的候选处理完后自动收起弹窗
+  useEffect(() => {
+    if (modal?.kind === "inbox" && candidates.length === 0) setModal(null);
+  }, [modal, candidates.length]);
 
   const scopeName = useMemo(() => {
     const map = new Map<string, string>([["", "全部"], ["global", "个人知识库"]]);
     for (const p of projects) map.set(p.id, p.name);
     return map;
   }, [projects]);
+
+  async function acceptCandidate(c: KnowledgeCandidate) {
+    await ipc.acceptKnowledgeCandidate(c.id, scopeRef.current);
+  }
+
+  async function dismissCandidate(c: KnowledgeCandidate) {
+    await ipc.dismissKnowledgeCandidate(c.id, scopeRef.current);
+  }
 
   const allTags = useMemo(() => {
     const counts = new Map<string, number>();
@@ -360,6 +378,16 @@ export function KnowledgePage() {
               onChange={(e) => setQuery(e.target.value)} />
             {query && <button type="button" aria-label="清空搜索" onClick={() => setQuery("")}>×</button>}
           </div>
+          {(scope === "" || scope === "global") && (
+            <button type="button" className="kb-ghost" title="把个人档案里的事实回填为知识条目（可重复执行，按标题去重）"
+              onClick={() => { void ipc.backfillPersonalFacts("global"); }}>回填个人事实</button>
+          )}
+          {candidates.length > 0 && (
+            <button type="button" className="kb-inbox-pill" aria-label={`待确认候选 ${candidates.length} 条`}
+              onClick={() => setModal({ kind: "inbox" })}>
+              <span className="kb-inbox-dot" />待确认 {candidates.length}
+            </button>
+          )}
           <button type="button" className="kb-ghost" onClick={() => setModal({ kind: "import" })}>导入</button>
           <button type="button" className="kb-primary" onClick={() => setModal({ kind: "entry" })}>＋ 新建条目</button>
         </div>
@@ -378,6 +406,7 @@ export function KnowledgePage() {
           <span><b>{stats.entries}</b> 条目</span>
           <span><b>{stats.edges}</b> 关系</span>
           <span><b>{stats.tags}</b> 标签</span>
+          {candidates.length > 0 && <span><b>{candidates.length}</b> 待确认</span>}
         </div>
       </div>
 
@@ -563,7 +592,7 @@ export function KnowledgePage() {
       </div>
 
       <footer className="kb-foot">
-        <span className="kb-foot-dot" /> 智能档下读取类工具（kb_search / kb_get）自动放行；写入长期记忆需要确认。
+        <span className="kb-foot-dot" /> 智能档下读取类工具（kb_search / kb_get）自动放行；明确的“记住”会自动入库，启发式候选先进入待确认。
       </footer>
 
       {notice && (
@@ -579,6 +608,54 @@ export function KnowledgePage() {
         <ImportModal projects={projects} defaultScope={defaultScopeForCreate()}
           onCancel={() => setModal(null)}
           onSubmit={(text, importScope, tags, kind) => { void ipc.importKnowledge(text, importScope, tags, kind); }} />
+      )}
+      {modal?.kind === "inbox" && (
+        <div className="kb-modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setModal(null); }}>
+          <div className="kb-modal" role="dialog" aria-modal="true" aria-label="待确认知识候选">
+            <header className="kb-modal-head">
+              <div>
+                <span className="kb-eyebrow">INBOX</span>
+                <h3>待确认知识候选</h3>
+              </div>
+              <button type="button" className="kb-icon-btn" aria-label="关闭" onClick={() => setModal(null)}>×</button>
+            </header>
+            <div className="kb-modal-body">
+              <p className="kb-import-hint">
+                对话里检测到的约定 / 决策会先放在这里；点保留后才会进入知识图谱并注入后续对话上下文。
+              </p>
+              <ul className="kb-inbox-list">
+                {candidates.map((c) => (
+                  <li key={c.id} className="kb-inbox-item">
+                    <div className="kb-inbox-head">
+                      <span className={`kb-kind k-${c.kind}`}>{KIND_LABEL[c.kind] ?? c.kind}</span>
+                      <strong>{c.title}</strong>
+                      <span className="kb-inbox-conf">{Math.round((c.confidence || 0) * 100)}%</span>
+                    </div>
+                    <p className="kb-inbox-content">{c.content}</p>
+                    <div className="kb-inbox-meta">
+                      <span>{scopeName.get(c.scope) ?? "项目"}</span>
+                      {c.reason && <span>{c.reason}</span>}
+                      {c.source && <span>{c.source}</span>}
+                    </div>
+                    <div className="kb-inbox-actions">
+                      <button type="button" className="kb-ghost" aria-label={`丢弃 ${c.title}`}
+                        onClick={() => { void dismissCandidate(c); }}>丢弃</button>
+                      <button type="button" className="kb-primary" aria-label={`保留 ${c.title}`}
+                        onClick={() => { void acceptCandidate(c); }}>保留</button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <footer className="kb-modal-foot">
+              <button type="button" onClick={() => setModal(null)}>关闭</button>
+              <button type="button" className="kb-primary" disabled={candidates.length === 0}
+                onClick={() => { void ipc.acceptAllKnowledgeCandidates(""); }}>
+                全部保留（{candidates.length}）
+              </button>
+            </footer>
+          </div>
+        </div>
       )}
       {modal?.kind === "delete" && (
         <div className="kb-modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setModal(null); }}>

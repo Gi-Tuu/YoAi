@@ -8,7 +8,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 import { KnowledgePage, KIND_LABEL, RELATION_LABEL } from "../src/components/KnowledgePage";
 import { ipc } from "../src/lib/ipc";
 import type {
-  KnowledgeEntry, KnowledgeGraph, KnowledgeStateMsg, RuntimeMsg,
+  KnowledgeCandidate, KnowledgeEntry, KnowledgeGraph, KnowledgeStateMsg, RuntimeMsg,
 } from "../src/types/ipc";
 import { mainEntries } from "../src/lib/sidebar";
 
@@ -18,6 +18,15 @@ function entry(over: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
     kind: "convention", tags: ["发布", "桌面"], scope: "global", source: "user",
     importance: 4, pinned: true, created_at: "2026-12-19T08:00:00+00:00",
     updated_at: "2026-12-19T09:00:00+00:00", ...over,
+  };
+}
+
+function candidate(over: Partial<KnowledgeCandidate> = {}): KnowledgeCandidate {
+  return {
+    id: "cand-1", title: "包管理器约定", content: "以后都用 pnpm 管理依赖",
+    kind: "convention", tags: ["约定"], scope: "global", source: "rule-heuristic",
+    reason: "检测到约定 / 规范类表述", confidence: 0.78,
+    created_at: "2026-12-20T08:00:00+00:00", ...over,
   };
 }
 
@@ -259,6 +268,95 @@ describe("项目记忆 / 知识图谱页", () => {
     expect(screen.getAllByText("已导入 1 条知识").length).toBeGreaterThan(0);
     await feed({ v: 1, type: "error", stage: "knowledge", message: "这些内容已经导入过，没有新增条目" });
     expect(screen.getByText("这些内容已经导入过，没有新增条目")).toBeTruthy();
+  });
+
+  it("待确认收件箱：查看候选、保留/丢弃、处理完后自动收起", async () => {
+    vi.spyOn(ipc, "getKnowledgeState").mockResolvedValue();
+    const accept = vi.spyOn(ipc, "acceptKnowledgeCandidate").mockResolvedValue();
+    const dismiss = vi.spyOn(ipc, "dismissKnowledgeCandidate").mockResolvedValue();
+    render(<KnowledgePage />);
+    const c1 = candidate();
+    const c2 = candidate({
+      id: "cand-2", title: "发布决策", content: "最终采用 Tauri 作为桌面壳",
+      kind: "decision", tags: ["架构", "决策"], source: "rule-heuristic", confidence: 0.74,
+    });
+    await feed(state([entry()], { candidates: [c1, c2] }));
+    expect(screen.getByLabelText("知识库统计").textContent).toContain("2 待确认");
+    expect(screen.getByRole("button", { name: "回填个人事实" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "待确认候选 2 条" }));
+    const dialog = screen.getByRole("dialog", { name: "待确认知识候选" });
+    expect(dialog.textContent).toContain(c1.content);
+    expect(dialog.textContent).toContain(c2.content);
+    expect(dialog.textContent).toContain("78%");
+    expect(dialog.textContent).toContain("检测到约定 / 规范类表述");
+
+    fireEvent.click(screen.getByRole("button", { name: `保留 ${c1.title}` }));
+    expect(accept).toHaveBeenCalledWith("cand-1", "");
+    await feed(state([entry()], { candidates: [c2] }));
+    expect(screen.getByRole("button", { name: "全部保留（1）" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: `丢弃 ${c2.title}` }));
+    expect(dismiss).toHaveBeenCalledWith("cand-2", "");
+    await feed(
+      { v: 1, type: "knowledge.ack", ok: true, command: "knowledge.inbox_dismiss", id: "cand-2", message: "已丢弃该候选" },
+      state([entry()], { candidates: [] }),
+    );
+    expect(screen.queryByRole("dialog", { name: "待确认知识候选" })).toBeNull();
+    expect(screen.getByText("已丢弃该候选")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /待确认候选/ })).toBeNull();
+  });
+
+  it("待确认收件箱：全部保留，按当前范围请求知识状态", async () => {
+    const get = vi.spyOn(ipc, "getKnowledgeState").mockResolvedValue();
+    const acceptAll = vi.spyOn(ipc, "acceptAllKnowledgeCandidates").mockResolvedValue();
+    const accept = vi.spyOn(ipc, "acceptKnowledgeCandidate").mockResolvedValue();
+    render(<KnowledgePage />);
+    const c1 = candidate({ scope: "p1" });
+    const c2 = candidate({ id: "cand-2", title: "个人偏好", content: "我习惯用 vim", kind: "fact", scope: "global" });
+    await feed(state([], { candidates: [c1, c2] }));
+    fireEvent.click(screen.getByRole("tab", { name: "YoAi" }));
+    expect(get).toHaveBeenLastCalledWith("p1");
+    await feed(state([], { scope: "p1", candidates: [c1, c2] }));
+    fireEvent.click(screen.getByRole("button", { name: "待确认候选 2 条" }));
+    fireEvent.click(screen.getByRole("button", { name: `保留 ${c1.title}` }));
+    expect(accept).toHaveBeenCalledWith("cand-1", "p1");
+    fireEvent.click(screen.getByRole("button", { name: "全部保留（2）" }));
+    expect(acceptAll).toHaveBeenCalledWith("");
+  });
+
+  it("回填个人事实：仅全部/个人范围显示，回执后提示结果", async () => {
+    vi.spyOn(ipc, "getKnowledgeState").mockResolvedValue();
+    const backfill = vi.spyOn(ipc, "backfillPersonalFacts").mockResolvedValue();
+    render(<KnowledgePage />);
+    await feed(state([]));
+    fireEvent.click(screen.getByRole("button", { name: "回填个人事实" }));
+    expect(backfill).toHaveBeenCalledWith("global");
+    await feed({
+      v: 1, type: "knowledge.ack", ok: true, command: "knowledge.backfill_facts",
+      imported: 2, skipped: 1, message: "已从个人事实回填 2 条（跳过 1 条已存在/空值）",
+    });
+    expect(screen.getByText("已从个人事实回填 2 条（跳过 1 条已存在/空值）")).toBeTruthy();
+
+    // 项目范围不显示回填按钮（个人事实只回填到个人知识库）
+    fireEvent.click(screen.getByRole("tab", { name: "YoAi" }));
+    await feed(state([], { scope: "p1" }));
+    expect(screen.queryByRole("button", { name: "回填个人事实" })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "个人知识库" }));
+    expect(screen.getByRole("button", { name: "回填个人事实" })).toBeTruthy();
+  });
+
+  it("knowledge.changed 推送会提示并刷新当前范围", async () => {
+    const get = vi.spyOn(ipc, "getKnowledgeState").mockResolvedValue();
+    render(<KnowledgePage />);
+    await feed(state([]));
+    get.mockClear();
+    await feed({
+      v: 1, type: "knowledge.changed", scope: "global", saved: ["发布检查"],
+      pending: ["包管理器约定"], message: "已自动记入知识库：发布检查；有 1 条知识候选待确认",
+    });
+    expect(get).toHaveBeenCalledWith("");
+    expect(screen.getByText("已自动记入知识库：发布检查；有 1 条知识候选待确认")).toBeTruthy();
   });
 
   it("侧栏注册了记忆入口，图谱工具按钮可点击不报错", async () => {

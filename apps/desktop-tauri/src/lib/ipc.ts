@@ -533,6 +533,18 @@ export class IpcClient {
   async importKnowledge(text: string, scope = "", tags = "", kind = "note"): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "knowledge.import", text, scope, tags, kind });
   }
+  async acceptKnowledgeCandidate(id: string, scope = ""): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "knowledge.inbox_accept", id, scope });
+  }
+  async dismissKnowledgeCandidate(id: string, scope = ""): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "knowledge.inbox_dismiss", id, scope });
+  }
+  async acceptAllKnowledgeCandidates(scope = ""): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "knowledge.inbox_accept_all", scope });
+  }
+  async backfillPersonalFacts(scope = "global"): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "knowledge.backfill_facts", scope });
+  }
 
   async shutdown(): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "shutdown" });
