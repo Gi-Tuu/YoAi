@@ -5,7 +5,7 @@ import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  checkForUpdate, downloadAndInstallUpdate, readSkippedUpdateVersion,
+  checkForUpdate, downloadAndInstallUpdate, formatUpdateError, readSkippedUpdateVersion,
   writeSkippedUpdateVersion,
 } from "../src/lib/updater";
 import { useUpdater } from "../src/lib/useUpdater";
@@ -36,6 +36,42 @@ describe("自动更新封装", () => {
   it("没有新版本返回 null", async () => {
     mockedCheck.mockResolvedValue(null);
     expect(await checkForUpdate()).toBeNull();
+  });
+
+  it("检查更新遇到瞬时网络错误会自动重试并返回结果", async () => {
+    vi.useFakeTimers();
+    try {
+      const close = vi.fn(async () => {});
+      mockedCheck
+        .mockRejectedValueOnce(new Error("error sending request for url (https://example.invalid)"))
+        .mockRejectedValueOnce(new Error("error sending request for url (https://example.invalid)"))
+        .mockResolvedValue({ currentVersion: "0.2.9", version: "0.2.10", close } as never);
+      const promise = checkForUpdate();
+      await vi.advanceTimersByTimeAsync(700);
+      await vi.advanceTimersByTimeAsync(1400);
+      const info = await promise;
+      expect(info?.version).toBe("0.2.10");
+      expect(mockedCheck).toHaveBeenCalledTimes(3);
+      expect(close).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("连续失败后提示检查网络或代理并保留原始错误", async () => {
+    vi.useFakeTimers();
+    try {
+      mockedCheck.mockRejectedValue(new Error("error sending request for url (https://example.invalid)"));
+      const promise = checkForUpdate();
+      promise.catch(() => {});
+      await vi.advanceTimersByTimeAsync(700);
+      await vi.advanceTimersByTimeAsync(1400);
+      await expect(promise).rejects.toThrow("无法连接 GitHub 更新服务器");
+      expect(mockedCheck).toHaveBeenCalledTimes(3);
+      expect(formatUpdateError(new Error("permission denied"))).toBe("permission denied");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("下载安装时汇报进度并重启应用", async () => {

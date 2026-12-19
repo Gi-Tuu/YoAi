@@ -26,6 +26,36 @@ export type UpdateProgress = {
 
 const AUTO_CHECK_KEY = "yoai-update-auto-check";
 const SKIP_VERSION_KEY = "yoai-update-skip-version";
+const CHECK_TIMEOUT_MS = 15000;
+const CHECK_ATTEMPTS = 3;
+const RETRY_DELAY_MS = 700;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 把 GitHub/代理链路错误转成用户能看懂的提示，同时保留原始错误便于排查。 */
+export function formatUpdateError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  if (/error sending request|timed out|timeout|connect|dns|tls|network|failed to fetch/i.test(raw)) {
+    return `无法连接 GitHub 更新服务器，请检查网络或代理后重试（${raw}）`;
+  }
+  return raw;
+}
+
+/** 检查更新请求可能因代理抖动或 GitHub 慢响应失败，自动重试后再报错。 */
+async function checkWithRetry() {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= CHECK_ATTEMPTS; attempt += 1) {
+    try {
+      return await check({ timeout: CHECK_TIMEOUT_MS });
+    } catch (error) {
+      lastError = error;
+      if (attempt < CHECK_ATTEMPTS) await delay(RETRY_DELAY_MS * attempt);
+    }
+  }
+  throw new Error(formatUpdateError(lastError));
+}
 
 /** 是否在启动后自动静默检查更新（默认开）。 */
 export function readAutoCheckUpdate(): boolean {
@@ -59,7 +89,7 @@ export function writeSkippedUpdateVersion(version: string): void {
 
 /** 检查更新；没有新版本返回 null。 */
 export async function checkForUpdate(): Promise<UpdateInfo | null> {
-  const update = await check({ timeout: 15000 });
+  const update = await checkWithRetry();
   if (!update) return null;
   const info: UpdateInfo = {
     currentVersion: update.currentVersion,
@@ -75,7 +105,7 @@ export async function checkForUpdate(): Promise<UpdateInfo | null> {
 export async function downloadAndInstallUpdate(
   onProgress?: (progress: UpdateProgress) => void,
 ): Promise<void> {
-  const update = await check({ timeout: 15000 });
+  const update = await checkWithRetry();
   if (!update) throw new Error("当前已经是最新版本");
   let total = 0;
   let received = 0;
@@ -105,7 +135,7 @@ export async function downloadAndInstallUpdate(
   } catch (error) {
     // 下载/安装失败或被取消：撤销 pending，避免下次正常启动被误判为「更新启动失败」。
     await invoke("update_guard_cancel").catch(() => {});
-    throw error;
+    throw new Error(formatUpdateError(error));
   } finally {
     await update.close().catch(() => {});
   }
