@@ -1,0 +1,476 @@
+{
+  "summary": {
+    "model": "deepseek/deepseek-v4.1-flash-1214-free",
+    "vision_configured": false,
+    "timestamp": "2026-12-19 22:29:07",
+    "total": 3,
+    "ran": 3,
+    "ok_count": 3,
+    "verify_pass": 3,
+    "total_tokens": 37686,
+    "total_calls": 10,
+    "total_elapsed_s": 271.7
+  },
+  "results": [
+    {
+      "name": "notepad_save",
+      "goal": "在记事本里输入文字：YoAi真实基准 2026 ，然后保存到文件 C:\\Users\\sheng\\AppData\\Local\\Temp\\yoai_bench\\save\\notepad.txt（另存为对话框可清空文件名框后输入完整路径）",
+      "ok": true,
+      "elapsed_s": 90.52,
+      "reported_elapsed_s": 90.52,
+      "steps": 4,
+      "summary": "已在记事本输入“YoAi真实基准 2026”并保存到指定文件 notepad.txt。",
+      "error": "",
+      "perception": {
+        "mode": "ondemand",
+        "source": "default",
+        "needs_vision": false,
+        "vision_attachments": 0,
+        "monitor": false,
+        "monitor_interval_s": null,
+        "monitor_error": "",
+        "hits": []
+      },
+      "usage": {
+        "calls": 4,
+        "prompt_tokens": 13477,
+        "completion_tokens": 762,
+        "total_tokens": 14239,
+        "cached_tokens": 0,
+        "reasoning_tokens": 397
+      },
+      "actions": [
+        "press",
+        "wait",
+        "type",
+        "press",
+        "wait",
+        "click",
+        "type",
+        "wait",
+        "press",
+        "wait",
+        "click",
+        "press",
+        "type",
+        "wait",
+        "click",
+        "wait"
+      ],
+      "batches": [
+        {
+          "actions": [
+            {
+              "tool": "click",
+              "ref": "e44"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.3
+            },
+            {
+              "tool": "drag",
+              "x": 750,
+              "y": 950,
+              "x2": 1950,
+              "y2": 950,
+              "coord": "screen"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.5
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 4,
+            "total": 4
+          }
+        },
+        {
+          "actions": [
+            {
+              "tool": "activate_window",
+              "title": "画图"
+            },
+            {
+              "tool": "wait_until",
+              "condition": "window",
+              "title": "画图",
+              "timeout_s": 5
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.5
+            },
+            {
+              "tool": "drag",
+              "x": 800,
+              "y": 1000,
+              "x2": 1900,
+              "y2": 1000,
+              "coord": "screen"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.8
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 5,
+            "total": 5
+          }
+        }
+      ],
+      "step_details": [
+        {
+          "step": 1,
+          "thought": "当前前台是 WorkBuddy，需先用 Win+R 打开记事本。",
+          "actions": 5,
+          "done": false,
+          "ok": true,
+          "executed": 5,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.13349,
+            "settled": true,
+            "fg_changed": true,
+            "fg_title": "无标题 - Notepad",
+            "change_event": null
+          }
+        },
+        {
+          "step": 2,
+          "thought": "记事本已打开，点击编辑区输入文字，然后按 Ctrl+S 保存。",
+          "actions": 5,
+          "done": false,
+          "ok": true,
+          "executed": 5,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.11188,
+            "settled": true,
+            "fg_changed": true,
+            "fg_title": "另存为",
+            "change_event": null
+          }
+        },
+        {
+          "step": 3,
+          "thought": "另存为对话框已出现，清空文件名框并输入完整路径后保存。",
+          "actions": 6,
+          "done": false,
+          "ok": true,
+          "executed": 6,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.11343,
+            "settled": true,
+            "fg_changed": true,
+            "fg_title": "notepad.txt - Notepad",
+            "change_event": null
+          }
+        },
+        {
+          "step": 4,
+          "thought": "记事本标题为 notepad.txt，内容 13 个字符，已保存成功。",
+          "actions": 0,
+          "done": true,
+          "ok": true
+        }
+      ],
+      "verify_ok": true,
+      "verify": "文件内容='YoAi真实基准 2026'"
+    },
+    {
+      "name": "calc_math",
+      "goal": "用计算器计算 123 * 456，让屏幕显示出结果",
+      "ok": true,
+      "elapsed_s": 67.32,
+      "reported_elapsed_s": 67.32,
+      "steps": 2,
+      "summary": "已用计算器计算 123 × 456，屏幕显示结果为 56,088。",
+      "error": "",
+      "perception": {
+        "mode": "ondemand",
+        "source": "default",
+        "needs_vision": true,
+        "vision_attachments": 0,
+        "monitor": false,
+        "monitor_interval_s": null,
+        "monitor_error": "",
+        "hits": []
+      },
+      "usage": {
+        "calls": 2,
+        "prompt_tokens": 5459,
+        "completion_tokens": 360,
+        "total_tokens": 5819,
+        "cached_tokens": 0,
+        "reasoning_tokens": 175
+      },
+      "actions": [
+        "click",
+        "click",
+        "click",
+        "click",
+        "click",
+        "click",
+        "click",
+        "click"
+      ],
+      "batches": [
+        {
+          "actions": [
+            {
+              "tool": "click",
+              "ref": "e44"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.3
+            },
+            {
+              "tool": "drag",
+              "x": 750,
+              "y": 950,
+              "x2": 1950,
+              "y2": 950,
+              "coord": "screen"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.5
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 4,
+            "total": 4
+          }
+        },
+        {
+          "actions": [
+            {
+              "tool": "activate_window",
+              "title": "画图"
+            },
+            {
+              "tool": "wait_until",
+              "condition": "window",
+              "title": "画图",
+              "timeout_s": 5
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.5
+            },
+            {
+              "tool": "drag",
+              "x": 800,
+              "y": 1000,
+              "x2": 1900,
+              "y2": 1000,
+              "coord": "screen"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.8
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 5,
+            "total": 5
+          }
+        }
+      ],
+      "step_details": [
+        {
+          "step": 1,
+          "thought": "计算器处于标准模式，需依次点击 1、2、3、×、4、5、6、= 完成计算。",
+          "actions": 8,
+          "done": false,
+          "ok": true,
+          "executed": 8,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.0216,
+            "settled": true,
+            "fg_changed": false,
+            "fg_title": "计算器",
+            "change_event": null
+          }
+        },
+        {
+          "step": 2,
+          "thought": "计算器显示结果为 56,088，表达式为 123 × 456=，任务已完成。",
+          "actions": 0,
+          "done": true,
+          "ok": true
+        }
+      ],
+      "verify_ok": true,
+      "verify": "界面含 56088"
+    },
+    {
+      "name": "paint_drag_line",
+      "goal": "在画图程序的白色画布上，用拖拽从左侧空白处拖到右侧空白处画一条线",
+      "ok": true,
+      "elapsed_s": 113.89,
+      "reported_elapsed_s": 113.83,
+      "steps": 4,
+      "summary": "已在画图白色画布上用直线工具从左侧拖拽到右侧，画出一条直线（撤消按钮已可用，确认已绘制）。",
+      "error": "",
+      "perception": {
+        "mode": "realtime",
+        "source": "keyword",
+        "needs_vision": true,
+        "vision_attachments": 0,
+        "monitor": true,
+        "monitor_interval_s": 0.12,
+        "monitor_error": "",
+        "hits": [
+          "拖拽",
+          "画图",
+          "画布"
+        ]
+      },
+      "usage": {
+        "calls": 4,
+        "prompt_tokens": 16258,
+        "completion_tokens": 1370,
+        "total_tokens": 17628,
+        "cached_tokens": 0,
+        "reasoning_tokens": 943
+      },
+      "actions": [
+        "click",
+        "wait",
+        "drag",
+        "wait",
+        "activate_window",
+        "wait_until",
+        "wait",
+        "drag",
+        "wait"
+      ],
+      "batches": [
+        {
+          "actions": [
+            {
+              "tool": "click",
+              "ref": "e44"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.3
+            },
+            {
+              "tool": "drag",
+              "x": 750,
+              "y": 950,
+              "x2": 1950,
+              "y2": 950,
+              "coord": "screen"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.5
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 4,
+            "total": 4
+          }
+        },
+        {
+          "actions": [
+            {
+              "tool": "activate_window",
+              "title": "画图"
+            },
+            {
+              "tool": "wait_until",
+              "condition": "window",
+              "title": "画图",
+              "timeout_s": 5
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.5
+            },
+            {
+              "tool": "drag",
+              "x": 800,
+              "y": 1000,
+              "x2": 1900,
+              "y2": 1000,
+              "coord": "screen"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.8
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 5,
+            "total": 5
+          }
+        }
+      ],
+      "step_details": [
+        {
+          "step": 1,
+          "thought": "当前是画图，先选中“直线”工具，然后在画布上从左侧空白处拖到右侧空白处画线。",
+          "actions": 4,
+          "done": false,
+          "ok": true,
+          "executed": 4,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.01775,
+            "settled": true,
+            "fg_changed": false,
+            "fg_title": "无标题 - 画图",
+            "change_event": true
+          }
+        },
+        {
+          "step": 2,
+          "thought": "直线工具已选中（出现了形状轮廓/大小），但画面变化为 0，可能拖拽未生效；再拖一次并稍作等待确认。",
+          "actions": 4,
+          "done": false
+        },
+        {
+          "step": 3,
+          "thought": "前台被 WorkBuddy 占用，先重新激活画图窗口，再在画布上拖拽画线。",
+          "actions": 5,
+          "done": false,
+          "ok": true,
+          "executed": 5,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.50386,
+            "settled": true,
+            "fg_changed": true,
+            "fg_title": "无标题 - 画图",
+            "change_event": true
+          }
+        },
+        {
+          "step": 4,
+          "thought": "画图已在前台，且工具栏出现了“撤消”按钮，说明刚才的拖拽已在画布上画出一条线；无需再操作。",
+          "actions": 0,
+          "done": true,
+          "ok": true
+        }
+      ],
+      "verify_ok": true,
+      "verify": "drag=True, mode=realtime"
+    }
+  ]
+}
