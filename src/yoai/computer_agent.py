@@ -1119,6 +1119,9 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
         reason_code = "max_steps"
     else:
         reason_code = "failed"
+    # 失败时把原因码也写进 trace 元信息，后续回放/Trace 查看不必再从 summary 猜原因。
+    if not ok and trace:
+        trace[-1].setdefault("reason_code", reason_code)
     model_stats["avg_ms"] = (
         int(round(model_stats["total_ms"] / model_stats["calls"]))
         if model_stats.get("calls") else 0
@@ -1169,23 +1172,28 @@ def computer_task(goal: str, max_steps: int = _DEFAULT_MAX_STEPS,
     会移动真实鼠标键盘并操作前台窗口，每次调用都需要用户确认；步数上限 1-30，时长上限 10-600 秒。
     急停热键 Ctrl+Alt+Q。返回 JSON：ok/summary/steps/elapsed_s/perception/trace。"""
     if not ct.IS_WINDOWS:
-        return json.dumps({"ok": False, "error": "电脑操作工具目前仅支持 Windows"}, ensure_ascii=False)
+        return json.dumps({"ok": False, "reason_code": "unsupported_platform",
+                           "error": "电脑操作工具目前仅支持 Windows"}, ensure_ascii=False)
     goal_text = str(goal or "").strip()
     if not goal_text:
-        return json.dumps({"ok": False, "error": "goal 不能为空"}, ensure_ascii=False)
+        return json.dumps({"ok": False, "reason_code": "invalid_request",
+                           "error": "goal 不能为空"}, ensure_ascii=False)
     try:
         steps_n = max(1, min(30, int(max_steps)))
         limit_s = max(10, min(600, float(time_limit_s)))
     except (TypeError, ValueError):
-        return json.dumps({"ok": False, "error": "max_steps/time_limit_s 必须是数字"}, ensure_ascii=False)
+        return json.dumps({"ok": False, "reason_code": "invalid_request",
+                           "error": "max_steps/time_limit_s 必须是数字"}, ensure_ascii=False)
     mode = str(perception or "auto").strip().lower()
     if mode not in ("auto", "ondemand", "realtime"):
-        return json.dumps({"ok": False, "error": "perception 只能是 auto / ondemand / realtime"}, ensure_ascii=False)
+        return json.dumps({"ok": False, "reason_code": "invalid_request",
+                           "error": "perception 只能是 auto / ondemand / realtime"}, ensure_ascii=False)
     try:
         result = _run_loop(goal_text, steps_n, limit_s, mode)
     except Exception as exc:  # noqa: BLE001
         _overlay_write(active=False, status="error", target=None, message=f"{type(exc).__name__}: {exc}"[:160])
-        return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False)
+        return json.dumps({"ok": False, "reason_code": "internal_error",
+                           "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False)
     return json.dumps(result, ensure_ascii=False)
 
 

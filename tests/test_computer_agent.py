@@ -181,6 +181,8 @@ def test_loop_hits_step_limit(monkeypatch):
     result = json.loads(computer_task("永不完成", max_steps=3, time_limit_s=30))
     assert result["ok"] is False and result["done"] is False
     assert "达到步数上限 3" in result["reason"] and result["steps"] == 3
+    assert result["reason_code"] == "max_steps"
+    assert result["trace"][-1]["reason_code"] == "max_steps"
 
 
 def test_loop_stops_on_emergency_stop(monkeypatch):
@@ -194,6 +196,7 @@ def test_loop_stops_on_emergency_stop(monkeypatch):
     ca.set_model_caller(lambda m: json.dumps({"thought": "点", "actions": [{"tool": "click", "x": 1, "y": 1, "coord": "screen"}], "done": False}))
     result = json.loads(computer_task("x", max_steps=5, time_limit_s=30))
     assert result["ok"] is False and result["steps"] == 1 and "急停" in result["reason"]
+    assert result["reason_code"] == "cancelled"
 
 
 def test_loop_fail_flag_and_model_errors(monkeypatch):
@@ -202,6 +205,7 @@ def test_loop_fail_flag_and_model_errors(monkeypatch):
     ca.set_model_caller(lambda m: json.dumps({"thought": "", "actions": [], "done": True, "fail": True, "summary": "找不到窗口"}))
     res = json.loads(computer_task("x", max_steps=3, time_limit_s=30))
     assert res["ok"] is False and res["failed"] is True and res["summary"] == "找不到窗口"
+    assert res["reason_code"] == "failed"
 
     def boom(messages):
         raise RuntimeError("gateway down")
@@ -209,6 +213,23 @@ def test_loop_fail_flag_and_model_errors(monkeypatch):
     ca.set_model_caller(boom)
     res2 = json.loads(computer_task("x", max_steps=3, time_limit_s=30))
     assert res2["ok"] is False and "模型" in res2["reason"] and res2["steps"] == 2
+    assert res2["reason_code"] == "model_error"
+
+
+def test_early_failures_include_reason_code(monkeypatch):
+    _patch_desktop(monkeypatch)
+    assert json.loads(computer_task(""))["reason_code"] == "invalid_request"
+    assert json.loads(computer_task("x", max_steps="bad"))["reason_code"] == "invalid_request"
+    assert json.loads(computer_task("x", perception="invalid"))["reason_code"] == "invalid_request"
+
+    monkeypatch.setattr(ct, "IS_WINDOWS", False)
+    assert json.loads(computer_task("x"))["reason_code"] == "unsupported_platform"
+
+    monkeypatch.setattr(ct, "IS_WINDOWS", True)
+    monkeypatch.setattr(ca, "_run_loop", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("loop exploded")))
+    res = json.loads(computer_task("x"))
+    assert res["ok"] is False and res["reason_code"] == "internal_error"
+    assert "loop exploded" in res["error"]
 
 
 def test_drops_invalid_and_excess_actions(monkeypatch):
@@ -488,6 +509,7 @@ def test_loop_stops_when_same_side_effect_action_repeats_unchanged(monkeypatch):
         {"tool": "click", "x": 9, "y": 9, "coord": "screen"}], "done": False}))
     res = json.loads(computer_task("x", max_steps=6, time_limit_s=30))
     assert res["ok"] is False and "疑似卡住" in res["reason"]
+    assert res["reason_code"] == "stuck" and res["trace"][-1]["reason_code"] == "stuck"
     assert res["steps"] == 3 and len(batches) == 2  # 第 3 轮识别为重复后不再执行
 
 

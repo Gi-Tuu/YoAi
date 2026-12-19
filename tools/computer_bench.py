@@ -335,6 +335,9 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001
             setup_ok = False
             row["setup_error"] = str(exc)
+        if not setup_ok:
+            row["reason_code"] = "setup_error"
+            row["reason"] = row.get("setup_error", "")
         if setup_ok:
             recorded.clear()
             batches.clear()
@@ -350,6 +353,10 @@ def main() -> int:
                 res = {"ok": False, "error": raw[:500]}
             row.update({
                 "ok": bool(res.get("ok")),
+                "done": bool(res.get("done")),
+                "failed": bool(res.get("failed")),
+                "reason_code": str(res.get("reason_code") or ("done" if res.get("ok") else "unknown")),
+                "reason": str(res.get("reason") or "")[:300],
                 "elapsed_s": elapsed,
                 "reported_elapsed_s": res.get("elapsed_s"),
                 "steps": res.get("steps"),
@@ -386,6 +393,10 @@ def main() -> int:
 
     # 汇总
     ran = [r for r in results if "verify_ok" in r]
+    reason_codes: dict[str, int] = {}
+    for r in results:
+        code = str(r.get("reason_code") or "unknown")
+        reason_codes[code] = reason_codes.get(code, 0) + 1
     summary = {
         "model": os.environ.get("YOAI_MODEL", ""),
         "vision_configured": all(os.environ.get(k) for k in
@@ -395,6 +406,7 @@ def main() -> int:
         "ran": len(ran),
         "ok_count": sum(1 for r in ran if r.get("ok")),
         "verify_pass": sum(1 for r in ran if r.get("verify_ok")),
+        "reason_codes": reason_codes,
         "total_tokens": sum(int((r.get("usage") or {}).get("total_tokens", 0)) for r in ran),
         "total_calls": sum(int((r.get("usage") or {}).get("calls", 0)) for r in ran),
         "total_elapsed_s": round(sum(float(r.get("elapsed_s", 0)) for r in ran), 1),
