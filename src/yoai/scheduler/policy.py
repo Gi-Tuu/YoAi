@@ -25,6 +25,8 @@ READ_ONLY_TOOLS = frozenset({
 # 记忆 / 目标内部写（只改 YoAi 自己的状态，不碰用户文件和系统）
 MEMORY_WRITE_TOOLS = frozenset({
     "remember_event", "remember_fact", "create_goal", "complete_goal",
+    # 只写定时任务专属产物目录（<data_dir>/scheduler/artifacts），用于随 IM 通知发回
+    "schedule_write_artifact",
 })
 
 # 永远不允许无人值守——即使用户在 allowed_tools 里勾了也不放行

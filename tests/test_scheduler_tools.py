@@ -20,7 +20,7 @@ from yoai.scheduler.host import SchedulerHost  # noqa: E402
 from yoai.scheduler.models import SchedulerError  # noqa: E402
 from yoai.scheduler.policy import UnattendedGate  # noqa: E402
 from yoai.scheduler.tools import (  # noqa: E402
-    MAX_AGENT_JOBS, READONLY_SCHEDULE_TOOLS, WRITE_SCHEDULE_TOOLS,
+    ARTIFACT_SCHEDULE_TOOLS, MAX_AGENT_JOBS, READONLY_SCHEDULE_TOOLS, WRITE_SCHEDULE_TOOLS,
     build_trigger, parse_weekdays, schedule_tool_functions,
 )
 
@@ -245,7 +245,7 @@ def test_specs_build_with_core(tmp_path):
     host, _tools, _sent = make(tmp_path)
     specs = host.tool_specs()
     names = {s.name for s in specs}
-    assert names == set(READONLY_SCHEDULE_TOOLS) | set(WRITE_SCHEDULE_TOOLS)
+    assert names == set(READONLY_SCHEDULE_TOOLS) | set(WRITE_SCHEDULE_TOOLS) | set(ARTIFACT_SCHEDULE_TOOLS)
     create = next(s for s in specs if s.name == "schedule_create")
     assert "不依赖当前对话" in (create.description or "")
 

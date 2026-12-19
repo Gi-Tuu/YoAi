@@ -312,9 +312,10 @@ class _FakeChannel(BaseChannel):
 
     def __init__(self, platform, config):
         super().__init__(platform, config)
+        self.interactive = platform == "telegram"
         if platform == "telegram":
-            self.interactive = True
             self.username = "yoai_bot"
+        self.buttons = []
 
     def start(self, on_message=None, on_action=None):
         self.on_message, self.on_action = on_message, on_action
@@ -326,6 +327,8 @@ class _FakeChannel(BaseChannel):
 
     def send_text(self, chat_id, text, *, buttons=None, reply_to=""):
         self.sent.append((chat_id, text))
+        if buttons is not None:
+            self.buttons.append(buttons)
         return f"m{len(self.sent)}"
 
     def send_approval(self, chat_id, text, token):
@@ -764,6 +767,202 @@ def test_host_config_commands_and_test_platform(tmp_path):
         assert state["platforms"]["discord"]["enabled"] is False
         await host.shutdown()
     asyncio.run(main())
+
+
+# ---------------------------------------------------------------------------
+# 定时 / 事件任务 ↔ IM 通道
+# ---------------------------------------------------------------------------
+
+def test_parse_schedule_command_formats():
+    from datetime import datetime, timezone
+    from yoai.scheduler.im_commands import parse_schedule_command
+    from yoai.scheduler.models import SchedulerError
+    tr, prompt = parse_schedule_command("daily 09:00 汇总今天的目标")
+    assert tr.kind == "daily" and tr.time == "09:00" and prompt == "汇总今天的目标"
+    tr, prompt = parse_schedule_command("every 30m 检查服务")
+    assert tr.kind == "interval" and tr.every_s == 1800 and prompt == "检查服务"
+    tr, prompt = parse_schedule_command("every 2h 写周报")
+    assert tr.every_s == 7200
+    tr, prompt = parse_schedule_command("cron 30 9 * * 1-5 整理本周工作")
+    assert tr.kind == "cron" and tr.expr == "30 9 * * 1-5" and prompt == "整理本周工作"
+    tr, prompt = parse_schedule_command("once 2030-01-02 09:00 提醒我交作业")
+    assert tr.kind == "once" and prompt == "提醒我交作业"
+    assert datetime.fromisoformat(tr.at).year == 2030
+    tr, prompt = parse_schedule_command("weekly 一,三,五@08:30 做计划")
+    assert tr.kind == "weekly" and tr.weekdays == [0, 2, 4] and tr.time == "08:30"
+    with pytest.raises(SchedulerError):
+        parse_schedule_command("every 1m 太快")
+    with pytest.raises(SchedulerError):
+        parse_schedule_command("daily 9点 中文时间")
+    with pytest.raises(SchedulerError):
+        parse_schedule_command("daily 09:00")
+
+
+def test_host_schedule_commands_and_retry_action(tmp_path):
+    _config_file(tmp_path)
+
+    async def main():
+        from datetime import datetime, timezone
+        from yoai.scheduler.engine import SchedulerEngine
+        from yoai.scheduler.models import RunResult
+        from yoai.scheduler.store import SchedulerStore
+
+        host, sessions, events, _h = _make_host(tmp_path)
+        store = SchedulerStore(tmp_path / "scheduler")
+        ran: list[tuple[str, str]] = []
+        state_pushes = []
+
+        async def runner(job, record, prompt):
+            ran.append((job.id, prompt))
+            return RunResult(ok=True, summary="做完了")
+
+        async def push_state():
+            state_pushes.append(1)
+
+        engine = SchedulerEngine(
+            store, runner, clock=lambda: datetime(2026, 12, 20, 0, 0, tzinfo=timezone.utc))
+        host.scheduler = SimpleNamespace(engine=engine, store=store, push_state=push_state)
+        await host.start()
+        ch = host._channels["telegram"]
+        await host.handle_inbound(_msg("/schedule daily 09:00 汇总今天的目标"))
+        jobs = store.list_jobs()
+        assert len(jobs) == 1
+        job = jobs[0]
+        assert job.created_by == "im" and job.notify_targets == ["telegram:-1001"]
+        assert job.notify_on == ["ok", "failed"]
+        assert "已创建定时任务" in ch.sent[-1][1] and job.id in ch.sent[-1][1]
+        await host.handle_inbound(_msg("/jobs"))
+        assert job.id in ch.sent[-1][1] and "汇总今天的目标" in ch.sent[-1][1]
+        await host.handle_inbound(_msg(f"/job off {job.id}"))
+        assert store.get(job.id).enabled is False and "已暂停" in ch.sent[-1][1]
+        await host.handle_inbound(_msg(f"/job on {job.id}"))
+        assert store.get(job.id).enabled is True and "已恢复" in ch.sent[-1][1]
+        # /schedule 解析失败不建任务
+        await host.handle_inbound(_msg("/schedule daily 25:00 错误"))
+        assert "没有创建" in ch.sent[-1][1] and len(store.list_jobs()) == 1
+        # /retry 指令立即运行
+        await host.handle_inbound(_msg(f"/retry {job.id}"))
+        assert await _wait(lambda: len(ran) == 1)
+        assert ran[0][1] == "汇总今天的目标" and "已重新开始运行" in ch.sent[-1][1]
+        # 失败通知内联按钮回调重试（未授权用户无效）
+        ran.clear()
+        await host.handle_action(ChannelAction(
+            platform="telegram", token="", approved=True, user_id="666",
+            kind="retry", value=job.id, chat_id="-1001"))
+        await asyncio.sleep(0.05)
+        assert ran == []
+        await host.handle_action(ChannelAction(
+            platform="telegram", token="", approved=True, user_id="42",
+            kind="retry", value=job.id, chat_id="-1001"))
+        assert await _wait(lambda: len(ran) == 1)
+        # /task 与直接发消息一样执行
+        await host.handle_inbound(_msg("/task 帮我查天气"))
+        assert await _wait(lambda: not host._chat_tasks)
+        assert any("答复：[消息通道 · Telegram]" in t and "帮我查天气" in t for _c, t in ch.sent)
+        await host.handle_inbound(_msg(f"/job delete {job.id}"))
+        assert store.get(job.id) is None and "已删除" in ch.sent[-1][1]
+        assert state_pushes
+        await host.shutdown()
+    asyncio.run(main())
+
+
+def test_host_push_targets_files_and_retry_button(tmp_path):
+    _config_file(tmp_path)
+    note = tmp_path / "note.txt"
+    note.write_text("这是一份文本产物", encoding="utf-8")
+
+    async def main():
+        host, _sessions, _events, _h = _make_host(tmp_path)
+        await host.start()
+        tg = host._channels["telegram"]
+        fs = host._channels["feishu"]
+        opts = {o["id"]: o for o in host.notify_target_options()}
+        assert {"all", "telegram:99", "feishu"} <= set(opts)
+        assert opts["telegram:99"]["ready"] and opts["feishu"]["ready"]
+        # 纯文本推送：Telegram 带重试按钮，群机器人不带
+        res = await host.push({
+            "targets": ["telegram:99", "feishu"], "text": "❌ 定时任务失败「周报」",
+            "files": [{"name": "note.txt", "path": str(note)}], "retry_job_id": "job123",
+        })
+        assert all(r["ok"] for r in res)
+        tg_text = [t for cid, t in tg.sent if cid == "99"][-1]
+        fs_text = fs.sent[-1][1]
+        assert "定时任务失败" in tg_text and "这是一份文本产物" in tg_text
+        assert "这是一份文本产物" in fs_text
+        assert tg.buttons and tg.buttons[-1][0][0]["callback_data"] == "jbr:job123"
+        assert not fs.buttons
+        # 不支持文件的目标失败 / 未连接目标返回错误
+        res2 = await host.push({"targets": ["discord"], "text": "hello"})
+        assert res2 and res2[0]["ok"] is False and "未启用" in res2[0]["error"]
+        await host.shutdown()
+    asyncio.run(main())
+
+
+def test_telegram_discord_wecom_send_files(monkeypatch, tmp_path):
+    note = tmp_path / "报告.md"
+    note.write_text("# 报告\n内容", encoding="utf-8")
+
+    # Telegram sendDocument multipart
+    tg_calls = []
+
+    def tg_post(url, fields=None, files=None, *, timeout=30):
+        tg_calls.append((url, fields, files))
+        return 200, json.dumps({"ok": True, "result": {"message_id": 1}})
+
+    monkeypatch.setattr("yoai.channels.telegram.post_multipart", tg_post)
+    tg = TelegramChannel("telegram", {"enabled": True, "bot_token": TG_TOKEN})
+    sent, err = tg.send_files("42", [str(note)], caption="产物")
+    assert sent == 1 and err == ""
+    url, fields, files = tg_calls[-1]
+    assert url.endswith("/sendDocument") and fields["chat_id"] == "42" and fields["caption"] == "产物"
+    assert files["document"][0] == "报告.md" and files["document"][1].startswith(b"# ")
+
+    # Discord webhook multipart
+    dc_calls = []
+
+    def dc_post(url, fields=None, files=None, *, timeout=30):
+        dc_calls.append((url, fields, files))
+        return 204, ""
+
+    monkeypatch.setattr("yoai.channels.webhook.post_multipart", dc_post)
+    dc = DiscordWebhookChannel("discord", {"enabled": True, "webhook_url": DISCORD_URL})
+    sent, err = dc.send_files("", [str(note)], caption="完成")
+    assert sent == 1 and err == ""
+    _url, fields, files = dc_calls[-1]
+    payload = json.loads(fields["payload_json"])
+    assert payload["attachments"][0]["filename"] == "报告.md" and payload["content"] == "完成"
+    assert files["files[0]"][0] == "报告.md"
+
+    # 企微：upload_media → send file
+    wc_upload = []
+    wc_send = []
+
+    def wc_post_multi(url, fields=None, files=None, *, timeout=30):
+        wc_upload.append((url, files))
+        return 200, json.dumps({"errcode": 0, "media_id": "m123"})
+
+    def wc_post_json(url, payload=None, *, timeout=15):
+        wc_send.append(payload)
+        return 200, json.dumps({"errcode": 0})
+
+    monkeypatch.setattr("yoai.channels.webhook.post_multipart", wc_post_multi)
+    monkeypatch.setattr("yoai.channels.webhook.post_json", wc_post_json)
+    wc = WecomBotChannel("wecom", {"enabled": True, "webhook_url": WECOM_URL})
+    sent, err = wc.send_files("", [str(note)])
+    assert sent == 1 and err == ""
+    assert "upload_media" in wc_upload[-1][0] and "key=abc" in wc_upload[-1][0]
+    assert wc_send[-1] == {"msgtype": "file", "file": {"media_id": "m123"}}
+
+    # Telegram 回调解析重试按钮
+    tg2 = _FakeTelegram({"enabled": True, "bot_token": TG_TOKEN})
+    actions = []
+    tg2._on_action = actions.append
+    tg2._dispatch({"update_id": 9, "callback_query": {
+        "id": "cb9", "data": "jbr:job123", "from": {"id": 42},
+        "message": {"message_id": 1, "chat": {"id": 42, "type": "private"}},
+    }})
+    assert actions and actions[0].kind == "retry" and actions[0].value == "job123"
+    assert actions[0].user_id == "42"
 
 
 # ---------------------------------------------------------------------------

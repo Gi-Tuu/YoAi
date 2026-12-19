@@ -39,6 +39,7 @@ _WEEK_ALIASES = {"工作日": [0, 1, 2, 3, 4], "周末": [5, 6], "每天": list(
 
 READONLY_SCHEDULE_TOOLS = ("schedule_list", "schedule_runs")
 WRITE_SCHEDULE_TOOLS = ("schedule_create", "schedule_cancel", "schedule_toggle", "schedule_run_now")
+ARTIFACT_SCHEDULE_TOOLS = ("schedule_write_artifact",)   # 无人值守允许：只写定时任务专属产物目录
 
 
 # ---------------- 解析辅助 ----------------
@@ -138,6 +139,7 @@ def _job_view(job: Job, running: bool = False) -> dict[str, Any]:
         "prompt": job.prompt if len(job.prompt) <= 120 else job.prompt[:120] + "…",
         **({"disabled_reason": job.disabled_reason} if job.disabled_reason else {}),
         **({"active_hours": job.active_hours} if job.active_hours else {}),
+        **({"notify_targets": job.notify_targets} if job.notify_targets else {}),
     }
 
 
@@ -174,7 +176,7 @@ def schedule_tool_functions(host: Any) -> dict[str, Callable[..., str]]:
 
     def schedule_create(name: str, prompt: str, when: str = "", in_minutes: float = 0,
                         every_minutes: float = 0, daily_at: str = "", weekly: str = "",
-                        cron: str = "", active_hours: str = "") -> str:
+                        cron: str = "", active_hours: str = "", notify: str = "") -> str:
         """创建一个定时任务：prompt 必须写成不依赖当前对话的完整指令；到点后自动执行，结果放在「⏰ 定时任务」会话。
 
         时间**只填一种**：
@@ -185,10 +187,14 @@ def schedule_tool_functions(host: Any) -> dict[str, Callable[..., str]]:
         - weekly："星期@HH:MM"，星期写 一,三,五 / 1-5 / 工作日 / 周末（0=周一 … 6=周日）；
         - cron：5 段 cron 表达式（需要 croniter）。
         active_hours 可选，如 "08:00-23:00"，时间窗外不执行。
+        notify 可选：结果推送到 IM 的目标，逗号分隔；"all" 表示全部已启用的消息通道，
+        也可写具体目标如 "telegram:12345"、"feishu"、"wecom"、"dingtalk"、"discord"。
+        用户没要求推送 IM 就不要填；只在定时任务页配置过通道后才能推送成功。
 
         prompt 要写成**不依赖当前对话的完整指令**——执行时是一个新的会话，看不到现在的聊天。
         例如写"提醒用户：今晚 8 点和男朋友吃饭"，而不是"提醒我那件事"。
-        定时运行时没人在场，只能用只读和记忆类工具；需要执行命令、改文件、删除记忆的事做不了。"""
+        定时运行时没人在场，只能用只读、记忆和产物写入工具（schedule_write_artifact 可生成报告文件并随通知发送）；
+        需要执行命令、改用户文件、删除记忆的事做不了。"""
         agent_jobs = [j for j in store.list_jobs() if j.created_by == "agent"]
         if len(agent_jobs) >= MAX_AGENT_JOBS:
             return f"已经有 {len(agent_jobs)} 个由对话创建的任务，超过上限 {MAX_AGENT_JOBS}，请先取消一些。"
@@ -201,14 +207,18 @@ def schedule_tool_functions(host: Any) -> dict[str, Callable[..., str]]:
                         and existing.trigger.to_dict() == trigger.to_dict()):
                     return (f"已有完全相同的任务「{existing.name}」（id {existing.id}），没有重复创建。"
                             f"下次运行：{_fmt(existing.next_fire_at)}")
+            targets = [s.strip() for s in str(notify or "").replace("，", ",").split(",") if s.strip()]
             job = engine.add_job(Job(name=name.strip(), prompt=prompt.strip(), trigger=trigger,
-                                     active_hours=active_hours.strip(), created_by="agent"))
+                                     active_hours=active_hours.strip(), created_by="agent",
+                                     notify_targets=targets))
         except SchedulerError as exc:
             return f"没有创建：{exc}"
         _changed()
+        push_note = (f"结果会推送到 IM（{', '.join(job.notify_targets)}），同时保存在"
+                     if job.notify_targets else "结果会出现在")
         return (f"已创建定时任务「{job.name}」（id {job.id}）：{describe(job.trigger)}，"
                 f"下次运行 {_fmt(job.next_fire_at, job.trigger.tz)}。"
-                f"结果会出现在「{SCHEDULER_SESSION_NAME}」会话。")
+                f"{push_note}「{SCHEDULER_SESSION_NAME}」会话。")
 
     def schedule_cancel(job_id: str) -> str:
         """永久删除一个定时任务（运行记录保留）。job_id 用 schedule_list 查到的准确 id；
@@ -243,6 +253,15 @@ def schedule_tool_functions(host: Any) -> dict[str, Callable[..., str]]:
         _changed()
         return f"已安排「{job.name if job else job_id}」立即运行，结果会出现在「{SCHEDULER_SESSION_NAME}」会话。"
 
+    def schedule_write_artifact(name: str, content: str) -> str:
+        """在定时任务运行中保存一份文本产物文件（报告、摘要、CSV 等），任务结束后可随 IM 通知一起发送。
+
+        Args:
+            name: 文件名，例如 "日报.md" / "data.csv"；只取文件名，不能带路径。
+            content: 文本内容（UTF-8，最大 2MB）。
+        """
+        return host.write_artifact(name, content)
+
     return {
         "schedule_list": schedule_list,
         "schedule_runs": schedule_runs,
@@ -250,6 +269,7 @@ def schedule_tool_functions(host: Any) -> dict[str, Callable[..., str]]:
         "schedule_cancel": schedule_cancel,
         "schedule_toggle": schedule_toggle,
         "schedule_run_now": schedule_run_now,
+        "schedule_write_artifact": schedule_write_artifact,
     }
 
 

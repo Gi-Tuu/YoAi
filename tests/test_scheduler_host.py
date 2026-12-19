@@ -296,13 +296,156 @@ def test_state_carries_enabled_flag(tmp_path):
         await host.push_state()
         state = [m for m in sent if m["type"] == "schedule.state"][-1]
         assert state["enabled"] is True and state["jobs"][0]["schedule_text"]
+        assert state["notify_targets"] == []
     asyncio.run(main())
+
+
+def test_run_result_pushes_job_notification_with_artifacts_and_retry(tmp_path):
+    async def main():
+        pushed: list[dict] = []
+
+        async def push(payload):
+            pushed.append(payload)
+
+        async def resolver(run_id):
+            return [{"name": "周报.md", "path": str(tmp_path / "周报.md"), "size": 128}]
+
+        targets = [{"id": "feishu", "label": "飞书群机器人", "platform": "feishu", "ready": True}]
+        host, sessions, _sent, _calls = make_host(
+            tmp_path, notify_push=push, targets_provider=lambda: targets,
+            artifact_resolver=resolver)
+        await host.start()
+        job = host.engine.add_job(Job(
+            name="周报", trigger=Trigger(kind="daily", time="09:00"), prompt="写周报",
+            notify_targets=["feishu", "telegram:99"], notify_on=["ok", "failed"],
+            notify_files=True,
+        ))
+        await host.push_state()
+        snap = [m for m in _sent if m["type"] == "schedule.state"][-1]
+        assert snap["notify_targets"] == targets
+
+        await host.engine.run_now(job.id)
+        await host.engine.wait_idle()
+        for _ in range(100):
+            if pushed:
+                break
+            await asyncio.sleep(0.01)
+        assert len(pushed) == 1
+        p = pushed[0]
+        assert p["targets"] == ["feishu", "telegram:99"] and p["retry_job_id"] == ""
+        assert "定时任务完成" in p["text"] and "周报" in p["text"] and "周报.md" in p["text"]
+        assert p["files"] and p["files"][0]["path"].endswith("周报.md")
+        rec = host.store.runs(job.id)[0]
+        assert rec.artifacts and rec.artifacts[0]["name"] == "周报.md"
+
+        # 失败时带重试入口；notify_on 不含 failed 则不推；安静结果不推
+        pushed.clear()
+        job2 = host.engine.add_job(Job(
+            name="会失败", trigger=Trigger(kind="daily", time="09:00"), prompt="失败吧",
+            notify_targets=["telegram:99"], notify_on=["failed"]))
+        agent = sessions.agent_for(host.session_id)
+        agent.script = [("error", {"message": "网关 502"}), ("done", {"final_text": "", "status": "error"})]
+        await host.engine.run_now(job2.id)
+        await host.engine.wait_idle()
+        for _ in range(100):
+            if pushed:
+                break
+            await asyncio.sleep(0.01)
+        assert pushed and pushed[0]["retry_job_id"] == job2.id
+        assert "定时任务失败" in pushed[0]["text"] and f"/retry {job2.id}" in pushed[0]["text"]
+
+        pushed.clear()
+        job3 = host.engine.add_job(Job(
+            name="只推成功", trigger=Trigger(kind="daily", time="09:00"), prompt="失败吧",
+            notify_targets=["telegram:99"], notify_on=["ok"]))
+        await host.engine.run_now(job3.id)
+        await host.engine.wait_idle()
+        await asyncio.sleep(0.05)
+        assert pushed == []
+
+        pushed.clear()
+        job4 = host.engine.add_job(Job(
+            name="安静", trigger=Trigger(kind="daily", time="09:00"), prompt="安静",
+            notify_targets=["telegram:99"], notify_on=["ok"]))
+        agent.script = [("done", {"final_text": "NO_REPLY", "status": "ok"})]
+        await host.engine.run_now(job4.id)
+        await host.engine.wait_idle()
+        await asyncio.sleep(0.05)
+        assert pushed == []
+        await host.shutdown()
+    asyncio.run(main())
+
+
+def test_schedule_artifact_tool_writes_product_during_run(tmp_path):
+    async def main():
+        from yoai.scheduler.tools import schedule_tool_functions
+        pushed: list[dict] = []
+
+        async def push(payload):
+            pushed.append(payload)
+
+        host, sessions, _sent, _calls = make_host(tmp_path, notify_push=push)
+        await host.start()
+        fn = schedule_tool_functions(host)["schedule_write_artifact"]
+        # 非运行期间拒绝
+        assert "只能在定时任务运行中使用" in fn("x.md", "nope")
+        agent = sessions.agent_for(host.session_id)
+        tool_results: list[str] = []
+
+        async def before_done():
+            tool_results.append(fn("日报.md", "# 今日日报\n一切正常"))
+            tool_results.append(fn("../非法.md", "chmod 避免穿越"))  # 只取文件名
+            tool_results.append(fn("log.txt", "second"))
+
+        agent.before_done = before_done
+        job = host.engine.add_job(Job(
+            name="写日报", trigger=Trigger(kind="daily", time="09:00"), prompt="写日报",
+            notify_targets=["feishu"], notify_on=["ok"], notify_files=True))
+        await host.engine.run_now(job.id)
+        await host.engine.wait_idle()
+        for _ in range(100):
+            if pushed:
+                break
+            await asyncio.sleep(0.01)
+        assert len(tool_results) == 3 and tool_results[0].startswith("已保存产物：")
+        rec = host.store.runs(job.id)[0]
+        names = {a["name"] for a in rec.artifacts}
+        assert {"日报.md", "非法.md", "log.txt"} <= names
+        for a in rec.artifacts:
+            assert Path(a["path"]).is_file()
+            assert str(tmp_path) in a["path"]
+        assert pushed and "日报.md" in pushed[0]["text"]
+        assert {f["name"] for f in pushed[0]["files"]} == {"日报.md", "非法.md", "log.txt"}
+        # 运行结束后不能继续写
+        assert "只能在定时任务运行中使用" in fn("later.md", "x")
+        await host.shutdown()
+    asyncio.run(main())
+
+
+def test_job_notify_target_validation():
+    base = dict(name="x", prompt="p", trigger=Trigger(kind="daily", time="09:00"))
+    from yoai.scheduler.models import SchedulerError
+    import pytest
+    bad = Job(**base, notify_targets=["qq"])
+    with pytest.raises(SchedulerError, match="未知推送平台"):
+        bad.validate()
+    bad2 = Job(**base, notify_targets=["feishu:123"])
+    with pytest.raises(SchedulerError, match="不需要"):
+        bad2.validate()
+    bad3 = Job(**base, notify_on=["always"])
+    with pytest.raises(SchedulerError, match="未知推送时机"):
+        bad3.validate()
+    good = Job(**base, notify_targets=["telegram:99", "feishu", "all"],
+               notify_on=["failed", "ok", "ok"])
+    good.validate()
+    assert good.notify_targets == ["telegram:99", "feishu", "all"]
+    assert good.notify_on == ["ok", "failed"]
 
 
 def test_disabled_message_is_read_only_and_does_not_create_dirs(tmp_path):
     empty = disabled_message(tmp_path / "nothing", "schedule.list", {})
     assert empty == {"v": 1, "type": "schedule.state", "enabled": False, "jobs": [],
-                     "session_id": "", "session_name": SCHEDULER_SESSION_NAME}
+                     "session_id": "", "session_name": SCHEDULER_SESSION_NAME, "notify_targets": []}
     assert not (tmp_path / "nothing" / "scheduler").exists()
 
     data = tmp_path / "data"

@@ -9,10 +9,11 @@ from __future__ import annotations
 import json
 import re
 import threading
+from pathlib import Path
 from typing import Any
 
 from yoai.channels.base import BaseChannel, ChannelAction, InboundMessage, chunk_text
-from yoai.channels.transport import ChannelHttpError, post_json
+from yoai.channels.transport import ChannelHttpError, post_json, post_multipart
 
 TOKEN_RE = re.compile(r"^\d{5,}:[A-Za-z0-9_-]{20,}$")
 API_BASE = "https://api.telegram.org"
@@ -33,6 +34,7 @@ def validate_token(token: str) -> str:
 
 class TelegramChannel(BaseChannel):
     interactive = True
+    supports_files = True
 
     def __init__(self, platform: str, config: dict[str, Any]) -> None:
         super().__init__("telegram", config)
@@ -175,23 +177,32 @@ class TelegramChannel(BaseChannel):
         parts = data.split(":")
         approved: bool | None = None
         token = ""
+        kind = "approval"
+        value = ""
         if len(parts) == 3 and parts[0] == CALLBACK_PREFIX and parts[2] in ("0", "1"):
             token = parts[1]
             approved = parts[2] == "1"
+        elif len(parts) == 2 and parts[0] == "jbr" and parts[1]:
+            kind = "retry"
+            value = parts[1]
+            approved = True
+        answer = ("已允许" if approved else "已拒绝") if approved is not None else "已失效"
+        if kind == "retry":
+            answer = "正在重试"
         try:
             self._api("answerCallbackQuery", {
-                "callback_query_id": cq_id,
-                "text": ("已允许" if approved else "已拒绝") if approved is not None else "已失效",
+                "callback_query_id": cq_id, "text": answer,
             }, timeout=10)
         except TelegramError:
             pass
-        if approved is None or not token:
+        if kind == "approval" and (approved is None or not token):
             return
         action = ChannelAction(
-            platform="telegram", token=token, approved=approved,
+            platform="telegram", token=token, approved=bool(approved),
             chat_id=str(chat.get("id", "") or ""),
             message_id=str(msg.get("message_id", "") or ""),
             user_id=str(sender.get("id", "") or ""),
+            kind=kind, value=value,
         )
         if self._on_action is not None:
             self._on_action(action)
@@ -253,6 +264,48 @@ class TelegramChannel(BaseChannel):
             self._api("sendChatAction", {"chat_id": chat_id, "action": "typing"}, timeout=8)
         except TelegramError:
             pass
+
+    def send_files(self, chat_id: str, paths: list[str], *,
+                   caption: str = "") -> tuple[int, str]:
+        """逐个用 sendDocument 上传；单文件上限 40MB。"""
+        sent = 0
+        last_error = ""
+        for index, raw in enumerate(paths[:5]):
+            path = Path(str(raw or ""))
+            try:
+                if not path.is_file():
+                    last_error = f"文件不存在：{path.name or raw}"
+                    continue
+                if path.stat().st_size > 40 * 1024 * 1024:
+                    last_error = f"文件超过 40MB，跳过：{path.name}"
+                    continue
+                data = path.read_bytes()
+            except OSError as exc:
+                last_error = f"读取文件失败：{exc}"
+                continue
+            fields: dict[str, str] = {"chat_id": str(chat_id)}
+            if index == 0 and caption:
+                fields["caption"] = caption[:1000]
+            url = f"{API_BASE}/bot{self._token()}/sendDocument"
+            try:
+                status, body = post_multipart(
+                    url, fields, {"document": (path.name, data, "application/octet-stream")},
+                    timeout=60)
+            except ChannelHttpError as exc:
+                last_error = str(exc)
+                continue
+            try:
+                result = json.loads(body or "{}")
+            except ValueError:
+                result = {}
+            if 200 <= status < 300 and isinstance(result, dict) and result.get("ok"):
+                sent += 1
+                self.last_error = ""
+            else:
+                desc = result.get("description") if isinstance(result, dict) else ""
+                last_error = f"Telegram sendDocument 失败：{desc or f'HTTP {status}'}"
+                self.last_error = last_error
+        return sent, last_error
 
     def test(self) -> tuple[bool, str]:
         """校验 token（getMe）；填了通知聊天 ID 则再发一条测试消息。"""

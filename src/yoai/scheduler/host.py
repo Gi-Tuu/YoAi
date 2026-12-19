@@ -50,9 +50,66 @@ CLARIFY_UNATTENDED = (
 EDITABLE_FIELDS = (
     "name", "trigger", "prompt", "enabled", "allowed_tools", "misfire", "on_interrupt",
     "timeout_s", "active_hours", "idle_only", "scratch", "skip_if_scratch_empty",
+    "notify_targets", "notify_on", "notify_files",
 )
 
 RequestHost = Callable[[str, dict[str, Any]], Awaitable[Any]]
+
+
+def _state_headline(state: str) -> str:
+    return {
+        "ok": "✅ 定时任务完成",
+        "failed": "❌ 定时任务失败",
+        "timeout": "⌛ 定时任务超时",
+        "interrupted": "⚠️ 定时任务被中断",
+    }.get(state, "⏰ 定时任务结果")
+
+
+def _reason_label(reason: str) -> str:
+    if reason == "schedule":
+        return "定时"
+    if reason == "misfire":
+        return "补跑"
+    if reason == "manual":
+        return "手动"
+    if reason == "retry_interrupted":
+        return "中断重跑"
+    if reason.startswith("event:"):
+        return f"事件 {reason[6:]}"
+    return reason
+
+
+def _fmt_size(value: Any) -> str:
+    try:
+        size = int(value)
+    except (TypeError, ValueError):
+        return ""
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f} KB"
+    return f"{size / (1024 * 1024):.1f} MB"
+
+
+def build_job_notification(job: Job, run: dict[str, Any],
+                           artifacts: list[dict[str, Any]]) -> str:
+    state = str(run.get("state") or "")
+    lines = [f"{_state_headline(state)}「{job.name}」"]
+    reason = str(run.get("reason") or "")
+    if reason:
+        lines.append(f"触发：{_reason_label(reason)}")
+    summary = str(run.get("summary") or "").strip()
+    if summary:
+        lines.extend(["", summary[:1200]])
+    if artifacts:
+        lines.extend(["", f"产物文件（{len(artifacts)}）："])
+        for item in artifacts[:10]:
+            name = str(item.get("name") or Path(str(item.get("path") or "")).name or "文件")
+            size = _fmt_size(item.get("size"))
+            lines.append(f"· {name}" + (f"（{size}）" if size else ""))
+    if state in ("failed", "timeout", "interrupted"):
+        lines.extend(["", f"重试：发送 /retry {job.id}，或在 YoAi 定时任务页点「立即运行」。"])
+    return "\n".join(lines)
 
 
 def _job_state(job: Job, *, running: bool = False, waiting: bool = False) -> dict[str, Any]:
@@ -75,7 +132,7 @@ def disabled_message(data_dir: str | Path, typ: str, cmd: dict[str, Any]) -> dic
                 "runs": [r.to_dict() for r in runs]}
     jobs = [_job_state(j) for j in store.list_jobs()] if store is not None else []
     return {"v": PROTOCOL_VERSION, "type": "schedule.state", "enabled": False, "jobs": jobs,
-            "session_id": "", "session_name": SCHEDULER_SESSION_NAME}
+            "session_id": "", "session_name": SCHEDULER_SESSION_NAME, "notify_targets": []}
 
 
 def _default_policy(allowed: set[str]) -> Any:
@@ -117,6 +174,10 @@ class SchedulerHost:
         evidence_store: Any = None,          # S5-4：EvidenceStore，或返回它的 callable
         collector_factory: Callable[[], Any] | None = None,
         fresh_context: bool | None = None,   # S5-3：None = 读 YOAI_SCHEDULER_FRESH（默认开）
+        notify_push: Callable[[dict[str, Any]], Awaitable[Any]] | None = None,
+        targets_provider: Callable[[], list[dict[str, Any]]] | None = None,
+        file_change_store: Callable[[], Any] | Any | None = None,
+        artifact_resolver: Callable[[str], list[dict[str, Any]]] | None = None,
     ) -> None:
         self.root = Path(data_dir) / "scheduler"
         self.store = SchedulerStore(self.root)
@@ -131,6 +192,13 @@ class SchedulerHost:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._evidence_store = evidence_store
         self._collector_factory = collector_factory
+        self._notify_push = notify_push
+        self._targets_provider = targets_provider
+        self._file_change_store = file_change_store
+        self._artifact_resolver = artifact_resolver
+        self._push_tasks: set[asyncio.Task] = set()
+        self._active_run: dict[str, Any] | None = None
+        self._collected_tool_artifacts: list[dict[str, Any]] = []
         if fresh_context is None:
             fresh_context = os.environ.get("YOAI_SCHEDULER_FRESH", "1").strip() != "0"
         self.fresh_context = bool(fresh_context)
@@ -189,7 +257,117 @@ class SchedulerHost:
 
     def agent_overrides(self) -> dict[str, Any]:
         """SessionManager 给专用会话建 agent 时合并的参数。"""
-        return {"channel": self.channel, "policy": self._policy_factory(allowed_set())}
+        overrides: dict[str, Any] = {
+            "channel": self.channel,
+            "policy": self._policy_factory(allowed_set()),
+        }
+        store = self._get_file_store()
+        if store is not None:
+            overrides["file_change_store"] = store
+            overrides["change_context"] = {"session_id": self.session_id}
+        return overrides
+
+    def _get_file_store(self) -> Any:
+        source = self._file_change_store
+        if source is None:
+            return None
+        if callable(source):
+            try:
+                return source()
+            except Exception:  # noqa: BLE001
+                return None
+        return source
+
+    def write_artifact(self, name: str, content: str) -> str:
+        """定时任务运行中生成文本产物，写入任务专属产物目录（其他场景拒绝）。"""
+        active = self._active_run
+        if not isinstance(active, dict) or not active.get("run_id"):
+            return "失败：schedule_write_artifact 只能在定时任务运行中使用。"
+        raw_name = Path(str(name or "artifact.txt").replace("\\", "/")).name
+        safe = "".join(ch for ch in raw_name
+                       if ch not in '<>:"/\\|?*' and ord(ch) >= 32).strip().strip(".")
+        if not safe:
+            safe = "artifact.txt"
+        if len(safe) > 120:
+            stem, dot, ext = safe.rpartition(".")
+            safe = (stem[:90] + "." + ext[:20]) if dot else safe[:120]
+        data = str(content or "")
+        if len(data.encode("utf-8")) > 2 * 1024 * 1024:
+            return "失败：单个产物内容不能超过 2MB。"
+        if len(active["files"]) >= 10:
+            return "失败：一次运行最多生成 10 个产物文件。"
+        folder = self.root / "artifacts" / str(active["job_id"]) / str(active["run_id"])
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            path = (folder / safe).resolve()
+            if folder.resolve() not in path.parents:
+                return "失败：非法文件名。"
+            path.write_text(data, encoding="utf-8")
+            size = path.stat().st_size
+        except OSError as exc:
+            return f"失败：写入产物失败：{exc}"
+        entry = {
+            "name": path.name, "path": str(path),
+            "action": "artifact", "size": size,
+        }
+        active["files"] = [f for f in active["files"] if f.get("path") != entry["path"]] + [entry]
+        return f"已保存产物：{path}（{size} 字节）。任务结束时如果推送 IM，会随通知一起发送。"
+
+    async def _collect_artifacts(self, run_id: str) -> list[dict[str, Any]]:
+        """收集本次运行写入/新建的文件，供 IM 推送与运行记录展示。"""
+        raw: list[dict[str, Any]] = []
+        if self._artifact_resolver is not None:
+            try:
+                resolved = self._artifact_resolver(run_id)
+                if inspect.isawaitable(resolved):
+                    resolved = await resolved
+                raw = list(resolved or [])
+            except Exception as exc:  # noqa: BLE001
+                self._log(f"scheduler artifact resolve failed: {exc}")
+        else:
+            store = self._get_file_store()
+            if store is not None:
+                try:
+                    records = store.load(session_id=self.session_id)
+                except Exception:  # noqa: BLE001
+                    records = []
+                for rec in records:
+                    if str(rec.get("run_id") or "") != run_id:
+                        continue
+                    if rec.get("action") not in ("create", "patch", "patch_text"):
+                        continue
+                    raw.append({
+                        "name": Path(str(rec.get("path") or "")).name,
+                        "path": str(rec.get("path") or ""),
+                        "action": str(rec.get("action") or ""),
+                        "size": rec.get("size"),
+                    })
+        raw.extend(self._collected_tool_artifacts)
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            path = str(item.get("path") or "").strip()
+            if not path or path in seen:
+                continue
+            seen.add(path)
+            name = str(item.get("name") or Path(path).name or "文件")
+            entry: dict[str, Any] = {
+                "name": name, "path": path,
+                "action": str(item.get("action") or ""),
+            }
+            if item.get("size") is not None:
+                entry["size"] = item.get("size")
+            else:
+                try:
+                    entry["size"] = Path(path).stat().st_size
+                except OSError:
+                    pass
+            out.append(entry)
+            if len(out) >= 10:
+                break
+        return out
 
     def busy(self) -> bool:
         return self.engine.any_running()
@@ -275,6 +453,12 @@ class SchedulerHost:
         name = job.name if job is not None else record.job_name
         task_text = f"[定时任务 · {name}]\n{prompt}"
         final_text, stream, status, errors = "", "", None, []
+        self._collected_tool_artifacts: list[dict[str, Any]] = []
+        self._active_run = {"job_id": record.job_id, "run_id": record.run_id, "files": []}
+        change_ctx = getattr(agent, "change_context", None)
+        if isinstance(change_ctx, dict):
+            change_ctx["session_id"] = self.session_id
+            change_ctx["run_id"] = record.run_id
         memory = getattr(getattr(agent, "core", None), "memory", None)
         window = memory if isinstance(memory, RunWindowMemory) else None
         if window is not None:
@@ -304,11 +488,18 @@ class SchedulerHost:
             self._gate = None
             if window is not None:
                 window.end()
+            if isinstance(change_ctx, dict) and change_ctx.get("run_id") == record.run_id:
+                change_ctx.pop("run_id", None)
+            active = self._active_run
+            if isinstance(active, dict) and active.get("run_id") == record.run_id:
+                self._collected_tool_artifacts = list(active.get("files") or [])
+                self._active_run = None
             try:
                 self.sessions.touch(self.session_id, delta=2)
             except Exception:  # noqa: BLE001
                 pass
         evidence_id = self._record_evidence(collector, agent, task_text, prompt) if collector else ""
+        artifacts = await self._collect_artifacts(record.run_id)
 
         text = self._clean(final_text if final_text.strip() else stream).strip()
         ok = status == "ok" and bool(text)
@@ -318,7 +509,8 @@ class SchedulerHost:
             text = f"{text}\n（错误：{'；'.join(errors)}）"
         if status is None and not errors:
             text = f"{text}（未收到完成事件）"
-        return RunResult(ok=ok, summary=text, denied_tools=list(gate.denied), evidence_id=evidence_id)
+        return RunResult(ok=ok, summary=text, denied_tools=list(gate.denied),
+                         evidence_id=evidence_id, artifacts=artifacts)
 
     # ================= 证据（S5-4） =================
     def _store(self) -> Any:
@@ -398,14 +590,65 @@ class SchedulerHost:
             await self.push_state()
         if kind == "run_finished" and payload.get("state") != "skipped":
             await self._call_history()
+        if kind in ("run_finished", "run_interrupted"):
+            self._spawn_channel_push(payload)
+
+    @staticmethod
+    def _should_notify(job: Job, state: str) -> bool:
+        if state == "ok":
+            return "ok" in job.notify_on
+        if state in ("failed", "timeout", "interrupted"):
+            return "failed" in job.notify_on
+        return False
+
+    def _spawn_channel_push(self, run: dict[str, Any]) -> None:
+        if self._notify_push is None or not run:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(self._push_job_notification(run))
+        self._push_tasks.add(task)
+        task.add_done_callback(self._push_tasks.discard)
+
+    async def _push_job_notification(self, run: dict[str, Any]) -> None:
+        job = self.store.get(str(run.get("job_id") or ""))
+        if job is None or not job.notify_targets:
+            return
+        state = str(run.get("state") or "")
+        if state == "skipped" or bool(run.get("quiet")) or not self._should_notify(job, state):
+            return
+        artifacts = list(run.get("artifacts") or []) if job.notify_files else []
+        text = build_job_notification(job, run, artifacts)
+        retry_job_id = job.id if state in ("failed", "timeout", "interrupted") else ""
+        try:
+            await self._notify_push({
+                "job_id": job.id,
+                "run_id": str(run.get("run_id") or ""),
+                "state": state,
+                "targets": list(job.notify_targets),
+                "text": text,
+                "files": [a for a in artifacts if isinstance(a, dict) and a.get("path")],
+                "retry_job_id": retry_job_id,
+            })
+        except Exception as exc:  # noqa: BLE001 - 推送失败不影响调度结果
+            self._log(f"scheduler channel push failed: {exc}")
 
     async def push_state(self) -> None:
+        targets: list[dict[str, Any]] = []
+        if self._targets_provider is not None:
+            try:
+                targets = list(self._targets_provider() or [])
+            except Exception:  # noqa: BLE001
+                targets = []
         await self._emit({
             "type": "schedule.state",
             "enabled": True,
             "jobs": self.engine.state(),
             "session_id": self.session_id,
             "session_name": SCHEDULER_SESSION_NAME,
+            "notify_targets": targets,
         })
 
     async def _ack(self, command: str, ok: bool, message: str = "") -> None:
@@ -429,6 +672,10 @@ class SchedulerHost:
         if self._remove_goal_listener is not None:
             self._remove_goal_listener()
             self._remove_goal_listener = None
+        for task in list(self._push_tasks):
+            if not task.done():
+                task.cancel()
+        self._push_tasks.clear()
         await self.engine.shutdown()
 
     # ================= 目标事件（S5-1） =================

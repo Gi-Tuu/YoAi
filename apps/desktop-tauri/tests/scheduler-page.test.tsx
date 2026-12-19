@@ -160,9 +160,46 @@ describe("表单辅助", () => {
       everyMinutes: "30", time: "09:00", weekdays: [], expr: "", event: "app_started",
       staleDays: "3", tz: "", activeHours: "08:00-23:00", idleOnly: true,
       scratch: "   ", allowedTools: "web_search， custom_tool",
+      notifyTargets: ["feishu"], notifyOn: ["ok"], notifyFiles: false,
     });
     expect(d).toMatchObject({ id: "j1", name: "名称", prompt: "内容", scratch: null,
       trigger: { kind: "interval", every_s: 1800 }, allowed_tools: ["web_search", "custom_tool"],
-      active_hours: "08:00-23:00" });
+      active_hours: "08:00-23:00", notify_targets: ["feishu"], notify_on: ["ok"],
+      notify_files: false });
+  });
+
+  it("新建表单可以选择 IM 推送目标和推送时机", async () => {
+    const save = vi.spyOn(ipc, "saveScheduleJob").mockResolvedValue();
+    render(<SchedulerPage />);
+    await feed({
+      v: 1, type: "schedule.state", enabled: true, jobs: [], session_id: "s9",
+      session_name: "⏰ 定时任务",
+      notify_targets: [
+        { id: "all", label: "全部已启用推送通道", platform: "all", ready: true },
+        { id: "feishu", label: "飞书群机器人", platform: "feishu", ready: true },
+        { id: "telegram:99", label: "Telegram · 通知聊天", platform: "telegram", ready: false },
+      ],
+    });
+    fireEvent.click(screen.getByText("＋ 新建"));
+    fireEvent.change(screen.getByLabelText("任务名称"), { target: { value: "日报" } });
+    fireEvent.change(screen.getByLabelText("任务内容"), { target: { value: "写日报" } });
+    fireEvent.click(screen.getByLabelText(/飞书群机器人/));
+    fireEvent.click(screen.getByLabelText(/失败 \/ 超时/));
+    fireEvent.click(screen.getByLabelText(/附带产物文件/));
+    fireEvent.click(screen.getByText("创建"));
+    const draft = save.mock.calls[0]![0];
+    expect(draft.notify_targets).toEqual(["feishu"]);
+    expect(draft.notify_on).toEqual(["ok"]);
+    expect(draft.notify_files).toBe(false);
+  });
+
+  it("运行记录展示产物文件名", async () => {
+    vi.spyOn(ipc, "getScheduleRuns").mockResolvedValue();
+    render(<SchedulerPage />);
+    await feed(state(true, [job()]));
+    await feed({ v: 1, type: "schedule.runs", job_id: "", runs: [
+      run({ artifacts: [{ name: "周报.md", path: "C:/data/scheduler/artifacts/x.md", size: 10 }] }),
+    ] });
+    expect(screen.getByText("产物：周报.md")).toBeTruthy();
   });
 });

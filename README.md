@@ -239,7 +239,7 @@ Core 源码不需要私有补丁。
 | 想了解 | 从这里开始 |
 |---|---|
 | 项目现在的真实状态 / 接下来做什么 | [`PROJECT-LEDGER-STATUS.md`](docs/PROJECT-LEDGER-STATUS.md) · [`PROJECT-LEDGER-PLAN.md`](docs/PROJECT-LEDGER-PLAN.md) |
-| 定时任务与事件触发 | [`SCHEDULER-PLAN.md`](docs/SCHEDULER-PLAN.md) · [`SCHEDULER-SMOKE-CHECKLIST.md`](docs/SCHEDULER-SMOKE-CHECKLIST.md) |
+| 定时任务与事件触发 | [`SCHEDULER-PLAN.md`](docs/SCHEDULER-PLAN.md) · [`SCHEDULER-IM.md`](docs/SCHEDULER-IM.md) · [`SCHEDULER-SMOKE-CHECKLIST.md`](docs/SCHEDULER-SMOKE-CHECKLIST.md) |
 | 自我进化（RSI） | [`RSI-PRODUCT-RESEARCH.md`](docs/RSI-PRODUCT-RESEARCH.md) · [`RSI-PROMOTION-PLAN.md`](docs/RSI-PROMOTION-PLAN.md) · [`RSI-TREE-V2-DESIGN.md`](docs/RSI-TREE-V2-DESIGN.md)（设计中） |
 | MCP 与技能包 | [`MCP-SUPPORT.md`](docs/MCP-SUPPORT.md) · [`SKILL-SUPPORT.md`](docs/SKILL-SUPPORT.md) |
 | 桌面端协议与构建 | [`IPC-PROTOCOL.md`](apps/desktop-tauri/docs/IPC-PROTOCOL.md) · [`WINDOWS-BUILD.md`](apps/desktop-tauri/docs/WINDOWS-BUILD.md) |

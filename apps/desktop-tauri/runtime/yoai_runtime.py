@@ -285,6 +285,48 @@ class Runtime:
             except Exception:  # noqa: BLE001
                 pass
 
+    # ---- 调度器产物收集：把本次定时运行写入的文件交给 IM 推送 ----
+    def _scheduler_artifacts(self, run_id: str) -> list[dict[str, Any]]:
+        if self.file_changes is None:
+            return []
+        data_dir = _data_dir()
+        workspace = data_dir / "workspace"
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        try:
+            records = self.file_changes.load()
+        except Exception:  # noqa: BLE001
+            return []
+        for rec in records:
+            if str(rec.get("run_id") or "") != run_id:
+                continue
+            if rec.get("action") not in ("create", "patch", "patch_text"):
+                continue
+            raw_path = str(rec.get("path") or "").strip()
+            if not raw_path:
+                continue
+            path = Path(raw_path)
+            if not path.is_absolute():
+                path = workspace / path
+            try:
+                path = path.resolve()
+                if not path.is_file():
+                    continue
+                size = path.stat().st_size
+            except OSError:
+                continue
+            key = str(path)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({
+                "name": path.name, "path": key,
+                "action": str(rec.get("action") or ""), "size": size,
+            })
+            if len(out) >= 10:
+                break
+        return out
+
     # ---- 构造 agent（复用桌面生产语义，不改内核）----
     def _ensure_agent(self) -> None:
         if self.agent is not None:
@@ -377,6 +419,16 @@ class Runtime:
         if os.environ.get("YOAI_SCHEDULER", "1").strip() != "0":
             try:
                 from yoai.scheduler.host import SchedulerHost
+
+                async def _push_scheduler_notice(payload: dict[str, Any]) -> None:
+                    host = getattr(self, "channel_host", None)
+                    if host is not None:
+                        await host.push(payload)
+
+                def _schedule_push_targets() -> list[dict[str, Any]]:
+                    host = getattr(self, "channel_host", None)
+                    return host.notify_target_options() if host is not None else []
+
                 self.scheduler = SchedulerHost(
                     data_dir, self.sessions, self.send,
                     is_busy=lambda: any(not t.done() for t in self.tasks.values()),
@@ -385,6 +437,10 @@ class Runtime:
                     on_history_changed=self._push_snapshot,
                     log=_log,
                     evidence_store=lambda: self.evidence_store,
+                    notify_push=_push_scheduler_notice,
+                    targets_provider=_schedule_push_targets,
+                    file_change_store=lambda: self.file_changes,
+                    artifact_resolver=self._scheduler_artifacts,
                 )
             except Exception as exc:  # noqa: BLE001
                 _log(f"scheduler init failed: {exc}")
@@ -409,6 +465,7 @@ class Runtime:
                 model_provider=lambda: self.model_id,
                 log=_log,
                 clean_text=_clean_channel_text,
+                scheduler=self.scheduler,
             )
         except Exception as exc:  # noqa: BLE001
             _log(f"channel host init failed: {exc}")

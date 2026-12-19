@@ -25,6 +25,10 @@ MISFIRE_RUN_ONCE = "run_once"   # 拍板（2026-11-27）：默认补跑一次
 MISFIRE_SKIP = "skip"
 MISFIRE_POLICIES = (MISFIRE_RUN_ONCE, MISFIRE_SKIP)
 ON_INTERRUPT = ("notify", "retry_once")
+# 任务结果可推送到哪些 IM 通道；目标格式：平台名 / telegram:<chat_id> / all
+NOTIFY_ON_VALUES = ("ok", "failed")
+NOTIFY_PLATFORMS = ("telegram", "feishu", "dingtalk", "wecom", "discord")
+DEFAULT_NOTIFY_ON = ("ok", "failed")
 
 MIN_INTERVAL_S = 300            # interval 下限 5 分钟，防止烧额度
 DEFAULT_TIMEOUT_S = 600         # 整个任务的硬上限（不是单次模型调用）
@@ -163,6 +167,9 @@ class Job:
     idle_only: bool = True            # 前台有任务时等待（OpenClaw idleOnly）
     scratch: str | None = None        # 私有检查清单；None=没有清单照常跑，""=清单为空
     skip_if_scratch_empty: bool = True
+    notify_targets: list[str] = field(default_factory=list)   # 结果推送到 IM：平台名 / telegram:<chat_id> / all
+    notify_on: list[str] = field(default_factory=lambda: list(DEFAULT_NOTIFY_ON))  # ok / failed(含超时/中断)
+    notify_files: bool = True          # 推送时附带产物文件（不支持的平台回退为文本摘要）
     next_fire_at: str = ""
     last_run_id: str = ""
     last_state: str = ""
@@ -186,6 +193,33 @@ class Job:
             raise SchedulerError("单次超时应在 30 秒到 6 小时之间")
         if self.active_hours and not _WINDOW_RE.match(self.active_hours):
             raise SchedulerError("执行时间窗格式应为 HH:MM-HH:MM，例如 08:00-23:00")
+        targets: list[str] = []
+        for raw in self.notify_targets or []:
+            target = str(raw or "").strip()
+            if not target:
+                continue
+            if target == "all":
+                pass
+            else:
+                platform, sep, chat_id = target.partition(":")
+                if platform not in NOTIFY_PLATFORMS:
+                    raise SchedulerError(f"未知推送平台：{platform}")
+                if platform != "telegram" and sep:
+                    raise SchedulerError(f"{platform} 群机器人不需要填写聊天 ID")
+                if platform == "telegram" and sep and not chat_id.strip():
+                    raise SchedulerError("Telegram 推送目标缺少聊天 ID")
+                if platform == "telegram" and not sep:
+                    target = "telegram"
+            if target not in targets:
+                targets.append(target)
+        if len(targets) > 20:
+            raise SchedulerError("推送目标最多 20 个")
+        self.notify_targets = targets
+        modes = [str(m).strip() for m in (self.notify_on or []) if str(m).strip()]
+        bad = [m for m in modes if m not in NOTIFY_ON_VALUES]
+        if bad:
+            raise SchedulerError(f"未知推送时机：{bad[0]}")
+        self.notify_on = [m for m in NOTIFY_ON_VALUES if m in modes]
         self.trigger.validate()
 
     def touch(self) -> None:
@@ -216,6 +250,7 @@ class RunRecord:
     quiet: bool = False               # 智能体回复 NO_REPLY：成功但不打扰
     denied_tools: list[str] = field(default_factory=list)
     evidence_id: str = ""
+    artifacts: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> RunRecord:
@@ -234,3 +269,4 @@ class RunResult:
     summary: str = ""
     denied_tools: list[str] = field(default_factory=list)
     evidence_id: str = ""
+    artifacts: list[dict[str, Any]] = field(default_factory=list)

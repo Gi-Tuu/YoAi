@@ -1007,6 +1007,17 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 }
 .sched-advanced summary { cursor: pointer; font-size: var(--fs-note); color: var(--dim); }
 .sched-hint { margin: 0; font-size: var(--fs-cap); color: var(--weak); }
+.sched-notify {
+  border-top: 1px solid var(--rule); padding-top: var(--sp-2);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.sched-notify-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--sp-2); flex-wrap: wrap; }
+.sched-notify-head b { font-size: var(--fs-note); color: var(--ink); }
+.sched-notify-head small { font-size: var(--fs-cap); color: var(--weak); }
+.sched-targets { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.sched-targets label.sched-check small { color: var(--weak); }
+.sched-notify-when { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: var(--fs-note); color: var(--dim); }
+.sched-artifacts { margin-top: 4px; font-size: var(--fs-cap); color: var(--accent); }
 .sched-runs { list-style: none; margin: 0 0 var(--sp-3); padding: 0; }
 .sched-runs li { border-top: 1px solid var(--rule); padding: 6px 0; font-size: var(--fs-note); }
 .sched-run-head { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }

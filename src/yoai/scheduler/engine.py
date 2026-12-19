@@ -485,6 +485,7 @@ class SchedulerEngine:
                 record.quiet = bool(result.ok and is_quiet(record.summary))
                 record.denied_tools = list(result.denied_tools)
                 record.evidence_id = result.evidence_id
+                record.artifacts = list(getattr(result, "artifacts", []) or [])[:10]
             except asyncio.CancelledError:
                 if job_id in self._user_cancelled:
                     self._user_cancelled.discard(job_id)

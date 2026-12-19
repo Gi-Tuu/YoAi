@@ -687,6 +687,9 @@ export interface ScheduleJob {
   idle_only: boolean;
   scratch: string | null;
   skip_if_scratch_empty: boolean;
+  notify_targets?: string[];
+  notify_on?: ("ok" | "failed")[];
+  notify_files?: boolean;
   next_fire_at: string;
   last_run_id: string;
   last_state: ScheduleRunState | "";
@@ -703,7 +706,22 @@ export interface ScheduleJob {
 /** 新建 / 编辑时发给 runtime 的字段（runtime 只合并可编辑字段）。 */
 export type ScheduleJobDraft = Partial<Pick<ScheduleJob,
   "id" | "name" | "trigger" | "prompt" | "enabled" | "allowed_tools" | "misfire" | "on_interrupt"
-  | "timeout_s" | "active_hours" | "idle_only" | "scratch" | "skip_if_scratch_empty">>;
+  | "timeout_s" | "active_hours" | "idle_only" | "scratch" | "skip_if_scratch_empty"
+  | "notify_targets" | "notify_on" | "notify_files">>;
+
+export interface ScheduleNotifyTarget {
+  id: string;
+  label: string;
+  platform: string;
+  ready: boolean;
+}
+
+export interface ScheduleArtifact {
+  name: string;
+  path: string;
+  action?: string;
+  size?: number;
+}
 
 export interface ScheduleRun {
   run_id: string;
@@ -717,6 +735,7 @@ export interface ScheduleRun {
   quiet: boolean;
   denied_tools: string[];
   evidence_id: string;
+  artifacts?: ScheduleArtifact[];
 }
 
 export interface ScheduleStateMsg extends BaseMsg {
@@ -725,6 +744,7 @@ export interface ScheduleStateMsg extends BaseMsg {
   jobs: ScheduleJob[];
   session_id: string;
   session_name: string;
+  notify_targets?: ScheduleNotifyTarget[];
 }
 
 export interface ScheduleAckMsg extends BaseMsg {

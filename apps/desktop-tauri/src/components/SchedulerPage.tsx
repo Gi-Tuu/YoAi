@@ -5,8 +5,8 @@ import { ipc } from "../lib/ipc";
 import { Collapse } from "./Collapse";
 import { Notice } from "./Notice";
 import type {
-  ScheduleJob, ScheduleJobDraft, ScheduleRun, ScheduleRunState, ScheduleTrigger,
-  ScheduleTriggerKind,
+  ScheduleJob, ScheduleJobDraft, ScheduleNotifyTarget, ScheduleRun, ScheduleRunState,
+  ScheduleTrigger, ScheduleTriggerKind,
 } from "../types/ipc";
 
 const WEEK = ["一", "二", "三", "四", "五", "六", "日"];
@@ -87,6 +87,9 @@ interface FormState {
   idleOnly: boolean;
   scratch: string;
   allowedTools: string;
+  notifyTargets: string[];
+  notifyOn: ("ok" | "failed")[];
+  notifyFiles: boolean;
 }
 
 function emptyForm(): FormState {
@@ -94,6 +97,7 @@ function emptyForm(): FormState {
     id: "", name: "", prompt: "", enabled: true, kind: "daily", at: "", everyMinutes: "30",
     time: "09:00", weekdays: [0, 1, 2, 3, 4], expr: "", event: "app_started", staleDays: "3",
     tz: "", activeHours: "", idleOnly: true, scratch: "", allowedTools: "",
+    notifyTargets: [], notifyOn: ["ok", "failed"], notifyFiles: true,
   };
 }
 
@@ -106,6 +110,9 @@ function formFromJob(job: ScheduleJob): FormState {
     event: t.event || "app_started", staleDays: String((t.params?.days as number | undefined) ?? 3),
     tz: t.tz ?? "", activeHours: job.active_hours, idleOnly: job.idle_only,
     scratch: job.scratch ?? "", allowedTools: job.allowed_tools.join(", "),
+    notifyTargets: [...(job.notify_targets ?? [])],
+    notifyOn: [...(job.notify_on ?? ["ok", "failed"])],
+    notifyFiles: job.notify_files ?? true,
   };
 }
 
@@ -128,13 +135,16 @@ export function draftFromForm(f: FormState): ScheduleJobDraft {
     // 清单留空 = 没有清单（照常运行）；有内容才作为检查清单附在任务后面
     scratch: f.scratch.trim() ? f.scratch : null,
     allowed_tools: f.allowedTools.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean),
+    notify_targets: [...f.notifyTargets],
+    notify_on: [...f.notifyOn],
+    notify_files: f.notifyFiles,
   };
   if (f.id) draft.id = f.id;
   return draft;
 }
 
-function JobForm({ initial, readOnly, onSave, onCancel }: {
-  initial: FormState; readOnly: boolean;
+function JobForm({ initial, readOnly, notifyTargets, onSave, onCancel }: {
+  initial: FormState; readOnly: boolean; notifyTargets: ScheduleNotifyTarget[];
   onSave: (draft: ScheduleJobDraft) => void; onCancel: () => void;
 }) {
   const [phrase,setPhrase]=useState("");
@@ -161,6 +171,15 @@ function JobForm({ initial, readOnly, onSave, onCancel }: {
     setF((prev) => ({ ...prev, [key]: value }));
   const toggleDay = (d: number) =>
     set("weekdays", f.weekdays.includes(d) ? f.weekdays.filter((x) => x !== d) : [...f.weekdays, d]);
+  const toggleNotifyTarget = (id: string) =>
+    set("notifyTargets", f.notifyTargets.includes(id) ? f.notifyTargets.filter((x) => x !== id) : [...f.notifyTargets, id]);
+  const toggleNotifyOn = (mode: "ok" | "failed") =>
+    set("notifyOn", f.notifyOn.includes(mode) ? f.notifyOn.filter((x) => x !== mode) : [...f.notifyOn, mode]);
+  const allTargets: ScheduleNotifyTarget[] = [
+    ...notifyTargets,
+    ...f.notifyTargets.filter((id) => !notifyTargets.some((t) => t.id === id))
+      .map((id) => ({ id, label: `${id}（当前未配置）`, platform: "", ready: false })),
+  ];
 
   return (
     <form className="sched-form" onSubmit={(e) => { e.preventDefault(); if (!readOnly) onSave(draftFromForm(f)); }}>
@@ -237,6 +256,46 @@ function JobForm({ initial, readOnly, onSave, onCancel }: {
           </div>
         )}
         {f.kind === "cron" && <p className="sched-hint">cron 表达式由后端的 croniter 解析，需要先安装 croniter。</p>}
+
+        <div className="sched-notify" aria-label="结果推送到 IM">
+          <div className="sched-notify-head">
+            <b>结果推送到 IM</b>
+            <small>可选；不选时只保存在 YoAi 会话里</small>
+          </div>
+          {allTargets.length === 0 ? (
+            <p className="sched-hint">还没有可用的消息通道。先到「设置 → 消息通道」配置并启用平台，这里就能选择推送目标。</p>
+          ) : (
+            <div className="sched-targets">
+              {allTargets.map((t) => (
+                <label key={t.id} className="sched-check" title={t.id}>
+                  <input type="checkbox" checked={f.notifyTargets.includes(t.id)}
+                         onChange={() => toggleNotifyTarget(t.id)} />
+                  {t.label}{!t.ready && <small>（未连接）</small>}
+                </label>
+              ))}
+            </div>
+          )}
+          {f.notifyTargets.length > 0 && (
+            <div className="sched-notify-when">
+              <span>推送时机</span>
+              <label className="sched-check">
+                <input type="checkbox" checked={f.notifyOn.includes("ok")}
+                       onChange={() => toggleNotifyOn("ok")} />成功时
+              </label>
+              <label className="sched-check">
+                <input type="checkbox" checked={f.notifyOn.includes("failed")}
+                       onChange={() => toggleNotifyOn("failed")} />失败 / 超时 / 中断时
+              </label>
+              <label className="sched-check">
+                <input type="checkbox" checked={f.notifyFiles}
+                       onChange={(e) => set("notifyFiles", e.target.checked)} />附带产物文件
+              </label>
+            </div>
+          )}
+          {f.notifyTargets.length > 0 && <p className="sched-hint">
+            失败通知会带重试入口；Telegram / Discord / 企业微信支持直接发送产物文件，飞书 / 钉钉会把文本类产物内联到消息里。
+          </p>}
+        </div>
 
         <details className="sched-advanced">
           <summary>高级设置</summary>
@@ -315,6 +374,9 @@ function RunList({ runs, showJob }: { runs: ScheduleRun[]; showJob: boolean }) {
           {r.denied_tools.length > 0 && (
             <div className="sched-denied">被拒绝的工具：{r.denied_tools.join("、")}</div>
           )}
+          {!!r.artifacts?.length && (
+            <div className="sched-artifacts">产物：{r.artifacts.map((a) => a.name).join("、")}</div>
+          )}
         </li>
       ))}
     </ul>
@@ -328,6 +390,7 @@ export function SchedulerPage({ onOpenSession }: { onOpenSession?: (sessionId: s
   const [loaded,setLoaded] = useState(false);
   const [jobs, setJobs] = useState<ScheduleJob[]>([]);
   const [session, setSession] = useState({ id: "", name: "⏰ 定时任务" });
+  const [notifyTargets, setNotifyTargets] = useState<ScheduleNotifyTarget[]>([]);
   const [selected, selectId] = useState<string | null>(null);   // job id / "new" / null
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
@@ -349,6 +412,7 @@ export function SchedulerPage({ onOpenSession }: { onOpenSession?: (sessionId: s
         setLoaded(true);
         setJobs(m.jobs);
         setSession({ id: m.session_id, name: m.session_name || "⏰ 定时任务" });
+        setNotifyTargets(m.notify_targets ?? []);
       } else if (m.type === "schedule.runs") {
         if ((m.job_id || "") === runsKey.current) setRuns(m.runs);
       } else if (m.type === "schedule.ack") {
@@ -421,7 +485,8 @@ export function SchedulerPage({ onOpenSession }: { onOpenSession?: (sessionId: s
           {selected === "new" && (
             <>
               <h3>新建任务</h3>
-              <JobForm initial={formInitial} readOnly={readOnly} onSave={save} onCancel={() => setSelected(null)} />
+              <JobForm initial={formInitial} readOnly={readOnly} notifyTargets={notifyTargets}
+                       onSave={save} onCancel={() => setSelected(null)} />
             </>
           )}
           {current && (
@@ -450,7 +515,8 @@ export function SchedulerPage({ onOpenSession }: { onOpenSession?: (sessionId: s
               </div>}
               {current.disabled_reason && <div className="sched-denied">{current.disabled_reason}</div>}
               {rescheduled&&<p className="dial-warning">改期草稿 · {rescheduled.kind==="once"?rescheduled.at.replace("T"," "):"保存将修改整个重复计划的时间 "+rescheduled.time+"，请核对周期"}</p>}
-              <JobForm initial={rescheduled??formInitial} readOnly={readOnly} onSave={save} onCancel={() => setSelected(null)} />
+              <JobForm initial={rescheduled??formInitial} readOnly={readOnly} notifyTargets={notifyTargets}
+                       onSave={save} onCancel={() => setSelected(null)} />
               <RunsSection title="运行记录" runs={runs} showJob={false} />
             </>
           )}
@@ -573,6 +639,7 @@ export function SchedulerPage({ onOpenSession }: { onOpenSession?: (sessionId: s
                 <span className="sched-dim">{j.schedule_text}</span>
                 <span className="sched-dim">
                   {j.running ? "运行中…" : j.waiting ? "等待空闲" : j.enabled ? `下次 ${fmt(j.next_fire_at)}` : (j.disabled_reason || "已暂停")}
+                  {!!j.notify_targets?.length && ` · 推送 ${j.notify_targets.length} 个通道`}
                 </span>
               </button>
               <div className="sched-item-side">

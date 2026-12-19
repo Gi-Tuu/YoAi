@@ -11,10 +11,11 @@ import hashlib
 import hmac
 import time
 import urllib.parse
+from pathlib import Path
 from typing import Any
 
 from yoai.channels.base import BaseChannel, chunk_text
-from yoai.channels.transport import ChannelHttpError, post_json
+from yoai.channels.transport import ChannelHttpError, post_json, post_multipart
 
 # 仅允许各平台官方 webhook 域名（防 SSRF）；本机回环地址留给测试。
 ALLOWED_WEBHOOK_HOSTS: dict[str, tuple[str, ...]] = {
@@ -169,9 +170,79 @@ class DingTalkBotChannel(_WebhookChannel):
 
 
 class WecomBotChannel(_WebhookChannel):
-    """企业微信群机器人。"""
+    """企业微信群机器人。支持文本与文件上传。"""
 
     text_limit = 600   # 企微 text 上限 2048 字节，中文按 3 字节算留足余量
+    supports_files = True
+
+    def _upload_url(self) -> str:
+        parsed = urllib.parse.urlparse(self._url())
+        query = urllib.parse.parse_qs(parsed.query)
+        key = (query.get("key") or [""])[0]
+        if not key:
+            return ""
+        return f"{parsed.scheme}://{parsed.netloc}/cgi-bin/webhook/upload_media?key={urllib.parse.quote(key)}&type=file"
+
+    def send_files(self, chat_id: str, paths: list[str], *,
+                   caption: str = "") -> tuple[int, str]:
+        upload = self._upload_url()
+        if not upload:
+            return 0, "企微 webhook 缺少 key"
+        sent = 0
+        last_error = ""
+        for raw in paths[:5]:
+            path = Path(str(raw or ""))
+            try:
+                if not path.is_file():
+                    last_error = f"文件不存在：{path.name or raw}"
+                    continue
+                if path.stat().st_size > 20 * 1024 * 1024:
+                    last_error = f"文件超过 20MB，跳过：{path.name}"
+                    continue
+                data = path.read_bytes()
+            except OSError as exc:
+                last_error = f"读取文件失败：{exc}"
+                continue
+            try:
+                status, body = post_multipart(
+                    upload, {}, {"media": (path.name, data, "application/octet-stream")},
+                    timeout=60)
+            except ChannelHttpError as exc:
+                last_error = str(exc)
+                continue
+            try:
+                uploaded: Any = __import__("json").loads(body or "{}")
+            except ValueError:
+                uploaded = {}
+            errcode = uploaded.get("errcode") if isinstance(uploaded, dict) else None
+            try:
+                ok_code = int(errcode) == 0 if errcode is not None else False
+            except (TypeError, ValueError):
+                ok_code = False
+            if not (200 <= status < 300) or not ok_code:
+                last_error = f"企微上传失败：{uploaded.get('errmsg') or f'HTTP {status}'}"
+                continue
+            media_id = str(uploaded.get("media_id") or "")
+            if not media_id:
+                last_error = "企微上传未返回 media_id"
+                continue
+            try:
+                status2, body2 = post_json(
+                    self._url(), {"msgtype": "file", "file": {"media_id": media_id}}, timeout=15)
+                sent_payload: Any = __import__("json").loads(body2 or "{}")
+            except (ChannelHttpError, ValueError) as exc:
+                last_error = f"企微发送文件失败：{exc}"
+                continue
+            err2 = sent_payload.get("errcode") if isinstance(sent_payload, dict) else None
+            try:
+                ok_code2 = int(err2) == 0 if err2 is not None else False
+            except (TypeError, ValueError):
+                ok_code2 = False
+            if 200 <= status2 < 300 and ok_code2:
+                sent += 1
+            else:
+                last_error = f"企微发送文件失败：{sent_payload.get('errmsg') or f'HTTP {status2}'}"
+        return sent, last_error
 
     def _payload_and_url(self, text: str) -> tuple[str, dict[str, Any]]:
         return self._url(), {"msgtype": "text", "text": {"content": text}}
@@ -190,9 +261,10 @@ class WecomBotChannel(_WebhookChannel):
 
 
 class DiscordWebhookChannel(_WebhookChannel):
-    """Discord 频道 webhook（或 bot webhook token 地址）。"""
+    """Discord 频道 webhook（或 bot webhook token 地址）。支持 multipart 文件上传。"""
 
     text_limit = 1800
+    supports_files = True
 
     def _payload_and_url(self, text: str) -> tuple[str, dict[str, Any]]:
         return self._url(), {"content": text, "username": "YoAi"}
@@ -203,6 +275,44 @@ class DiscordWebhookChannel(_WebhookChannel):
         if status == 429:
             return False, f"Discord 限流（429）：{body[:160]}"
         return False, f"Discord 接口 HTTP {status}：{body[:160]}"
+
+    def send_files(self, chat_id: str, paths: list[str], *,
+                   caption: str = "") -> tuple[int, str]:
+        sent = 0
+        last_error = ""
+        for index, raw in enumerate(paths[:5]):
+            path = Path(str(raw or ""))
+            try:
+                if not path.is_file():
+                    last_error = f"文件不存在：{path.name or raw}"
+                    continue
+                if path.stat().st_size > 8 * 1024 * 1024:
+                    last_error = f"文件超过 8MB，跳过：{path.name}"
+                    continue
+                data = path.read_bytes()
+            except OSError as exc:
+                last_error = f"读取文件失败：{exc}"
+                continue
+            payload: dict[str, Any] = {
+                "content": (caption[:1800] if index == 0 and caption else ""),
+                "username": "YoAi",
+                "attachments": [{"id": 0, "filename": path.name}],
+            }
+            try:
+                status, body = post_multipart(
+                    self._url(), {"payload_json": __import__("json").dumps(payload, ensure_ascii=False)},
+                    {"files[0]": (path.name, data, "application/octet-stream")}, timeout=60)
+            except ChannelHttpError as exc:
+                last_error = str(exc)
+                continue
+            ok, message = self._check_response(status, body)
+            if ok:
+                sent += 1
+                self.last_error = ""
+            else:
+                last_error = message
+                self.last_error = message
+        return sent, last_error
 
 
 WEBHOOK_CHANNEL_TYPES: dict[str, type[_WebhookChannel]] = {

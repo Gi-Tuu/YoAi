@@ -31,6 +31,8 @@ class ChannelAction:
     message_id: str = ""
     user_id: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
+    kind: str = "approval"       # approval / retry
+    value: str = ""              # retry: 定时任务 job_id
 
 
 OnMessage = Callable[[InboundMessage], None]
@@ -62,6 +64,7 @@ class BaseChannel(ABC):
 
     platform = ""
     interactive = False
+    supports_files = False
 
     def __init__(self, platform: str, config: dict[str, Any]) -> None:
         self.platform = platform or self.platform
@@ -96,6 +99,11 @@ class BaseChannel(ABC):
 
     def send_typing(self, chat_id: str) -> None:
         """输入中状态提示（可选）。"""
+
+    def send_files(self, chat_id: str, paths: list[str], *,
+                   caption: str = "") -> tuple[int, str]:
+        """发送本地文件（可选）；返回 (成功数量, 错误说明)。不支持的平台返回 0。"""
+        return 0, "该平台不支持直接发送文件"
 
     # ---- 自检（设置页「测试」按钮）----
     def test(self) -> tuple[bool, str]:
