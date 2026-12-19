@@ -3,6 +3,7 @@ import type { PageId } from "../components/PagePulse";
 type Item = {id:PageId;label:string;hint:string};
 export const mainEntries = [
   {id:"galaxy",label:"星球",hint:"进化谱系与能力边界"},
+  {id:"knowledge",label:"记忆",hint:"项目记忆与知识图谱"},
   {id:"schedule",label:"定时",hint:"定时任务"},
   {id:"comms",label:"通讯",hint:"通讯"},
 ] as const satisfies readonly Item[];

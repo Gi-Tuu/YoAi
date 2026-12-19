@@ -505,6 +505,35 @@ export class IpcClient {
     await this.send({ v: PROTOCOL_VERSION, type: "schedule.runs", job_id: jobId, limit });
   }
 
+  // ---- 项目记忆 / 个人知识库 ----
+  async getKnowledgeState(scope = ""): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "knowledge.state", scope });
+  }
+  async addKnowledge(payload: {
+    title: string; content: string; kind?: string; tags?: string; scope?: string;
+    importance?: number; pinned?: boolean; links?: string[];
+  }): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "knowledge.add", ...payload });
+  }
+  async updateKnowledge(payload: {
+    id: string; title?: string; content?: string; kind?: string; tags?: string;
+    importance?: number; pinned?: boolean; scope?: string;
+  }): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "knowledge.update", ...payload });
+  }
+  async deleteKnowledge(id: string, scope = ""): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "knowledge.delete", id, scope });
+  }
+  async linkKnowledge(source: string, target: string, relation = "related", scope = ""): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "knowledge.link", source, target, relation, scope });
+  }
+  async unlinkKnowledge(edgeId: string, scope = ""): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "knowledge.unlink", edge_id: edgeId, scope });
+  }
+  async importKnowledge(text: string, scope = "", tags = "", kind = "note"): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "knowledge.import", text, scope, tags, kind });
+  }
+
   async shutdown(): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "shutdown" });
     this.disconnect();

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 READ_ONLY_TOOLS = frozenset({
     "all_topics", "events_between", "facts_by_tag", "list_facts", "list_goals",
     "recall_fact", "related_events", "summarize_theme",
+    "kb_search", "kb_get",
     "file_list", "file_read", "file_ro_list", "file_ro_read",
     "proj_list", "proj_read",
     "web_search", "web_fetch",

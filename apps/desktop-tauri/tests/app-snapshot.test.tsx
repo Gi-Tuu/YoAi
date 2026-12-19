@@ -36,14 +36,14 @@ describe("App snapshot 消费", () => {
   it("新对话和按顺序固定的快捷入口，重开后保留并过滤无效项",()=>{
     const app=render(<App/>);
     const entries=()=>Array.from(document.querySelectorAll<HTMLElement>(".toc .rail-link[data-page]"),b=>b.dataset.page);
-    const base=["chat","galaxy","schedule","comms"];
+    const base=["chat","galaxy","knowledge","schedule","comms"];
     expect(entries()).toEqual(base);
     fireEvent.click(screen.getByRole("button",{name:"设置"}));
     fireEvent.click(screen.getByLabelText("固定技能"));
     fireEvent.click(screen.getByLabelText("固定模型"));
     fireEvent.click(screen.getByText("← 返回应用"));
     expect(entries()).toEqual([...base,"skill","model"]);
-    expect(JSON.parse(localStorage.getItem("yoai-sidebar-links")!)).toEqual(["galaxy","schedule","comms","skill","model"]);
+    expect(JSON.parse(localStorage.getItem("yoai-sidebar-links")!)).toEqual(["galaxy","knowledge","schedule","comms","skill","model"]);
     app.unmount();
     localStorage.setItem("yoai-sidebar-pins",JSON.stringify(["skill","chat","old","skill","model"]));
     render(<App/>);

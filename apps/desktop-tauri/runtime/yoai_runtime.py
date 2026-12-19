@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 from collections import deque
@@ -155,6 +156,17 @@ def _claim_guard_enabled() -> bool:
     return os.environ.get("YOAI_CLAIM_GUARD", "1") != "0"
 
 
+def _first_line(lines: Any) -> str:
+    """导入知识时给无标题段落生成标题：取第一行非空文本的前 60 字。"""
+    if isinstance(lines, str):
+        lines = [lines]
+    for line in lines or []:
+        text = str(line or "").strip().lstrip("#>*- ").strip()
+        if text:
+            return text[:60]
+    return "未命名知识"
+
+
 def _log(msg: str) -> None:
     """日志只走 stderr，stdout 保持协议纯净。"""
     print(f"[yoai-runtime] {msg}", file=sys.stderr, flush=True)
@@ -250,6 +262,7 @@ class Runtime:
         self.think_buffer: dict[str, str] = {}  # run_id -> 累积 thinking（落盘用）
         self.thinking_store: Any = None
         self.projects: Any = None          # ProjectStore（项目模式）
+        self.knowledge: Any = None         # KnowledgeStore（项目记忆 / 个人知识库）
         self.file_changes: Any = None      # FileChangeStore（产物/改动记录）
         self.actions: Any = None           # ConversationActions（撤回/编辑覆盖层）
         self.attachments: Any = None       # 附件目录根
@@ -341,6 +354,8 @@ class Runtime:
 
         data_dir = _data_dir()
         self.projects = ProjectStore(data_dir / "projects")
+        from yoai.knowledge import KnowledgeStore
+        self.knowledge = KnowledgeStore(data_dir / "knowledge")
         self.file_changes = FileChangeStore(data_dir)
         self.actions = ConversationActions(data_dir)
         self.attachments = data_dir / "attachments"
@@ -370,6 +385,8 @@ class Runtime:
         agent_kwargs_base = agent_kwargs(data_dir, channel=channel_cb)
         agent_kwargs_base["mcp_manager"] = self.mcp_manager
         agent_kwargs_base["skill_store"] = self.skill_store
+        agent_kwargs_base["knowledge"] = self.knowledge
+        agent_kwargs_base["knowledge_scope"] = "global"
         # S3：对话里管理定时任务。callable 在 agent 构造时求值；调度器未开启 → 不注册任何工具
         agent_kwargs_base["extra_tool_specs"] = (
             lambda: self.scheduler.tool_specs() if self.scheduler is not None else [])
@@ -391,6 +408,7 @@ class Runtime:
                 "project_root": proj.path,
                 "project_name": proj.name,
                 "file_change_store": self.file_changes,
+                "knowledge_scope": proj.id,
                 "change_context": {"session_id": session.id, "project_id": proj.id},
             }
 
@@ -3630,6 +3648,9 @@ class Runtime:
                 self.feedback_store.add(signal)
             await self.send(feedback_recorded(signal=signal.to_dict()))
             await self._push_boundary_state()
+        elif typ.startswith("knowledge."):
+            self._ensure_agent()
+            await self._handle_knowledge(typ, cmd)
         elif typ.startswith("channel."):
             self._ensure_agent()
             if self.channel_host is not None:
@@ -3674,6 +3695,145 @@ class Runtime:
             await self.send(error("protocol", f"unknown command: {typ}",
                                   task_id=task_id, run_id=run_id))
         return True
+
+    async def _push_knowledge_state(self, scope: str | None = None,
+                                    extra: dict[str, Any] | None = None) -> None:
+        store = getattr(self, "knowledge", None)
+        if store is None:
+            await self.send({"v": PROTOCOL_VERSION, "type": "knowledge.state",
+                             "scope": "", "projects": [], "entries": [], "edges": [],
+                             "graph": {"nodes": [], "edges": []},
+                             "stats": {"entries": 0, "shown": 0, "edges": 0, "tags": 0},
+                             "error": "知识库模块未加载"})
+            return
+        snap = store.snapshot(scope=scope or None)
+        payload: dict[str, Any] = {"v": PROTOCOL_VERSION, "type": "knowledge.state",
+                                   "scope": scope or "",
+                                   "projects": [{"id": p.get("id", ""), "name": p.get("name", "")}
+                                                for p in (self.projects.to_list()
+                                                          if self.projects is not None else [])]}
+        payload.update(snap)
+        if extra:
+            payload.update(extra)
+        await self.send(payload)
+
+    async def _handle_knowledge(self, typ: str, cmd: dict[str, Any]) -> None:
+        """项目记忆 / 个人知识库：查询、增删改、关系维护、文本导入。"""
+        from yoai.knowledge import KnowledgeError
+        store = getattr(self, "knowledge", None)
+        if store is None:
+            await self.send(error("knowledge", "知识库模块未加载"))
+            return
+        raw_scope = str(cmd.get("scope", "") or "").strip()
+        scope = raw_scope or None
+        ack: dict[str, Any] = {"ok": True, "command": typ}
+        try:
+            if typ == "knowledge.state":
+                await self._push_knowledge_state(scope)
+                return
+            if typ == "knowledge.add":
+                links = cmd.get("links") or []
+                if isinstance(links, str):
+                    links = [s.strip() for s in links.replace("，", ",").split(",") if s.strip()]
+                entry = store.add(
+                    str(cmd.get("title", "")), str(cmd.get("content", "")),
+                    kind=str(cmd.get("kind", "note") or "note"),
+                    tags=cmd.get("tags", ""), scope=scope or "global",
+                    source="user", importance=cmd.get("importance", 3),
+                    pinned=bool(cmd.get("pinned", False)), links=list(links))
+                ack["id"] = entry["id"]
+                ack["message"] = f"已保存「{entry['title']}」"
+            elif typ == "knowledge.update":
+                eid = str(cmd.get("id", ""))
+                entry = store.update(
+                    eid,
+                    title=cmd.get("title") if "title" in cmd else None,
+                    content=cmd.get("content") if "content" in cmd else None,
+                    kind=cmd.get("kind") if "kind" in cmd else None,
+                    tags=cmd.get("tags") if "tags" in cmd else None,
+                    importance=cmd.get("importance") if "importance" in cmd else None,
+                    pinned=bool(cmd.get("pinned")) if "pinned" in cmd else None)
+                ack["id"] = entry["id"]
+                ack["message"] = f"已更新「{entry['title']}」"
+            elif typ == "knowledge.delete":
+                eid = str(cmd.get("id", ""))
+                if not store.delete(eid):
+                    raise KnowledgeError("条目不存在或已被删除")
+                ack["id"] = eid
+                ack["message"] = "已删除条目及其关系"
+            elif typ == "knowledge.link":
+                edge = store.link(str(cmd.get("source", "")), str(cmd.get("target", "")),
+                                  str(cmd.get("relation", "related") or "related"),
+                                  float(cmd.get("weight", 1.0) or 1.0))
+                ack["edge_id"] = edge["id"]
+                ack["message"] = "已建立关系"
+            elif typ == "knowledge.unlink":
+                removed = store.unlink(str(cmd.get("edge_id", "")),
+                                       source=str(cmd.get("source", "")),
+                                       target=str(cmd.get("target", "")))
+                ack["removed"] = removed
+                ack["message"] = "已删除关系" if removed else "关系不存在"
+            elif typ == "knowledge.import":
+                text = str(cmd.get("text", "") or "").replace("\r\n", "\n").strip()
+                if not text:
+                    raise KnowledgeError("导入内容不能为空")
+                tags = cmd.get("tags", "")
+                kind = str(cmd.get("kind", "note") or "note")
+                target_scope = scope or "global"
+                chunks: list[tuple[str, str]] = []
+                lines = text.split("\n")
+                if any(re.match(r"^#{1,3}\s+\S", ln) for ln in lines):
+                    cur_title, cur_body = "", []
+                    for ln in lines:
+                        m = re.match(r"^#{1,3}\s+(.+)$", ln.strip())
+                        if m:
+                            if cur_title or cur_body:
+                                chunks.append((cur_title or _first_line(cur_body), "\n".join(cur_body).strip()))
+                            cur_title, cur_body = m.group(1).strip(), []
+                        else:
+                            cur_body.append(ln)
+                    if cur_title or cur_body:
+                        chunks.append((cur_title or _first_line(cur_body), "\n".join(cur_body).strip()))
+                else:
+                    for para in re.split(r"\n\s*\n", text):
+                        para = para.strip()
+                        if para:
+                            chunks.append((_first_line(para.split("\n"))[:60], para))
+                created: list[str] = []
+                existing = {(e.get("title", ""), e.get("content", ""))
+                            for e in store.list_entries(scope=target_scope)}
+                for title, body in [(t, b) for t, b in chunks if t.strip()][:200]:
+                    try:
+                        clean_title, clean_body = title.strip(), body.strip()
+                        if (clean_title, clean_body) in existing:
+                            continue
+                        entry = store.add(clean_title, clean_body, kind=kind, tags=tags,
+                                          scope=target_scope, source="import",
+                                          importance=cmd.get("importance", 3))
+                        created.append(entry["id"])
+                        existing.add((clean_title, clean_body))
+                    except KnowledgeError:
+                        continue
+                if not created:
+                    if existing and chunks:
+                        raise KnowledgeError("这些内容已经导入过，没有新增条目")
+                    raise KnowledgeError("没有可导入的内容")
+                ack["imported"] = len(created)
+                ack["ids"] = created
+                ack["message"] = f"已导入 {len(created)} 条知识"
+            else:
+                await self.send(error("knowledge", f"unknown knowledge command: {typ}"))
+                return
+        except (KnowledgeError, ValueError) as exc:
+            await self.send(error("knowledge", str(exc)))
+            await self._push_knowledge_state(scope)
+            return
+        except Exception as exc:  # noqa: BLE001
+            _log(f"knowledge command failed: {exc}")
+            await self.send(error("knowledge", f"操作失败：{exc}"))
+            return
+        await self.send({"v": PROTOCOL_VERSION, "type": "knowledge.ack", **ack})
+        await self._push_knowledge_state(scope)
 
     async def _handle_chat_admin(self, typ: str, cmd: dict[str, Any]) -> None:
         """通讯页会话管理：建群/拉人/移出/改名/删除/清历史/打开外部智能体单聊。"""

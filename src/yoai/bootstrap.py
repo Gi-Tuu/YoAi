@@ -165,6 +165,7 @@ def agent_kwargs(data_dir=None, *, channel=None, auto_approve: bool = False) -> 
     readonly_and_internal = {
         "all_topics", "events_between", "facts_by_tag", "list_facts", "list_goals",
         "recall_fact", "related_events", "summarize_theme",
+        "kb_search", "kb_get",
         "file_list", "file_read", "web_search", "web_fetch", "open_url",
         "remember_event", "remember_fact", "create_goal", "complete_goal",
         # 目标状态 / 步骤更新：只改目标元数据，不删数据 → 自动放行

@@ -414,7 +414,7 @@ export interface ApprovalRequestMsg extends BaseMsg {
 export interface ErrorMsg extends BaseMsg {
   ticket?:string;
   type: "error";
-  stage: "startup" | "runtime" | "protocol" | "file" | "browser" | "message" | "share" | "mcp" | "skill" | "model";
+  stage: "startup" | "runtime" | "protocol" | "file" | "browser" | "message" | "share" | "mcp" | "skill" | "model" | "knowledge";
   message: string;
 }
 
@@ -768,6 +768,81 @@ export interface ScheduleRunsMsg extends BaseMsg {
   type: "schedule.runs";
   job_id: string;
   runs: ScheduleRun[];
+}
+
+// ---- 项目记忆 / 个人知识库 ----
+export type KnowledgeKind = "note" | "fact" | "decision" | "convention" | "goal" | "file" | "insight";
+
+export interface KnowledgeEntry {
+  id: string;
+  title: string;
+  content: string;
+  kind: KnowledgeKind;
+  tags: string[];
+  scope: string;          // "global" 或个人知识库；否则为项目 id
+  source: string;
+  importance: number;     // 1..5
+  pinned: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface KnowledgeEdge {
+  id: string;
+  source: string;
+  target: string;
+  relation: string;
+  weight: number;
+  created_at?: string;
+}
+
+export interface KnowledgeGraphNode {
+  id: string;
+  label: string;
+  kind: "entry" | "tag";
+  entry_kind: KnowledgeKind | "tag";
+  scope: string;
+  tags: string[];
+  importance: number;
+  pinned: boolean;
+  degree: number;
+  size: number;
+}
+
+export interface KnowledgeGraphEdge {
+  id: string;
+  source: string;
+  target: string;
+  relation: string;
+  weight: number;
+}
+
+export interface KnowledgeGraph {
+  nodes: KnowledgeGraphNode[];
+  edges: KnowledgeGraphEdge[];
+  truncated?: boolean;
+}
+
+export interface KnowledgeStateMsg extends BaseMsg {
+  type: "knowledge.state";
+  scope: string;
+  projects: { id: string; name: string }[];
+  entries: KnowledgeEntry[];
+  edges: KnowledgeEdge[];
+  graph: KnowledgeGraph;
+  stats: { entries: number; shown: number; edges: number; tags: number };
+  imported?: number;
+  error?: string;
+}
+
+export interface KnowledgeAckMsg extends BaseMsg {
+  type: "knowledge.ack";
+  ok: boolean;
+  command: string;
+  id?: string;
+  edge_id?: string;
+  imported?: number;
+  message?: string;
 }
 
 // ---- 被打断的对话轮次（S5-2）----
@@ -1287,6 +1362,7 @@ export type RuntimeMsg =
   | SkillAckMsg | SkillCtResultMsg | SkillMarketStateMsg
   | RsiMetaStateMsg | RsiMetaAckMsg
   | ScheduleStateMsg | ScheduleAckMsg | ScheduleRunEventMsg | ScheduleJobDisabledMsg | ScheduleRunsMsg
+  | KnowledgeStateMsg | KnowledgeAckMsg
   | TaskInterruptedMsg
   | TaskCheckpointsMsg;
 
@@ -1396,6 +1472,15 @@ export type Command =
   | { v: 1; type: "schedule.run_now"; job_id: string }
   | { v: 1; type: "schedule.cancel"; job_id: string }
   | { v: 1; type: "schedule.runs"; job_id?: string; limit?: number }
+  | { v: 1; type: "knowledge.state"; scope?: string }
+  | { v: 1; type: "knowledge.add"; title: string; content: string; kind?: string; tags?: string;
+      scope?: string; importance?: number; pinned?: boolean; links?: string[] }
+  | { v: 1; type: "knowledge.update"; id: string; title?: string; content?: string; kind?: string;
+      tags?: string; importance?: number; pinned?: boolean; scope?: string }
+  | { v: 1; type: "knowledge.delete"; id: string; scope?: string }
+  | { v: 1; type: "knowledge.link"; source: string; target: string; relation?: string; scope?: string }
+  | { v: 1; type: "knowledge.unlink"; edge_id?: string; source?: string; target?: string; scope?: string }
+  | { v: 1; type: "knowledge.import"; text: string; scope?: string; tags?: string; kind?: string }
   | { v: 1; type: "model.config_get" }
   | { v: 1; type: "model.config_set"; backend: string; base_url: string; api_key: string;
       model: string; headers: Record<string, string>; context_window?: number | string;

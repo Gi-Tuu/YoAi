@@ -8,6 +8,7 @@ import "./ConversationRail.css";
 const paths={
   chat:"M14 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-8M17 3l4 4-10 10-5 1 1-5Z",
   galaxy:"M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M5 10C-5 21 9 17 16 13S24 4 18 6",
+  knowledge:"M12 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M19 8a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M15 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M7 20a2 2 0 1 1-4 0 2 2 0 1 1 4 0M8 7l6 1M14 9l-6 6M10 18l5-1",
   schedule:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2",
   comms:"M3 4h18v16H3ZM3 5l9 8 9-8",
   more:"M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3ZM14 14h7v7h-7Z",

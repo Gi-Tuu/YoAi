@@ -44,7 +44,8 @@ from typing import Any
 
 #: 子代理工具表排除集：递归入口、长期记忆写入、以及读主注册表的自省工具。
 SUBAGENT_EXCLUDED_TOOLS = frozenset({
-    "spawn_agent", "spawn_agents", "remember_fact", "remember_event", "list_tools",
+    "spawn_agent", "spawn_agents", "remember_fact", "remember_event",
+    "kb_remember", "kb_update", "kb_link", "kb_delete", "list_tools",
     # 电脑操作执行类不进子代理：动用户桌面的动作只在主对话链、经用户审批后执行
     "mouse_action", "key_action", "window_action", "computer_batch", "computer_task",
 })

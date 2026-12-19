@@ -82,6 +82,9 @@ class YoAiAgent:
         model_timeout: float | None = "env",  # type: ignore[assignment]
         context_compaction: Any = "env",
         extra_tool_specs: Any = None,   # 宿主额外工具：ToolSpec 列表，或返回列表的 callable
+        knowledge: Any = None,          # KnowledgeStore；None=按 data_dir 自动创建（YOAI_KNOWLEDGE=0 关闭）
+        knowledge_scope: str = "",      # global 或项目 id；空=取 change_context.project_id
+        knowledge_context: bool = True, # 是否在 astream 自动注入相关记忆/知识
         max_iters: int | None = None,   # 单轮工具循环上限；None=读 YOAI_MAX_ITERS，未设则用 Core 默认(6)
         budget: Any = None,             # yai_core.kernel.budget.Budget：任务级硬预算
         tool_timeout: float | None = None,  # 单工具超时（秒）；None 不限制
@@ -311,6 +314,21 @@ class YoAiAgent:
             skill_store = SkillStore(data_dir)
         self.skill_store = skill_store
         self._extra_tool_specs = extra_tool_specs
+        self._knowledge_enabled = os.environ.get(
+            "YOAI_KNOWLEDGE", "1").strip().lower() not in ("0", "off", "false", "no")
+        if knowledge is None and self._knowledge_enabled:
+            try:
+                from yoai.knowledge import KnowledgeStore
+                knowledge = KnowledgeStore(Path(data_dir) / "knowledge")
+            except Exception as exc:  # noqa: BLE001
+                import sys as _sys
+                print(f"[yoai] knowledge init failed: {exc}", file=_sys.stderr, flush=True)
+                knowledge = None
+        self.knowledge = knowledge
+        self.knowledge_scope = str(
+            knowledge_scope or self.change_context.get("project_id") or "global"
+        ).strip() or "global"
+        self._knowledge_context = bool(knowledge_context)
         self._all_tool_specs = self._build_all_specs(
             builtin_tools, workspace_root, readonly_roots, project_root, project_name)
         self.core.register_tools(self._all_tool_specs)
@@ -454,6 +472,14 @@ class YoAiAgent:
             except Exception as exc:  # noqa: BLE001
                 import sys as _sys
                 print(f"[yoai] extra tools failed: {exc}", file=_sys.stderr, flush=True)
+        # 项目记忆 / 个人知识库工具（kb_search / kb_get / kb_remember ...）。
+        knowledge = getattr(self, "knowledge", None)
+        if knowledge is not None:
+            try:
+                specs = specs + knowledge.tool_specs(getattr(self, "knowledge_scope", "global"))
+            except Exception as exc:  # noqa: BLE001
+                import sys as _sys
+                print(f"[yoai] knowledge tools failed: {exc}", file=_sys.stderr, flush=True)
         # 子代理工具：委派独立子任务（handler 惰性取宿主，构造次序无关）。
         # YOAI_SUBAGENT=0 可关；坏导入不影响其余工具表。
         try:
@@ -929,8 +955,20 @@ class YoAiAgent:
                     await extra_queue.put(extra)
                 await asyncio.sleep(0.02)
 
+        # 知识库自动注入：按本轮任务检索项目记忆 / 个人知识；失败不影响主任务。
+        core_task_text = task
+        if self._knowledge_context and getattr(self, "knowledge", None) is not None:
+            try:
+                chars = int(os.environ.get("YOAI_KNOWLEDGE_CONTEXT_CHARS", "1400") or 1400)
+                block = self.knowledge.context_block(
+                    getattr(self, "knowledge_scope", "global"), task, max_chars=max(200, chars))
+                if block:
+                    core_task_text = block + "【当前请求】\n" + task
+            except Exception:  # noqa: BLE001
+                core_task_text = task
+
         poller = asyncio.create_task(_poll_outbox())
-        core_iter = self.core.astream(task).__aiter__()
+        core_iter = self.core.astream(core_task_text).__aiter__()
         core_task: asyncio.Task | None = None
         queue_task: asyncio.Task | None = None
         try:

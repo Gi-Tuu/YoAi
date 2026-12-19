@@ -44,6 +44,7 @@ import { InkSun } from "./components/InkSun";
 import { CommsPage } from "./components/CommsPage";
 import { GalaxyPage } from "./components/GalaxyPage";
 import { SchedulerPage } from "./components/SchedulerPage";
+import { KnowledgePage } from "./components/KnowledgePage";
 import { InterruptedBanner } from "./components/InterruptedBanner";
 import { ModalConfirm, ModalInput } from "./components/Dialog";
 import { MessageActions } from "./components/MessageActions";
@@ -1440,6 +1441,7 @@ export default function App() {
         )}
 
         {page === "comms" && <CommsPage />}
+        {page === "knowledge" && <KnowledgePage />}
         {page === "galaxy" && <GalaxyPage target={archiveTarget} onLocated={()=>setArchiveTarget(undefined)} dark={theme==="dark"} weak={navFlags.weak} />}
         {page === "schedule" && (
           <SchedulerPage onOpenSession={sid => enterSession(sid)} />

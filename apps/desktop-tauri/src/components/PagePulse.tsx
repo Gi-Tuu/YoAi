@@ -7,6 +7,7 @@ const signals = {
   usage: ["usage.state"],
   mcp: ["mcp.state", "mcp.config"], skill: ["skill.state", "skill.config", "skill.market.state"],
   meta: ["rsi.meta.state"], schedule: ["schedule.state"], model: ["model.config"],
+  knowledge: ["knowledge.state"],
   traffic: [], notes: [], quota: [], keys: [], memos: [],
 };
 export type PageId = keyof typeof signals;
