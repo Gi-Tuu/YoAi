@@ -1,3 +1,4 @@
+import type { Delivery } from "../components/FileChanges";
 import type { QueueAction, QueueView } from "../components/Queue";
 import { useEffect, useRef, useSyncExternalStore, type SetStateAction } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -6,7 +7,7 @@ import type { RunState } from "../hooks/useTaskStream";
 import type { SnapshotMsg } from "../types/ipc";
 import { ipc } from "./ipc";
 
-const ids = ["queue","facts","goals","memory","browser","terminal","files","tools","wb-traffic","wb-notes","wb-quota","wb-keys","wb-memos"];
+const ids = ["reader","delivery","queue","facts","goals","memory","browser","terminal","files","tools","wb-traffic","wb-notes","wb-quota","wb-keys","wb-memos"];
 const query = new URLSearchParams(location.search).get("panel") ?? "";
 export const panelId = ids.includes(query) ? query : "";
 export const nativePanels = "__TAURI_INTERNALS__" in window && typeof BroadcastChannel !== "undefined";
@@ -14,12 +15,13 @@ const bus = nativePanels ? new BroadcastChannel("yoai-panels-v1") : null;
 type Fields = Record<string, unknown>;
 type Frame = {width:number; height:number; saved?:number[]};
 export type Packet = {
+  delivery?:Delivery|null;
   queue?:QueueView;
   id:string; ready:boolean; theme:string; snap:Partial<SnapshotMsg>;
-  runs:[string,Pick<RunState,"state"|"events"|"approval">][]; fields?:Fields;
+  runs:[string,Pick<RunState,"startedAt"|"endedAt"|"state"|"events"|"approval">][]; fields?:Fields;
 };
 type Message = {id:string} & (
-  {type:"queue"; action:QueueAction} | {type:"ready"} | {type:"state"; value:Packet} |
+  {type:"revert";session:string;change:string} | {type:"queue"; action:QueueAction} | {type:"ready"} | {type:"state"; value:Packet} |
   {type:"edit"; field:string; value:unknown} |
   {type:"run"; command:string; runId:string} |
   {type:"approval"; runId:string; allow:boolean}
@@ -67,8 +69,32 @@ export function usePanelField<T>(id:string, name:string, initial:T) {
   return [current===undefined?initial:current as T,set] as const;
 }
 
+export const fileMime="application/x-yoai-work-file";
+type DragFile={root:string;path:string;token:string};
+export function takeWorkFile(token:string){
+  const file=fields["files.drag"] as DragFile|undefined;
+  if(!file||file.token!==token)return;
+  delete fields["files.drag"];
+  return file;
+}
+
+export type ReadView={path:string;text:string;truncated:boolean};
+export function showReader(content:ReadView){
+  if(panelId==="files"){
+    bus?.postMessage({type:"edit",id:"files",field:"files.reader",value:content});
+    return;
+  }
+  fields["reader.document"]=content;
+  notify();
+  bus?.postMessage({type:"edit",id:"reader",field:"reader.document",value:content});
+  window.dispatchEvent(new Event("yoai:read"));
+}
+
 export function connectPanel(receive:(value:Packet)=>void) {
   const handler=({data}:MessageEvent<Message>)=>{
+    if(panelId==="reader"&&data.id==="reader"&&data.type==="edit"&&data.field==="reader.document"){
+      fields[data.field]=data.value;notify();return;
+    }
     if (data.type!=="state" || data.id!==panelId) return;
     if (data.value.fields) {Object.assign(fields,data.value.fields);notify();}
     receive(data.value);
@@ -89,12 +115,17 @@ export function answerFromPanel(runId:string,allow:boolean) {
 export function queueFromPanel(action:QueueAction) {
   bus?.postMessage({type:"queue",id:"queue",action});
 }
-type Host = { queue:QueueView; queueAction:(action:QueueAction)=>void; snap:SnapshotMsg|null; ready:boolean; theme:string; runs:Map<string,RunState>;
+export function revertFromPanel(session:string,change:string){
+  bus?.postMessage({type:"revert",id:"delivery",session,change});
+}
+type Host = { delivery:Delivery|null;revert:(session:string,id:string)=>void;queue:QueueView; queueAction:(action:QueueAction)=>void; snap:SnapshotMsg|null; ready:boolean; theme:string; runs:Map<string,RunState>;
   run:(command:string,runId:string)=>string; clear:(runId:string)=>void;
   error:(message:string)=>void; returned:()=>void };
 function publish(id:string,host:Host,init=false) {
   const snap=host.snap;
   const value:Packet={id,theme:host.theme,ready:host.ready,runs:[],snap:{}};
+  if(id==="files")value.snap.current_id=snap?.current_id;
+  if(id==="delivery") value.delivery=host.delivery;
   if(id==="queue") value.queue=host.queue;
   if(id==="facts") value.snap.facts=snap?.facts;
   if(id==="goals") value.snap.goals=snap?.goals;
@@ -104,7 +135,7 @@ function publish(id:string,host:Host,init=false) {
     const entries=(fields["terminal.history"]??[]) as {runId:string}[];
     for(const {runId} of entries) {
       const r=host.runs.get(runId);
-      if(r) value.runs.push([runId,{state:r.state,approval:r.approval,
+      if(r) value.runs.push([runId,{startedAt:r.startedAt,endedAt:r.endedAt,state:r.state,approval:r.approval,
         events:r.events.filter(e=>["tool_result","error","permission_denied","budget_exceeded"].includes(e.name))}]);
     }
   }
@@ -118,6 +149,9 @@ export function usePanelHost(host:Host) {
   useEffect(()=>{
     if(active.includes("queue")) publish("queue",current.current);
   },[host.queue,active]);
+  useEffect(()=>{
+    if(active.includes("delivery"))publish("delivery",current.current);
+  },[host.delivery,active]);
   const lastTerminal=useRef<RunState[]>([]);
   useEffect(()=>{
     if(!bus) return;
@@ -127,8 +161,14 @@ export function usePanelHost(host:Host) {
       const h=current.current;
       if (m.type==="ready") { publish(m.id,h,true); return; }
       if(!detached.includes(m.id) && !pending.has(m.id)) return;
+      if(m.id==="delivery"&&m.type==="revert"){
+        const d=h.delivery;
+        if(d&&!d.readonly&&d.session===m.session&&d.records.some(r=>r.id===m.change))h.revert(m.session,m.change);
+        return;
+      }
       if(m.id==="queue" && m.type==="queue"){ h.queueAction(m.action);return; }
       if(m.type==="edit" && m.field.startsWith(m.id+".")) {
+        if(m.field==="files.reader"){showReader(m.value as ReadView);return}
         fields[m.field]=m.value; notify();
       } else if(m.id==="terminal" && m.type==="run") {
         if(h.ready) h.run(m.command,m.runId);
@@ -150,7 +190,7 @@ export function usePanelHost(host:Host) {
       if(!alive) return;
       try {
         const saved=JSON.parse(localStorage.getItem(layoutKey)??"[]");
-        for(const id of ids.filter(k=>k!=="queue" && saved.includes(k))) {
+        for(const id of ids.filter(k=>k!=="reader" && k!=="delivery" && k!=="queue" && saved.includes(k))) {
           void popOut(id,{width:420,height:360},true).catch(e=>current.current.error(String(e)));
         }
       } catch { /* no saved windows */ }

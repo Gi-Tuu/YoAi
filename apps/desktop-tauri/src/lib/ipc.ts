@@ -232,8 +232,35 @@ export class IpcClient {
   }
 
   // ---- 附件 / 消息动作 / 分享 ----
-  async prepareAttachment(path: string): Promise<void> {
-    await this.send({ v: PROTOCOL_VERSION, type: "attachment.prepare", path });
+  async dropAttachment(file:File):Promise<void>{
+    if(file.size>10*1024*1024)throw Error(file.name+" 超过 10 MB");
+    const payload=await new Promise<string>((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(String(reader.result).split(",")[1]??"");
+      reader.onerror=()=>reject(Error("无法读取 "+file.name));
+      reader.readAsDataURL(file);
+    });
+    return this.waitForAttachment({name:file.name,payload});
+  }
+  private waitForAttachment(source:{name:string;payload:string}|{path:string;workspace?:string}){
+    const ticket=crypto.randomUUID();
+    return new Promise<void>((resolve,reject)=>{
+      const finish=(err?:unknown)=>{
+        clearTimeout(timer);
+        unsubscribe();
+        if(err)reject(err);else resolve();
+      };
+      const timer=setTimeout(()=>finish(Error("附件登记超时，请检查附件后再发送")),30000);
+      const unsubscribe=this.onMessage(m=>{
+        if(!("ticket" in m)||m.ticket!==ticket)return;
+        if(m.type==="error")finish(Error(m.message));
+        else if(m.type==="attachment.ready")finish();
+      });
+      void this.send({v:PROTOCOL_VERSION,type:"attachment.prepare",...source,ticket}).catch(finish);
+    });
+  }
+  async prepareAttachment(path: string,workspace?:string): Promise<void> {
+    await this.waitForAttachment({path,workspace});
   }
   async removeAttachment(id: string): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "attachment.remove", id });

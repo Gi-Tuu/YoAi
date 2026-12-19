@@ -99,9 +99,55 @@ async def test_runtime_cancel_emits_cancelled(monkeypatch, capsys):
     rt._ensure_agent = lambda: None
     await rt.start_task("tc", "rc", "慢任务")
     await asyncio.sleep(0.05)
-    rt.cancel_task("tc", "rc")
+    await rt.cancel_task("tc", "rc")
     if "rc" in rt.tasks:
         await rt.tasks["rc"]
     lines = [json.loads(l) for l in capsys.readouterr().out.strip().split("\n") if l]
     states = [m.get("state") for m in lines if m["type"] == "status"]
     assert "cancelled" in states
+
+
+def test_capsule_drop_uses_local_session_and_rejects_traversal(tmp_path):
+    import asyncio
+    import base64
+    from yoai_runtime import Runtime
+
+    replies = []
+
+    async def send(msg):
+        replies.append(msg)
+
+    host = SimpleNamespace(attachments=tmp_path, _session_id=lambda: "test", send=send)
+    cmd = dict(type="attachment.prepare", ticket="ticket", name="memo.md",
+               payload=base64.b64encode("测试".encode()).decode())
+    asyncio.run(Runtime.handle(host, cmd))
+    assert replies[-1]["ticket"] == "ticket"
+    item = replies[-1]["attachment"]
+    assert item["content"] == "测试"
+    assert Path(item["path"]).parent == tmp_path / "test"
+    for name in ("../x", "a:b", "C:/x"):
+        asyncio.run(Runtime.handle(host, dict(cmd, name=name)))
+        assert replies[-1]["type"] == "error"
+    assert len(list((tmp_path / "test").iterdir())) == 1
+
+
+def test_tool_file_drop_checks_workspace(tmp_path):
+    import asyncio
+    from yoai_runtime import Runtime
+
+    root = tmp_path / "work"
+    root.mkdir()
+    (root / "a.md").write_text("hello", encoding="utf8")
+    (tmp_path / "other.txt").write_text("outside", encoding="utf8")
+    replies = []
+
+    async def send(msg):
+        replies.append(msg)
+
+    host = SimpleNamespace(attachments=tmp_path / "files", _session_id=lambda: "test",
+                           _file_root=lambda: (root, "工作区"), send=send)
+    for path, workspace in [("../other.txt", root), ("a.md", tmp_path), ("a.md", root)]:
+        asyncio.run(Runtime.handle(host, dict(type="attachment.prepare", path=path,
+                                             workspace=str(workspace), ticket="test")))
+    assert [m["type"] for m in replies] == ["error", "error", "attachment.ready"]
+    assert replies[-1]["attachment"]["content"] == "hello"

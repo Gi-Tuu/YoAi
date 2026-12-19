@@ -1,7 +1,7 @@
 /** 产物/改动卡片回归：图1产物列表、图2改动摘要 + 行级 diff 展开。 */
 import { describe, it, expect } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
-import { Artifacts, Changes } from "../src/components/FileChanges";
+import { Artifacts, Changes, DeliveryContext, FileGroup, DeliveryPanel } from "../src/components/FileChanges";
 
 const base = {
   id: "c1", at: "2026-11-25T00:00:00Z", session_id: "s1", project_id: "p1", run_id: "r1",
@@ -44,5 +44,29 @@ describe("改动摘要 + 行级 diff", () => {
     expect(document.querySelectorAll(".diff-add").length).toBe(2);
     expect(document.querySelectorAll(".diff-remove").length).toBe(1);
     expect(screen.getByText(/return 2/)).toBeTruthy();
+  });
+});
+
+describe("文件组",()=>{
+  const product={...base,action:"create" as const,after:"<script>demo</script>"};
+  const view={records:[product],session:base.session_id,name:"会话",run:base.run_id,motion:true};
+  it("预览按纯文本呈现，撤销需要确认",()=>{
+    const calls:string[]=[];
+    render(<DeliveryContext.Provider value={{view,revert:(session,id)=>calls.push(session+id)}}>
+      <FileGroup records={[product]}/>
+    </DeliveryContext.Provider>);
+    fireEvent.click(screen.getByText("agent.py"));
+    expect(screen.getByText(product.after)).toBeTruthy();
+    fireEvent.click(screen.getByTitle("撤销（删除这个新建文件）"));
+    expect(calls).toHaveLength(0);
+    fireEvent.click(screen.getByText("确认删除"));
+    expect(calls).toEqual([base.session_id+base.id]);
+  });
+  it("切换会话后悬浮组只读",()=>{
+    render(<DeliveryContext.Provider value={{view:{...view,readonly:true},revert:()=>{throw Error()}}}>
+      <DeliveryPanel/>
+    </DeliveryContext.Provider>);
+    expect(screen.queryByTitle("撤销（删除这个新建文件）")).toBeNull();
+    expect(screen.getByTitle("下载产物")).toBeTruthy();
   });
 });

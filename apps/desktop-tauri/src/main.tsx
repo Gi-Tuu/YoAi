@@ -1,5 +1,7 @@
+import { DeliveryContext } from "./components/FileChanges";
+import { FloatingControls } from "./components/FloatingControls";
 import { QueueContext } from "./components/Queue";
-import { queueFromPanel } from "./lib/panels";
+import { queueFromPanel, revertFromPanel } from "./lib/panels";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { panelId } from "./lib/panels";
@@ -22,7 +24,9 @@ if (overlay === "bar" || overlay === "highlight") {
 function PanelRoot() {
   const props = usePanelPacket();
   return <QueueContext.Provider value={props.queue?{...props.queue,act:queueFromPanel}:null}>
-    <ToolDock {...props} />
+    <DeliveryContext.Provider value={{view:props.delivery??null,revert:revertFromPanel}}>
+      <ToolDock {...props} />
+    </DeliveryContext.Provider>
   </QueueContext.Provider>;
 }
 
@@ -37,6 +41,7 @@ if (!panelId && !overlay && "__TAURI_INTERNALS__" in window) installWindowMotion
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
+    {!overlay&&<FloatingControls/>}
     <Root />
   </React.StrictMode>,
 );

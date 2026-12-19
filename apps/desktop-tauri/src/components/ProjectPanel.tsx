@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useLayoutEffect, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ipc } from "../lib/ipc";
 import { destinations, type Destination } from "../lib/sidebar";
@@ -41,10 +41,38 @@ function Menu({label,children,trigger="…",className=""}:{label:string;children
   const [pos,setPos]=useState<{left:number;top:number}|null>(null);
   const host=useRef<HTMLDivElement>(null);
   useEffect(()=>{
+    const row=host.current?.closest<HTMLElement>(".rail-row");
+    if(!row)return;
+    function open(e:MouseEvent){
+      e.preventDefault();
+      setPos({left:e.clientX,top:e.clientY});
+    }
+    row.addEventListener("contextmenu",open);
+    return ()=>row.removeEventListener("contextmenu",open);
+  },[]);
+  useLayoutEffect(()=>{
+    const pop=host.current?.querySelector<HTMLElement>(".rail-pop");
+    if(!pop||!pos)return;
+    pop.style.left=Math.max(6,Math.min(innerWidth-pop.offsetWidth-8,pos.left))+"px";
+    pop.style.top=Math.max(6,Math.min(innerHeight-pop.offsetHeight-8,pos.top))+"px";
+    pop.querySelector<HTMLButtonElement>("button:enabled")?.focus({preventScroll:true});
+  },[pos]);
+  useEffect(()=>{
     if(!pos)return;
     const close=()=>setPos(null);
-    const outside=(e:Event)=>{if(!host.current?.contains(e.target as Node))close()};
-    const key=(e:KeyboardEvent)=>{if(e.key==="Escape"){close();host.current?.querySelector("button")?.focus()}};
+    const outside=(e:Event)=>{
+      if(e.target instanceof Element&&e.target.closest(".auto-orbit"))return;
+      if(!host.current?.contains(e.target as Node))close();
+    };
+    const key=(e:KeyboardEvent)=>{
+      if(e.key==="Escape"){close();host.current?.querySelector("button")?.focus();return}
+      const options=Array.from(host.current?.querySelectorAll<HTMLElement>(".rail-pop button:enabled,.rail-pop summary")??[])
+        .filter(el=>el.matches("summary")||!el.closest("details:not([open])"));
+      if(!options.length||!["ArrowDown","ArrowUp","Home","End"].includes(e.key))return;
+      e.preventDefault();
+      const i=options.indexOf(document.activeElement as HTMLButtonElement);
+      options[e.key==="Home"?0:e.key==="End"?options.length-1:(i+options.length+(e.key==="ArrowDown"?1:-1))%options.length]?.focus();
+    };
     window.addEventListener("pointerdown",outside,true);
     window.addEventListener("focusin",outside);
     window.addEventListener("scroll",outside,true);
@@ -63,7 +91,7 @@ function Menu({label,children,trigger="…",className=""}:{label:string;children
       const r=e.currentTarget.getBoundingClientRect();
       setPos(pos?null:{left:r.right+3,top:Math.max(8,Math.min(innerHeight-(className?345:156),r.top-4))});
     }}>{trigger}</button>
-    {pos&&<div className="rail-pop" style={pos} onClick={e=>{if((e.target as Element).closest("button"))setPos(null)}}>{children}</div>}
+    {pos&&<div className="rail-pop" role="menu" style={pos} onClick={e=>{if((e.target as Element).closest("button"))setPos(null)}}>{children}</div>}
   </div>;
 }
 
@@ -204,6 +232,11 @@ export function ProjectPanel({projects,sessions,currentSessionId,ready,busy,onEr
       </button>
       <Menu label={"会话操作 "+s.name}>
         {pin("s:"+s.id)}
+        <button onClick={()=>void navigator.clipboard.writeText(s.name).catch(e=>onError(String(e)))}>复制会话名</button>
+        {projects.some(p=>p.id!==s.project_id)&&<details className="move-options">
+          <summary>移动到项目</summary>
+          {projects.filter(p=>p.id!==s.project_id).map(p=><button key={p.id} disabled={!ready||busy} onClick={()=>setPending({sid:s.id,pid:p.id})}>{p.name}</button>)}
+        </details>}
         <button disabled={busy} onClick={()=>onEdit?.("rename",s)}>重命名</button>
         <button className="rail-remove" disabled={busy} onClick={()=>onEdit?.("delete",s)}>删除会话</button>
       </Menu>

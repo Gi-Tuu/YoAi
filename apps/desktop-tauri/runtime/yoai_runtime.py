@@ -1139,6 +1139,8 @@ class Runtime:
             level=level, description=descriptions.get(level, ""), default_level=default_level))
 
     async def _push_snapshot(self) -> None:
+        if self.sessions is None:
+            return
         await self.send(self._snapshot())
 
     # ---- 通讯页 ----
@@ -2629,20 +2631,47 @@ class Runtime:
                         pass
                 await self._push_snapshot()
                 return True
-            raw_path = str(cmd.get("path", "")).strip()
-            if raw_path.lower().startswith("file://") or not raw_path:
-                await self.send(error("file", "附件只接受本地文件路径"))
-                return True
-            source = Path(raw_path).expanduser()
+            ticket = str(cmd.get("ticket", ""))
             try:
-                if not source.is_file():
-                    raise ValueError("附件路径不是文件")
-                size = source.stat().st_size
-                if size > 10 * 1024 * 1024:
-                    raise ValueError("附件超过 10MB 上限")
+                limit = 10 * 1024 * 1024
                 rid = uuid.uuid4().hex[:10]
-                target = base / f"{rid}_{source.name}"
-                shutil.copyfile(source, target)
+                if "payload" in cmd:
+                    # WebView2 提供文件字节，不暴露拖入文件的宿主路径。
+                    import base64
+                    name = str(cmd.get("name", ""))
+                    payload = cmd["payload"]
+                    if (not name or name in (".", "..") or len(name) > 230
+                            or any(c in '/\\:*?"<>|' or ord(c) < 32 for c in name)):
+                        raise ValueError("文件名无效")
+                    if not isinstance(payload, str) or len(payload) > ((limit + 2) // 3) * 4:
+                        raise ValueError("附件超过 10MB 上限")
+                    data = base64.b64decode(payload, validate=True)
+                    size = len(data)
+                    if size > limit:
+                        raise ValueError("附件超过 10MB 上限")
+                    source = Path(name)
+                    target = base / f"{rid}_{name}"
+                    with target.open("xb") as out:
+                        out.write(data)
+                else:
+                    raw_path = str(cmd.get("path", "")).strip()
+                    if raw_path.lower().startswith("file://") or not raw_path:
+                        raise ValueError("附件只接受本地文件路径")
+                    if "workspace" in cmd:
+                        from yoai.project import resolve_in_project
+                        root, _ = self._file_root()
+                        if cmd["workspace"] != str(root):
+                            raise ValueError("工作区已切换，请刷新目录后重新添加")
+                        source = resolve_in_project(root, raw_path)
+                    else:
+                        source = Path(raw_path).expanduser()
+                    if not source.is_file():
+                        raise ValueError("附件路径不是文件")
+                    size = source.stat().st_size
+                    if size > limit:
+                        raise ValueError("附件超过 10MB 上限")
+                    target = base / f"{rid}_{source.name}"
+                    shutil.copyfile(source, target)
                 text_ext = {".txt", ".md", ".py", ".js", ".ts", ".tsx", ".json", ".csv",
                             ".html", ".css", ".yml", ".yaml", ".toml", ".log"}
                 text = ""
@@ -2652,12 +2681,15 @@ class Runtime:
                         raw = handle.read(200_001)
                     truncated = len(raw) > 200_000
                     text = raw[:200_000].decode("utf-8", errors="replace")
-                await self.send(attachment_ready(item={
+                reply = attachment_ready(item={
                     "id": rid, "name": source.name, "size": size,
                     "path": str(target), "content": text, "truncated": truncated,
-                }))
+                })
             except (OSError, ValueError) as exc:
-                await self.send(error("file", f"附件登记失败：{exc}"))
+                reply = error("file", f"附件登记失败：{exc}")
+            if ticket:
+                reply["ticket"] = ticket
+            await self.send(reply)
         elif typ in ("message.retract", "message.edit", "task.regenerate"):
             # 软删除 + 分支：隐藏 Core 历史的一段区间，原始记录仍留 SQLite 可审计。
             from yoai.conversation_actions import content_hash

@@ -1,0 +1,72 @@
+/* Shared surfaces sit above workspace panels and below native window controls. */
+.fc-panel,.modal-overlay .modal-card,dialog.rail-confirm,.rail-options .rail-pop,.flight {
+  color:var(--ink);background:linear-gradient(145deg,var(--bg),color-mix(in srgb,var(--surface) 54%,var(--bg)));
+  border:1px solid var(--rule);border-radius:16px;box-shadow:0 3px 9px #121b1510,0 16px 48px #0e1c1826;
+  box-sizing:border-box;
+}
+[data-theme=dark] :is(.fc-panel,.modal-overlay .modal-card,dialog.rail-confirm,.rail-options .rail-pop,.flight){
+  background:linear-gradient(135deg,#29221fed,#191716f7);border-color:#e3bd9433;box-shadow:inset 0 1px #ffc68b12,0 4px 12px #0003,0 20px 54px #0007;backdrop-filter:blur(22px)
+}
+.fc-panel {position:fixed;z-index:2147483400;outline:0;padding:5px;overflow:hidden;border-radius:14px}
+.fc-panel input {box-sizing:border-box;display:block;width:100%;padding:9px 10px;background:var(--surface);color:var(--ink);border:0;border-radius:10px;outline-offset:-2px}
+.fc-list {position:relative;max-height:min(320px,calc(100vh - 74px));overflow:auto;isolation:isolate}
+.fc-list[data-active=true]:before {content:"";position:absolute;left:0;right:0;top:0;height:36px;background:var(--accent-soft);border-radius:9px;transform:translateY(var(--pick-y));transition:transform .12s ease-out;pointer-events:none;z-index:-1}
+.fc-list button,.fc-list button:hover {display:flex;align-items:center;gap:8px;padding:0 10px;width:100%;height:36px;border:0;background:none;color:var(--ink);font-size:14px;text-align:left}
+.fc-list button span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.fc-list button[aria-selected=true],.fc-list button[data-current=true] {color:var(--accent)}
+.fc-list button[data-danger=true] {color:var(--bad)}
+.fc-list small {display:block;padding:12px;color:var(--dim)}
+.rail-options .rail-pop {padding:6px;transform-origin:top left}
+.toc .toc-body .rail-pop button,.move-options summary {border-radius:9px;padding:8px 10px;font-size:13px;cursor:pointer}
+.toc .toc-body .rail-pop button:is(:focus-visible,:hover),.move-options summary:hover {color:var(--accent);background:var(--accent-soft)}
+.move-options[open] {background:var(--surface);border-radius:9px;padding:0 4px 5px}
+.move-options summary {color:var(--dim)}
+.modal-overlay.modal-overlay,dialog.rail-confirm::backdrop {background:#151b192f;backdrop-filter:blur(5px)}
+[data-theme=dark] .modal-overlay.modal-overlay {background:#08070866}
+.modal-overlay .modal-card,dialog.rail-confirm {max-width:calc(100vw - 28px);max-height:calc(100vh - 40px);overflow:auto;padding:22px;border-radius:20px}
+:root:not([data-theme=dark]) .modal-overlay .modal-card {background:linear-gradient(152deg,transparent 76%,#345c4609 76% 80%,transparent 80%),linear-gradient(28deg,transparent 60%,#3a594509 60%) bottom right/120px 40px no-repeat,var(--bg)}
+.modal-card .modal-title {border:0;margin-bottom:12px;font-size:19px}
+.modal-card .modal-input,.modal-card button,.rail-confirm button {border-radius:10px;padding:9px 14px}
+.modal-card .modal-input {box-sizing:border-box}
+.modal-card .modal-actions {gap:10px;margin-top:22px}
+.modal-card .modal-actions .danger {color:var(--on-accent);background:var(--bad)}
+.modal-card .modal-actions .primary {background:radial-gradient(ellipse at var(--mx,50%) var(--my,50%),var(--accent) 0%,transparent 66%) no-repeat,var(--ink);background-size:0 0;color:var(--bg);transition:background-size .24s}
+.modal-card .modal-actions .primary:hover {background-size:100% 100%}
+[data-theme=dark] .modal-card .modal-actions .primary {background-color:var(--accent)}
+.flight-stack {position:fixed;top:48px;right:16px;width:min(348px,calc(100vw - 32px));display:flex;flex-direction:column;gap:10px;z-index:2147483300;pointer-events:none}
+.flight {position:relative;display:flex;align-items:center;gap:12px;padding:13px 11px 15px 15px;overflow:hidden;pointer-events:auto;touch-action:pan-y;--mark:var(--dim);font-size:14px;line-height:1.55;transition:background .26s,border-color .26s}
+.flight:nth-child(n+4) {display:none}
+.flight.ok {--mark:var(--ok)}
+.flight.warn {--mark:var(--warn)}
+.flight.error {--mark:var(--bad)}
+.flight.pending {--mark:var(--accent)}
+.flight-text {flex:1;min-width:0;overflow-wrap:anywhere;max-height:min(18vh,165px);overflow:auto}
+.flight>i {display:grid;place-items:center;flex:none;color:var(--mark);width:20px;height:20px;border:1.6px solid currentColor;border-radius:50%;font:600 14px var(--font-title)}
+.flight.pending>i {border-right-color:transparent;border-bottom-width:3px}
+.flight.ok>i {border-radius:6px;transform:rotate(-7deg);color:var(--accent)}
+[data-theme=dark] .flight.ok>i {border-radius:50%;box-shadow:0 0 12px #ffa97746;transform:none}
+.flight button {background:none;border:0;padding:2px 6px;color:var(--dim);font-size:18px}
+.flight-time {position:absolute;bottom:4px;left:14px;right:14px;height:2px;transform-origin:right;background:linear-gradient(90deg,var(--mark),transparent);filter:url(#ink-edge)}
+[data-theme=dark] .flight-time {filter:none;background:linear-gradient(90deg,#fdd0a0,transparent)}
+[data-theme=dark] .flight-time:before {content:"";position:absolute;width:5px;height:5px;top:-2px;left:0;background:#fff2df;border-radius:50%;box-shadow:0 0 8px #ffbe79}
+@media(prefers-reduced-motion:no-preference){
+ .modal-overlay .modal-card,dialog.rail-confirm[open] {animation:sheet-in .28s cubic-bezier(.18,.8,.26,1)}
+ .rail-options .rail-pop {animation:menu-in .16s ease-out}
+ .flight {animation:flight-in .32s cubic-bezier(.17,.86,.32,1)}
+ .flight.pending>i {animation:flight-spin .95s linear infinite}
+ .flight.ok>i {animation:flight-press .4s ease-out}
+ .flight.error>i {animation:flight-alert 1.6s ease-in-out 2}
+}
+@media(prefers-reduced-motion:reduce){.fc-list:before {transition:none!important}.flight-time {visibility:hidden}}
+@keyframes sheet-in {from{opacity:0;transform:translate(calc((var(--press-x,50vw) - 50vw)*.38),calc((var(--press-y,50vh) - 50vh)*.38)) scale(.64)}}
+@keyframes menu-in {from{transform:scale(.86);opacity:0}}
+@keyframes flight-in {from{opacity:0;transform:translate(25px,-6px) scale(.95)}}
+@keyframes flight-spin {to{rotate:360deg}}
+@keyframes flight-press {0%{opacity:0;scale:1.9}50%{scale:.78}74%{scale:1.12}}
+@keyframes flight-alert {50%{box-shadow:0 0 10px var(--mark)}}
+
+select[data-picker-open] {appearance:none;padding-right:26px;background-image:linear-gradient(135deg,transparent 48%,currentColor 50% 65%,transparent 67%),linear-gradient(45deg,transparent 48%,currentColor 50% 65%,transparent 67%);background-size:6px 6px;background-position:right 15px center,right 10px center;background-repeat:no-repeat}
+@media(prefers-reduced-motion:no-preference){
+  .flight-text {animation:flight-text-in .21s ease-out}
+}
+@keyframes flight-text-in {from{opacity:.2;transform:translateY(4px)}}

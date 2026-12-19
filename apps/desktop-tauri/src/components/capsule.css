@@ -1,0 +1,61 @@
+html:has(.satellite),html:has(.satellite) body,body:has(.satellite) #root{background:transparent!important;overflow:hidden}
+.satellite{position:absolute;inset:0;user-select:none;color:var(--ink);font:14px/1.5 var(--font);--sw:60px;--sh:60px;--curve:30px;--wash:#385552}
+.satellite[data-mode=pill]{--sw:242px}
+.satellite[data-mode=panel]{--sw:354px;--sh:220px;--curve:24px}
+.sat-shell{position:absolute;top:6px;left:6px;width:var(--sw);height:var(--sh);display:flex;flex-direction:column;overflow:hidden;border-radius:var(--curve);background:radial-gradient(ellipse at 15% 0%,#eee2cb55,transparent 60%),var(--bg);box-shadow:0 2px 6px #19181038,inset 0 0 0 1px var(--rule)}
+.satellite[data-mode=ball] .sat-shell{background:none;box-shadow:none}
+.satellite[data-right=true] .sat-shell{left:auto;right:6px}
+.satellite[data-right=true] .sat-head{flex-direction:row-reverse}
+.satellite[data-bottom=true] .sat-shell{top:auto;bottom:6px;flex-direction:column-reverse}
+.sat-head{display:flex;align-items:center;flex:none;height:60px}
+.satellite button{color:inherit;background:none;cursor:pointer;border:0;outline-offset:-3px;border-radius:12px;padding:0;font:inherit}
+.satellite button:disabled{opacity:.48;cursor:default}
+.satellite .sat-orb{width:60px;height:60px;display:grid;place-items:center;flex:none;touch-action:none;position:relative;border-radius:50%;cursor:grab}
+.satellite .sat-orb:active{cursor:grabbing}
+.sat-core{display:block;width:46px;height:46px;position:relative;border-radius:48% 52% 48% 52% / 57% 48% 52% 43%;background:radial-gradient(ellipse at 29% 22%,#748580 0,#354a46 18%,#162320 57%,#101512 90%);box-shadow:inset 0 -2px 4px #abc5b35e,0 2px 5px #13151455;transition:scale .24s,translate .24s}
+.sat-core:before,.sat-core:after,.sat-core i,.sat-core b,.sat-core em{content:"";position:absolute;border-radius:50%;pointer-events:none}
+.sat-core:before{inset:-1px;border:1.6px solid #223632;filter:url(#ink-edge);rotate:13deg;border-bottom-color:transparent}
+.sat-core:after{width:10px;height:10px;background:#d55239;right:8px;bottom:9px;box-shadow:0 0 8px #ed552669}
+.sat-core i{inset:6px;border-left:2px solid #d6e7d9b8;border-top:1px solid #fff6;rotate:13deg}
+.sat-core b{inset:3px;box-shadow:inset 0 -2px #91aaa075}
+.sat-orb:hover .sat-core{scale:1.07;translate:var(--pull,0) -1px}
+.sat-orb:active .sat-core{scale:.91}
+.sat-info{min-width:0;display:flex;align-items:center;flex:1;padding-inline:6px 13px;gap:4px}
+.satellite[data-right=true] .sat-info{padding-inline:18px 0}
+.sat-info button:first-child{flex:1;text-align:left;white-space:nowrap}
+.sat-info button:not(:first-child),.sat-actions button{width:32px;height:32px;font-size:18px;color:var(--dim)}
+.sat-info button:hover,.sat-actions button:hover{color:var(--accent);background:var(--surface-2)}
+.sat-info small,.sat-actions small{display:block;font-size:11px;color:var(--dim)}
+.satellite[data-mode=ball] .sat-info{visibility:hidden}
+.sat-compose{flex:1;margin:0 12px 12px;border-radius:16px;background:var(--surface);border:1px solid var(--rule);overflow:hidden}
+.satellite[data-bottom=true] .sat-compose{margin:12px 12px 0}
+.sat-compose .composer-editor{box-sizing:border-box;min-height:96px;height:96px;overflow:auto;padding:11px 12px;font:14px/1.6 var(--font);user-select:text;white-space:pre-wrap;overflow-wrap:anywhere;outline:none}
+.sat-compose .composer-editor[data-empty=true]:before{content:attr(data-placeholder);pointer-events:none;color:var(--dim)}
+.sat-actions{display:flex;align-items:center;gap:6px;padding:4px 8px}
+.sat-actions small{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sat-actions button:last-child{background:var(--ink);color:var(--bg);width:auto;padding:0 13px;font-size:13px}
+[data-theme=dark] .satellite{--wash:#ffb689}
+[data-theme=dark] .satellite:not([data-mode=ball]) .sat-shell{background:radial-gradient(ellipse at 18% 0,#e78b4618,transparent 60%),#1a1817}
+[data-theme=dark] .sat-core{background:#0e0b0b;border-radius:50%;box-shadow:0 0 7px #ffab685c,inset 0 0 6px #ffb16888}
+[data-theme=dark] .sat-core:before{inset:2px;border:0;filter:none;background:conic-gradient(#4e2e1a,#ff9456 15%,#fff4d4 24%,#753826 38%,#301909 52%,#fc9864 74%,#ffc49b 80%,#4e2e1a);mask:radial-gradient(transparent 38%,black 47%,#0004 64%,transparent 70%)}
+[data-theme=dark] .sat-core:after{inset:12px;width:auto;height:auto;background:#060507;box-shadow:0 0 3px 1px #ffbe83}
+[data-theme=dark] .sat-core i{inset:5px 3px;border-color:#ffcf9c;border-width:1px;box-shadow:0 -1px 3px #ffb88388}
+[data-theme=dark] .sat-core b{inset:1px;border-right:1px solid #ffddae;box-shadow:none}
+.satellite[data-over=true] .sat-core{scale:1.14;box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--wash)}
+.satellite[data-over=true] .sat-orb:after{content:"+";position:absolute;color:white;font:24px var(--font)}
+.satellite[data-state=failed] .sat-core{outline:2px solid var(--bad)}
+@media(prefers-reduced-motion:no-preference){
+ .satellite[data-motion=true] .sat-shell{transition:width .23s cubic-bezier(.2,.8,.28,1),height .22s ease-out,border-radius .22s}
+ .satellite[data-motion=true] .sat-core{animation:orb-breathe 4.8s ease-in-out infinite}
+ .satellite[data-motion=true] .sat-core:before{animation:orb-rotate 9s linear infinite}
+ .satellite[data-motion=true] .sat-core i{animation:orb-rotate 6s linear infinite reverse}
+ .satellite[data-motion=true][data-state=running] .sat-core:before{animation-duration:1.05s}
+ .satellite[data-motion=true][data-state=running] .sat-core i{animation-duration:1.7s}
+ .satellite[data-motion=true][data-state=running] .sat-core b{rotate:13deg;animation:orb-rotate 2s linear infinite}
+ .satellite[data-motion=true][data-state=done] .sat-core em{inset:0;border:2px solid var(--wash);animation:orb-release .78s ease-out both}
+ .satellite[data-motion=true] :is(.sat-info,.sat-compose){animation:orb-arrive .25s ease-out both}
+}
+@keyframes orb-breathe{50%{transform:scale(.956) translateY(1px)}}
+@keyframes orb-rotate{to{rotate:373deg}}
+@keyframes orb-release{0%{scale:.3;opacity:1}100%{scale:1.32;opacity:0}}
+@keyframes orb-arrive{from{opacity:0;transform:translateY(-3px)}}

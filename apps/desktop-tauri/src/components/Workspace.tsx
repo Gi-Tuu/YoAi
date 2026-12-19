@@ -1,3 +1,4 @@
+import type { DeliveryCommand } from "./FileChanges";
 import { createPortal } from "react-dom";
 import { QueueContext, QueueList } from "./Queue";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -38,12 +39,20 @@ function stackBoxes(stack: Panel[], height: number) {
     return box;
   });
 }
+type Layout={name:string;windows:Panel[];external:string[]};
+const layoutStore="yoai.workspace.saved";
+function layouts():Layout[]{
+  try{
+    const saved=JSON.parse(localStorage.getItem(layoutStore)??"[]");
+    return saved.filter((l:Layout)=>typeof l.name==="string"&&Array.isArray(l.windows)&&Array.isArray(l.external));
+  }catch{return []}
+}
 const directions = ["n","ne","e","se","s","sw","w","nw"];
 
 function load(cards: Card[]): Panel[] {
   try {
     const list: Panel[] = JSON.parse(localStorage.getItem(key) ?? "[]");
-    return list.filter(p => cards.some(c => c.id === p.id) &&
+    return list.filter(p => !["reader","delivery"].includes(p.id) && cards.some(c => c.id === p.id) &&
       [p.left,p.top,p.width,p.height,p.split ?? 0,p.slot ?? 0,p.weight ?? 1].every(Number.isFinite));
   } catch { return []; }
 }
@@ -70,6 +79,52 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
   const W = Math.max(1, size.width - 76), H = Math.max(1, size.height - 16);
   const canSplit = W >= 684;
   const detached = useDetached();
+  const [presets,store]=useState(layouts);
+  const [menu,showMenu]=useState(false);
+  const [name,rename]=useState("");
+  const [switching,transition]=useState(false);
+  const menuBox=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if(!menu)return;
+    function outside(e:Event){
+      if(!menuBox.current?.contains(e.target as Node)&&!(e.target as Element).closest?.(".layout-toggle"))showMenu(false);
+    }
+    window.addEventListener("pointerdown",outside,true);
+    return ()=>window.removeEventListener("pointerdown",outside,true);
+  },[menu]);
+  useEffect(()=>{
+    if(!switching)return;
+    const t=setTimeout(()=>transition(false),380);
+    return ()=>clearTimeout(t);
+  },[switching]);
+  function remember(next:Layout[]){
+    try{localStorage.setItem(layoutStore,JSON.stringify(next));store(next);rename("")}
+    catch{setFailure("布局保存失败")}
+  }
+  function saveLayout(){
+    const title=name.trim();
+    if(!title||presets.some(l=>l.name===title))return;
+    const keep=(id:string)=>!["queue","reader","delivery"].includes(id);
+    remember([...presets,{name:title,windows:panels.filter(p=>keep(p.id)),external:detached.filter(keep)}]);
+  }
+  function arrange(windows:Panel[],external:string[]=[]){
+    clear();setPreview("");setHidden(false);showMenu(false);transition(true);
+    const known=windows.filter(p=>cards.some(c=>c.id===p.id));
+    setPanels(old=>[...old.filter(p=>detached.includes(p.id)&&!known.some(w=>w.id===p.id)),...known]);
+    for(const id of external){
+      const p=known.find(w=>w.id===id);
+      if(p&&!detached.includes(id))void popOut(id,{width:p.width,height:p.height},true).catch(e=>setFailure(String(e)));
+    }
+  }
+  function preset(ids:string[],desktop=false){
+    const list=ids.flatMap((id,i)=>{
+      const c=cards.find(item=>item.id===id);
+      if(!c)return [];
+      return [{...initial(c),top:i*38,left:Math.max(0,W-(c.width??380)-i*42),
+        split:desktop?undefined:.47,slot:i,weight:1}];
+    });
+    arrange(list,desktop?ids:[]);
+  }
   const [failure,setFailure] = useState("");
   const queue=useContext(QueueContext);
   const count=queue?.items.length??0;
@@ -120,7 +175,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
   function toggle() { clear(); setPreview(""); setHidden(v => !v); }
   useEffect(() => {
     const keydown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { clear(); setPreview(""); }
+      if (e.key === "Escape") { showMenu(false);clear(); setPreview(""); }
       if (e.ctrlKey && e.shiftKey && e.code === "Space" && !e.repeat && !drag.current) {
         e.preventDefault(); toggle();
       }
@@ -189,8 +244,33 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     clear(); skipClick.current = false;
     drag.current = { pointer:e.pointerId, x:e.clientX, y:e.clientY, original:p,
       start:fit(p), edge, fromTile };
-    e.currentTarget.setPointerCapture(e.pointerId);
+    const handle=p.id==="delivery"&&fromTile?root.current:e.currentTarget;
+    handle?.setPointerCapture(e.pointerId);
   }
+  useLayoutEffect(()=>{
+    function launch(event:Event){
+      const {mode,pointer}=(event as CustomEvent<DeliveryCommand>).detail;
+      const card=cards.find(c=>c.id==="delivery");
+      if(!card)return;
+      const p=panels.find(item=>item.id===card.id)??initial(card);
+      if(detached.includes(card.id)||mode==="desktop"){detach(p);return}
+      if(mode==="grab"&&pointer){start(pointer,p,"",true);return}
+      if(mode==="split"&&(p.split||stack.length<capacity))pin({...p,max:false,split:split?.split??.46});
+      else pin(p);
+    }
+    function read(){
+      const c=cards.find(c=>c.id==="reader");
+      if(!c)return;
+      const file=visible.find(p=>p.id==="files");
+      const p=initial(c);
+      if(file)p.left=Math.max(0,fit(file).left-p.width-10);
+      if(detached.includes("reader"))detach(p);
+      else pin(p);
+    }
+    window.addEventListener("yoai:read",read);
+    window.addEventListener("yoai:delivery",launch);
+    return ()=>{window.removeEventListener("yoai:delivery",launch);window.removeEventListener("yoai:read",read)};
+  });
   function move(e: PointerEvent) {
     const d=divider.current;
     if (d && d.pointer===e.pointerId) { resizePair(d.index,e.clientY-d.y,d.before); return; }
@@ -241,7 +321,10 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     const g=drag.current;
     if (!g || g.pointer!==e.pointerId) return;
     drag.current=null;
-    if (!g.next) return;
+    if (!g.next) {
+      if(!cancel&&g.fromTile&&g.original.id==="delivery")pin(g.original);
+      return;
+    }
     skipClick.current=true;
     if (!cancel) {
       if (!g.edge && outside(e)) detach({...g.original,...fit({...g.original,max:false,split:undefined})});
@@ -272,7 +355,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
   };
   return <OpenCardContext.Provider value={openCard}>
   <aside ref={root} className="workspace" aria-label="会话资料与工具"
-    data-drag={!!moving || adjusting} onPointerMove={move} onPointerUp={e=>end(e)}
+    data-switching={switching} data-drag={!!moving || adjusting} onPointerMove={move} onPointerUp={e=>end(e)}
     onPointerCancel={e=>end(e,true)} onLostPointerCapture={e=>end(e,true)}
     onPointerDownCapture={()=>{skipClick.current=false;}}
     onClickCapture={e=>{if(skipClick.current && e.detail){e.stopPropagation();skipClick.current=false;}}}>
@@ -299,9 +382,24 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
           {!!c.count && <small>{c.count}</small>}
         </button>;
       })}
+      <button className="layout-toggle" aria-label="工作区布局" aria-expanded={menu} title="工作区布局" onClick={()=>showMenu(!menu)}>⊞</button>
       <button title="隐藏或恢复全部 · Ctrl+Shift+空格" aria-label={hidden?"恢复窗口":"隐藏窗口"} onClick={toggle}>{hidden?"◉":"◌"}</button>
       <button title="重置布局" aria-label="重置布局" onClick={()=>{clear();setPanels(panels.filter(p=>detached.includes(p.id)));setPreview("");setHidden(false);}}>↺</button>
     </div>
+    {menu&&<div ref={menuBox} className="layout-menu" role="group" aria-label="选择工作区布局">
+      <strong>工作区布局</strong>
+      <button onClick={()=>preset(["files","terminal"])}>开发 <small>文件 / 终端</small></button>
+      <button onClick={()=>preset(["browser"])}>调研 <small>浏览器</small></button>
+      <button onClick={()=>preset(["files"])}>写作 <small>文件与预览</small></button>
+      {nativePanels&&<button onClick={()=>preset(["browser","terminal"],true)}>自由 <small>桌面独立窗口</small></button>}
+      {presets.map(l=><div key={l.name}><button onClick={()=>arrange(l.windows,l.external)}>{l.name}</button>
+        <button aria-label={"移除布局 "+l.name} onClick={()=>remember(presets.filter(item=>item!==l))}>×</button></div>)}
+      <form onSubmit={e=>{e.preventDefault();saveLayout()}}>
+        <input aria-label="布局名称" placeholder="当前布局命名" value={name} maxLength={24} onChange={e=>rename(e.target.value)}/>
+        <button disabled={!name.trim()||presets.some(l=>l.name===name.trim())}>保存</button>
+      </form>
+      <small>{presets.some(l=>l.name===name.trim())?"名称已使用":"切换保留独立窗口，临时文件组和队列不保存"}</small>
+    </div>}
     {hint && !preview && !moving && <span className="ws-hint" style={{top:hint.y}}>{hint.title}</span>}
     {failure && <button className="ws-failure" onClick={()=>setFailure("")}>无法打开独立窗口 · {failure} ×</button>}
     {target && <div className="ws-target" style={ghost ? {width:reserved||share(.46),top:ghost.top+8,height:ghost.height,bottom:"auto"} : {width:144}}>

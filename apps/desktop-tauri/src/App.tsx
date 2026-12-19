@@ -1,3 +1,5 @@
+import { Welcome } from "./components/Welcome";
+import { useToasts } from "./components/Notice";
 import { Glyph, QueueContext, type QueueAction, flyPaper } from "./components/Queue";
 import { usePagePulse, type PageId } from "./components/PagePulse";
 import { FinalAnswer } from "./components/FinalAnswer";
@@ -28,12 +30,12 @@ import { ProcessPanel, formatDuration } from "./components/ProcessPanel";
 import { ComposerEditor, type ComposerEditorHandle } from "./components/ComposerEditor";
 import { MiniComposer } from "./components/MiniComposer";
 import { Markdown } from "./components/Markdown";
-import { usePanelHost } from "./lib/panels";
+import { usePanelHost,fileMime,takeWorkFile } from "./lib/panels";
 import { ToolDock } from "./components/ToolDock";
 import { ProjectPanel, Shortcuts } from "./components/ProjectPanel";
-import { Artifacts, Changes } from "./components/FileChanges";
+import { DeliveryContext, FileGroup, type Delivery } from "./components/FileChanges";
 import { shrinkWindow, restoreWindow } from "./lib/capsuleWindow";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { Capsule } from "./components/Capsule";
 import { WindowControls } from "./components/WindowControls";
 import { InkSun } from "./components/InkSun";
 import { CommsPage } from "./components/CommsPage";
@@ -169,12 +171,11 @@ function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate, onCopy
   );
 }
 
-function ChatRun({ run, revealing, finish, follow, canRegenerate, onApproval, onCopy, onShare, onRegenerate, onFeedback, onRevertChange }: {
+function ChatRun({ run, revealing, finish, follow, canRegenerate, onApproval, onCopy, onShare, onRegenerate, onFeedback }: {
   run: RunState; revealing: boolean; finish: () => void; follow: () => void; canRegenerate?: boolean; onApproval: (runId: string, allow: boolean) => void;
   onCopy: (text: string) => void; onShare: (text: string) => void;
   onRegenerate: (index: number, text: string) => void;
   onFeedback: (kind: string, text: string) => void;
-  onRevertChange?: (changeId: string) => void;
 }) {
   // 静默失败修复（对齐旧端 _task_had_error）：报错后的"完成"必须标出来
   const hadError = run.events.some((e) =>
@@ -202,10 +203,7 @@ function ChatRun({ run, revealing, finish, follow, canRegenerate, onApproval, on
                         elapsed={run.endedAt == null ? undefined : run.endedAt - run.startedAt} />}
 
       {/* 产物（新建文件）与文件改动（+X/-Y，可开展行级 diff）*/}
-      <Artifacts records={run.fileChanges.filter((c) => c.action === "create")}
-                 onRevert={onRevertChange} />
-      <Changes records={run.fileChanges.filter((c) => c.action === "patch" || c.action === "patch_text")}
-               onRevert={onRevertChange} />
+      <FileGroup records={run.fileChanges} />
 
       {/* 错误必须进正文（旧端静默失败修复语义） */}
       {run.events.filter((e) => e.name === "error" || e.name === "permission_denied" || e.name === "budget_exceeded")
@@ -313,6 +311,7 @@ export default function App() {
   const [queueBurst, setQueueBurst] = useState(0);
   const [editingQueuedId, setEditingQueuedId] = useState<string | null>(null);
   const [editingQueuedText, setEditingQueuedText] = useState("");
+  const [fileTransfers,transfer]=useState(0);
   const attachmentsRef = useRef<AttachmentInfo[]>([]);
   const [composerDropActive, setComposerDropActive] = useState(false);
   const [ready, setReady] = useState(false);
@@ -320,7 +319,7 @@ export default function App() {
   const autoUpdateCheckedRef = useRef(false);
   const [autoCheckUpdate, setAutoCheckUpdate] = useState(readAutoCheckUpdate);
   const [err, setErr] = useState("");
-  const [toast, setToast] = useState("");   // 成功类提示：输入区上方 2.5s 自动消失，不占 error-bar
+  const [toasts,setToast]=useToasts();
   const [modelAlert, setModelAlert] = useState("");   // 定时指纹检测漂移/失败提醒（全页面可见）
   const [showJumpBottom, setShowJumpBottom] = useState(false);
   const [navFlags, setNavFlags] = useState({ weak: 0, schedulerOff: false });   // 导航徽标：薄弱边界数 / 定时是否被关闭
@@ -525,7 +524,7 @@ export default function App() {
       if (m.type === "share.exported") {
         setToast(`已导出到 ${m.path}`);
       }
-      if (m.type === "error" && ["file", "message", "share", "browser", "project"].includes(m.stage)) {
+      if (m.type === "error" && !("ticket" in m) && ["file", "message", "share", "browser", "project"].includes(m.stage)) {
         setErr(m.message);
       }
       if (m.type === "permission.state") {
@@ -575,7 +574,7 @@ export default function App() {
       if (!contextBarRef.current?.parentElement?.contains(event.target as Node)) setModelMenuOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !document.querySelector(".fc-panel,.modal-overlay")) {
         setModelMenuOpen(false);
         contextBarRef.current?.focus();
       }
@@ -587,13 +586,6 @@ export default function App() {
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [modelMenuOpen]);
-
-  // 成功类提示 2.5s 自动消失（已复制 / 已导出 / 已撤回 / 已重新生成）
-  useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(""), 2500);
-    return () => clearTimeout(timer);
-  }, [toast]);
 
   // snapshot：更新会话/侧栏数据；current_id 变化时清空 run 视图
   useEffect(() => {
@@ -663,7 +655,7 @@ export default function App() {
 
   const send = useCallback(() => {
     const text = input.trim();
-    if (!text || !ready) return;
+    if (!text || !ready || fileTransfers) return;
     // 斜杠指令走纯文本通道：不拼附件块，runtime 直接执行
     const slash = text.startsWith("/");
     const attachmentBlock = slash ? "" : attachmentsRef.current.map((a) =>
@@ -684,7 +676,7 @@ export default function App() {
     composerRef.current?.clear();
     attachmentsRef.current = [];
     setInput("");
-  }, [input, ready, working, busy, startTurn, pending.length, motion]);
+  }, [input, ready, working, busy, startTurn, pending.length, motion,fileTransfers]);
 
   const dispatchQueued = useCallback((item:QueuedMessage, interrupt=false) => {
     const row = document.querySelector<HTMLElement>(`[data-queue-id="${item.id}"]`);
@@ -747,7 +739,7 @@ export default function App() {
   }, []);
 
   const onComposerDragOver = useCallback((e: ReactDragEvent<HTMLDivElement>) => {
-    if (!hasDroppableText(e.dataTransfer)) return;
+    if (!hasDroppableText(e.dataTransfer)&&!Array.from(e.dataTransfer.types).includes(fileMime)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
     setComposerDropActive(true);
@@ -759,9 +751,19 @@ export default function App() {
   }, []);
 
   const onComposerDrop = useCallback((e: ReactDragEvent<HTMLDivElement>) => {
-    if (!hasDroppableText(e.dataTransfer)) return;
+    if (!hasDroppableText(e.dataTransfer)&&!Array.from(e.dataTransfer.types).includes(fileMime)) return;
     e.preventDefault();
     setComposerDropActive(false);
+    const token=e.dataTransfer.getData(fileMime);
+    if(token){
+      const file=takeWorkFile(token);
+      if(file){
+        transfer(n=>n+1);
+        void ipc.prepareAttachment(file.path,file.root).catch(e=>setErr(String(e))).finally(()=>transfer(n=>n-1));
+      }
+      else setErr("文件拖动已失效，请重新拖入。");
+      return;
+    }
     const dropped = readDroppedText(e.dataTransfer);
     if (!dropped.trim()) return;
     insertComposerText(dropped);
@@ -855,6 +857,7 @@ export default function App() {
 
   const pickAttachment = useCallback(async () => {
     try {
+      setErr("");
       const picked = await openFile({
         multiple: true, title: "选择附件",
         filters: [{ name: "常用文件", extensions: ["txt", "md", "py", "js", "ts", "json", "csv", "html", "css", "yml", "yaml", "toml", "log", "pdf", "png", "jpg", "jpeg", "gif"] }],
@@ -959,7 +962,37 @@ export default function App() {
     }
   }, [saveChatScroll]);
 
-  usePanelHost({snap,ready,theme,runs,queue:queueView,queueAction,run:runTerminalCommand,clear:clearApproval,error:setErr,
+  const [delivery,setDelivery]=useState<Delivery|null>(null);
+  const files=useMemo(()=>{
+    const all=[...snap?.artifacts??[],...snap?.changes??[],...runList.flatMap(r=>r.fileChanges)];
+    return [...new Map(all.filter(r=>r.session_id===snap?.current_id).map(r=>[r.id,r])).values()];
+  },[snap,runList]);
+  const archived=useMemo(()=>{
+    const live=new Set(runList.flatMap(r=>r.fileChanges.map(c=>c.id)));
+    const groups=new Map<string,typeof files>();
+    for(const item of files){
+      if(live.has(item.id))continue;
+      if(!groups.has(item.run_id))groups.set(item.run_id,[]);
+      groups.get(item.run_id)!.push(item);
+    }
+    return [...groups];
+  },[files,runList]);
+  const choose=(run:string)=>setDelivery({
+    run,session:snap?.current_id??"",name:sessions.find(s=>s.id===snap?.current_id)?.name||"当前会话",
+    motion,records:files.filter(r=>r.run_id===run)
+  });
+  useLayoutEffect(()=>{
+    if(!delivery)return;
+    const readonly=delivery.session!==snap?.current_id;
+    const records=readonly?delivery.records:files.filter(r=>r.run_id===delivery.run);
+    if(delivery.readonly!==readonly||motion!==delivery.motion||records.length!==delivery.records.length||
+       records.some((r,i)=>r!==delivery.records[i]))setDelivery({...delivery,records,readonly,motion});
+  },[delivery,files,snap?.current_id,motion]);
+  function revert(session:string,id:string){
+    if(!session||session!==snap?.current_id||!files.some(r=>r.id===id))return;
+    void ipc.revertFile(session,id).catch(e=>setErr(String(e)));
+  }
+  usePanelHost({delivery,revert,snap,ready,theme,runs,queue:queueView,queueAction,run:runTerminalCommand,clear:clearApproval,error:setErr,
     returned:()=>{ setPage("chat"); if(floating) void setCapsuleMode(false); }});
   const awaitingApproval = runList.some((run) => run.approval);
   useEffect(() => {
@@ -975,25 +1008,10 @@ export default function App() {
     if (focused instanceof HTMLElement && focused.closest(".chat-col .composer")) focused.blur();
   }, [showMiniComposer]);
 
-  if (floating) {
-    const labels = { running: "执行中", done: "已完成", failed: "执行失败", cancelled: "已取消" };
-    const state = active?.state ?? "idle";
-    const label = state in labels ? labels[state as keyof typeof labels] : "待命";
-    return (
-      <div className="capsule" title={err || undefined}>
-        <div className="capsule-handle" title="拖动悬浮窗口" aria-hidden="true"
-             onMouseDown={(event) => {
-               if (event.button === 0) void getCurrentWindow().startDragging().catch((error) => setErr(String(error)));
-             }}>⠿</div>
-        <button className="capsule-expand" onClick={() => void setCapsuleMode(false)}
-                title="恢复主窗口" aria-label="恢复主窗口">
-          <span className="capsule-dot" data-state={state} />
-          <span>{err ? "恢复失败，点击重试" : `YoAi · ${label}`}</span>
-          {active && !err && <span className="capsule-steps">{active.events.length} 步</span>}
-        </button>
-      </div>
-    );
-  }
+  if (floating) return <Capsule state={active?.state??"idle"} steps={active?.events.length??0}
+    ready={ready} error={err} motion={motion} queued={pending.length} input={input}
+    attachments={attachmentsRef.current} editor={composerRef} change={onComposerChange}
+    send={send} cancel={cancel} restore={()=>void setCapsuleMode(false)} attach={pickAttachment}/>;
 
   const horizon = (<div className="toc-colophon">
           <div aria-hidden="true" className={theme === "dark" ? "horizon-stars" : "horizon-geese"}>
@@ -1071,6 +1089,7 @@ export default function App() {
         )}
 
         {page === "chat" && (
+          <DeliveryContext.Provider value={{view:delivery,choose,revert}}>
           <QueueContext.Provider value={{...queueView,act:queueAction,slot:queueSlot}}>
           <main className="chat-layout">
             <div className="chat-col">
@@ -1092,11 +1111,8 @@ export default function App() {
                     onCopy={copyText} onShare={shareSingle} onRegenerate={regenerate}
                     onFeedback={recordFeedback} />;
                 })}
-                {runList.length === 0 && (snap?.history ?? []).length === 0 && (
-                  <div className="empty">
-                    <Landscape dark={theme === "dark"} />
-                    <p className="empty-title">今天想做点什么？</p>
-                    <p className="empty-sub">选一个例子填入输入框，编辑后再发送。</p>
+                <Welcome key={snap?.current_id} active={!runList.length && !snap?.history?.length}
+                         dark={theme==="dark"} motion={motion}>
                     <div className="empty-examples">
                       {["查看你记住的关于我的事", "列出已有的定时任务", "帮我搜索一下今天值得关注的新闻"].map((example) => (
                         <button key={example} type="button" disabled={!ready}
@@ -1117,8 +1133,11 @@ export default function App() {
                         ))}
                       </div>
                     )}
-                  </div>
-                )}
+                </Welcome>
+                {!!archived.length&&<details className="delivery-history">
+                  <summary>会话文件 · {archived.length} 组</summary>
+                  {archived.map(([id,records])=><FileGroup key={id} records={records}/>)}
+                </details>}
                 {runList.map((run, ri) => (
                   <div key={run.runId} data-turn={run.runId}>
                     <UserMessage text={run.input} at={run.startedAt} idx={run.historyIndex}
@@ -1131,10 +1150,6 @@ export default function App() {
                              canRegenerate={ri === runList.length - 1}
                              onCopy={copyText} onShare={shareSingle} onRegenerate={regenerate}
                              onFeedback={recordFeedback}
-                             onRevertChange={(changeId) => {
-                               void ipc.revertFile(snap?.current_id ?? "", changeId)
-                                 .catch((e) => setErr(String(e)));
-                             }}
                              onApproval={(runId, allow) => {
                                clearApproval(runId);   // 点了立即消失
                                void ipc.replyApproval(run.taskId, run.runId, allow)
@@ -1170,7 +1185,7 @@ export default function App() {
                   <span>当前未配置真实模型网关，回复由本地演示模型生成，不代表真实 AI 能力。请参照 .env.example 配置你自己的网关。</span>
                 </div>
               )}
-              {toast && <div className="toast" role="status" aria-label="操作提示">{toast}</div>}
+              {toasts}
               <div className={`composer${composerDropActive ? " drop-target" : ""}`}
                    onDragOver={onComposerDragOver}
                    onDragLeave={onComposerDragLeave}
@@ -1276,7 +1291,7 @@ export default function App() {
                       ))}
                     </div>
                   )}
-                  <ComposerEditor ref={composerRef}
+                  <ComposerEditor ref={composerRef} attachments={attachmentsRef.current}
                                   empty={!input}
                                   text={input}
                                   placeholder="输入任务或/指令"
@@ -1303,7 +1318,7 @@ export default function App() {
                   <SendStopControls
                     dark={theme === "dark"}
                     busy={busy}
-                    canSend={ready && !!input.trim()}
+                    canSend={ready && !fileTransfers && !!input.trim()}
                     motion={motion}
                     queueBurst={queueBurst}
                     onSend={send}
@@ -1326,6 +1341,7 @@ export default function App() {
             </div>
           </main>
           </QueueContext.Provider>
+          </DeliveryContext.Provider>
         )}
 
         {page === "comms" && <CommsPage />}

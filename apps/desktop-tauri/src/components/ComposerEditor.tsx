@@ -28,6 +28,7 @@ interface ComposerEditorProps {
   placeholder: string;
   /** 外部（例如覆盖层悬浮输入条）修改后的草稿文本；与 DOM 不一致时同步回来。 */
   text?: string;
+  attachments?: AttachmentInfo[];
   onChange: (text: string, activeAttachmentIds: string[]) => void;
   onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
 }
@@ -110,7 +111,7 @@ function rangeInside(editor: HTMLElement, range: Range): boolean {
 }
 
 export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>(
-  function ComposerEditor({ empty, placeholder, text, onChange, onKeyDown }, ref) {
+  function ComposerEditor({ empty, placeholder, text, attachments, onChange, onKeyDown }, ref) {
     const editorRef = useRef<HTMLDivElement | null>(null);
     const savedRangeRef = useRef<Range | null>(null);
     const composingRef = useRef(false);
@@ -151,9 +152,19 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
       if (document.activeElement === editor) return;
       if (readEditor(editor).text === text) return;
       editor.replaceChildren();
-      if (text) editor.appendChild(document.createTextNode(text));
+      let rest=text;
+      const available=[...(attachments??[])];
+      while(available.length){
+        const next=available.map(a=>({a,at:rest.indexOf("[附件："+a.name+"]")}))
+          .filter(x=>x.at>=0).sort((a,b)=>a.at-b.at)[0];
+        if(!next)break;
+        editor.append(rest.slice(0,next.at),createAttachmentChip(next.a));
+        rest=rest.slice(next.at+("[附件："+next.a.name+"]").length);
+        available.splice(available.indexOf(next.a),1);
+      }
+      if(rest)editor.append(rest);
       savedRangeRef.current = null;
-    }, [text]);
+    }, [text,attachments]);
 
     const placeCaret = useCallback((range: Range) => {
       const sel = window.getSelection();

@@ -1,3 +1,4 @@
+import { Notice } from "./Notice";
 /** 消息通道设置：Telegram 双向对话（含内联按钮审批）+ 群机器人出站推送
  *  （飞书 / 钉钉 / 企业微信 / Discord）。密钥只写不读回：留空表示保持原值。 */
 
@@ -191,7 +192,7 @@ export function ChannelSettings({motion=true}:{motion?:boolean}) {
         <button type="button" className="channel-ghost" disabled={!!busy} onClick={refresh}>↻ 刷新</button>
       </header>
 
-      {notice && <p className="channel-notice" data-error={failed} role="status">{notice}</p>}
+      {notice && <Notice kind={failed?"error":"ok"} onClose={()=>setNotice("")}>{notice}</Notice>}
 
       <div className="channel-global">
         <div className="channel-global-copy">

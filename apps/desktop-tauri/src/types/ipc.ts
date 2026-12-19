@@ -1248,7 +1248,8 @@ export type Command =
   | { v: 1; type: "file.revert"; session_id: string; change_id: string }
   | { v: 1; type: "fs.list"; path: string }
   | { v: 1; type: "fs.read"; path: string }
-  | { v: 1; type: "attachment.prepare"; path: string }
+  | { v: 1; type: "attachment.prepare"; name:string; payload:string; ticket:string }
+  | { v: 1; type: "attachment.prepare"; path: string; ticket?:string }
   | { v: 1; type: "attachment.remove"; id: string }
   | { v: 1; type: "message.retract"; index: number }
   | { v: 1; type: "message.edit"; index: number; input: string; task_id: string; run_id: string }

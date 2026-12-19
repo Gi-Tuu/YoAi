@@ -1,3 +1,4 @@
+import { Notice } from "./Notice";
 import { AboutMark } from "./AboutMark";
 import { EvolutionJournal, JournalArt } from "./EvolutionJournal";
 import { ChannelSettings } from "./ChannelSettings";
@@ -191,7 +192,7 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if(event.key!=="Escape"||event.isComposing||event.defaultPrevented)return;
-      if(document.querySelector(".heat-tip")||document.activeElement?.matches('.ring-list [aria-pressed="true"]'))return;
+      if(document.querySelector(".fc-panel,.modal-overlay,.heat-tip")||document.activeElement?.matches('.ring-list [aria-pressed="true"]'))return;
       event.stopImmediatePropagation();
       if(confirmRestore){setConfirmRestore("");return;}
       if(detail)setDetail(null);
@@ -688,7 +689,7 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
           : <ManagementPage id={detail} onSession={onSession}/>}
       </main>:<main className="settings-content" key={activeCategory.id}>
         <div className="settings-content-inner">
-          {error && <p className="settings-page-error" role="alert">{error}</p>}
+          {error && <Notice kind="error" onClose={()=>setError("")}>{error}</Notice>}
           {q && showing.length > 0 && (
             <header className="settings-head settings-search-head">
               <h1>搜索设置 · {groups.reduce((n, g) => n + g.rows.length, 0)} 项</h1>

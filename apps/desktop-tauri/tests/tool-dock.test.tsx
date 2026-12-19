@@ -53,6 +53,10 @@ describe("右侧工具方格", () => {
     expect(submitted).toContain("shell_run");
     expect(submitted).toContain("dir");
     expect(screen.getByText("命令输出 ok")).toBeTruthy();
+    onRunCommand.mockReturnValue("r2");
+    fireEvent.click(screen.getByText("重新执行"));
+    expect(onRunCommand).toHaveBeenCalledTimes(2);
+    expect(onRunCommand.mock.calls[1]?.[0]).toEqual(submitted);
   });
 
   it("查看文件拉目录树，点文件显示内容预览", async () => {
@@ -139,4 +143,21 @@ it("右栏分屏共享宽度，调整高度后重载保留顺序和比例", () =
   fireEvent.click(screen.getByLabelText("收起终端"));
   expect(screen.queryByRole("separator")).toBeNull();
   expect(parseFloat(panel("内置浏览器").style.height)).toBeGreaterThan(height+12);
+});
+
+it("保存布局后能恢复文件和终端分屏",()=>{
+  render(<ToolDock runs={new Map()} ready={false} onRunCommand={()=>""}/>);
+  const toggle=()=>fireEvent.click(screen.getByLabelText("工作区布局"));
+  toggle();
+  fireEvent.click(screen.getByText("开发"));
+  fireEvent.click(screen.getByLabelText("收起终端"));
+  toggle();
+  fireEvent.change(screen.getByLabelText("布局名称"),{target:{value:"文件布局"}});
+  fireEvent.click(screen.getByText("保存"));
+  fireEvent.click(screen.getByText("调研"));
+  toggle();
+  fireEvent.click(screen.getByText("文件布局"));
+  expect(document.querySelector(".ws-panel[data-split=true] .tool-files")).toBeTruthy();
+  expect(document.querySelector(".ws-panel .tool-terminal")).toBeNull();
+  localStorage.removeItem("yoai.workspace.saved");
 });

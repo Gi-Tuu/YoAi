@@ -1,3 +1,4 @@
+import { Notice } from "./Notice";
 import "./comms.css";
 /** 通讯页：外部智能体单聊、群会话管理、自定义外部智能体接入。
  *  外部智能体点击即单聊（无需先入群）；会话可重命名 / 清空 / 删除；
@@ -451,7 +452,7 @@ export function CommsPage() {
             </div>
           ))}
         </div>
-        {tip && <div className="comms-tip" role="status">{tip}</div>}
+        {tip && <Notice onClose={()=>setTip("")}>{tip}</Notice>}
         <div className="comms-input-row">
           <textarea rows={1} aria-label="输入消息" className="comms-input" value={input} placeholder={target?"输入消息…":"请先选择会话"}
                  disabled={!target}
