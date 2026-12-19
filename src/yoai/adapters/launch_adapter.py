@@ -52,7 +52,8 @@ class LaunchOnlyAdapter(PeerAdapter):
     def capabilities(self) -> list[str]:
         return ["launch", "delivery_file", "manual_relay"]
 
-    def send(self, message: str) -> AdapterResult:
+    def send(self, message: str, files: list[dict[str, Any]] | None = None,
+             on_letter=None) -> AdapterResult:
         if not self.available():
             return AdapterResult(False, level=self.level, detail="应用未安装或已禁用")
 

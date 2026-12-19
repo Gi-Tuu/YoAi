@@ -60,7 +60,9 @@ class CliAgentAdapter(PeerAdapter):
             argv[0] = resolved
         return argv
 
-    def send(self, message: str) -> AdapterResult:
+    def send(self, message: str, files: list[dict[str, Any]] | None = None,
+             on_letter=None) -> AdapterResult:
+        # 任务附件路径已由调用方拼进 message 文本；CLI 适配器无需额外参数。
         if not self.enabled:
             return AdapterResult(False, level=self.level, detail="适配器已禁用")
         if not self.available():

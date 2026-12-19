@@ -12,8 +12,32 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from yoai.adapters.base import PeerAdapter
+from yoai.adapters.base import AdapterResult, PeerAdapter
 from yoai.chat.models import Message
+
+
+def build_peer_prompt(message: Message) -> str:
+    """把普通消息或任务消息渲染成给外部智能体的提示词（任务附带截止时间与附件路径）。"""
+    task = message.meta.get("task") if isinstance(message.meta, dict) else None
+    if not isinstance(task, dict):
+        return message.content
+    lines: list[str] = []
+    title = str(task.get("title") or "").strip()
+    if title:
+        lines.append(f"【任务】{title}")
+    lines.append(str(message.content or "").strip())
+    deadline = str(task.get("deadline") or "").strip()
+    if deadline:
+        lines.append(f"截止时间：{deadline}")
+    files = [f for f in (task.get("files") or []) if isinstance(f, dict) and f.get("path")]
+    if files:
+        lines.append("附件（可直接读取以下本地路径）：")
+        for item in files:
+            size = item.get("size")
+            suffix = f"，{size} 字节" if size not in (None, "") else ""
+            lines.append(f"- {item['path']}（{item.get('name') or item['path']}{suffix}）")
+    lines.append("完成后请直接回信说明结果；如生成了文件，请在回信时附带文件的本地路径（files 字段）。")
+    return "\n".join(lines)
 
 
 class ExternalPeer:
@@ -28,6 +52,13 @@ class ExternalPeer:
         # 跟随适配器名称：外部智能体重命名后，会话标题与回复署名立即生效
         return self.adapter.name
 
+    async def handle_result(self, message: Message, on_letter=None) -> AdapterResult:
+        """执行一次外部投递并把原始 AdapterResult 交给调用方（任务状态/产物需要元数据）。"""
+        task = message.meta.get("task") if isinstance(message.meta, dict) else None
+        files = task.get("files") if isinstance(task, dict) else None
+        prompt = build_peer_prompt(message)
+        return await asyncio.to_thread(self.adapter.send, prompt, files, on_letter)
+
     async def handle(self, message: Message) -> str:
         """把消息交给外部智能体。
 
@@ -35,7 +66,7 @@ class ExternalPeer:
         L1：返回"需人工转发"的说明 + 投递文件路径（诚实，不伪造回答）。
         适配器异常已被 AdapterResult 吞掉，这里不再抛。
         """
-        result = await asyncio.to_thread(self.adapter.send, message.content)
+        result = await self.handle_result(message)
         if result.ok and result.text:
             return result.text
         if result.meta.get("bridge"):

@@ -3,7 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ChannelConfigPatch, ChatAgentPayload, Command, RuntimeMsg, ScheduleJobDraft } from "../types/ipc";
+import type { ChannelConfigPatch, ChatAgentPayload, ChatTaskCreatePayload, Command, RuntimeMsg, ScheduleJobDraft } from "../types/ipc";
 import { PROTOCOL_VERSION } from "../types/ipc";
 
 type Listener = (msg: RuntimeMsg) => void;
@@ -141,6 +141,18 @@ export class IpcClient {
   }
   async chatSend(target: string, text: string): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "chat.send", target, text });
+  }
+  async chatSendTask(payload: ChatTaskCreatePayload): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "chat.task.create", ...payload });
+  }
+  async chatTaskCancel(target: string, taskId: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "chat.task.cancel", target, task_id: taskId });
+  }
+  async chatTaskRetry(target: string, taskId: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "chat.task.retry", target, task_id: taskId });
+  }
+  async chatOpenFile(path: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "chat.file.open", path });
   }
   async chatNewGroup(name: string): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "chat.new_group", name });

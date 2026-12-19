@@ -64,7 +64,7 @@ for _p in _candidates:
 
 from protocol import (  # noqa: E402  (自举后导入)
     PROTOCOL_VERSION, Seq, approval_recorded, approval_request, archive_state,
-    search_results, attachment_ready, boundary_state, browser_opened, chat_ack, chat_msg, chat_state,
+    search_results, attachment_ready, boundary_state, browser_opened, chat_ack, chat_msg, chat_msg_updated, chat_state,
     encode, error, event, evidence_recorded, file_changed, file_content, file_tree, final,
     evolution_report, feedback_recorded, mcp_ack, mcp_config, mcp_state,
     message_updated, model_config, model_config_ack, model_fingerprint_event,
@@ -236,6 +236,7 @@ class Runtime:
         self.evidence_store: Any = None   # 证据落盘（旁路）
         self.tasks: dict[str, asyncio.Task] = {}       # run_id -> task
         self.chat_tasks: dict[str, asyncio.Task] = {}  # target -> 投递任务
+        self.comms_task_runs: dict[str, asyncio.Task] = {}  # task message id -> 执行任务
         self.running: dict[str, tuple[str, str]] = {}  # run_id -> (task_id, cancelled?)
         # 对话消息队列：同一时间只跑一轮，其余按顺序等待（前端“排队中”气泡即来自这里）
         # 第 4 项 session_id：任务归属发它时的会话，切走会话后出队仍回到原会话执行。
@@ -437,6 +438,12 @@ class Runtime:
         except Exception as exc:  # noqa: BLE001
             _log(f"external agent hub init failed: {exc}")
             self.agent_hub = None
+        try:
+            from yoai.comms_tasks import CommsTaskStore
+            self.comms_task_store: Any = CommsTaskStore(data_dir / "comms_tasks")
+        except Exception as exc:  # noqa: BLE001
+            _log(f"comms task store init failed: {exc}")
+            self.comms_task_store = None
 
         # 证据落盘（旧端 worker.py 旁路语义：失败不影响任务）
         try:
@@ -1250,20 +1257,366 @@ class Runtime:
         return chat_state(conversations=conversations, external=external,
                           hidden_builtin=hidden)
 
+    def _chat_entry_payload(self, m: Any) -> dict[str, Any]:
+        own = m.sender == "user"
+        meta = m.meta if isinstance(m.meta, dict) else {}
+        task = meta.get("task") if isinstance(meta.get("task"), dict) else None
+        files = meta.get("files") if isinstance(meta.get("files"), list) else None
+        if task:
+            files = task.get("files") or []
+        entry: dict[str, Any] = {
+            "id": str(getattr(m, "id", "")),
+            "sender": str(m.sender),
+            "name": "我" if own else str(meta.get("peer_name", m.sender)),
+            "content": str(m.content),
+            "own": own,
+            "at": str(getattr(m, "timestamp", "")),
+            "kind": str(getattr(m, "kind", "chat") or "chat"),
+        }
+        if task:
+            entry["task"] = task
+            entry["files"] = files or []
+        elif files:
+            entry["files"] = files
+        return entry
+
     def _chat_history(self, target: str) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         try:
             for m in self.channel.history(target):
-                own = m.sender == "user"
-                out.append({
-                    "sender": str(m.sender),
-                    "name": "我" if own else str(m.meta.get("peer_name", m.sender)),
-                    "content": str(m.content),
-                    "own": own,
-                })
+                out.append(self._chat_entry_payload(m))
         except Exception as exc:  # noqa: BLE001
             _log(f"chat history failed: {exc}")
         return out
+
+    # ---- 通讯任务（外部智能体任务化 + 文件/产物）----
+    @staticmethod
+    def _comms_now() -> str:
+        from datetime import datetime, timezone
+        return datetime.now(timezone.utc).isoformat()
+
+    @staticmethod
+    def _parse_deadline(value: str) -> float | None:
+        from datetime import datetime, timezone
+        raw = str(value or "").strip()
+        if not raw:
+            return None
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+
+    def _comms_task_store(self):
+        store = getattr(self, "comms_task_store", None)
+        if store is None:
+            try:
+                from yoai.comms_tasks import CommsTaskStore
+                store = CommsTaskStore(_data_dir() / "comms_tasks")
+                self.comms_task_store = store
+            except Exception as exc:  # noqa: BLE001
+                _log(f"comms task store init failed: {exc}")
+                return None
+        return store
+
+    async def _update_comms_task(self, message_id: str, patch: dict[str, Any], *,
+                                 push: bool = True) -> Any:
+        updated = self.channel.store.update_message_meta(message_id, {"task": patch})
+        if updated is not None and push:
+            task = (updated.meta or {}).get("task") or {}
+            await self.send(chat_msg_updated(
+                target=str(updated.recipient), id=str(updated.id),
+                task=task, at=self._comms_now()))
+        return updated
+
+    async def _cancel_task_letter(self, message: Any) -> None:
+        task = (message.meta or {}).get("task") if isinstance(message.meta, dict) else None
+        if not isinstance(task, dict):
+            return
+        letter_id = str(task.get("letter_id") or "")
+        if not letter_id:
+            return
+        peer = self.channel.peers.get(str(message.recipient))
+        adapter = getattr(peer, "adapter", None)
+        cancel = getattr(adapter, "cancel", None)
+        if callable(cancel):
+            try:
+                await asyncio.to_thread(cancel, letter_id)
+            except Exception as exc:  # noqa: BLE001
+                _log(f"cancel bridge letter failed: {exc}")
+
+    async def _start_comms_task(
+        self, target: str, title: str, text: str, *,
+        deadline: str = "", file_payloads: list[dict[str, Any]] | None = None,
+        retry_inputs: list[dict[str, Any]] | None = None,
+        retry_of: str = "", task_id: str = "",
+    ) -> tuple[str, str]:
+        """创建并启动一条任务消息。返回 (task_id, error)；error 非空表示未创建。"""
+        from yoai.chat import Message
+        from yoai.comms_tasks import TaskFileError
+        peer = self.channel.peers.get(target)
+        if peer is None or getattr(peer, "adapter", None) is None:
+            return "", "请选择一个外部智能体单聊"
+        adapter = getattr(peer, "adapter", None)
+        if not bool(getattr(adapter, "enabled", True)):
+            return "", "该外部智能体已停用，请先启用"
+        goal = str(text or "").strip()
+        if not goal:
+            return "", "任务目标不能为空"
+        deadline_raw = str(deadline or "").strip()
+        deadline_ts = self._parse_deadline(deadline_raw)
+        if deadline_raw and deadline_ts is None:
+            return "", "截止时间格式无效"
+        if deadline_ts is not None and deadline_ts <= time.time():
+            return "", "截止时间必须晚于当前时间"
+        store = self._comms_task_store()
+        if store is None:
+            return "", "任务文件存储未初始化"
+        tid = task_id or ("t_" + __import__("uuid").uuid4().hex[:12])
+        try:
+            if retry_inputs is not None:
+                inputs = store.copy_inputs(tid, retry_inputs)
+            else:
+                inputs = store.save_inputs(tid, file_payloads)
+        except TaskFileError as exc:
+            return "", str(exc)
+        now = self._comms_now()
+        task = {
+            "id": tid,
+            "title": str(title or "").strip() or "任务",
+            "status": "queued",
+            "deadline": deadline_raw,
+            "created_at": now,
+            "updated_at": now,
+            "files": inputs,
+            "artifacts": [],
+            "warnings": [],
+            "letter_id": "",
+            "error": "",
+            "result": "",
+            "retry_of": str(retry_of or ""),
+        }
+        message = Message.create("user", target, goal, kind="task", meta={"task": task})
+        await self.send(chat_msg(
+            target=target, sender="user", name="我", content=goal, own=True,
+            at=message.timestamp, id=message.id, kind="task", task=task,
+            files=inputs or None,
+        ))
+        try:
+            self.channel._emit(message)  # noqa: SLF001 - 与 channel 内部落盘同一路径
+        except Exception as exc:  # noqa: BLE001
+            return "", f"任务消息落盘失败：{exc}"
+        run = asyncio.create_task(self._run_comms_task(message, target))
+        self.comms_task_runs[message.id] = run
+        return tid, ""
+
+    async def _run_comms_task(self, message: Any, target: str) -> None:
+        from yoai.chat import Message
+        task = (message.meta or {}).get("task") or {}
+        task_id = str(task.get("id") or "")
+        try:
+            await self._update_comms_task(message.id, {
+                "status": "running", "updated_at": self._comms_now()})
+            peer = self.channel.peers.get(target)
+            if peer is None or getattr(peer, "adapter", None) is None:
+                await self._update_comms_task(message.id, {
+                    "status": "failed", "error": "外部智能体已不可用",
+                    "updated_at": self._comms_now()})
+                return
+            loop = asyncio.get_running_loop()
+
+            def on_letter(letter_id: str) -> None:
+                def apply() -> None:
+                    current = self.channel.store.get_message(message.id)
+                    status = str((((current.meta or {}).get("task") or {})
+                                  if current is not None else {}).get("status") or "")
+                    if status in ("cancelled", "timeout"):
+                        # 取消/超时发生在信件投递途中：拿到 letter_id 后立刻撤回，避免外部再取到
+                        async def cancel_late() -> None:
+                            peer = self.channel.peers.get(target)
+                            cancel = getattr(getattr(peer, "adapter", None), "cancel", None)
+                            if callable(cancel):
+                                try:
+                                    await asyncio.to_thread(cancel, letter_id)
+                                except Exception as exc:  # noqa: BLE001
+                                    _log(f"cancel late letter failed: {exc}")
+                        asyncio.ensure_future(cancel_late())
+                        return
+                    asyncio.ensure_future(self._update_comms_task(
+                        message.id, {"letter_id": letter_id, "updated_at": self._comms_now()},
+                        push=False))
+                try:
+                    loop.call_soon_threadsafe(apply)
+                except RuntimeError:
+                    pass
+
+            try:
+                res = await peer.handle_result(message, on_letter)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                await self._update_comms_task(message.id, {
+                    "status": "failed", "error": f"{type(exc).__name__}: {exc}",
+                    "updated_at": self._comms_now()})
+                return
+            current = self.channel.store.get_message(message.id)
+            cur_task = ((current.meta or {}).get("task") if current is not None else {}) or {}
+            if str(cur_task.get("status") or "") in ("cancelled", "timeout"):
+                return  # 已取消/超时：迟到结果不再覆盖终态
+            meta = res.meta if isinstance(res.meta, dict) else {}
+            letter_id = str(meta.get("letter_id") or "")
+            patch: dict[str, Any] = {"updated_at": self._comms_now()}
+            if letter_id:
+                patch["letter_id"] = letter_id
+            if res.ok and res.text:
+                store = self._comms_task_store()
+                artifacts: list[dict[str, Any]] = []
+                warnings: list[str] = []
+                if store is not None and meta.get("files"):
+                    artifacts, warnings = await asyncio.to_thread(
+                        store.save_artifacts, task_id, meta.get("files"))
+                patch.update(status="done", result=str(res.text)[:2000],
+                             artifacts=artifacts, warnings=warnings, error="")
+                await self._update_comms_task(message.id, patch)
+                reply = Message.create(
+                    target, "user", str(res.text), kind="reply",
+                    meta={"in_reply_to": message.id, "peer_name": peer.name,
+                          "task_id": task_id, "files": artifacts},
+                )
+                self.channel._emit(reply)  # noqa: SLF001
+                await self.send(chat_msg(
+                    target=target, sender=target, name=str(peer.name),
+                    content=str(reply.content), own=False, at=reply.timestamp,
+                    id=reply.id, kind="reply", files=artifacts or None,
+                ))
+            elif meta.get("bridge") and meta.get("pending") and not meta.get("cancelled"):
+                patch.update(status="waiting", error="", result=str(res.detail)[:300])
+                await self._update_comms_task(message.id, patch)
+            else:
+                patch.update(status="failed", error=str(res.detail or "调用失败")[:500])
+                await self._update_comms_task(message.id, patch)
+        finally:
+            self.comms_task_runs.pop(str(message.id), None)
+
+    async def _handle_chat_task(self, typ: str, cmd: dict[str, Any]) -> None:
+        """任务命令：创建（带附件/截止时间）、取消、重试、打开产物文件。"""
+        from yoai.comms_tasks import TaskFileError
+        target = str(cmd.get("target", ""))
+        task_id = str(cmd.get("task_id") or "")
+        ok, message = True, ""
+        if typ == "chat.task.create":
+            title = str(cmd.get("title") or "").strip() or "任务"
+            text = str(cmd.get("text") or "")
+            deadline = str(cmd.get("deadline") or "")
+            raw_files = cmd.get("files")
+            files = raw_files if isinstance(raw_files, list) else []
+            if len(files) > 5:
+                ok, message = False, "一次最多附带 5 个附件"
+            else:
+                _, err = await self._start_comms_task(
+                    target, title, text, deadline=deadline, file_payloads=files)
+                if err:
+                    ok, message = False, err
+        elif typ == "chat.task.cancel":
+            if not task_id:
+                ok, message = False, "缺少任务编号"
+            else:
+                msg = self.channel.store.get_message(task_id)
+                task = ((msg.meta or {}).get("task") if msg is not None else None)
+                if msg is None or not isinstance(task, dict):
+                    ok, message = False, "任务不存在"
+                elif str(task.get("status") or "") in ("done", "failed", "cancelled", "timeout"):
+                    ok, message = False, "任务已结束，无法取消"
+                else:
+                    await self._update_comms_task(msg.id, {
+                        "status": "cancelled", "updated_at": self._comms_now()})
+                    run = self.comms_task_runs.pop(msg.id, None)
+                    if run is not None and not run.done():
+                        run.cancel()
+                    await self._cancel_task_letter(msg)
+                    ok, message = True, "任务已取消"
+        elif typ == "chat.task.retry":
+            orig = self.channel.store.get_message(task_id)
+            task = ((orig.meta or {}).get("task") if orig is not None else None)
+            if orig is None or not isinstance(task, dict):
+                ok, message = False, "原任务不存在"
+            elif str(orig.recipient) not in self.channel.peers:
+                ok, message = False, "外部智能体会话已不存在"
+            else:
+                new_tid = "t_" + __import__("uuid").uuid4().hex[:12]
+                _, err = await self._start_comms_task(
+                    target=str(orig.recipient), title=str(task.get("title") or "任务"),
+                    text=str(orig.content), deadline="",
+                    retry_inputs=list(task.get("files") or []),
+                    retry_of=str(task.get("id") or task_id), task_id=new_tid)
+                if err:
+                    ok, message = False, err
+                else:
+                    ok, message = True, "已重新发起任务"
+        elif typ == "chat.file.open":
+            path = str(cmd.get("path") or "").strip()
+            store = self._comms_task_store()
+            if not path or store is None or not store.owns_path(path):
+                ok, message = False, "只能打开 YoAi 任务目录内的文件"
+            elif not Path(path).is_file():
+                ok, message = False, "文件不存在或已被移动"
+            else:
+                try:
+                    if sys.platform.startswith("win"):
+                        os.startfile(path)  # type: ignore[attr-defined]
+                    else:
+                        import subprocess
+                        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
+                    message = "已打开文件"
+                except Exception as exc:  # noqa: BLE001
+                    ok, message = False, f"打开失败：{exc}"
+        else:
+            ok, message = False, "未知任务操作"
+        if (not ok) or message:
+            await self.send(chat_ack(command=typ, ok=ok, message=message, target=target))
+
+    async def _expire_comms_tasks(self) -> int:
+        """检查并关闭超过截止时间的活动任务；由桥轮询循环周期调用。"""
+        expired = 0
+        try:
+            all_messages = self.channel.store.messages()
+        except Exception:  # noqa: BLE001
+            return 0
+        for msg in all_messages:
+            task = (msg.meta or {}).get("task") if isinstance(msg.meta, dict) else None
+            if not isinstance(task, dict):
+                continue
+            if str(task.get("status") or "") not in ("queued", "running", "waiting"):
+                continue
+            deadline_ts = self._parse_deadline(str(task.get("deadline") or ""))
+            if deadline_ts is None or deadline_ts > time.time():
+                continue
+            await self._update_comms_task(msg.id, {
+                "status": "timeout", "error": "超过截止时间",
+                "updated_at": self._comms_now()})
+            run = self.comms_task_runs.pop(msg.id, None)
+            if run is not None and not run.done():
+                run.cancel()
+            await self._cancel_task_letter(msg)
+            expired += 1
+        return expired
+
+    async def _cancel_target_comms_tasks(self, target: str) -> None:
+        for mid, run in list(self.comms_task_runs.items()):
+            msg = self.channel.store.get_message(mid)
+            if msg is None or str(msg.recipient) != target:
+                continue
+            task = (msg.meta or {}).get("task") or {}
+            if str(task.get("status") or "") in ("queued", "running", "waiting"):
+                await self._update_comms_task(mid, {
+                    "status": "cancelled", "error": "会话已删除",
+                    "updated_at": self._comms_now()})
+                await self._cancel_task_letter(msg)
+            if not run.done():
+                run.cancel()
+            self.comms_task_runs.pop(mid, None)
 
     async def _push_chat_state(self, opened_target: str = "") -> None:
         state = self._chat_state()
@@ -1351,6 +1704,7 @@ class Runtime:
         while True:
             try:
                 await self._flush_bridge_replies()
+                await self._expire_comms_tasks()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - 轮询异常不能拖垮 runtime
@@ -1358,7 +1712,7 @@ class Runtime:
             await asyncio.sleep(1.5)
 
     async def _flush_bridge_replies(self) -> int:
-        """领取信箱桥里尚未送回会话的回信，写入历史并推给前端。返回处理条数。"""
+        """领取信箱桥里尚未送回会话的回信，写回任务卡/消息并推给前端。返回处理条数。"""
         from yoai.chat import Message
         hub = getattr(self, "agent_hub", None)
         channel = getattr(self, "channel", None)
@@ -1375,6 +1729,7 @@ class Runtime:
             text = str(item.get("text") or "")
             if not agent_id or not text:
                 continue
+            letter_id = str(item.get("letter_id") or "")
             peer_id = f"{self.EXTERNAL_PEER_PREFIX}{agent_id}"
             peer = channel.peers.get(peer_id)
             if peer is None:
@@ -1383,11 +1738,37 @@ class Runtime:
             if peer is None:
                 continue  # 智能体已删除或隐藏：回信无人领取
             name = str(getattr(peer, "name", agent_id))
-            msg = Message.create(
-                peer_id, "user", text, kind="reply",
-                meta={"in_reply_to": str(item.get("letter_id") or ""),
-                      "peer_name": name, "bridge": True},
-            )
+            store = self._comms_task_store()
+            task_msg = channel.store.find_task_by_letter(letter_id)
+            task_id = ""
+            artifacts: list[dict[str, Any]] = []
+            warnings: list[str] = []
+            if task_msg is not None:
+                task = ((task_msg.meta or {}).get("task") or {})
+                task_id = str(task.get("id") or "")
+                if store is not None and item.get("files"):
+                    artifacts, warnings = await asyncio.to_thread(
+                        store.save_artifacts, task_id, item.get("files"))
+                if task_id and str(task.get("status") or "") not in ("cancelled", "timeout"):
+                    await self._update_comms_task(task_msg.id, {
+                        "status": "done", "letter_id": letter_id,
+                        "result": text[:2000], "artifacts": artifacts,
+                        "warnings": warnings, "error": "",
+                        "updated_at": self._comms_now()})
+            elif store is not None and item.get("files"):
+                artifacts, warnings = await asyncio.to_thread(
+                    store.save_artifacts, f"mail_{letter_id}", item.get("files"))
+            meta: dict[str, Any] = {
+                "in_reply_to": letter_id, "peer_name": name, "bridge": True,
+            }
+            if task_id:
+                meta["task_id"] = task_id
+                if task_msg is not None and str(
+                        ((task_msg.meta or {}).get("task") or {}).get("status") or "") in ("cancelled", "timeout"):
+                    meta["late_for_terminal"] = True
+            if artifacts:
+                meta["files"] = artifacts
+            msg = Message.create(peer_id, "user", text, kind="reply", meta=meta)
             try:
                 channel._emit(msg)  # noqa: SLF001 - 与 channel 内部落盘/回调同一路径
             except Exception as exc:  # noqa: BLE001
@@ -1395,6 +1776,7 @@ class Runtime:
                 continue
             await self.send(chat_msg(
                 target=peer_id, sender=peer_id, name=name, content=text, own=False,
+                at=msg.timestamp, id=msg.id, kind="reply", files=artifacts or None,
             ))
             handled += 1
         return handled
@@ -1411,7 +1793,8 @@ class Runtime:
                 await self.send(chat_msg(
                     target=target, sender=str(m.sender),
                     name=str(m.meta.get("peer_name", m.sender)),
-                    content=str(m.content), own=False,
+                    content=str(m.content), own=False, at=str(getattr(m, "timestamp", "")),
+                    id=str(getattr(m, "id", "")), kind=str(getattr(m, "kind", "reply") or "reply"),
                 ))
         except Exception as exc:  # noqa: BLE001
             await self.send(chat_msg(
@@ -2515,6 +2898,9 @@ class Runtime:
                         content=text, own=True))
                     self.chat_tasks[target] = asyncio.create_task(
                         self._chat_send(target, text))
+        elif typ in ("chat.task.create", "chat.task.cancel", "chat.task.retry", "chat.file.open"):
+            self._ensure_agent()
+            await self._handle_chat_task(typ, cmd)
         elif typ in ("chat.new_group", "chat.add_member", "chat.add_external", "chat.group_remove",
                      "chat.rename", "chat.delete", "chat.clear_history", "chat.open_external"):
             self._ensure_agent()
@@ -3309,6 +3695,7 @@ class Runtime:
                     task = self.chat_tasks.pop(target, None)
                     if task is not None and not task.done():
                         task.cancel()
+                    await self._cancel_target_comms_tasks(target)
                     kind = self.channel.delete_conversation(target)
                     if not kind:
                         ok, message = False, "会话不存在"
@@ -3463,8 +3850,12 @@ async def amain() -> None:
                 _log(f"fingerprint monitor shutdown failed: {exc}")
         for task in list(rt.tasks.values()):
             task.cancel()
-        if rt.tasks:
-            await asyncio.gather(*rt.tasks.values(), return_exceptions=True)
+        for task in list(getattr(rt, "comms_task_runs", {}).values()):
+            task.cancel()
+        if rt.tasks or getattr(rt, "comms_task_runs", None):
+            await asyncio.gather(*rt.tasks.values(),
+                                 *getattr(rt, "comms_task_runs", {}).values(),
+                                 return_exceptions=True)
         if rt.scheduler is not None:
             try:
                 await rt.scheduler.shutdown()

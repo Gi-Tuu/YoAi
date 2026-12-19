@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import Any
 
 from yoai.adapters.base import AdapterResult, PeerAdapter
@@ -14,6 +15,34 @@ from yoai.models.http_base import (
 )
 
 RETRYABLE_HTTP = frozenset({408, 425, 429, 500, 502, 503, 504, 524})
+
+
+def _augment_with_files(message: str, files: list[dict[str, Any]] | None) -> str:
+    """API 型外部智能体读不到本机路径：把小型文本附件内容附带进消息（截断保护）。"""
+    exts = {".txt", ".md", ".py", ".js", ".ts", ".tsx", ".json", ".csv",
+            ".html", ".css", ".yml", ".yaml", ".toml", ".log"}
+    if not files:
+        return message
+    blocks: list[str] = []
+    for item in files[:5]:
+        if not isinstance(item, dict) or not item.get("path"):
+            continue
+        path = Path(str(item["path"]))
+        try:
+            if not path.is_file() or path.suffix.lower() not in exts:
+                continue
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        if len(raw) > 200_000:
+            continue
+        text = raw.decode("utf-8", errors="replace")
+        if len(text) > 40_000:
+            text = text[:40_000] + "\n…（附件过长，已截断）"
+        blocks.append(f"--- 附件 {item.get('name') or path.name} ---\n{text}")
+    if not blocks:
+        return message
+    return message + "\n\n以下是任务附件的文本内容：\n" + "\n\n".join(blocks)
 
 
 class OpenAICompatCustomAdapter(PeerAdapter):
@@ -54,7 +83,8 @@ class OpenAICompatCustomAdapter(PeerAdapter):
     def capabilities(self) -> list[str]:
         return ["chat", "auto_reply", "openai_compat", f"model:{self.model}"]
 
-    def send(self, message: str) -> AdapterResult:
+    def send(self, message: str, files: list[dict[str, Any]] | None = None,
+             on_letter=None) -> AdapterResult:
         if not self.enabled:
             return AdapterResult(False, level=self.level, detail="适配器已停用")
         if not self.available():
@@ -62,7 +92,7 @@ class OpenAICompatCustomAdapter(PeerAdapter):
         messages: list[dict[str, Any]] = []
         if self.system_prompt.strip():
             messages.append({"role": "system", "content": self.system_prompt.strip()})
-        messages.append({"role": "user", "content": message})
+        messages.append({"role": "user", "content": _augment_with_files(message, files)})
         payload = {
             "model": self.model,
             "messages": messages,

@@ -18,9 +18,16 @@ YoAi 通讯页 ──发信──▶ <data_dir>/bridge/<agent_id>/<letter_id>.js
 ```
 
 - **不暴露端口、不需要令牌**：双方只读写 YoAi 数据目录下的 JSON 信件文件，每个智能体一个独立目录。
-- **取信是拉取式**：对方 Agent 调用一次 `yoai_mailbox_pull` 就取走所有待取信件（pending → pulled），并拿到每封信的 `letter_id`；再用 `yoai_mailbox_reply(letter_id, text)` 回信。
+- **取信是拉取式**：对方 Agent 调用一次 `yoai_mailbox_pull` 就取走所有待取信件（pending → pulled），并拿到每封信的 `letter_id`、正文与附件路径；再用 `yoai_mailbox_reply(letter_id, text, files?)` 回信（`files` 可选，用于回传产物路径）。
 - **超时不判死**：YoAi 等待 `timeout_s` 秒没等到回信时，会话里显示 `[已投递] 信件已投递…等待对方取信超时`；信件保留在信箱里，对方之后取信并回信，回信仍会被 runtime 轮询领回并追加到同一会话。
 - **回信只送一次**：每封信带 `delivered_to_chat` 标记，领取时加锁并原子写回，避免适配器与轮询重复投递。
+
+## 任务化与文件传递
+
+- **发任务**：外部智能体单聊输入框旁点「发任务」，可填写标题、目标、截止时间并附带最多 5 个本地文件（单个 ≤ 10 MB）。任务以任务卡展示，状态为 `待投递 / 执行中 / 等待回信 / 已完成 / 失败 / 已取消 / 已超时`，支持取消与重试。
+- **输入附件**：YoAi 将附件保存到 `<data_dir>/comms_tasks/<task_id>/inputs/`，把绝对路径写进信件正文与 `files` 元数据；MCP 的 `yoai_mailbox_pull` 会列出这些本地路径，外部智能体可直接读取。
+- **回传产物**：`yoai_mailbox_reply` 新增可选 `files` 参数（本机绝对路径字符串或 `{path, name}`，最多 10 个）。YoAi 收到回信后把文件复制到 `<data_dir>/comms_tasks/<task_id>/artifacts/`，任务卡上可直接点击打开。
+- **取消与截止**：取消或超过截止时间的任务会同步取消信箱中尚未取走的信件，后续迟到回信不会覆盖任务的取消/超时终态。
 
 ## 在 YoAi 里接入
 

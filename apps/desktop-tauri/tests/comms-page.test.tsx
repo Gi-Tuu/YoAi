@@ -75,6 +75,72 @@ describe("通讯页", () => {
     histSpy.mockRestore();
   });
 
+  it("外部智能体单聊可发任务、展示任务卡并可取消/重试", async () => {
+    let listener: ((m: unknown) => void) | null = null;
+    const onSpy = vi.spyOn(ipc, "onMessage").mockImplementation((cb) => {
+      listener = cb as (m: unknown) => void;
+      return () => {};
+    });
+    const stateSpy = vi.spyOn(ipc, "chatState").mockResolvedValue(undefined);
+    const histSpy = vi.spyOn(ipc, "chatHistory").mockResolvedValue(undefined);
+    const sendTaskSpy = vi.spyOn(ipc, "chatSendTask").mockResolvedValue(undefined);
+    const cancelSpy = vi.spyOn(ipc, "chatTaskCancel").mockResolvedValue(undefined);
+    const retrySpy = vi.spyOn(ipc, "chatTaskRetry").mockResolvedValue(undefined);
+
+    render(<CommsPage />);
+    act(() => {
+      listener?.({
+        v: 1, type: "chat.state", hidden_builtin: 0,
+        conversations: [{ id: "ext-c_1", name: "回声助手", kind: "peer", members: 1, external: true }],
+        external: [{ id: "c_1", name: "回声助手", kind: "custom", level: "L2", enabled: true, available: true }],
+      });
+    });
+    await waitFor(() => expect(screen.getByTitle(/单聊 · ext-c_1/)).toBeTruthy());
+    fireEvent.click(screen.getByTitle(/单聊 · ext-c_1/));
+    fireEvent.click(await screen.findByText("发任务"));
+    expect(screen.getByText(/发给 回声助手 的任务/)).toBeTruthy();
+
+    fireEvent.change(screen.getByPlaceholderText(/整理周报摘要/), { target: { value: "周报整理" } });
+    fireEvent.change(screen.getByPlaceholderText(/描述要外部智能体完成的事情/), { target: { value: "输出摘要" } });
+    fireEvent.change(document.querySelector('input[type="datetime-local"]')!, { target: { value: "2099-01-01T10:00" } });
+    fireEvent.click(screen.getByText("发送任务"));
+    await waitFor(() => expect(sendTaskSpy).toHaveBeenCalledWith(expect.objectContaining({
+      target: "ext-c_1", title: "周报整理", text: "输出摘要",
+    })));
+    expect(sendTaskSpy.mock.calls[0]?.[0]?.deadline).toContain("2099-01-01");
+
+    act(() => {
+      listener?.({
+        v: 1, type: "chat.msg", target: "ext-c_1", sender: "user", name: "我",
+        content: "输出摘要", own: true, id: "m_task1", kind: "task",
+        task: {
+          id: "t_1", title: "周报整理", status: "waiting", deadline: "2099-01-01T02:00:00.000Z",
+          files: [{ id: "f1", name: "brief.txt", size: 12, path: "/tmp/brief.txt" }],
+          artifacts: [], warnings: [], error: "",
+        },
+        files: [{ id: "f1", name: "brief.txt", size: 12, path: "/tmp/brief.txt" }],
+      });
+    });
+    await waitFor(() => expect(screen.getByText("等待回信")).toBeTruthy());
+    expect(screen.getByText("brief.txt")).toBeTruthy();
+    fireEvent.click(screen.getByText("取消任务"));
+    expect(cancelSpy).toHaveBeenCalledWith("ext-c_1", "t_1");
+
+    act(() => {
+      listener?.({
+        v: 1, type: "chat.msg.updated", target: "ext-c_1", id: "m_task1",
+        task: { id: "t_1", title: "周报整理", status: "failed", error: "调用失败", files: [], artifacts: [] },
+      });
+    });
+    await waitFor(() => expect(screen.getByText("失败")).toBeTruthy());
+    expect(screen.getByText("调用失败")).toBeTruthy();
+    fireEvent.click(screen.getByText("重试"));
+    expect(retrySpy).toHaveBeenCalledWith("ext-c_1", "t_1");
+
+    onSpy.mockRestore(); stateSpy.mockRestore(); histSpy.mockRestore();
+    sendTaskSpy.mockRestore(); cancelSpy.mockRestore(); retrySpy.mockRestore();
+  });
+
   it("外部智能体可用「信箱桥（MCP）」接入，编辑时展示可复制的 MCP 配置", async () => {
     let listener: ((m: unknown) => void) | null = null;
     const onSpy = vi.spyOn(ipc, "onMessage").mockImplementation((cb) => {

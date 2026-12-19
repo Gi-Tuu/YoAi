@@ -8,7 +8,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ipc } from "../lib/ipc";
 import { EmptyState } from "./EmptyState";
 import type {
-  ChatAgentPayload, ChatEntry, ChatStateMsg, ConversationInfo, ExternalAgentInfo,
+  ChatAgentPayload, ChatEntry, ChatFileInfo, ChatStateMsg, ChatTaskCreatePayload,
+  ChatTaskFilePayload, ChatTaskStatus, ConversationInfo, ExternalAgentInfo,
 } from "../types/ipc";
 import { ModalConfirm, ModalInput, ModalSelect } from "./Dialog";
 
@@ -21,9 +22,186 @@ type DialogState =
   | { kind: "renameAgent"; agent: ExternalAgentInfo }
   | { kind: "confirmDeleteAgent"; agent: ExternalAgentInfo }
   | { kind: "agentForm"; agent?: ExternalAgentInfo }
+  | { kind: "task" }
   | null;
 
 const extPeerId = (agentId: string) => `ext-${agentId}`;
+
+const TASK_STATUS_LABEL: Record<ChatTaskStatus, string> = {
+  queued: "待投递",
+  running: "执行中",
+  waiting: "等待回信",
+  done: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+  timeout: "已超时",
+};
+
+function formatSize(size?: number): string {
+  if (!size || size < 0) return "";
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function formatDeadline(raw?: string): string {
+  if (!raw) return "";
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return raw;
+  return date.toLocaleString("zh-CN", { hour12: false });
+}
+
+function readFilePayload(file: File): Promise<ChatTaskFilePayload> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? "");
+      const payload = result.split(",")[1] ?? "";
+      resolve({ name: file.name, payload });
+    };
+    reader.onerror = () => reject(new Error(`无法读取 ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+function FileChips({ files, label }: { files: ChatFileInfo[]; label?: string }) {
+  if (!files.length) return null;
+  return (
+    <div className="comms-task-files">
+      {label && <span className="comms-task-files-label">{label}</span>}
+      {files.map((file) => (
+        <button
+          key={file.id || file.path}
+          type="button"
+          className="comms-file-chip"
+          title={`点击打开：${file.path}`}
+          onClick={() => void ipc.chatOpenFile(file.path)}
+        >
+          <span>{file.name}</span>
+          {file.size ? <small>{formatSize(file.size)}</small> : null}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function TaskDialog({
+  targetName, onCancel, onSubmit,
+}: {
+  targetName: string;
+  onCancel: () => void;
+  onSubmit: (payload: Omit<ChatTaskCreatePayload, "target">) => void;
+}) {
+  const [title, setTitle] = useState("");
+  const [text, setText] = useState("");
+  const [deadline, setDeadline] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const pickFiles = (picked: FileList | null) => {
+    const list = Array.from(picked ?? []);
+    if (!list.length) return;
+    const next = [...files, ...list];
+    if (next.length > 5) {
+      setError("一次最多附带 5 个附件");
+      return;
+    }
+    const tooBig = next.find((file) => file.size > 10 * 1024 * 1024);
+    if (tooBig) {
+      setError(`${tooBig.name} 超过 10 MB 上限`);
+      return;
+    }
+    setError("");
+    setFiles(next);
+  };
+
+  const submit = async () => {
+    if (saving) return;
+    if (!text.trim()) {
+      setError("任务目标不能为空");
+      return;
+    }
+    if (deadline) {
+      const ms = new Date(deadline).getTime();
+      if (Number.isNaN(ms)) {
+        setError("截止时间格式无效");
+        return;
+      }
+      if (ms <= Date.now()) {
+        setError("截止时间必须晚于当前时间");
+        return;
+      }
+    }
+    setSaving(true);
+    try {
+      const payloads = await Promise.all(files.map(readFilePayload));
+      onSubmit({
+        title: title.trim() || "任务",
+        text: text.trim(),
+        ...(deadline ? { deadline: new Date(deadline).toISOString() } : {}),
+        ...(payloads.length ? { files: payloads } : {}),
+      });
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget && !saving) onCancel(); }}>
+      <div className="modal-card comms-agent-form comms-task-dialog">
+        <div className="modal-title">发给 {targetName} 的任务</div>
+        <div className="comms-form-grid">
+          <label>
+            <span>任务标题</span>
+            <input className="modal-input" value={title} maxLength={80} placeholder="例如：整理周报摘要"
+                   onChange={(e) => setTitle(e.target.value)} />
+          </label>
+          <label>
+            <span>任务目标</span>
+            <textarea className="modal-input comms-form-area" rows={5} value={text}
+                      placeholder="描述要外部智能体完成的事情；附件路径会一并交给它"
+                      onChange={(e) => setText(e.target.value)} />
+          </label>
+          <label>
+            <span>截止时间（可选）</span>
+            <input className="modal-input" type="datetime-local" value={deadline}
+                   onChange={(e) => setDeadline(e.target.value)} />
+          </label>
+          <div className="comms-task-picker">
+            <span>附件（可选，最多 5 个，单个 ≤ 10 MB）</span>
+            <input type="file" multiple aria-label="选择任务附件"
+                   onChange={(e) => { pickFiles(e.target.files); e.target.value = ""; }} />
+            {files.length > 0 && (
+              <div className="comms-task-picked">
+                {files.map((file, idx) => (
+                  <span key={`${file.name}-${idx}`} className="comms-file-chip static">
+                    <span>{file.name}</span><small>{formatSize(file.size)}</small>
+                    <button type="button" aria-label={`移除 ${file.name}`}
+                            onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}>×</button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+          <p className="comms-form-hint">
+            任务会以任务卡出现在会话里，可取消/重试；外部智能体回传的文件会自动复制到 YoAi 任务产物目录。
+          </p>
+        </div>
+        {error && <p className="comms-form-error" role="alert">{error}</p>}
+        <div className="modal-actions">
+          <button type="button" onClick={onCancel} disabled={saving}>取消</button>
+          <button type="button" className="primary" onClick={() => void submit()}
+                  disabled={saving || !text.trim()}>
+            {saving ? "发送中…" : "发送任务"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function AgentFormDialog({
   agent, saving, error, onCancel, onSubmit,
@@ -235,8 +413,24 @@ export function CommsPage() {
         setThreads((prev) => ({
           ...prev,
           [m.target]: [...(prev[m.target] ?? []),
-            { sender: m.sender, name: m.name, content: m.content, own: m.own }],
+            {
+              id: m.id, sender: m.sender, name: m.name, content: m.content, own: m.own,
+              at: m.at, kind: m.kind, task: m.task, files: m.files,
+            }],
         }));
+      } else if (m.type === "chat.msg.updated") {
+        setThreads((prev) => {
+          const list = prev[m.target] ?? [];
+          if (!list.some((entry) => entry.id === m.id)) return prev;
+          return {
+            ...prev,
+            [m.target]: list.map((entry) => (
+              entry.id === m.id
+                ? { ...entry, task: m.task, files: m.task.files ?? entry.files }
+                : entry
+            )),
+          };
+        });
       } else if (m.type === "chat.ack") {
         if (m.command === "chat.agent_save") {
           setAgentSaving(false);
@@ -446,14 +640,56 @@ export function CommsPage() {
             </div>
           )}
           {entries.map((e, i) => (
-            <div key={i} className={`comms-msg ${e.own ? "own" : ""}`}>
+            <div key={e.id || i} className={`comms-msg ${e.own ? "own" : ""}`}>
               <div className="comms-name">{e.name}</div>
-              <div className="comms-bubble">{e.content}</div>
+              {e.task && e.kind === "task" ? (
+                <div className={`comms-task-card ${e.task.status}`}>
+                  <div className="comms-task-head">
+                    <strong>{e.task.title}</strong>
+                    <span className={`comms-task-status ${e.task.status}`}>
+                      {TASK_STATUS_LABEL[e.task.status] ?? e.task.status}
+                    </span>
+                  </div>
+                  <div className="comms-task-goal">{e.content}</div>
+                  {e.task.deadline && (
+                    <div className="comms-task-meta">截止：{formatDeadline(e.task.deadline)}</div>
+                  )}
+                  {!!e.task.files?.length && <FileChips label="附件" files={e.task.files} />}
+                  {!!e.task.artifacts?.length && <FileChips label="产物" files={e.task.artifacts} />}
+                  {!!e.task.warnings?.length && (
+                    <div className="comms-task-warn">{e.task.warnings.join("；")}</div>
+                  )}
+                  {e.task.error && <div className="comms-task-error">{e.task.error}</div>}
+                  <div className="comms-task-actions">
+                    {["queued", "running", "waiting"].includes(e.task.status) && (
+                      <button type="button" onClick={() => void ipc.chatTaskCancel(target, e.task!.id)}>
+                        取消任务
+                      </button>
+                    )}
+                    {["failed", "cancelled", "timeout"].includes(e.task.status) && (
+                      <button type="button" onClick={() => void ipc.chatTaskRetry(target, e.task!.id)}>
+                        重试
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="comms-bubble">{e.content}</div>
+                  {!!e.files?.length && <FileChips files={e.files} />}
+                </>
+              )}
             </div>
           ))}
         </div>
         {tip && <Notice onClose={()=>setTip("")}>{tip}</Notice>}
         <div className="comms-input-row">
+          {current?.kind === "peer" && current.external && (
+            <button type="button" className="comms-task-btn" title="发送带附件与截止时间的任务"
+                    onClick={() => setDialog({ kind: "task" })}>
+              发任务
+            </button>
+          )}
           <textarea rows={1} aria-label="输入消息" className="comms-input" value={input} placeholder={target?"输入消息…":"请先选择会话"}
                  disabled={!target}
                  onChange={(e) => setInput(e.target.value)}
@@ -466,6 +702,16 @@ export function CommsPage() {
         <ModalInput title="建群" placeholder="群名称"
                     onCancel={() => setDialog(null)}
                     onOk={(name) => { void ipc.chatNewGroup(name); setDialog(null); }} />
+      )}
+      {dialog?.kind === "task" && current && (
+        <TaskDialog
+          targetName={current.name}
+          onCancel={() => setDialog(null)}
+          onSubmit={(payload) => {
+            void ipc.chatSendTask({ target: current.id, ...payload });
+            setDialog(null);
+          }}
+        />
       )}
       {dialog?.kind === "addMember" && (
         <ModalSelect title="拉人（选择智能体）" options={memberOptions}

@@ -32,11 +32,40 @@ from typing import Any
 
 MAX_TEXT = 20000
 MAX_LETTERS = 200
+MAX_FILES = 10
 _LOCK = threading.RLock()
 
 
 class MailboxError(ValueError):
     """信箱操作失败（信件不存在、已回复、编号非法等）。"""
+
+
+def _normalize_files(files: Any) -> list[dict[str, str]]:
+    """把附件列表规范成 [{path, name}]；支持字符串路径或 {path,name} 对象。"""
+    if not files:
+        return []
+    if not isinstance(files, (list, tuple)):
+        raise MailboxError("files 必须是文件路径列表")
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in files:
+        if isinstance(item, str):
+            path = item.strip()
+            name = ""
+        elif isinstance(item, dict):
+            path = str(item.get("path") or "").strip()
+            name = str(item.get("name") or "").strip()
+        else:
+            raise MailboxError("文件项必须是路径字符串或 {path, name} 对象")
+        if not path:
+            raise MailboxError("文件路径不能为空")
+        if path in seen:
+            continue
+        seen.add(path)
+        out.append({"path": path, "name": name or os.path.basename(path) or path})
+        if len(out) > MAX_FILES:
+            raise MailboxError(f"一次最多附带 {MAX_FILES} 个文件")
+    return out
 
 
 def _now() -> str:
@@ -107,19 +136,21 @@ class Mailbox:
         excess = len(files) - MAX_LETTERS
         for old in files[:max(0, excess)]:
             rec = self._read(old)
-            if rec is None or rec.get("state") == "replied" or rec.get("delivered_to_chat"):
+            if rec is None or rec.get("state") in ("replied", "cancelled") or rec.get("delivered_to_chat"):
                 try:
                     old.unlink()
                 except OSError:
                     pass
 
     # ---- 发信 / 取信 / 回信 ----
-    def post(self, agent_id: str, text: str, *, sender: str = "YoAi 用户") -> dict[str, Any]:
+    def post(self, agent_id: str, text: str, *, sender: str = "YoAi 用户",
+             files: list[Any] | None = None) -> dict[str, Any]:
         content = str(text or "").strip()
         if not content:
             raise MailboxError("信件内容不能为空")
         if len(content) > MAX_TEXT:
             raise MailboxError(f"信件过长（最多 {MAX_TEXT} 字）")
+        normalized = _normalize_files(files)
         aid = _safe_agent_id(agent_id)
         with _LOCK:
             directory = self.agent_dir(aid)
@@ -131,7 +162,9 @@ class Mailbox:
                 "created_at": _now(),
                 "state": "pending",
                 "pulled_at": "",
+                "files": normalized,
                 "reply": "",
+                "reply_files": [],
                 "replied_at": "",
                 "delivered_to_chat": False,
             }
@@ -156,47 +189,92 @@ class Mailbox:
                     "text": str(rec.get("text") or ""),
                     "sender": str(rec.get("sender") or ""),
                     "created_at": str(rec.get("created_at") or ""),
+                    "files": list(rec.get("files") or []),
                 })
         return out
 
-    def reply(self, agent_id: str, letter_id: str, text: str) -> dict[str, Any]:
+    def reply(self, agent_id: str, letter_id: str, text: str, *,
+              files: list[Any] | None = None) -> dict[str, Any]:
         content = str(text or "").strip()
         if not content:
             raise MailboxError("回信内容不能为空")
         if len(content) > MAX_TEXT:
             raise MailboxError(f"回信过长（最多 {MAX_TEXT} 字）")
+        normalized = _normalize_files(files)
         aid = _safe_agent_id(agent_id)
         with _LOCK:
             path = self._find(aid, letter_id)
             rec = self._read(path)
             if rec is None:
                 raise MailboxError("信件内容已损坏")
+            if rec.get("state") == "cancelled":
+                raise MailboxError("这封信已被取消，不能再回复")
             if rec.get("state") == "replied" and rec.get("reply"):
                 raise MailboxError("这封信已经回复过了")
             rec["state"] = "replied"
             rec["reply"] = content
+            rec["reply_files"] = normalized
             rec["replied_at"] = _now()
             rec["delivered_to_chat"] = False
             self._write(path, rec)
         return rec
 
+    def cancel(self, agent_id: str, letter_id: str) -> bool:
+        """取消一封尚未送达回信的信；已被取走的信仍标记取消，后续回信会被拒绝。"""
+        aid = _safe_agent_id(agent_id)
+        with _LOCK:
+            try:
+                path = self._find(aid, letter_id)
+            except MailboxError:
+                return False
+            rec = self._read(path)
+            if rec is None or rec.get("delivered_to_chat") or rec.get("reply"):
+                return False
+            if rec.get("state") == "cancelled":
+                return True
+            rec["state"] = "cancelled"
+            rec["cancelled_at"] = _now()
+            self._write(path, rec)
+            return True
+
+    def get(self, agent_id: str, letter_id: str) -> dict[str, Any] | None:
+        aid = _safe_agent_id(agent_id)
+        with _LOCK:
+            try:
+                path = self._find(aid, letter_id)
+            except MailboxError:
+                return None
+            return self._read(path)
+
     # ---- YoAi 侧：等回信 / 领取迟到回信 ----
-    def wait_reply(self, agent_id: str, letter_id: str, timeout_s: float,
-                   poll_s: float = 0.2) -> str | None:
-        """阻塞等待某封信的回信；超时返回 None（信件保留，回信到了仍可被领取）。"""
+    def wait_reply_record(self, agent_id: str, letter_id: str, timeout_s: float,
+                          poll_s: float = 0.2) -> dict[str, Any] | None:
+        """阻塞等待某封信的回信，返回 {text, files, letter_id}；超时或取消返回 None。"""
         aid = _safe_agent_id(agent_id)
         path = self.agent_dir(aid) / f"{_safe_letter_id(letter_id)}.json"
         deadline = time.monotonic() + max(0.0, float(timeout_s))
         while True:
             with _LOCK:
                 rec = self._read(path)
+                if rec and rec.get("state") == "cancelled":
+                    return None
                 if rec and rec.get("reply") and not rec.get("delivered_to_chat"):
                     rec["delivered_to_chat"] = True
                     self._write(path, rec)
-                    return str(rec.get("reply") or "")
+                    return {
+                        "text": str(rec.get("reply") or ""),
+                        "files": list(rec.get("reply_files") or []),
+                        "letter_id": str(rec.get("id") or letter_id),
+                    }
             if time.monotonic() >= deadline:
                 return None
             time.sleep(min(poll_s, max(0.02, deadline - time.monotonic())))
+
+    def wait_reply(self, agent_id: str, letter_id: str, timeout_s: float,
+                   poll_s: float = 0.2) -> str | None:
+        """兼容旧调用：只返回回信正文；超时返回 None（信件保留，回信到了仍可被领取）。"""
+        rec = self.wait_reply_record(agent_id, letter_id, timeout_s, poll_s=poll_s)
+        return str(rec.get("text") or "") if rec else None
 
     def claim_replies(self) -> list[dict[str, Any]]:
         """领取所有尚未送回 YoAi 会话的回信（含超时后才到的迟到回信）。"""
@@ -218,6 +296,7 @@ class Mailbox:
                         "agent_id": aid,
                         "letter_id": str(rec.get("id") or path.stem),
                         "text": str(rec.get("reply") or ""),
+                        "files": list(rec.get("reply_files") or []),
                         "created_at": str(rec.get("created_at") or ""),
                         "replied_at": str(rec.get("replied_at") or ""),
                     })

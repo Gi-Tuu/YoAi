@@ -41,28 +41,43 @@ class MailboxBridgeAdapter(PeerAdapter):
         return bool(self.enabled) and self.bridge_type in BRIDGE_TYPES
 
     def capabilities(self) -> list[str]:
-        return ["chat", "bridge", "mailbox", "pull_based"]
+        return ["chat", "bridge", "mailbox", "pull_based", "tasks", "files"]
 
-    def send(self, message: str) -> AdapterResult:
+    def send(self, message: str, files: list[dict[str, Any]] | None = None,
+             on_letter: Any = None) -> AdapterResult:
         if not self.enabled:
             return AdapterResult(False, level=self.level, detail="适配器已禁用")
         try:
-            letter = self.mailbox.post(self.agent_id, message)
+            letter = self.mailbox.post(self.agent_id, message, files=files or None)
+            if callable(on_letter):
+                try:
+                    on_letter(str(letter["id"]))
+                except Exception:  # noqa: BLE001 - 回调失败不能影响投递
+                    pass
         except (MailboxError, OSError) as exc:
             return AdapterResult(False, level=self.level, detail=f"投递失败：{exc}")
-        reply = self.mailbox.wait_reply(
+        reply = self.mailbox.wait_reply_record(
             self.agent_id, letter["id"], self.timeout_s, poll_s=self.poll_s)
         if reply is not None:
             return AdapterResult(
-                True, text=reply, level=self.level,
-                meta={"bridge": True, "letter_id": letter["id"]},
+                True, text=str(reply.get("text") or ""), level=self.level,
+                meta={"bridge": True, "letter_id": letter["id"],
+                      "files": list(reply.get("files") or [])},
             )
-        return AdapterResult(
-            False, level=self.level,
-            detail=(f"信件已投递（编号 {letter['id']}），等待对方取信超时（{int(self.timeout_s)} 秒）；"
-                    f"对方之后取信并回信时，回信会自动出现在本会话"),
-            meta={"bridge": True, "letter_id": letter["id"], "pending": True},
-        )
+        meta: dict[str, Any] = {"bridge": True, "letter_id": letter["id"], "pending": True}
+        detail = (f"信件已投递（编号 {letter['id']}），等待对方取信超时（{int(self.timeout_s)} 秒）；"
+                  f"对方之后取信并回信时，回信会自动出现在本会话")
+        rec = self.mailbox.get(self.agent_id, letter["id"])
+        if rec is not None and rec.get("state") == "cancelled":
+            meta["cancelled"] = True
+            detail = "信件已取消"
+        return AdapterResult(False, level=self.level, detail=detail, meta=meta)
+
+    def cancel(self, letter_id: str) -> bool:
+        try:
+            return self.mailbox.cancel(self.agent_id, letter_id)
+        except (MailboxError, OSError):
+            return False
 
     def self_test(self) -> tuple[bool, str]:
         """不替用户发信：只确认信箱目录可写，并给出下一步提示。"""
@@ -78,7 +93,7 @@ class MailboxBridgeAdapter(PeerAdapter):
             return False, f"信箱目录不可写：{exc}"
         pending = self.mailbox.pending_count(self.agent_id)
         tip = f"信箱已就绪（{pending} 封待取）" if pending else "信箱已就绪"
-        return True, f"{tip}：在目标应用里让 Agent 调用 yoai_mailbox_pull 取信、yoai_mailbox_reply 回信"
+        return True, f"{tip}：在目标应用里让 Agent 调用 yoai_mailbox_pull 取信、yoai_mailbox_reply 回信（可附带本地文件路径）"
 
     def describe(self) -> dict[str, Any]:
         data = super().describe()

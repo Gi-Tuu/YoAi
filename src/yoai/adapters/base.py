@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 
 @dataclass
@@ -42,8 +42,15 @@ class PeerAdapter(ABC):
         """该智能体在当前机器是否真的可用（命令存在 / 配置齐全）。"""
 
     @abstractmethod
-    def send(self, message: str) -> AdapterResult:
-        """把一条消息投递给该智能体，返回结果。不得抛异常到调用方。"""
+    def send(self, message: str, files: list[dict[str, Any]] | None = None,
+             on_letter: Callable[[str], None] | None = None) -> AdapterResult:
+        """把一条消息投递给该智能体，返回结果。不得抛异常到调用方。
+        files 为 YoAi 侧已落盘的任务附件元数据（path/name/size），适配器按需传递或忽略。
+        on_letter：信箱类适配器投递后立即回调信件编号，供取消/截止任务追踪。"""
+
+    def cancel(self, letter_id: str) -> bool:
+        """尽力取消一条尚未收到回信的任务；不支持取消的适配器返回 False。"""
+        return False
 
     def capabilities(self) -> list[str]:
         """能力声明，供通道展示与授权判断。"""

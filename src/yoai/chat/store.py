@@ -69,6 +69,39 @@ class ChatStore:
             items = [m for m in items if m["recipient"] == channel or m["sender"] == channel]
         return [Message.from_dict(m) for m in items]
 
+    def get_message(self, message_id: str) -> Message | None:
+        for item in self._messages:
+            if item.get("id") == message_id:
+                return Message.from_dict(item)
+        return None
+
+    def update_message_meta(self, message_id: str, patch: dict[str, Any]) -> Message | None:
+        """原地更新一条消息的 meta 并落盘；task 字段做浅合并保留其它任务字段。"""
+        for raw in self._messages:
+            if raw.get("id") != message_id:
+                continue
+            meta = dict(raw.get("meta") or {})
+            for key, value in patch.items():
+                if key == "task" and isinstance(value, dict) and isinstance(meta.get("task"), dict):
+                    meta["task"] = {**meta["task"], **value}
+                else:
+                    meta[key] = value
+            raw["meta"] = meta
+            self._save()
+            return Message.from_dict(raw)
+        return None
+
+    def find_task_by_letter(self, letter_id: str) -> Message | None:
+        """通过信箱编号找到对应的任务消息（迟到回信写回任务卡用）。"""
+        needle = str(letter_id or "").strip()
+        if not needle:
+            return None
+        for raw in reversed(self._messages):
+            task = (raw.get("meta") or {}).get("task")
+            if isinstance(task, dict) and str(task.get("letter_id") or "") == needle:
+                return Message.from_dict(raw)
+        return None
+
     def save_group(self, group: Group) -> None:
         self._groups[group.id] = group.to_dict()
         self._save()

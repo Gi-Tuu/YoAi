@@ -127,11 +127,42 @@ export interface SnapshotMsg extends BaseMsg {
   changes?: FileChangeRecord[];       // 修改文件（改动）
 }
 
+export interface ChatFileInfo {
+  id: string;
+  name: string;
+  size: number;
+  path: string;
+}
+
+export type ChatTaskStatus =
+  | "queued" | "running" | "waiting" | "done" | "failed" | "cancelled" | "timeout";
+
+export interface ChatTaskInfo {
+  id: string;
+  title: string;
+  status: ChatTaskStatus;
+  deadline?: string;
+  created_at?: string;
+  updated_at?: string;
+  files?: ChatFileInfo[];
+  artifacts?: ChatFileInfo[];
+  warnings?: string[];
+  letter_id?: string;
+  error?: string;
+  result?: string;
+  retry_of?: string;
+}
+
 export interface ChatEntry {
+  id?: string;
   sender: string;
   name: string;
   content: string;
   own: boolean;
+  at?: string;
+  kind?: string;
+  task?: ChatTaskInfo;
+  files?: ChatFileInfo[];
 }
 
 export interface ConversationInfo {
@@ -231,6 +262,31 @@ export interface ChatMsgMsg extends BaseMsg {
   content: string;
   own: boolean;
   at?: string;
+  id?: string;
+  kind?: string;
+  task?: ChatTaskInfo;
+  files?: ChatFileInfo[];
+}
+
+export interface ChatMsgUpdatedMsg extends BaseMsg {
+  type: "chat.msg.updated";
+  target: string;
+  id: string;
+  task: ChatTaskInfo;
+  at?: string;
+}
+
+export interface ChatTaskFilePayload {
+  name: string;
+  payload: string; // base64（不含 data: 前缀）
+}
+
+export interface ChatTaskCreatePayload {
+  target: string;
+  title: string;
+  text: string;
+  deadline?: string;
+  files?: ChatTaskFilePayload[];
 }
 
 export interface ArchiveEvidence {
@@ -1199,7 +1255,7 @@ export interface SearchResults extends BaseMsg {
 export type RuntimeMsg =
   | SearchResults
   | ReadyMsg | StatusMsg | EventMsg | FinalMsg | EvidenceRecordedMsg | ApprovalRequestMsg | ErrorMsg
-  | SnapshotMsg | ChatStateMsg | ChatMsgMsg | ChatAckMsg | ArchiveStateMsg | PermissionStateMsg
+  | SnapshotMsg | ChatStateMsg | ChatMsgMsg | ChatMsgUpdatedMsg | ChatAckMsg | ArchiveStateMsg | PermissionStateMsg
   | FileChangedMsg | BrowserOpenedMsg | FileTreeMsg | FileContentMsg
   | AttachmentReadyMsg | MessageUpdatedMsg | ShareExportedMsg | FeedbackRecordedMsg
   | BoundaryStateMsg | RsiTriggeredMsg | RsiValidatedMsg | RsiPromotedMsg
@@ -1230,6 +1286,10 @@ export type Command =
   | { v: 1; type: "chat.state" }
   | { v: 1; type: "chat.history"; target: string }
   | { v: 1; type: "chat.send"; target: string; text: string }
+  | ({ v: 1; type: "chat.task.create" } & ChatTaskCreatePayload)
+  | { v: 1; type: "chat.task.cancel"; target: string; task_id: string }
+  | { v: 1; type: "chat.task.retry"; target: string; task_id: string }
+  | { v: 1; type: "chat.file.open"; path: string }
   | { v: 1; type: "chat.new_group"; name: string; members?: string[] }
   | { v: 1; type: "chat.add_member"; target: string; peer_id: string }
   | { v: 1; type: "chat.add_external"; target: string; name?: string; id?: string }

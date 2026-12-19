@@ -152,12 +152,32 @@ def chat_ack(*, command: str, ok: bool, message: str, target: str = "") -> dict[
 
 
 def chat_msg(*, target: str, sender: str, name: str, content: str,
-             own: bool, at: str = "") -> dict[str, Any]:
+             own: bool, at: str = "", id: str = "", kind: str = "",
+             task: dict[str, Any] | None = None,
+             files: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """一条聊天消息（含 runtime 收到的 peer 回复，主动推送）。"""
-    return {
+    payload: dict[str, Any] = {
         "v": PROTOCOL_VERSION, "type": "chat.msg",
         "target": target, "sender": sender, "name": name,
         "content": content, "own": own, "at": at,
+    }
+    if id:
+        payload["id"] = id
+    if kind:
+        payload["kind"] = kind
+    if task:
+        payload["task"] = task
+    if files:
+        payload["files"] = files
+    return payload
+
+
+def chat_msg_updated(*, target: str, id: str, task: dict[str, Any],
+                     at: str = "") -> dict[str, Any]:
+    """任务卡状态/产物更新：前端按消息 id 替换对应条目的 task。"""
+    return {
+        "v": PROTOCOL_VERSION, "type": "chat.msg.updated",
+        "target": target, "id": id, "task": task, "at": at,
     }
 
 

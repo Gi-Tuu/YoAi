@@ -64,7 +64,8 @@ class ZenAdapter(PeerAdapter):
     def capabilities(self) -> list[str]:
         return ["chat", "auto_reply", "opencode_zen", f"model:{self.model}"]
 
-    def send(self, message: str) -> AdapterResult:
+    def send(self, message: str, files: list[dict[str, Any]] | None = None,
+             on_letter=None) -> AdapterResult:
         if not self.enabled:
             return AdapterResult(False, level=self.level, detail="适配器已禁用")
         try:
