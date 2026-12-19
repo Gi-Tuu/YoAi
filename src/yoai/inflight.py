@@ -44,13 +44,18 @@ class InflightTurns:
         raw = self._read()
         interrupted: dict[str, dict[str, Any]] = dict(raw.get("interrupted", {}))
         # 上一个进程留下的 running 都没来得及收尾 → 视为被打断
-        for run_id, rec in dict(raw.get("running", {})).items():
+        running = dict(raw.get("running", {}))
+        for run_id, rec in running.items():
             rec = dict(rec)
             rec["interrupted_at"] = _now()
             interrupted[run_id] = rec
         self._data: dict[str, dict[str, dict[str, Any]]] = {
             "running": {}, "interrupted": self._prune(interrupted)}
-        self._write()
+        # 只在有需要落盘的变化时写（首次启动/正常退出后重启无需 fsync 空文件）
+        needs_write = bool(running) or len(self._data["interrupted"]) != len(
+            raw.get("interrupted", {}))
+        if needs_write:
+            self._write()
 
     # ---- 读写 ----
     def _read(self) -> dict[str, Any]:

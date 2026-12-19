@@ -12,20 +12,17 @@ import hashlib
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import threading
-import urllib.error
-import urllib.parse
-import urllib.request
-import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from yoai.skills.ct import RemoteCtClient, canonical, verify_ed25519
 from yoai.skills.store import SkillStore
+
+# HTTP / 子进程 / zip / CT 校验依赖均延迟到真正使用的方法内导入：
+# 启动时只构造 SkillMarket（首屏/快照），不需要加载 urllib/subprocess。
 
 
 class SkillMarket:
@@ -163,15 +160,19 @@ class SkillMarket:
             return ""
         if value.startswith(("http://", "https://")):
             return value
+        import urllib.parse
         return urllib.parse.urljoin(base, value)
 
     @classmethod
     def _http_url_or_empty(cls, value: str, base: str) -> str:
+        from yoai.skills.ct import RemoteCtClient
         url = cls._abs_url(value, base)
         return url if RemoteCtClient.http_url(url) else ""
 
     @staticmethod
     def _fetch_bytes(url: str, *, timeout: float = 20.0) -> bytes:
+        import urllib.error
+        import urllib.request
         request = urllib.request.Request(url, headers={"Accept": "application/json, application/zip"})
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -181,6 +182,7 @@ class SkillMarket:
 
     @staticmethod
     def _verify_ed25519(data: bytes, signature_b64: str, public_key_pem: str) -> None:
+        from yoai.skills.ct import verify_ed25519
         verify_ed25519(data, signature_b64, public_key_pem)
 
     def refresh_remote(self) -> list[dict[str, Any]]:
@@ -242,6 +244,7 @@ class SkillMarket:
 
     @staticmethod
     def _extract_zip(data: bytes, dest: Path) -> None:
+        import zipfile
         with zipfile.ZipFile(__import__("io").BytesIO(data)) as archive:
             root = dest.resolve()
             for info in archive.infolist():
@@ -294,6 +297,7 @@ class SkillMarket:
         if ct_url and not ct_key:
             raise ValueError("catalog 提供 ct_url 但缺少 ct_public_key，拒绝安装")
         if ct_url:
+            from yoai.skills.ct import RemoteCtClient, canonical
             client = RemoteCtClient()
             receipt = client.fetch(ct_url, digest)
             if str(receipt.get("sha256", "")) != digest:
@@ -363,6 +367,7 @@ class SkillMarket:
                  str(requirements)],
             ]
         logs: list[str] = []
+        import subprocess
         try:
             for command in commands:
                 completed = subprocess.run(
@@ -587,6 +592,7 @@ class SkillMarket:
             except ValueError as exc:
                 return {"ok": False, "reason": str(exc)}
         try:
+            from yoai.skills.ct import RemoteCtClient, canonical
             client = RemoteCtClient()
             receipt = client.fetch(ct_url, sha)
             if str(receipt.get("sha256", "")) != sha:
@@ -614,6 +620,7 @@ class SkillMarket:
         payload = {"sha256": sha, "name": name,
                    "catalog_url": str(entry.get("catalog_url", ""))}
         try:
+            from yoai.skills.ct import RemoteCtClient, canonical
             client = RemoteCtClient()
             receipt = client.anchor(ct_url, payload)
             if str(receipt.get("sha256", "")) != sha:

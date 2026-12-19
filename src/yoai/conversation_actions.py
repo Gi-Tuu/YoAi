@@ -149,10 +149,15 @@ class ConversationMemory:
         self._store = store
         self._actions = actions
         self._session_id = session_id
+        # 一轮任务里 Core / 压缩检查 / 快照会多次读同一份历史；缓存原始列表，
+        # 由本包装层的 append_history / clear 失效（所有写入都经过这里）。
+        self._history_cache: list[Any] | None = None
 
     def history_full(self) -> list[Any]:
         """未过滤的原始历史，供动作命令定位索引。"""
-        return list(self._store.history())
+        if self._history_cache is None:
+            self._history_cache = list(self._store.history())
+        return list(self._history_cache)
 
     def history_with_indices(self) -> list[tuple[int, Any]]:
         """返回 (原始序号, 消息)，供 UI 定位撤回/编辑目标。"""
@@ -284,6 +289,7 @@ class ConversationMemory:
 
     async def append_history(self, message: Any) -> None:
         await self._store.append_history(message)
+        self._history_cache = None
 
     async def put(self, key: str, value: str, ttl_seconds: int | None = None) -> None:
         await self._store.put(key, value, ttl_seconds)
@@ -293,3 +299,4 @@ class ConversationMemory:
 
     async def clear(self) -> None:
         await self._store.clear()
+        self._history_cache = None

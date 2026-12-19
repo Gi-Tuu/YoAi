@@ -24,8 +24,8 @@ from typing import Any
 from yai_core.types import ToolSpec
 from yoai.security import wrap_untrusted
 
-from yoai.mcp.client import McpClient
-from yoai.mcp.http_client import McpHttpClient
+# McpClient / McpHttpClient 在 _refresh_async 里按需导入：无配置 MCP server 时
+# 启动不必加载 urllib 等 HTTP 传输依赖。
 
 
 @dataclass
@@ -154,11 +154,13 @@ class McpManager:
             if not config.enabled:
                 continue
             if config.transport == "http":
+                from yoai.mcp.http_client import McpHttpClient
                 client = McpHttpClient(
                     config.name, config.url, headers=config.headers,
                     timeout=self.timeout,
                 )
             else:
+                from yoai.mcp.client import McpClient
                 client = McpClient(
                     config.name, config.command, config.args,
                     env=config.env, cwd=config.cwd or None, timeout=self.timeout,

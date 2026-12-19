@@ -13,25 +13,27 @@
 
 from __future__ import annotations
 
-from yoai.channels.base import BaseChannel, ChannelAction, InboundMessage
-from yoai.channels.host import ChannelHost
-from yoai.channels.models import (
-    INTERACTIVE_PLATFORMS,
-    LABELS,
-    PLATFORMS,
-    WEBHOOK_PLATFORMS,
-    merge_config,
-    normalize_config,
-    public_config,
-)
-from yoai.channels.store import ChannelStore
-from yoai.channels.telegram import TelegramChannel
-from yoai.channels.webhook import (
-    DingTalkBotChannel,
-    DiscordWebhookChannel,
-    FeishuBotChannel,
-    WecomBotChannel,
-)
+from yoai._lazy import package_dir, resolve_lazy
+
+_LAZY_EXPORTS = {
+    "BaseChannel": ("yoai.channels.base", "BaseChannel"),
+    "ChannelAction": ("yoai.channels.base", "ChannelAction"),
+    "InboundMessage": ("yoai.channels.base", "InboundMessage"),
+    "ChannelHost": ("yoai.channels.host", "ChannelHost"),
+    "INTERACTIVE_PLATFORMS": ("yoai.channels.models", "INTERACTIVE_PLATFORMS"),
+    "LABELS": ("yoai.channels.models", "LABELS"),
+    "PLATFORMS": ("yoai.channels.models", "PLATFORMS"),
+    "WEBHOOK_PLATFORMS": ("yoai.channels.models", "WEBHOOK_PLATFORMS"),
+    "merge_config": ("yoai.channels.models", "merge_config"),
+    "normalize_config": ("yoai.channels.models", "normalize_config"),
+    "public_config": ("yoai.channels.models", "public_config"),
+    "ChannelStore": ("yoai.channels.store", "ChannelStore"),
+    "TelegramChannel": ("yoai.channels.telegram", "TelegramChannel"),
+    "DingTalkBotChannel": ("yoai.channels.webhook", "DingTalkBotChannel"),
+    "DiscordWebhookChannel": ("yoai.channels.webhook", "DiscordWebhookChannel"),
+    "FeishuBotChannel": ("yoai.channels.webhook", "FeishuBotChannel"),
+    "WecomBotChannel": ("yoai.channels.webhook", "WecomBotChannel"),
+}
 
 __all__ = [
     "BaseChannel",
@@ -52,3 +54,11 @@ __all__ = [
     "normalize_config",
     "public_config",
 ]
+
+
+def __getattr__(name: str):
+    return resolve_lazy(__name__, _LAZY_EXPORTS, name)
+
+
+def __dir__() -> list[str]:
+    return package_dir(globals(), _LAZY_EXPORTS)

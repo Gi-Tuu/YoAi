@@ -22,7 +22,12 @@ class FeedbackStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._signals: list[dict[str, Any]] = []
-        self._load()
+        self._loaded = False
+
+    def _ensure_loaded(self) -> None:
+        if not self._loaded:
+            self._loaded = True
+            self._load()
 
     def _load(self) -> None:
         if not self.path.exists():
@@ -53,12 +58,14 @@ class FeedbackStore:
 
     def add(self, signal: FeedbackSignal) -> str:
         with self._lock:
+            self._ensure_loaded()
             self._signals.append(signal.to_dict())
             self._save()
         return signal.id
 
     def list(self, *, evidence_id: str = "", kind: str = "") -> list[FeedbackSignal]:
         with self._lock:
+            self._ensure_loaded()
             items = self._signals
             if evidence_id:
                 items = [i for i in items if i.get("evidence_id") == evidence_id]
@@ -68,4 +75,5 @@ class FeedbackStore:
 
     def count(self) -> int:
         with self._lock:
+            self._ensure_loaded()
             return len(self._signals)

@@ -1,15 +1,22 @@
 """YoAi 外部智能体适配器包。"""
 
-from yoai.adapters.base import AdapterResult, PeerAdapter
-from yoai.adapters.cli_adapter import CliAgentAdapter
-from yoai.adapters.custom_adapter import OpenAICompatCustomAdapter
-from yoai.adapters.hub import ExternalAgentHub
-from yoai.adapters.launch_adapter import LaunchOnlyAdapter
-from yoai.adapters.mailbox import MailboxBridgeAdapter
-from yoai.adapters.external_peer import ExternalPeer
-from yoai.adapters.store import AgentConfigError, ExternalAgentStore
-from yoai.adapters.zen_adapter import ZenAdapter
-from yoai.adapters.registry import build_registry, registry_report
+from yoai._lazy import package_dir, resolve_lazy
+
+_LAZY_EXPORTS = {
+    "AdapterResult": ("yoai.adapters.base", "AdapterResult"),
+    "PeerAdapter": ("yoai.adapters.base", "PeerAdapter"),
+    "CliAgentAdapter": ("yoai.adapters.cli_adapter", "CliAgentAdapter"),
+    "OpenAICompatCustomAdapter": ("yoai.adapters.custom_adapter", "OpenAICompatCustomAdapter"),
+    "ExternalAgentHub": ("yoai.adapters.hub", "ExternalAgentHub"),
+    "LaunchOnlyAdapter": ("yoai.adapters.launch_adapter", "LaunchOnlyAdapter"),
+    "MailboxBridgeAdapter": ("yoai.adapters.mailbox", "MailboxBridgeAdapter"),
+    "ExternalPeer": ("yoai.adapters.external_peer", "ExternalPeer"),
+    "AgentConfigError": ("yoai.adapters.store", "AgentConfigError"),
+    "ExternalAgentStore": ("yoai.adapters.store", "ExternalAgentStore"),
+    "ZenAdapter": ("yoai.adapters.zen_adapter", "ZenAdapter"),
+    "build_registry": ("yoai.adapters.registry", "build_registry"),
+    "registry_report": ("yoai.adapters.registry", "registry_report"),
+}
 
 __all__ = [
     "PeerAdapter", "AdapterResult", "CliAgentAdapter", "LaunchOnlyAdapter",
@@ -17,3 +24,11 @@ __all__ = [
     "MailboxBridgeAdapter",
     "AgentConfigError", "ExternalPeer", "ZenAdapter", "build_registry", "registry_report",
 ]
+
+
+def __getattr__(name: str):
+    return resolve_lazy(__name__, _LAZY_EXPORTS, name)
+
+
+def __dir__() -> list[str]:
+    return package_dir(globals(), _LAZY_EXPORTS)

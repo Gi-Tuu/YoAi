@@ -30,8 +30,6 @@ from yoai.channels.models import (
     public_config,
 )
 from yoai.channels.store import ChannelStore
-from yoai.channels.telegram import TelegramChannel
-from yoai.channels.webhook import WEBHOOK_CHANNEL_TYPES
 
 PROTOCOL_VERSION = 1
 APPROVAL_TIMEOUT_S = 600.0
@@ -57,8 +55,11 @@ UNAUTH_REPLY = (
 
 
 def default_adapter_factory(platform: str, config: dict[str, Any]) -> BaseChannel:
+    # 按需导入具体适配器：未启用任何通道时启动路径不必加载 urllib/SSL 传输栈
     if platform == "telegram":
+        from yoai.channels.telegram import TelegramChannel
         return TelegramChannel(platform, config)
+    from yoai.channels.webhook import WEBHOOK_CHANNEL_TYPES
     cls = WEBHOOK_CHANNEL_TYPES.get(platform)
     if cls is None:
         raise ValueError(f"未知平台：{platform}")
