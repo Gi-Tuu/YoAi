@@ -1,0 +1,208 @@
+{
+  "summary": {
+    "model": "deepseek/deepseek-v4.1-flash-1214-free",
+    "vision_configured": false,
+    "timestamp": "2026-12-19 18:11:25",
+    "total": 1,
+    "ran": 1,
+    "ok_count": 0,
+    "verify_pass": 1,
+    "total_tokens": 18261,
+    "total_calls": 4,
+    "total_elapsed_s": 277.7
+  },
+  "results": [
+    {
+      "name": "paint_drag_line",
+      "goal": "在画图程序的白色画布上，用拖拽从左侧空白处拖到右侧空白处画一条线",
+      "ok": false,
+      "elapsed_s": 277.68,
+      "reported_elapsed_s": 277.58,
+      "steps": 3,
+      "summary": "超过时间上限 240s",
+      "error": "",
+      "perception": {
+        "mode": "realtime",
+        "source": "keyword",
+        "needs_vision": true,
+        "vision_attachments": 0,
+        "monitor": true,
+        "monitor_interval_s": 0.12,
+        "monitor_error": "",
+        "hits": [
+          "拖拽",
+          "画图",
+          "画布"
+        ]
+      },
+      "usage": {
+        "calls": 4,
+        "prompt_tokens": 17247,
+        "completion_tokens": 1014,
+        "total_tokens": 18261,
+        "cached_tokens": 0,
+        "reasoning_tokens": 640
+      },
+      "actions": [
+        "press",
+        "wait",
+        "type",
+        "press",
+        "wait_until",
+        "click",
+        "wait",
+        "drag",
+        "wait",
+        "click",
+        "wait",
+        "drag",
+        "wait"
+      ],
+      "batches": [
+        {
+          "actions": [
+            {
+              "tool": "press",
+              "keys": "win+r"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.5
+            },
+            {
+              "tool": "type",
+              "text": "mspaint"
+            },
+            {
+              "tool": "press",
+              "keys": "enter"
+            },
+            {
+              "tool": "wait_until",
+              "condition": "window",
+              "title": "画图",
+              "timeout_s": 8
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 5,
+            "total": 5
+          }
+        },
+        {
+          "actions": [
+            {
+              "tool": "click",
+              "ref": "e44"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.3
+            },
+            {
+              "tool": "drag",
+              "x": 900,
+              "y": 900,
+              "x2": 1700,
+              "y2": 900,
+              "coord": "screen"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.5
+            }
+          ],
+          "result": {
+            "ok": false,
+            "executed": 1,
+            "total": 4
+          }
+        },
+        {
+          "actions": [
+            {
+              "tool": "click",
+              "x": 1158,
+              "y": 297,
+              "coord": "screen"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.4
+            },
+            {
+              "tool": "drag",
+              "x": 900,
+              "y": 1000,
+              "x2": 1900,
+              "y2": 1000,
+              "coord": "screen"
+            },
+            {
+              "tool": "wait",
+              "seconds": 0.6
+            }
+          ],
+          "result": {
+            "ok": true,
+            "executed": 4,
+            "total": 4
+          }
+        }
+      ],
+      "step_details": [
+        {
+          "step": 1,
+          "thought": "当前是文件资源管理器，需用运行框启动画图程序。",
+          "actions": 5,
+          "done": false,
+          "ok": true,
+          "executed": 5,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.3341,
+            "settled": false,
+            "fg_changed": true,
+            "fg_title": "无标题 - 画图",
+            "change_event": true
+          }
+        },
+        {
+          "step": 2,
+          "thought": "画图已打开，先选“直线”工具，再在画布空白处从左侧拖到右侧画线。",
+          "actions": 4,
+          "done": false,
+          "ok": false,
+          "executed": 1,
+          "verify": {
+            "changed": false,
+            "changed_pct": 0.0,
+            "settled": true,
+            "fg_changed": false,
+            "fg_title": "无标题 - 画图",
+            "change_event": false
+          }
+        },
+        {
+          "step": 3,
+          "thought": "元素引用已过期，改用坐标点击“直线”工具，然后从画布左侧拖到右侧画线。",
+          "actions": 4,
+          "done": false,
+          "ok": true,
+          "executed": 4,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.01312,
+            "settled": true,
+            "fg_changed": false,
+            "fg_title": "无标题 - 画图",
+            "change_event": true
+          }
+        }
+      ],
+      "verify_ok": true,
+      "verify": "drag=True, mode=realtime"
+    }
+  ]
+}

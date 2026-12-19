@@ -1,0 +1,257 @@
+{
+  "summary": {
+    "model": "deepseek/deepseek-v4.1-flash-1214-free",
+    "vision_configured": false,
+    "timestamp": "2026-12-19 18:05:17",
+    "total": 5,
+    "ran": 5,
+    "ok_count": 0,
+    "verify_pass": 0,
+    "total_tokens": 28668,
+    "total_calls": 10,
+    "total_elapsed_s": 612.8
+  },
+  "results": [
+    {
+      "name": "notepad_save",
+      "goal": "在记事本里输入文字：YoAi真实基准 2026 ，然后保存到文件 C:\\Users\\sheng\\AppData\\Local\\Temp\\yoai_bench\\save\\notepad.txt（另存为对话框可清空文件名框后输入完整路径）",
+      "ok": false,
+      "elapsed_s": 117.55,
+      "reported_elapsed_s": 117.53,
+      "steps": 1,
+      "summary": "超过时间上限 100s",
+      "error": "",
+      "perception": {
+        "mode": "ondemand",
+        "source": "default",
+        "needs_vision": false,
+        "vision_attachments": 0,
+        "monitor": false,
+        "monitor_interval_s": null,
+        "monitor_error": "",
+        "hits": []
+      },
+      "usage": {
+        "calls": 2,
+        "prompt_tokens": 5496,
+        "completion_tokens": 270,
+        "total_tokens": 5766,
+        "cached_tokens": 0,
+        "reasoning_tokens": 109
+      },
+      "actions": [],
+      "step_details": [
+        {
+          "step": 1,
+          "thought": "当前记事本标签是 notepad.txt 且内容为空，先点击文档区域输入文字，再用另存为保存到指定路径。",
+          "actions": 2,
+          "done": false,
+          "ok": false,
+          "executed": 1,
+          "verify": {
+            "changed": false,
+            "changed_pct": 0.00077,
+            "settled": true,
+            "fg_changed": false,
+            "fg_title": "notepad.txt - Notepad",
+            "change_event": null
+          }
+        }
+      ],
+      "verify_ok": false,
+      "verify": "目标文件不存在"
+    },
+    {
+      "name": "explorer_rename",
+      "goal": "在当前文件资源管理器窗口里新建一个文件夹，并把它重命名为 yoai_bench_renamed",
+      "ok": false,
+      "elapsed_s": 127.51,
+      "reported_elapsed_s": 127.5,
+      "steps": 1,
+      "summary": "超过时间上限 100s",
+      "error": "",
+      "perception": {
+        "mode": "ondemand",
+        "source": "default",
+        "needs_vision": false,
+        "vision_attachments": 0,
+        "monitor": false,
+        "monitor_interval_s": null,
+        "monitor_error": "",
+        "hits": []
+      },
+      "usage": {
+        "calls": 2,
+        "prompt_tokens": 5403,
+        "completion_tokens": 349,
+        "total_tokens": 5752,
+        "cached_tokens": 0,
+        "reasoning_tokens": 182
+      },
+      "actions": [],
+      "step_details": [
+        {
+          "step": 1,
+          "thought": "当前在 explorer 文件夹，需先聚焦文件列表区，再用 Ctrl+Shift+N 新建文件夹。",
+          "actions": 3,
+          "done": false,
+          "ok": true,
+          "executed": 3,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.01698,
+            "settled": true,
+            "fg_changed": false,
+            "fg_title": "explorer - 文件资源管理器",
+            "change_event": null
+          }
+        }
+      ],
+      "verify_ok": false,
+      "verify": "未找到新建文件夹"
+    },
+    {
+      "name": "calc_math",
+      "goal": "用计算器计算 123 * 456，让屏幕显示出结果",
+      "ok": false,
+      "elapsed_s": 120.21,
+      "reported_elapsed_s": 120.2,
+      "steps": 1,
+      "summary": "超过时间上限 100s",
+      "error": "",
+      "perception": {
+        "mode": "ondemand",
+        "source": "default",
+        "needs_vision": true,
+        "vision_attachments": 0,
+        "monitor": false,
+        "monitor_interval_s": null,
+        "monitor_error": "",
+        "hits": []
+      },
+      "usage": {
+        "calls": 2,
+        "prompt_tokens": 5073,
+        "completion_tokens": 530,
+        "total_tokens": 5603,
+        "cached_tokens": 0,
+        "reasoning_tokens": 219
+      },
+      "actions": [],
+      "step_details": [
+        {
+          "step": 1,
+          "thought": "计算器已打开且显示为0，直接依次点击 1、2、3、乘、4、5、6、等号即可得到结果。",
+          "actions": 8,
+          "done": false,
+          "ok": false,
+          "executed": 1,
+          "verify": {
+            "changed": false,
+            "changed_pct": 0.0,
+            "settled": true,
+            "fg_changed": false,
+            "fg_title": "计算器",
+            "change_event": null
+          }
+        }
+      ],
+      "verify_ok": false,
+      "verify": "界面未读到 56088"
+    },
+    {
+      "name": "wait_delayed_notepad",
+      "goal": "先等标题含“Notepad”或“记事本”的窗口出现（可用 wait_until 条件等待），然后在里面输入 arrived，再按 Ctrl+A 全选并 Ctrl+C 复制",
+      "ok": false,
+      "elapsed_s": 125.08,
+      "reported_elapsed_s": 125.01,
+      "steps": 1,
+      "summary": "超过时间上限 100s",
+      "error": "",
+      "perception": {
+        "mode": "realtime",
+        "source": "keyword",
+        "needs_vision": false,
+        "vision_attachments": 0,
+        "monitor": true,
+        "monitor_interval_s": 0.12,
+        "monitor_error": "",
+        "hits": [
+          "等待"
+        ]
+      },
+      "usage": {
+        "calls": 2,
+        "prompt_tokens": 5460,
+        "completion_tokens": 397,
+        "total_tokens": 5857,
+        "cached_tokens": 0,
+        "reasoning_tokens": 249
+      },
+      "actions": [],
+      "step_details": [
+        {
+          "step": 1,
+          "thought": "当前前台是文件资源管理器，目标要求先等待标题含“Notepad”或“记事本”的窗口出现，先用 wait_until 等待。",
+          "actions": 1,
+          "done": false
+        }
+      ],
+      "verify_ok": false,
+      "verify": "剪贴板=''"
+    },
+    {
+      "name": "paint_drag_line",
+      "goal": "在画图程序的白色画布上，用拖拽从左侧空白处拖到右侧空白处画一条线",
+      "ok": false,
+      "elapsed_s": 122.46,
+      "reported_elapsed_s": 122.37,
+      "steps": 1,
+      "summary": "超过时间上限 100s",
+      "error": "",
+      "perception": {
+        "mode": "realtime",
+        "source": "keyword",
+        "needs_vision": true,
+        "vision_attachments": 0,
+        "monitor": true,
+        "monitor_interval_s": 0.12,
+        "monitor_error": "",
+        "hits": [
+          "拖拽",
+          "画图",
+          "画布"
+        ]
+      },
+      "usage": {
+        "calls": 2,
+        "prompt_tokens": 5292,
+        "completion_tokens": 398,
+        "total_tokens": 5690,
+        "cached_tokens": 0,
+        "reasoning_tokens": 228
+      },
+      "actions": [],
+      "step_details": [
+        {
+          "step": 1,
+          "thought": "当前是画图窗口，已选中“选择”工具，先点“铅笔”再在画布上从左向右拖拽画线",
+          "actions": 2,
+          "done": false,
+          "ok": false,
+          "executed": 1,
+          "verify": {
+            "changed": false,
+            "changed_pct": 0.0,
+            "settled": true,
+            "fg_changed": false,
+            "fg_title": "无标题 - 画图",
+            "change_event": false
+          }
+        }
+      ],
+      "verify_ok": false,
+      "verify": "verify error: 'int' object is not iterable"
+    }
+  ]
+}

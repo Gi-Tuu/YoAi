@@ -1,0 +1,88 @@
+{
+  "summary": {
+    "model": "deepseek/deepseek-v4.1-flash-1214-free",
+    "vision_configured": false,
+    "timestamp": "2026-12-19 17:54:25",
+    "total": 1,
+    "ran": 1,
+    "ok_count": 1,
+    "verify_pass": 1,
+    "total_tokens": 11840,
+    "total_calls": 3,
+    "total_elapsed_s": 33.6
+  },
+  "results": [
+    {
+      "name": "notepad_save",
+      "goal": "在记事本里输入文字：YoAi真实基准 2026 ，然后保存到文件 C:\\Users\\sheng\\AppData\\Local\\Temp\\yoai_bench\\save\\notepad.txt（另存为对话框可清空文件名框后输入完整路径）",
+      "ok": true,
+      "elapsed_s": 33.59,
+      "reported_elapsed_s": 33.58,
+      "steps": 3,
+      "summary": "已在记事本中输入“YoAi真实基准 2026”并保存到 C:\\Users\\sheng\\AppData\\Local\\Temp\\yoai_bench\\save\\notepad.txt，窗口标题显示 notepad.txt 且为未修改状态。",
+      "error": "",
+      "perception": {
+        "mode": "ondemand",
+        "source": "default",
+        "needs_vision": false,
+        "vision_attachments": 0,
+        "monitor": false,
+        "monitor_interval_s": null,
+        "monitor_error": "",
+        "hits": []
+      },
+      "usage": {
+        "calls": 3,
+        "prompt_tokens": 11157,
+        "completion_tokens": 683,
+        "total_tokens": 11840,
+        "cached_tokens": 0,
+        "reasoning_tokens": 329
+      },
+      "actions": [],
+      "step_details": [
+        {
+          "step": 1,
+          "thought": "当前无标题记事本已打开，先点击文档区域获取焦点并输入文字，再用 Ctrl+S 打开另存为对话框。",
+          "actions": 4,
+          "done": false,
+          "ok": true,
+          "executed": 4,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.13349,
+            "settled": true,
+            "fg_changed": true,
+            "fg_title": "另存为",
+            "change_event": null
+          }
+        },
+        {
+          "step": 2,
+          "thought": "另存为对话框已出现，清空文件名框并输入完整目标路径后点击保存。",
+          "actions": 5,
+          "done": false,
+          "ok": true,
+          "executed": 5,
+          "verify": {
+            "changed": true,
+            "changed_pct": 0.13503,
+            "settled": true,
+            "fg_changed": true,
+            "fg_title": "notepad.txt - Notepad",
+            "change_event": null
+          }
+        },
+        {
+          "step": 3,
+          "thought": "记事本标签页显示 notepad.txt 且状态为已保存，内容为 13 个字符，任务已完成。",
+          "actions": 0,
+          "done": true,
+          "ok": true
+        }
+      ],
+      "verify_ok": true,
+      "verify": "文件内容='YoAi真实基准 2026'"
+    }
+  ]
+}
