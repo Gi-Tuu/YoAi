@@ -92,7 +92,9 @@ class YoAiAgent:
         budget: Any = None,             # yai_core.kernel.budget.Budget：任务级硬预算
         tool_timeout: float | None = None,  # 单工具超时（秒）；None 不限制
     ) -> None:
-        """tool_filter: 可选 callable(task)->set[str]|None，在每次 astream 开始时按任务
+        """组装个人上下文、Core 内核、工具注册与插件热加载。
+
+        tool_filter: 可选 callable(task)->set[str]|None，在每次 astream 开始时按任务
         过滤可用工具（专家白名单接线）。None 或返回 None 表示不限制。默认不启用，
         生产行为完全不变。就地修改 registry 对象以保持 loop 持有的引用一致。
         memory_fallback: 阶段B——模型本轮一个记忆都没写时，是否用确定性规则兜底。
@@ -112,14 +114,7 @@ class YoAiAgent:
         self._data_dir = data_dir
         self.context = PersonalContext(data_dir / "context.json")
         self.goals = GoalManager(data_dir / "goals.json")
-        # 时间记忆层（YoAi 内覆盖层）：默认启用，传 False 可关闭以兼容旧行为。
-        if temporal_memory is False:
-            self.temporal_memory = None
-        elif temporal_memory is True:
-            from yoai.temporal_memory import TemporalMemory
-            self.temporal_memory = TemporalMemory(data_dir / "temporal_memory.json")
-        else:
-            self.temporal_memory = temporal_memory   # 允许注入自定义实例
+        self._init_temporal_memory(temporal_memory, data_dir)
         self.memory_fallback = bool(memory_fallback)
         self.number_supplement = bool(number_supplement)
         # 长期记忆写入门控（2026-12-09）：按用户本轮原话决定 remember_fact / remember_event
@@ -130,47 +125,95 @@ class YoAiAgent:
         )
         model = _default_model() if model is None else model
         self.model = model   # 宿主可读（如证据采集取真实 usage）
-        # 验收器：auto=用 YoAi 真实 verifier（收据 + 查个人事实状态）；
-        # None=关闭（Core 默认不验收）；也可注入自定义 verifier。
+        verifier = self._resolve_verifier(outcome_verifier)
+        resolved = self._resolve_model_timeout(model_timeout)
+        focus_budget = self._resolve_focus_budget()
+        compaction_value = self._configure_context(model, context_compaction, focus_budget)
+        # 子代理完成事件暂存：poll 时 drain 进流式队列（前端可见 + 证据采集归属）。
+        self._subagent_events: list[YoAiEvent] = []
+        self._subagent_turn_count = 0   # 本轮派发计数（astream 起始清零）
+        self._configure_core(
+            model=model, verifier=verifier, resolved_timeout=resolved, focus_budget=focus_budget,
+            compaction_value=compaction_value, memory=memory, channel=channel, policy=policy,
+            memory_intent_routing=memory_intent_routing, max_iters=max_iters, budget=budget,
+            tool_timeout=tool_timeout,
+        )
+        # Core 内省公开方法 → ToolSpec，注册进统一 ToolRegistry。
+        self.file_change_store = file_change_store
+        self.change_context = dict(change_context or {})
+        self._init_managers(data_dir, mcp_manager, skill_store, extra_tool_specs)
+        self._init_knowledge(data_dir, knowledge, knowledge_scope, knowledge_context)
+        self._all_tool_specs = self._build_all_specs(
+            builtin_tools, workspace_root, readonly_roots, project_root, project_name)
+        self.core.register_tools(self._all_tool_specs)
+        # 插件热加载（2026-11-24）：data_dir/plugins/*.py 每轮 astream 前扫描，
+        # 新增/变更的插件工具 diff 注册——旧会话不重启也能用上新工具。
+        # 无 plugins 目录时零开销（不扫描）。
+        self._plugin_dir: Path | None = (
+            Path(data_dir) / "plugins" if data_dir is not None else None
+        )
+        self._plugin_mtimes: dict[str, float | None] = {}   # stem → 上次加载的 mtime
+        self._plugin_tool_names: dict[str, str] = {}        # 工具名 → 来源插件 stem
+        self.tool_filter = tool_filter
+        self._active_whitelist: set[str] | None = None
+        self._skill_whitelist: set[str] | None = None
+
+    def _init_temporal_memory(self, temporal_memory: bool | Any, data_dir: Path) -> None:
+        """时间记忆层（YoAi 内覆盖层）：默认启用，传 False 可关闭以兼容旧行为。"""
+        if temporal_memory is False:
+            self.temporal_memory = None
+        elif temporal_memory is True:
+            from yoai.temporal_memory import TemporalMemory
+            self.temporal_memory = TemporalMemory(data_dir / "temporal_memory.json")
+        else:
+            self.temporal_memory = temporal_memory   # 允许注入自定义实例
+
+    def _resolve_verifier(self, outcome_verifier: Any) -> Any:
+        """验收器：auto=用 YoAi 真实 verifier（收据 + 查个人事实状态）；
+        None=关闭（Core 默认不验收）；也可注入自定义 verifier。"""
         from yoai.verification import build_default_verifier, make_context_assertion
         if outcome_verifier == "auto":
-            verifier = build_default_verifier(
+            return build_default_verifier(
                 make_context_assertion(self.context), memory_gate=self.memory_gate)
-        else:
-            verifier = outcome_verifier
-        # memory 必须在构造时传入：Core 的 AgentLoop 在构造时就绑定 memory 引用，
-        # 事后替换 core.memory 不会生效（loop 仍持旧实例）。
-        # discovery：Core 只有配了发现源才把 request_capability 注册为 meta_tool
-        # （由 loop 拦截）；YoAi 不再手动注册，根治"应由 Agent Loop 直接处理"报错。
-        from yai_core.discovery import StaticCatalog
-        # 单次模型调用总时长上限：默认**不设**（None）。
-        # 历史：Core 默认 60s 会误杀 spark-x2.6（带 26+ 工具 schema 首 token 实测
-        # 40s+），曾升到 180s；但长推理/大文件任务仍会被"总时长"硬截断，
-        # 而这类调用本身一直在正常出 token——硬上限解决不了卡住，只会误杀慢活。
-        # 现在交给传输层：socket 读超时负责"卡住"（连续 60s 无增量即失败），
-        # SuanliAdapter 的 transport_retries 负责"重连"；两者都不是总时长上限。
-        # 如需强制上限，显式设 YOAI_MODEL_TIMEOUT=<秒数>；0/负数/非法值均视为不设。
-        # 内核零改动——Core 公开构造参数，升级兼容。
-        if model_timeout == "env":
-            raw = os.environ.get("YOAI_MODEL_TIMEOUT", "0").strip()
-            try:
-                value = float(raw)
-                resolved: float | None = value if value > 0 else None
-            except ValueError:
-                resolved = None      # 环境变量填错不致命，按默认不设上限处理
-        else:
-            resolved = model_timeout
-        # 工具 schema 聚焦预算：Core 默认 24，超出后会让模型先做一次"只输出工具名
-        # JSON 数组"的聚焦调用。推理模型（spark-x2.6）会把这个子任务误当成主任务，
-        # 之后在正文里输出工具名数组而不是真正发 tool_calls（2026-11-25 实测：
-        # 项目模式 30 工具触发聚焦 → 写文件全失败 + [object Object] 乱码）。
-        # 调大预算让全部 schema 一次注入，跳过聚焦；内核零改动、公开构造参数。
-        # 2026-12-16：新增电脑操作 8 + Blender 4 个工具后全量工具数 67，默认 64 会触发聚焦
-        # （实测子代理的脚本化模型轮次被聚焦调用吃掉），预算随工具增长调到 80。
+        return outcome_verifier
+
+    @staticmethod
+    def _resolve_model_timeout(model_timeout: Any) -> float | None:
+        """单次模型调用总时长上限：默认**不设**（None）。
+
+        历史：Core 默认 60s 会误杀 spark-x2.6（带 26+ 工具 schema 首 token 实测
+        40s+），曾升到 180s；但长推理/大文件任务仍会被"总时长"硬截断，
+        而这类调用本身一直在正常出 token——硬上限解决不了卡住，只会误杀慢活。
+        现在交给传输层：socket 读超时负责"卡住"（连续 60s 无增量即失败），
+        SuanliAdapter 的 transport_retries 负责"重连"；两者都不是总时长上限。
+        如需强制上限，显式设 YOAI_MODEL_TIMEOUT=<秒数>；0/负数/非法值均视为不设。
+        """
+        if model_timeout != "env":
+            return model_timeout
+        raw = os.environ.get("YOAI_MODEL_TIMEOUT", "0").strip()
         try:
-            focus_budget = int(os.environ.get("YOAI_SCHEMA_BUDGET", "80").strip())
+            value = float(raw)
+            return value if value > 0 else None
         except ValueError:
-            focus_budget = 80
+            return None      # 环境变量填错不致命，按默认不设上限处理
+
+    @staticmethod
+    def _resolve_focus_budget() -> int:
+        """工具 schema 聚焦预算：Core 默认 24，超出后会让模型先做一次"只输出工具名
+        JSON 数组"的聚焦调用。推理模型（spark-x2.6）会把这个子任务误当成主任务，
+        之后在正文里输出工具名数组而不是真正发 tool_calls（2026-11-25 实测：
+        项目模式 30 工具触发聚焦 → 写文件全失败 + [object Object] 乱码）。
+        调大预算让全部 schema 一次注入，跳过聚焦；内核零改动、公开构造参数。
+        2026-12-16：新增电脑操作 8 + Blender 4 个工具后全量工具数 67，默认 64 会触发聚焦
+        （实测子代理的脚本化模型轮次被聚焦调用吃掉），预算随工具增长调到 80。
+        """
+        try:
+            return int(os.environ.get("YOAI_SCHEMA_BUDGET", "80").strip())
+        except ValueError:
+            return 80
+
+    def _configure_context(self, model: Any, context_compaction: Any, focus_budget: int) -> Any:
+        """解析上下文窗口/压缩预算并返回传给 Core 的 compaction 配置。"""
         # 上下文摘要压缩（2026-12-12）：Core 的 CompactionPolicy 把旧轮压成一条摘要、
         # 最近完整轮原样保留，失败回退硬裁剪——此前 YoAi 从不开启，长会话到
         # Context 硬上限就静默丢弃最旧轮，模型会「忘掉」早期目标。
@@ -240,7 +283,6 @@ class YoAiAgent:
                 except ValueError:   # 环境变量填了过小的值：按默认策略，不让构造崩掉
                     compaction_value = _make_policy(_default_ctx_chars)
                     self._context_max_chars = _default_ctx_chars
-                    _ctx_budget = _default_ctx_chars
         elif context_compaction is True:
             compaction_value = _make_policy(_ctx_budget)
         else:   # False 或调用方给的 CompactionPolicy 实例，原样透传
@@ -249,13 +291,24 @@ class YoAiAgent:
         # 避免 Core 循环内压缩只改单轮 ctx、每轮重复摘要。前提是 memory 带
         # plan/commit_compaction（ConversationMemory）；普通 store 由循环兜底。
         self._compaction_policy = compaction_value
-        # 子代理完成事件暂存：poll 时 drain 进流式队列（前端可见 + 证据采集归属）。
-        self._subagent_events: list[YoAiEvent] = []
-        self._subagent_turn_count = 0   # 本轮派发计数（astream 起始清零）
+        return compaction_value
+
+    def _configure_core(
+        self, *, model: Any, verifier: Any, resolved_timeout: float | None, focus_budget: int,
+        compaction_value: Any, memory: Any, channel: Any, policy: Any, memory_intent_routing: bool,
+        max_iters: int | None, budget: Any, tool_timeout: float | None,
+    ) -> None:
+        """组装 Core 构造参数并创建 AgentCore 实例。"""
+        from yai_core.discovery import StaticCatalog
+        # 审批通道与权限策略在构造时绑定（Core 的 loop 持有引用，事后换无效）。
+        # 同时留一份引用给子代理（subagent.py）：子代理继承同一策略与审批通道，
+        # 无权提权（只读档下同样只能调白名单内工具）。
+        self._channel = channel
+        self._policy = policy
         core_kwargs: dict[str, Any] = {
             "outcome_verifier": verifier,
             "discovery": StaticCatalog([]),   # 空目录：允许声明缺口，不动态加工具
-            "model_timeout": resolved,
+            "model_timeout": resolved_timeout,
             "full_schema_budget": focus_budget,
             "context_compaction": compaction_value,
         }
@@ -288,11 +341,6 @@ class YoAiAgent:
         # 实操工具（文件/联网）：Core 公开 API 注册，内核零改动、升级兼容。
         if memory is not None:
             core_kwargs["memory"] = memory
-        # 审批通道与权限策略在构造时绑定（Core 的 loop 持有引用，事后换无效）。
-        # 同时留一份引用给子代理（subagent.py）：子代理继承同一策略与审批通道，
-        # 无权提权（只读档下同样只能调白名单内工具）。
-        self._channel = channel
-        self._policy = policy
         if channel is not None:
             core_kwargs["channel"] = channel
         if policy is not None:
@@ -306,9 +354,10 @@ class YoAiAgent:
             self._router = YoAiRouter()
             core_kwargs["router"] = self._router
         self.core = AgentCore(model, **core_kwargs)
-        # Core 内省公开方法 → ToolSpec，注册进统一 ToolRegistry。
-        self.file_change_store = file_change_store
-        self.change_context = dict(change_context or {})
+
+    def _init_managers(
+        self, data_dir: Path, mcp_manager: Any, skill_store: Any, extra_tool_specs: Any,
+    ) -> None:
         if mcp_manager is None:
             from yoai.mcp import McpManager
             mcp_manager = McpManager(data_dir)
@@ -318,6 +367,10 @@ class YoAiAgent:
             skill_store = SkillStore(data_dir)
         self.skill_store = skill_store
         self._extra_tool_specs = extra_tool_specs
+
+    def _init_knowledge(
+        self, data_dir: Path, knowledge: Any, knowledge_scope: str, knowledge_context: bool,
+    ) -> None:
         self._knowledge_enabled = os.environ.get(
             "YOAI_KNOWLEDGE", "1").strip().lower() not in ("0", "off", "false", "no")
         if knowledge is None and self._knowledge_enabled:
@@ -333,20 +386,6 @@ class YoAiAgent:
             knowledge_scope or self.change_context.get("project_id") or "global"
         ).strip() or "global"
         self._knowledge_context = bool(knowledge_context)
-        self._all_tool_specs = self._build_all_specs(
-            builtin_tools, workspace_root, readonly_roots, project_root, project_name)
-        self.core.register_tools(self._all_tool_specs)
-        # 插件热加载（2026-11-24）：data_dir/plugins/*.py 每轮 astream 前扫描，
-        # 新增/变更的插件工具 diff 注册——旧会话不重启也能用上新工具。
-        # 无 plugins 目录时零开销（不扫描）。
-        self._plugin_dir: Path | None = (
-            Path(data_dir) / "plugins" if data_dir is not None else None
-        )
-        self._plugin_mtimes: dict[str, float | None] = {}   # stem → 上次加载的 mtime
-        self._plugin_tool_names: dict[str, str] = {}        # 工具名 → 来源插件 stem
-        self.tool_filter = tool_filter
-        self._active_whitelist: set[str] | None = None
-        self._skill_whitelist: set[str] | None = None
 
     def set_skill_whitelist(self, tools: set[str]) -> None:
         """技能声明 enforce_tools 后叠加白名单；下次 astream 生效。"""

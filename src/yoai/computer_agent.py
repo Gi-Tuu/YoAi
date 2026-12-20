@@ -809,6 +809,148 @@ def _post_action_verify(pre_sig: bytes | None, obs_meta: dict[str, Any],
             "change_event": change_event}
 
 
+def _loop_observe(goal: str, step: int, last_result: str, task_info: dict[str, Any],
+                  monitor: Any, vision_configured: bool, vision_escalate: bool,
+                  last_vision_sig: str) -> tuple[str, dict[str, Any], bool, Any]:
+    """采集本轮观察：屏幕签名、控件树/截图、实时感知附注与视觉升级判断。"""
+    pre_sig = _capture_signature()
+    obs, obs_meta = _observe(goal, step, last_result, vision=False)
+    obs_meta["screen_sig"] = _sig_digest(pre_sig)
+    attach, _attach_reason = _should_attach_vision(
+        task_info, obs_meta, step, vision_escalate, last_vision_sig)
+    if attach:
+        obs = obs.replace("（仅审计留档，你看不到图）",
+                          "（已附在本条消息末尾，0-1000 归一化坐标网格，小字刻度）")
+    elif vision_configured:
+        obs = obs.replace("（仅审计留档，你看不到图）",
+                          "（本轮无需看图，未发送图像以省 token；需要看细节可先点控件/用坐标）")
+    if monitor is not None:
+        try:
+            snap = monitor.snapshot()
+            age = snap.get("last_change_age_s")
+            age_txt = "未知" if age is None else f"{age:.2f}s"
+            obs += (f"\n【实时感知】模式=realtime（本机低分辨率采样，未额外调模型）："
+                    f"画面变化占比 {float(snap.get('changed_pct') or 0) * 100:.2f}%，"
+                    f"距上次变化 {age_txt}，刷新计数 {snap.get('revision', 0)}")
+        except Exception:  # noqa: BLE001 - 实时感知附注失败不影响主观察
+            pass
+    obs_meta["vision_attached"] = bool(attach)
+    return obs, obs_meta, attach, pre_sig
+
+
+def _invoke_model_step(call_messages: list[dict[str, Any]], attach: bool, call_started: float,
+                       call_deadline: float, model_stats: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
+    """调用一次模型并累计调用统计；返回 (原始文本, 调用元数据, 错误文本)。"""
+    try:
+        raw = _call_model(call_messages, use_vision=bool(attach),
+                          deadline_monotonic=call_deadline)
+        call_meta = dict(_LAST_MODEL_META)
+        call_meta.setdefault("elapsed_ms", int(round((time.monotonic() - call_started) * 1000)))
+        model_stats["calls"] += 1
+        model_stats["total_ms"] += int(call_meta.get("elapsed_ms") or 0)
+        if _attempt_count(call_meta.get("attempts"), default=1) > 1:
+            model_stats["retried_calls"] += 1
+        return raw, call_meta, ""
+    except Exception as exc:  # noqa: BLE001 - 模型调用失败由主循环按重试/降级策略处理
+        error = f"模型调用失败：{type(exc).__name__}: {exc}"
+        call_meta = dict(_LAST_MODEL_META)
+        call_meta.setdefault("ok", False)
+        call_meta.setdefault("elapsed_ms", int(round((time.monotonic() - call_started) * 1000)))
+        call_meta.setdefault("error", f"{type(exc).__name__}: {exc}"[:200])
+        model_stats["calls"] += 1
+        model_stats["failures"] += 1
+        model_stats["total_ms"] += int(call_meta.get("elapsed_ms") or 0)
+        if _attempt_count(call_meta.get("attempts"), default=0) > 1:
+            model_stats["retried_calls"] += 1
+        return "", call_meta, error
+
+
+def _run_action_batch(valid_actions: list[dict[str, Any]], side_effect: bool, pre_sig: Any,
+                      obs_meta: dict[str, Any], monitor: Any, remaining: float,
+                      no_change_streak: int, vision_escalate: bool,
+                      step_record: dict[str, Any]) -> tuple[str, int, int, bool]:
+    """执行一批动作并做动作后校验，返回 (给模型的执行结果文本, 执行动作数, 无变化计数, 视觉升级标记)。"""
+    rev_before = None
+    if monitor is not None:
+        try:
+            rev_before = int(monitor.snapshot().get("revision") or 0)
+        except Exception:  # noqa: BLE001 - 仅影响动作后变化检测，失败降级为不比较 revision
+            rev_before = None
+    old_hook = ct._ACTION_HOOK
+    ct._ACTION_HOOK = _on_action_step
+    batch_started = time.monotonic()
+    try:
+        out_raw = ct.computer_batch(json.dumps(valid_actions, ensure_ascii=False))
+    finally:
+        ct._ACTION_HOOK = old_hook
+    batch_ms = int(round((time.monotonic() - batch_started) * 1000))
+    out = _jloads(out_raw)
+    step_record["ok"] = bool(out.get("ok"))
+    step_record["executed"] = out.get("executed")
+    batch_summary: dict[str, Any] = {
+        "ok": bool(out.get("ok")),
+        "executed": out.get("executed"),
+        "total": out.get("total", len(valid_actions)),
+        "elapsed_ms": batch_ms,
+    }
+    results = out.get("results")
+    failed_items: list[dict[str, Any]] = []
+    if isinstance(results, list):
+        for item in results:
+            if isinstance(item, dict) and item.get("ok") is False:
+                failed_items.append({
+                    "index": item.get("index"),
+                    "tool": str(item.get("tool") or "")[:40],
+                    "error": str(item.get("error") or item.get("raw") or "动作失败")[:200],
+                })
+    if failed_items:
+        batch_summary["error"] = failed_items[0]["error"]
+        batch_summary["failed"] = failed_items[:3]
+    elif not out.get("ok"):
+        err = out.get("error") or out.get("detail") or out_raw
+        batch_summary["error"] = str(err or "动作执行失败")[:200]
+    step_record["batch"] = batch_summary
+    executed = 0
+    if out.get("executed"):
+        try:
+            executed = int(out.get("executed") or 0)
+        except (TypeError, ValueError):
+            pass
+    last_result = (f"（已执行 {out.get('executed', 0)}/{out.get('total', len(valid_actions))} 步）\n"
+                   + out_raw)
+    if side_effect and executed > 0:
+        verify = _post_action_verify(pre_sig, obs_meta, monitor, remaining, rev_before=rev_before)
+        step_record["verify"] = verify
+        if verify.get("fg_changed"):
+            last_result += (f"\n【动作后校验】前台窗口已切换为「{verify.get('fg_title') or '未知'}」，"
+                            "请确认是否切到了预期窗口；若没有，请先激活目标窗口。")
+        if verify.get("changed") is False:
+            no_change_streak += 1
+            note = ("【动作后校验】执行动作后未检测到界面变化（可能没点中目标、控件无响应或正在后台处理）。"
+                    "请根据新观察确认；若确实无变化，请换入口/快捷键，或用 wait_until 等结果。")
+            last_result += "\n" + note
+            if no_change_streak >= 2:
+                vision_escalate = True
+                last_result += "\n已连续两轮动作无可见变化：下一轮将升级为附图观察并请重新定位目标。"
+        elif verify.get("changed") is True:
+            no_change_streak = 0
+    return last_result, executed, no_change_streak, vision_escalate
+
+
+def _wait_monitor_change(monitor: Any, remaining: float, step_record: dict[str, Any]) -> str | None:
+    """模型选择「先等等」时等待真实画面变化；异常时返回 None 交给调用方保留原提示。"""
+    try:
+        snap = monitor.snapshot()
+        changed_ev = bool(monitor.wait_change(
+            since_revision=int(snap.get("revision") or 0), timeout_s=remaining))
+        step_record["wait_change"] = changed_ev
+        return ("上一轮没有执行动作；实时感知已等待画面变化："
+                + ("检测到变化，请重新观察后决策。" if changed_ev
+                   else f"等待 {remaining:.1f}s 仍无变化，请换个思路（快捷键/滚动/激活窗口）。"))
+    except Exception:  # noqa: BLE001 - 实时等待失败仅退化成本轮空转
+        return None
+
+
 def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
                     task_info: dict[str, Any] | None = None,
                     monitor: Any = None) -> dict[str, Any]:
@@ -854,30 +996,11 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
         if monitor is not None and step > 1:
             try:
                 monitor.wait_stable(quiet_s=0.25, timeout_s=min(0.8, max(0.1, time_limit_s - (time.time() - t0))))
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - 等待稳定失败不阻断本轮观察
                 pass
-        pre_sig = _capture_signature()
-        obs, obs_meta = _observe(goal, step, last_result, vision=False)
-        obs_meta["screen_sig"] = _sig_digest(pre_sig)
-        attach, attach_reason = _should_attach_vision(
-            task_info, obs_meta, step, vision_escalate, last_vision_sig)
-        if attach:
-            obs = obs.replace("（仅审计留档，你看不到图）",
-                              "（已附在本条消息末尾，0-1000 归一化坐标网格，小字刻度）")
-        elif vision_configured:
-            obs = obs.replace("（仅审计留档，你看不到图）",
-                              "（本轮无需看图，未发送图像以省 token；需要看细节可先点控件/用坐标）")
-        if monitor is not None:
-            try:
-                snap = monitor.snapshot()
-                age = snap.get("last_change_age_s")
-                age_txt = "未知" if age is None else f"{age:.2f}s"
-                obs += (f"\n【实时感知】模式=realtime（本机低分辨率采样，未额外调模型）："
-                        f"画面变化占比 {float(snap.get('changed_pct') or 0) * 100:.2f}%，"
-                        f"距上次变化 {age_txt}，刷新计数 {snap.get('revision', 0)}")
-            except Exception:  # noqa: BLE001
-                pass
-        obs_meta["vision_attached"] = bool(attach)
+        obs, obs_meta, attach, pre_sig = _loop_observe(
+            goal, step, last_result, task_info, monitor, vision_configured,
+            vision_escalate, last_vision_sig)
         messages.append({"role": "user", "content": obs})
         _overlay_write(step=step, status="running", message="思考下一步")
         call_messages = messages
@@ -892,30 +1015,11 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
                         vision_escalate = False  # 已附图一次；若仍无变化会再次升级
         call_started = time.monotonic()
         call_deadline = task_deadline_mono - _MODEL_DEADLINE_MARGIN_S
-        call_meta: dict[str, Any]
-        try:
-            raw = _call_model(call_messages, use_vision=bool(attach),
-                              deadline_monotonic=call_deadline)
-            model_failures = 0
-            call_meta = dict(_LAST_MODEL_META)
-            call_meta.setdefault("elapsed_ms", int(round((time.monotonic() - call_started) * 1000)))
-            model_stats["calls"] += 1
-            model_stats["total_ms"] += int(call_meta.get("elapsed_ms") or 0)
-            if _attempt_count(call_meta.get("attempts"), default=1) > 1:
-                model_stats["retried_calls"] += 1
-        except Exception as exc:  # noqa: BLE001
+        raw, call_meta, model_error = _invoke_model_step(
+            call_messages, attach, call_started, call_deadline, model_stats)
+        if model_error:
             model_failures += 1
-            raw = ""
-            last_result = f"模型调用失败：{type(exc).__name__}: {exc}"
-            call_meta = dict(_LAST_MODEL_META)
-            call_meta.setdefault("ok", False)
-            call_meta.setdefault("elapsed_ms", int(round((time.monotonic() - call_started) * 1000)))
-            call_meta.setdefault("error", f"{type(exc).__name__}: {exc}"[:200])
-            model_stats["calls"] += 1
-            model_stats["failures"] += 1
-            model_stats["total_ms"] += int(call_meta.get("elapsed_ms") or 0)
-            if _attempt_count(call_meta.get("attempts"), default=0) > 1:
-                model_stats["retried_calls"] += 1
+            last_result = model_error
             trace.append({"step": step, "model_error": last_result, "observe": obs_meta,
                           "model": call_meta, "elapsed_s": round(time.time() - t0, 2)})
             deadline_exhausted = bool(
@@ -927,6 +1031,7 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
                 reason = last_result
                 break
             continue
+        model_failures = 0
         if not raw.strip():
             model_failures += 1
             model_stats["failures"] += 1
@@ -1009,85 +1114,19 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
                 repeat_sig, repeat_count = "", 0
             if dropped:
                 last_result = f"注意：有 {dropped} 个动作无效或超出每轮上限被丢弃。\n"
-            rev_before = None
-            if monitor is not None:
-                try:
-                    rev_before = int(monitor.snapshot().get("revision") or 0)
-                except Exception:  # noqa: BLE001
-                    rev_before = None
-            old_hook = ct._ACTION_HOOK
-            ct._ACTION_HOOK = _on_action_step
-            batch_started = time.monotonic()
-            try:
-                out_raw = ct.computer_batch(json.dumps(valid_actions, ensure_ascii=False))
-            finally:
-                ct._ACTION_HOOK = old_hook
-            batch_ms = int(round((time.monotonic() - batch_started) * 1000))
-            out = _jloads(out_raw)
-            step_record["ok"] = bool(out.get("ok"))
-            step_record["executed"] = out.get("executed")
-            batch_summary: dict[str, Any] = {
-                "ok": bool(out.get("ok")),
-                "executed": out.get("executed"),
-                "total": out.get("total", len(valid_actions)),
-                "elapsed_ms": batch_ms,
-            }
-            results = out.get("results")
-            failed_items: list[dict[str, Any]] = []
-            if isinstance(results, list):
-                for item in results:
-                    if isinstance(item, dict) and item.get("ok") is False:
-                        failed_items.append({
-                            "index": item.get("index"),
-                            "tool": str(item.get("tool") or "")[:40],
-                            "error": str(item.get("error") or item.get("raw") or "动作失败")[:200],
-                        })
-            if failed_items:
-                batch_summary["error"] = failed_items[0]["error"]
-                batch_summary["failed"] = failed_items[:3]
-            elif not out.get("ok"):
-                err = out.get("error") or out.get("detail") or out_raw
-                batch_summary["error"] = str(err or "动作执行失败")[:200]
-            step_record["batch"] = batch_summary
-            if out.get("executed"):
-                try:
-                    tool_executed_total += int(out.get("executed") or 0)
-                except (TypeError, ValueError):
-                    pass
-            last_result = (f"（已执行 {out.get('executed', 0)}/{out.get('total', len(valid_actions))} 步）\n"
-                           + out_raw)
-            if side_effect and int(out.get("executed") or 0) > 0:
-                remaining = max(0.0, time_limit_s - (time.time() - t0))
-                verify = _post_action_verify(pre_sig, obs_meta, monitor, remaining, rev_before=rev_before)
-                step_record["verify"] = verify
-                if verify.get("fg_changed"):
-                    last_result += (f"\n【动作后校验】前台窗口已切换为「{verify.get('fg_title') or '未知'}」，"
-                                    "请确认是否切到了预期窗口；若没有，请先激活目标窗口。")
-                if verify.get("changed") is False:
-                    no_change_streak += 1
-                    note = ("【动作后校验】执行动作后未检测到界面变化（可能没点中目标、控件无响应或正在后台处理）。"
-                            "请根据新观察确认；若确实无变化，请换入口/快捷键，或用 wait_until 等结果。")
-                    last_result += "\n" + note
-                    if no_change_streak >= 2:
-                        vision_escalate = True
-                        last_result += "\n已连续两轮动作无可见变化：下一轮将升级为附图观察并请重新定位目标。"
-                elif verify.get("changed") is True:
-                    no_change_streak = 0
+            remaining = max(0.0, time_limit_s - (time.time() - t0))
+            last_result, executed, no_change_streak, vision_escalate = _run_action_batch(
+                valid_actions, side_effect, pre_sig, obs_meta, monitor, remaining,
+                no_change_streak, vision_escalate, step_record)
+            tool_executed_total += executed
         else:
             last_result = "上一轮没有执行动作。"
             # 实时模式：模型说「先等等」时不空转刷模型，等屏幕真变了或超时才进入下一轮
             if monitor is not None and not decision.get("done"):
-                try:
-                    snap = monitor.snapshot()
-                    remaining = max(0.1, min(2.0, time_limit_s - (time.time() - t0)))
-                    changed_ev = bool(monitor.wait_change(
-                        since_revision=int(snap.get("revision") or 0), timeout_s=remaining))
-                    step_record["wait_change"] = changed_ev
-                    last_result = ("上一轮没有执行动作；实时感知已等待画面变化："
-                                   + ("检测到变化，请重新观察后决策。" if changed_ev
-                                      else f"等待 {remaining:.1f}s 仍无变化，请换个思路（快捷键/滚动/激活窗口）。"))
-                except Exception:  # noqa: BLE001
-                    pass
+                remaining = max(0.1, min(2.0, time_limit_s - (time.time() - t0)))
+                wait_note = _wait_monitor_change(monitor, remaining, step_record)
+                if wait_note is not None:
+                    last_result = wait_note
 
         if decision.get("done"):
             done = True
