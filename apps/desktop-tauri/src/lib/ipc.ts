@@ -3,7 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ChannelConfigPatch, ChatAgentPayload, ChatTaskCreatePayload, Command, RuntimeMsg, ScheduleJobDraft } from "../types/ipc";
+import type { BusinessTaskDraft, ChannelConfigPatch, ChatAgentPayload, ChatTaskCreatePayload, Command, RuntimeMsg, ScheduleJobDraft } from "../types/ipc";
 import { PROTOCOL_VERSION } from "../types/ipc";
 
 type Listener = (msg: RuntimeMsg) => void;
@@ -503,6 +503,40 @@ export class IpcClient {
   }
   async getScheduleRuns(jobId = "", limit = 20): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "schedule.runs", job_id: jobId, limit });
+  }
+
+  // ---- 业务任务中心 ----
+  async getBusinessState(): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "business.list" });
+  }
+  async getBusinessTask(taskId: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "business.get", task_id: taskId });
+  }
+  async saveBusinessTask(task: BusinessTaskDraft): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "business.save", task });
+  }
+  async deleteBusinessTask(taskId: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "business.delete", task_id: taskId });
+  }
+  async runBusinessTask(taskId: string, resume = false): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "business.run", task_id: taskId, resume });
+  }
+  async retryBusinessTask(taskId: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "business.retry", task_id: taskId });
+  }
+  async cancelBusinessTask(taskId: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "business.cancel", task_id: taskId });
+  }
+  async approveBusinessTask(taskId: string, stepId: string, approved: boolean, note = ""): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "business.approve",
+                      task_id: taskId, step_id: stepId, approved, note });
+  }
+  async pushBusinessTask(taskId: string, targets?: string[]): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "business.push",
+                      task_id: taskId, ...(targets ? { targets } : {}) });
+  }
+  async openBusinessArtifact(taskId: string, path: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "business.open_artifact", task_id: taskId, path });
   }
 
   // ---- 项目记忆 / 个人知识库 ----

@@ -277,6 +277,7 @@ class Runtime:
         self.router: Any = None            # ExpertRouter（trial scope 覆盖）
         self.run_evidence: dict[str, str] = {}  # run_id -> evidence_id（反馈绑定用）
         self.scheduler: Any = None         # SchedulerHost（定时任务；YOAI_SCHEDULER=0 关闭）
+        self.business: Any = None          # BusinessHost（业务任务中心）
         self.inflight: Any = None          # InflightTurns（S5-2：被打断的对话轮次）
         self.checkpoints: Any = None       # RunCheckpoints（失败/超时断点续跑）
         self._run_tools: dict[str, list[str]] = {}   # run_id -> 本轮调用过的工具名
@@ -340,6 +341,72 @@ class Runtime:
                 break
         return out
 
+    # ---- 业务任务归档：完成后的结果摘要自动进知识库，供后续检索/复用 ----
+    async def _archive_business_task(self, task: dict[str, Any]) -> str:
+        store = getattr(self, "knowledge", None)
+        if store is None:
+            return ""
+        title = str(task.get("title") or "未命名业务任务").strip()
+        scope = "global"
+        pid = str(task.get("project_id") or "").strip()
+        if pid and self.projects is not None and self.projects.get(pid) is not None:
+            scope = pid
+        steps = task.get("steps") if isinstance(task.get("steps"), list) else []
+        artifacts = task.get("artifacts") if isinstance(task.get("artifacts"), list) else []
+        lines = [
+            f"业务任务：{title}",
+            f"模板：{task.get('template_name') or task.get('template_id') or '自定义'}",
+            f"状态：{task.get('status')}；完成 {sum(1 for s in steps if isinstance(s, dict) and s.get('status') == 'completed')}/{len(steps)} 步",
+        ]
+        desc = str(task.get("description") or "").strip()
+        if desc:
+            lines.extend(["", "目标：", desc[:800]])
+        for idx, step in enumerate(steps, 1):
+            if not isinstance(step, dict):
+                continue
+            output = str(step.get("output") or "").strip()
+            if not output:
+                continue
+            excerpt = output[:1600] + ("…（已截断）" if len(output) > 1600 else "")
+            lines.extend(["", f"## {idx}. {step.get('title') or step.get('id')}", excerpt])
+        if artifacts:
+            lines.extend(["", "## 产物文件"])
+            for item in artifacts[:20]:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name") or "").strip()
+                if name:
+                    lines.append(f"- {name}（{item.get('action') or 'artifact'}）")
+        content = "\n".join(lines)[:12000]
+        tags = ["业务任务", str(task.get("template_name") or "").strip()]
+        tags = [t for i, t in enumerate(tags) if t and t not in tags[:i]]
+        entry_id = str(task.get("knowledge_id") or "").strip()
+        try:
+            if entry_id:
+                try:
+                    entry = store.update(entry_id, title=f"业务任务 · {title}",
+                                         content=content, kind="note", tags=tags)
+                except Exception:  # noqa: BLE001 - 旧 id 失效则重新入库
+                    entry = store.add(f"业务任务 · {title}", content, kind="note",
+                                      tags=tags, scope=scope, source="business",
+                                      importance=3, links=[])
+            else:
+                entry = store.add(f"业务任务 · {title}", content, kind="note",
+                                  tags=tags, scope=scope, source="business",
+                                  importance=3, links=[])
+            entry_id = str(entry.get("id") or "")
+            await self.send({
+                "v": PROTOCOL_VERSION, "type": "knowledge.changed",
+                "scope": scope, "session_id": getattr(getattr(self, "business", None), "session_id", ""),
+                "run_id": str(task.get("last_run_id") or ""),
+                "entry_ids": [entry_id], "saved": [entry.get("title") or f"业务任务 · {title}"],
+                "pending": [],
+            })
+            return entry_id
+        except Exception as exc:  # noqa: BLE001
+            _log(f"business knowledge archive failed: {exc}")
+            return ""
+
     # ---- 构造 agent（复用桌面生产语义，不改内核）----
     def _ensure_agent(self) -> None:
         if self.agent is not None:
@@ -389,12 +456,16 @@ class Runtime:
         agent_kwargs_base["knowledge_scope"] = "global"
         # S3：对话里管理定时任务。callable 在 agent 构造时求值；调度器未开启 → 不注册任何工具
         agent_kwargs_base["extra_tool_specs"] = (
-            lambda: self.scheduler.tool_specs() if self.scheduler is not None else [])
+            lambda: ((self.scheduler.tool_specs() if self.scheduler is not None else [])
+                     + (getattr(self, "business", None).tool_specs() if getattr(self, "business", None) is not None else [])))
         def kwargs_for_session(session: Any) -> dict[str, Any] | None:
             """项目模式：给该会话的 agent 挂项目读写工具；聊天模式返回 None 用默认。"""
             # 定时任务专用会话：独立 channel + 无人值守白名单（不弹窗、fail closed）
             if self.scheduler is not None and self.scheduler.is_session(getattr(session, "id", "")):
                 return self.scheduler.agent_overrides()
+            # 业务任务专用会话：同样独立、无人值守白名单，由 BusinessHost 每次运行前锁定
+            if getattr(self, "business", None) is not None and getattr(self, "business", None).is_session(getattr(session, "id", "")):
+                return getattr(self, "business", None).agent_overrides()
             # 消息通道会话：独立 channel（审批/澄清发到对应 IM 聊天）+ smart 权限
             host = getattr(self, "channel_host", None)
             if host is not None and host.is_session(getattr(session, "id", "")):
@@ -463,6 +534,37 @@ class Runtime:
             except Exception as exc:  # noqa: BLE001
                 _log(f"scheduler init failed: {exc}")
                 self.scheduler = None
+
+        # 业务任务中心：独立会话 + 无人值守白名单 + 人工确认门 + 产物/知识库/IM 闭环
+        if os.environ.get("YOAI_BUSINESS", "1").strip() != "0":
+            try:
+                from yoai.business.host import BusinessHost
+
+                async def _push_business_notice(payload: dict[str, Any]) -> list[dict[str, Any]]:
+                    host = getattr(self, "channel_host", None)
+                    if host is not None:
+                        return await host.push(payload)
+                    return []
+
+                def _business_push_targets() -> list[dict[str, Any]]:
+                    host = getattr(self, "channel_host", None)
+                    return host.notify_target_options() if host is not None else []
+
+                self.business = BusinessHost(
+                    data_dir, self.sessions, self.send,
+                    is_busy=lambda: any(not t.done() for t in self.tasks.values()),
+                    channel_factory=make_sidecar_channel,
+                    fallback_request=self._request_host,
+                    on_history_changed=self._push_snapshot,
+                    notify_push=_push_business_notice,
+                    targets_provider=_business_push_targets,
+                    archive_provider=self._archive_business_task,
+                    file_change_store=lambda: self.file_changes,
+                    log=_log,
+                )
+            except Exception as exc:  # noqa: BLE001
+                _log(f"business init failed: {exc}")
+                self.business = None
 
         # 消息通道：IM ↔ YoAi 独立会话（Telegram 收发 + 群机器人出站推送）
         # 必须在 self.agent = current_agent() 之前建好：当前会话若恰是通道会话，
@@ -554,9 +656,18 @@ class Runtime:
     def _wrap_memory(self, session_id: str, memory: Any) -> Any:
         if self.scheduler is not None:
             try:
-                return self.scheduler.wrap_memory(session_id, memory)
+                wrapped = self.scheduler.wrap_memory(session_id, memory)
+                if wrapped is not memory:
+                    return wrapped
             except Exception as exc:  # noqa: BLE001
                 _log(f"scheduler wrap_memory failed: {exc}")
+        if getattr(self, "business", None) is not None:
+            try:
+                wrapped = getattr(self, "business", None).wrap_memory(session_id, memory)
+                if wrapped is not memory:
+                    return wrapped
+            except Exception as exc:  # noqa: BLE001
+                _log(f"business wrap_memory failed: {exc}")
         return memory
 
     async def _push_interrupted(self) -> None:
@@ -1160,6 +1271,8 @@ class Runtime:
         target = agent if agent is not None else self.agent
         if self.scheduler is not None and self.scheduler.owns(target):
             return "smart"   # 定时任务会话的权限由调度器在每次运行前锁定，不跟随档位
+        if getattr(self, "business", None) is not None and getattr(self, "business", None).owns(target):
+            return "smart"   # 业务任务会话固定无人值守白名单，由 BusinessHost 每次运行前锁定
         ch_host = getattr(self, "channel_host", None)
         if ch_host is not None and ch_host.owns(target):
             return "smart"   # 消息通道会话固定 smart，写操作发到对应 IM 聊天审批
@@ -1200,6 +1313,8 @@ class Runtime:
         if target is None:
             return
         if self.scheduler is not None and self.scheduler.owns(target):
+            return
+        if getattr(self, "business", None) is not None and getattr(self, "business", None).owns(target):
             return
         ch_host = getattr(self, "channel_host", None)
         if ch_host is not None and ch_host.owns(target):
@@ -1284,6 +1399,11 @@ class Runtime:
             await self.send(permission_state(
                 level="smart", default_level=default_level,
                 description="定时任务会话：固定为无人值守白名单（只读 + 记忆类），其他工具需要你手动确认"))
+            return
+        if getattr(self, "business", None) is not None and getattr(self, "business", None).is_session(self._session_id()):
+            await self.send(permission_state(
+                level="smart", default_level=default_level,
+                description="业务任务会话：按步骤无人值守白名单运行；人工确认由业务任务页处理"))
             return
         ch_host = getattr(self, "channel_host", None)
         if ch_host is not None and ch_host.is_session(self._session_id()):
@@ -2118,6 +2238,8 @@ class Runtime:
                              "用法：/permission <档位>")
                 elif self.scheduler is not None and self.scheduler.is_session(self._session_id()):
                     reply = "定时任务会话的权限固定为无人值守白名单，不能修改。"
+                elif getattr(self, "business", None) is not None and getattr(self, "business", None).is_session(self._session_id()):
+                    reply = "业务任务会话的权限按步骤固定为无人值守白名单，不能修改。"
                 elif arg not in PERMISSION_LEVELS:
                     reply = f"未知权限档位 {arg}。可选：readonly / smart / manual / full"
                 elif policy is not None:
@@ -2346,6 +2468,12 @@ class Runtime:
         if (self.scheduler is not None and self.scheduler.is_session(self._session_id())
                 and self.scheduler.busy()):
             msg = "定时任务正在这个会话里运行，请稍后再发，或换到其他会话"
+            await self.send(error("runtime", msg, task_id=task_id, run_id=run_id))
+            await self.send(status(task_id, run_id, -1, "failed", msg))
+            return
+        if (getattr(self, "business", None) is not None and getattr(self, "business", None).is_session(self._session_id())
+                and getattr(self, "business", None).busy()):
+            msg = "业务任务正在这个会话里运行，请等待完成，或到其他会话继续对话"
             await self.send(error("runtime", msg, task_id=task_id, run_id=run_id))
             await self.send(status(task_id, run_id, -1, "failed", msg))
             return
@@ -2867,6 +2995,11 @@ class Runtime:
                     await self.scheduler.start()
                 except Exception as exc:  # noqa: BLE001
                     _log(f"scheduler start failed: {exc}")
+            if getattr(self, "business", None) is not None and not getattr(self, "business", None).started:
+                try:
+                    await getattr(self, "business", None).start()
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"business start failed: {exc}")
             if self.channel_host is not None and not self.channel_host.started:
                 try:
                     await self.channel_host.start()
@@ -3045,6 +3178,10 @@ class Runtime:
                 await self.send(error("protocol", "定时任务会话的权限固定为无人值守白名单，不能修改"))
                 await self._push_permission_state()
                 return True
+            if getattr(self, "business", None) is not None and getattr(self, "business", None).is_session(self._session_id()):
+                await self.send(error("protocol", "业务任务会话的权限固定为无人值守白名单，不能修改"))
+                await self._push_permission_state()
+                return True
             level = str(cmd.get("level", "")).strip().lower()
             from yoai.bootstrap import PERMISSION_LEVELS, apply_permission_level
             from yoai.user_config import UserConfig
@@ -3126,6 +3263,8 @@ class Runtime:
                 await self.send(error("project", "请等当前任务结束后再移动会话"))
             elif self.scheduler is not None and self.scheduler.is_session(sid):
                 await self.send(error("project", "定时任务专用会话不能移入项目"))
+            elif getattr(self, "business", None) is not None and getattr(self, "business", None).is_session(sid):
+                await self.send(error("project", "业务任务专用会话不能移入项目"))
             elif (getattr(self, "channel_host", None) is not None
                   and self.channel_host.is_session(sid)):
                 await self.send(error("project", "消息通道会话不能移入项目"))
@@ -3729,12 +3868,25 @@ class Runtime:
                 await self.send({"v": PROTOCOL_VERSION, "type": "schedule.ack", "command": typ,
                                  "ok": False,
                                  "message": "定时任务已通过 YOAI_SCHEDULER=0 关闭：移除该变量后重启 YoAi"})
+        elif typ.startswith("business."):
+            self._ensure_agent()
+            if getattr(self, "business", None) is not None:
+                await getattr(self, "business", None).handle(typ, cmd)
+            else:
+                await self.send({"v": PROTOCOL_VERSION, "type": "business.ack",
+                                 "command": typ, "ok": False,
+                                 "message": "业务任务模块未加载"})
         elif typ == "shutdown":
             if self.scheduler is not None:
                 try:
                     await self.scheduler.shutdown()
                 except Exception as exc:  # noqa: BLE001
                     _log(f"scheduler shutdown failed: {exc}")
+            if getattr(self, "business", None) is not None:
+                try:
+                    await getattr(self, "business", None).shutdown()
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"business shutdown failed: {exc}")
             if self.channel_host is not None:
                 try:
                     await self.channel_host.shutdown()
@@ -3793,6 +3945,8 @@ class Runtime:
             return
         try:
             if self.scheduler is not None and self.scheduler.is_session(session_id):
+                return
+            if getattr(self, "business", None) is not None and getattr(self, "business", None).is_session(session_id):
                 return
             scope = "global"
             if self.sessions is not None and session_id:

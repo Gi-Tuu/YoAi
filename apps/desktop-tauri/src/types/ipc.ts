@@ -785,6 +785,175 @@ export interface ScheduleRunsMsg extends BaseMsg {
   runs: ScheduleRun[];
 }
 
+// ---- 业务任务中心 ----
+export type BusinessTaskStatus =
+  | "draft" | "queued" | "running" | "waiting_approval" | "completed" | "failed" | "cancelled";
+export type BusinessStepStatus =
+  | "pending" | "running" | "waiting_approval" | "completed" | "failed" | "skipped";
+export type BusinessNotifyOn = "completed" | "waiting_approval" | "failed";
+
+export interface BusinessStepLog { at: string; kind: string; text: string }
+
+export interface BusinessStep {
+  id: string;
+  title: string;
+  prompt: string;
+  depends_on: string[];
+  acceptance: string;
+  requires_approval: boolean;
+  allowed_tools: string[];
+  status: BusinessStepStatus;
+  output: string;
+  error: string;
+  reason_code: string;
+  logs: BusinessStepLog[];
+  started_at: string;
+  finished_at: string;
+  attempt: number;
+  approved_at: string;
+  approved_by: string;
+  approval_note: string;
+}
+
+export interface BusinessArtifact {
+  id?: string;
+  run_id?: string;
+  step_id?: string;
+  name: string;
+  path: string;
+  action?: string;
+  size?: number;
+  created_at?: string;
+}
+
+export interface BusinessPendingApproval {
+  step_id: string;
+  title: string;
+  summary: string;
+  hint: string;
+  created_at: string;
+}
+
+export interface BusinessApprovalRecord {
+  step_id: string;
+  title: string;
+  approved: boolean;
+  note: string;
+  by: string;
+  at: string;
+}
+
+export interface BusinessRun {
+  run_id: string;
+  trigger: string;
+  started_at: string;
+  finished_at?: string;
+  state: string;
+  reason_code?: string;
+  steps_done?: number;
+  steps_total?: number;
+}
+
+export interface BusinessTaskSummary {
+  id: string;
+  title: string;
+  template_id: string;
+  template_name: string;
+  description: string;
+  status: BusinessTaskStatus;
+  project_id: string;
+  steps_total: number;
+  steps_done: number;
+  current_step_id: string;
+  pending_approval: BusinessPendingApproval | null;
+  reason_code: string;
+  last_error: string;
+  artifact_count: number;
+  notify_targets: string[];
+  notify_on: BusinessNotifyOn[];
+  trigger: { kind: string; [key: string]: unknown };
+  created_at: string;
+  updated_at: string;
+  started_at: string;
+  finished_at: string;
+  last_run_id: string;
+  run_count: number;
+  knowledge_id: string;
+}
+
+export interface BusinessTask extends BusinessTaskSummary {
+  inputs: Record<string, unknown>;
+  acceptance: string;
+  steps: BusinessStep[];
+  artifacts: BusinessArtifact[];
+  approvals: BusinessApprovalRecord[];
+  notify_files: boolean;
+  runs: BusinessRun[];
+  created_by: string;
+}
+
+export interface BusinessTemplateInput {
+  key: string;
+  label: string;
+  type: "text" | "textarea" | "date";
+  required?: boolean;
+  placeholder?: string;
+}
+
+export interface BusinessTemplate {
+  id: string;
+  name: string;
+  summary: string;
+  description: string;
+  steps_count: number;
+  approval_steps: number;
+  inputs: BusinessTemplateInput[];
+}
+
+export interface BusinessTaskDraft {
+  id?: string;
+  title?: string;
+  template_id?: string;
+  description?: string;
+  project_id?: string;
+  inputs?: Record<string, unknown>;
+  acceptance?: string;
+  notify_targets?: string[];
+  notify_on?: BusinessNotifyOn[];
+  notify_files?: boolean;
+  trigger?: { kind: string; [key: string]: unknown };
+}
+
+export interface BusinessStateMsg extends BaseMsg {
+  type: "business.state";
+  enabled: boolean;
+  tasks: BusinessTaskSummary[];
+  templates: BusinessTemplate[];
+  notify_targets?: ScheduleNotifyTarget[];
+  session_id: string;
+}
+
+export interface BusinessTaskMsg extends BaseMsg {
+  type: "business.task";
+  task: BusinessTask | null;
+  error?: string;
+}
+
+export interface BusinessAckMsg extends BaseMsg {
+  type: "business.ack";
+  command: string;
+  ok: boolean;
+  message: string;
+  task_id?: string;
+}
+
+export interface BusinessLogMsg extends BaseMsg {
+  type: "business.log";
+  task_id: string;
+  step_id: string;
+  log: BusinessStepLog;
+}
+
 // ---- 项目记忆 / 个人知识库 ----
 export type KnowledgeKind = "note" | "fact" | "decision" | "convention" | "goal" | "file" | "insight";
 
@@ -1419,6 +1588,7 @@ export type RuntimeMsg =
   | SkillAckMsg | SkillCtResultMsg | SkillMarketStateMsg
   | RsiMetaStateMsg | RsiMetaAckMsg
   | ScheduleStateMsg | ScheduleAckMsg | ScheduleRunEventMsg | ScheduleJobDisabledMsg | ScheduleRunsMsg
+  | BusinessStateMsg | BusinessTaskMsg | BusinessAckMsg | BusinessLogMsg
   | KnowledgeStateMsg | KnowledgeAckMsg | KnowledgeChangedMsg
   | TaskInterruptedMsg
   | TaskCheckpointsMsg;
@@ -1532,6 +1702,16 @@ export type Command =
   | { v: 1; type: "schedule.run_now"; job_id: string }
   | { v: 1; type: "schedule.cancel"; job_id: string }
   | { v: 1; type: "schedule.runs"; job_id?: string; limit?: number }
+  | { v: 1; type: "business.list" }
+  | { v: 1; type: "business.get"; task_id: string }
+  | { v: 1; type: "business.save"; task: BusinessTaskDraft }
+  | { v: 1; type: "business.delete"; task_id: string }
+  | { v: 1; type: "business.run"; task_id: string; resume?: boolean }
+  | { v: 1; type: "business.retry"; task_id: string }
+  | { v: 1; type: "business.cancel"; task_id: string }
+  | { v: 1; type: "business.approve"; task_id: string; step_id?: string; approved: boolean; note?: string }
+  | { v: 1; type: "business.push"; task_id: string; targets?: string[] }
+  | { v: 1; type: "business.open_artifact"; task_id: string; path: string }
   | {v:1;type:"knowledge.revise";scope:string;ids:string[];stamps:Record<string,string>;action:string;
       facts?:Record<string,string>;reason?:string;version?:string;content?:string;title?:string;conditions?:Record<string,string>}
   | { v: 1; type: "knowledge.state"; scope?: string }

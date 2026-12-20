@@ -1,0 +1,816 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ipc } from "../lib/ipc";
+import { Markdown } from "./Markdown";
+import { EmptyState } from "./EmptyState";
+import type {
+  BusinessNotifyOn, BusinessStateMsg, BusinessStep, BusinessTask,
+  BusinessTaskDraft, BusinessTaskSummary, BusinessTemplate, ProjectInfo, RuntimeMsg,
+  ScheduleNotifyTarget,
+} from "../types/ipc";
+import "./business.css";
+
+type Notice = { ok: boolean; text: string } | null;
+type Filter = "all" | "active" | "waiting_approval" | "completed" | "failed";
+type EditorTarget = { mode: "new" } | { mode: "edit"; task: BusinessTask } | null;
+
+const TASK_STATUS_LABEL: Record<string, string> = {
+  draft: "草稿", queued: "排队中", running: "执行中", waiting_approval: "待确认",
+  completed: "已完成", failed: "失败", cancelled: "已取消",
+};
+const STEP_STATUS_LABEL: Record<string, string> = {
+  pending: "待执行", running: "执行中", waiting_approval: "待确认",
+  completed: "已完成", failed: "失败", skipped: "已跳过",
+};
+const ACTION_LABEL: Record<string, string> = {
+  artifact: "工具产物", step_output: "步骤结果", create: "新建", patch: "修改",
+};
+const COLUMNS: Array<{ key: string; label: string; statuses: string[] }> = [
+  { key: "backlog", label: "待启动 / 排队", statuses: ["draft", "queued"] },
+  { key: "running", label: "执行中", statuses: ["running"] },
+  { key: "approval", label: "待确认", statuses: ["waiting_approval"] },
+  { key: "done", label: "已完成", statuses: ["completed"] },
+  { key: "failed", label: "失败 / 取消", statuses: ["failed", "cancelled"] },
+];
+const NOTIFY_ON_OPTIONS: Array<{ value: BusinessNotifyOn; label: string }> = [
+  { value: "completed", label: "完成时" },
+  { value: "waiting_approval", label: "待确认时" },
+  { value: "failed", label: "失败时" },
+];
+
+function fmtTime(iso?: string): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const now = new Date();
+  const sameYear = d.getFullYear() === now.getFullYear();
+  const date = `${sameYear ? "" : d.getFullYear() + "-"}${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return `${date} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function fmtSize(size?: number): string {
+  if (size === undefined || size === null || Number.isNaN(size)) return "";
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function templateLabel(task: Pick<BusinessTaskSummary, "template_name" | "template_id">): string {
+  return task.template_name || task.template_id || "自定义";
+}
+
+function matchesFilter(task: BusinessTaskSummary, filter: Filter): boolean {
+  if (filter === "all") return true;
+  if (filter === "active") return task.status === "queued" || task.status === "running";
+  if (filter === "waiting_approval") return task.status === "waiting_approval";
+  if (filter === "completed") return task.status === "completed";
+  return task.status === "failed" || task.status === "cancelled";
+}
+
+function StatusPill({ status, step = false }: { status: string; step?: boolean }) {
+  const label = (step ? STEP_STATUS_LABEL : TASK_STATUS_LABEL)[status] ?? status;
+  return <span className={`biz-st biz-st-${status}`}>{label}</span>;
+}
+
+function ProgressBar({ done, total }: { done: number; total: number }) {
+  const pct = total > 0 ? Math.max(0, Math.min(100, Math.round(done / total * 100))) : 0;
+  return (
+    <div className="biz-progress" role="progressbar" aria-valuemin={0} aria-valuemax={total}
+         aria-valuenow={done} aria-label={`已完成 ${done}/${total} 步`}>
+      <i style={{ width: `${pct}%` }} />
+    </div>
+  );
+}
+
+// ---------------- 新建 / 编辑弹窗 ----------------
+
+function TaskEditor({ initial, templates, notifyTargets, projects, saving, onSave, onCancel }: {
+  initial: EditorTarget;
+  templates: BusinessTemplate[];
+  notifyTargets: ScheduleNotifyTarget[];
+  projects: ProjectInfo[];
+  saving: boolean;
+  onSave: (draft: BusinessTaskDraft) => void;
+  onCancel: () => void;
+}) {
+  const editing = initial?.mode === "edit" ? initial.task : null;
+  const [templateId, setTemplateId] = useState(editing?.template_id || templates[0]?.id || "meeting_followup");
+  const [title, setTitle] = useState(editing?.title ?? "");
+  const [description, setDescription] = useState(editing?.description ?? "");
+  const [inputs, setInputs] = useState<Record<string, string>>(() => {
+    const out: Record<string, string> = {};
+    for (const [key, value] of Object.entries(editing?.inputs ?? {})) {
+      out[key] = typeof value === "string" ? value : JSON.stringify(value);
+    }
+    return out;
+  });
+  const [projectId, setProjectId] = useState(editing?.project_id ?? "");
+  const [targets, setTargets] = useState<string[]>(editing?.notify_targets ?? []);
+  const [notifyOn, setNotifyOn] = useState<BusinessNotifyOn[]>(
+    editing?.notify_on ?? ["completed", "waiting_approval", "failed"]);
+  const [notifyFiles, setNotifyFiles] = useState(editing?.notify_files ?? true);
+  const [error, setError] = useState("");
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    dialogRef.current?.querySelector<HTMLElement>("input:not([type='checkbox']):not([type='radio']),textarea,select")?.focus();
+  }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onCancel(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onCancel]);
+
+  useEffect(() => {
+    if (templates.length > 0 && !templates.some((t) => t.id === templateId)) {
+      setTemplateId(templates[0]!.id);
+    }
+  }, [templates, templateId]);
+
+  const template = templates.find((t) => t.id === templateId) ?? templates[0];
+  const allTargets: ScheduleNotifyTarget[] = [
+    ...notifyTargets,
+    ...targets.filter((id) => !notifyTargets.some((t) => t.id === id))
+      .map((id) => ({ id, label: `${id}（当前未配置）`, platform: "", ready: false })),
+  ];
+
+  function pickTemplate(id: string) {
+    if (editing) return;
+    setTemplateId(id);
+    setInputs({});
+    setError("");
+  }
+
+  function toggleTarget(id: string) {
+    setTargets((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
+  }
+
+  function toggleNotifyOn(mode: BusinessNotifyOn) {
+    setNotifyOn((prev) => prev.includes(mode) ? prev.filter((x) => x !== mode) : [...prev, mode]);
+  }
+
+  function submit() {
+    if (!template) return setError("没有可用的业务模板");
+    const clean: Record<string, string> = {};
+    for (const field of template.inputs) {
+      const value = (inputs[field.key] ?? "").trim();
+      if (field.required && !value) {
+        setError(`请填写「${field.label}」`);
+        return;
+      }
+      if (value) clean[field.key] = value;
+    }
+    const draft: BusinessTaskDraft = {
+      ...(editing ? { id: editing.id } : {}),
+      template_id: templateId,
+      title: title.trim(),
+      description: description.trim(),
+      project_id: projectId,
+      inputs: clean,
+      notify_targets: [...targets],
+      notify_on: [...notifyOn],
+      notify_files: notifyFiles,
+    };
+    onSave(draft);
+  }
+
+  return (
+    <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
+      <div ref={dialogRef} className="modal-card biz-modal" role="dialog" aria-modal="true"
+           aria-label={editing ? "编辑业务任务" : "新建业务任务"}>
+        <div className="biz-modal-head">
+          <div>
+            <div className="modal-title">{editing ? "编辑业务任务" : "新建业务任务"}</div>
+            <p>把目标、材料、验收和人工确认节点一次说清，执行时按步骤推进。</p>
+          </div>
+          <button type="button" className="biz-icon-btn" aria-label="关闭" disabled={saving} onClick={onCancel}>×</button>
+        </div>
+
+        <div className="biz-modal-body">
+          {!editing && (
+            <section className="biz-pick-template" aria-label="选择业务模板">
+              {templates.map((t) => (
+                <button key={t.id} type="button" className={`biz-template-card ${t.id === templateId ? "on" : ""}`}
+                        aria-pressed={t.id === templateId} onClick={() => pickTemplate(t.id)}>
+                  <span className="biz-template-name">{t.name}</span>
+                  <span className="biz-template-summary">{t.summary}</span>
+                  <span className="biz-template-meta">{t.steps_count} 步{t.approval_steps ? ` · ${t.approval_steps} 个人工确认` : ""}</span>
+                </button>
+              ))}
+            </section>
+          )}
+
+          {template && (
+            <div className="biz-form">
+              <label>任务标题
+                <input value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)}
+                       placeholder={templateId === "meeting_followup" ? "留空则使用会议主题，如：12 月产品周会跟进" : "留空则使用任务目标摘要"} />
+              </label>
+              {template.inputs.map((field) => (
+                <label key={field.key} className={field.required ? "required" : ""}>
+                  <span className="biz-field-label">{field.label}{field.required && <em>必填</em>}</span>
+                  {field.type === "textarea" ? (
+                    <textarea rows={field.key === "transcript" ? 8 : 3} value={inputs[field.key] ?? ""}
+                              placeholder={field.placeholder}
+                              onChange={(e) => setInputs((prev) => ({ ...prev, [field.key]: e.target.value }))} />
+                  ) : (
+                    <input type={field.type} value={inputs[field.key] ?? ""} placeholder={field.placeholder}
+                           onChange={(e) => setInputs((prev) => ({ ...prev, [field.key]: e.target.value }))} />
+                  )}
+                </label>
+              ))}
+              <label>任务说明（可选）
+                <textarea rows={2} value={description} onChange={(e) => setDescription(e.target.value)}
+                          placeholder="留空会由模板自动生成；也可以补充背景或约束" />
+              </label>
+              {projects.length > 0 && (
+                <label>归属项目
+                  <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+                    <option value="">不归属项目（全局）</option>
+                    {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </select>
+                </label>
+              )}
+
+              <section className="biz-notify" aria-label="结果推送到 IM">
+                <div className="biz-notify-head">
+                  <b>结果推送到 IM</b>
+                  <small>不选目标也可以先在任务中心查看产物，完成后再手动推送。</small>
+                </div>
+                {allTargets.length === 0 ? (
+                  <p className="biz-hint">还没有配置可用的消息通道；可到「设置 → 消息通道」配置 Telegram 或群机器人。</p>
+                ) : (
+                  <div className="biz-targets">
+                    {allTargets.map((target) => (
+                      <label key={target.id} className={`biz-check ${!target.ready ? "dim" : ""}`}>
+                        <input type="checkbox" checked={targets.includes(target.id)}
+                               onChange={() => toggleTarget(target.id)} />
+                        <span>{target.label}{!target.ready && <small>（未启用）</small>}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+                <div className="biz-notify-when">
+                  <span>推送时机</span>
+                  {NOTIFY_ON_OPTIONS.map((item) => (
+                    <label key={item.value} className="biz-check">
+                      <input type="checkbox" checked={notifyOn.includes(item.value)}
+                             onChange={() => toggleNotifyOn(item.value)} />
+                      <span>{item.label}</span>
+                    </label>
+                  ))}
+                  <label className="biz-check">
+                    <input type="checkbox" checked={notifyFiles} onChange={(e) => setNotifyFiles(e.target.checked)} />
+                    <span>附带产物文件</span>
+                  </label>
+                </div>
+              </section>
+            </div>
+          )}
+          {error && <div className="biz-form-error" role="alert">{error}</div>}
+        </div>
+
+        <div className="biz-modal-actions">
+          <button type="button" disabled={saving} onClick={onCancel}>取消</button>
+          <button type="button" className="biz-primary" disabled={saving} onClick={submit}>{saving ? "保存中…" : editing ? "保存修改" : "创建任务"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------- 详情面板 ----------------
+
+function StepCard({ step, index, stepTitles, open, onToggle }: {
+  step: BusinessStep; index: number; stepTitles: Record<string, string>;
+  open: boolean; onToggle: (open: boolean) => void;
+}) {
+  return (
+    <li className={`biz-step biz-step-${step.status}`}>
+      <div className="biz-step-head">
+        <span className="biz-step-num">{String(index + 1).padStart(2, "0")}</span>
+        <strong>{step.title}</strong>
+        <StatusPill status={step.status} step />
+        {step.requires_approval && <span className="biz-badge">人工确认</span>}
+        {step.attempt > 1 && <span className="biz-step-meta">第 {step.attempt} 次尝试</span>}
+      </div>
+      {step.depends_on.length > 0 && (
+        <div className="biz-step-meta">依赖：{step.depends_on.map((id) => stepTitles[id] || id).join("、")}</div>
+      )}
+      {step.error && <div className="biz-step-error" role="alert">{step.error}{step.reason_code && <code>{step.reason_code}</code>}</div>}
+      {step.output && (
+        <details className="biz-disclosure" open={open}
+                 onToggle={(e) => onToggle((e.currentTarget as HTMLDetailsElement).open)}>
+          <summary>查看步骤输出</summary>
+          <div className="biz-md"><Markdown text={step.output} local /></div>
+        </details>
+      )}
+      {step.logs.length > 0 && (
+        <details className="biz-disclosure">
+          <summary>工具与日志（{step.logs.length}）</summary>
+          <ul className="biz-logs">
+            {step.logs.map((log, i) => (
+              <li key={`${log.at}-${i}`} className={`biz-log biz-log-${log.kind}`}>
+                <span className="biz-log-time">{fmtTime(log.at).slice(-5)}</span>
+                <span className="biz-log-kind">{log.kind === "artifact" ? "产物" : log.kind === "tool" ? "工具" : log.kind === "error" ? "错误" : log.kind === "denied" ? "拒绝" : "记录"}</span>
+                <span>{log.text}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </li>
+  );
+}
+
+function TaskDetail({ task, notifyTargets, onOpenSession, sessionId, actionBusy, onBack, onEdit, onDelete, onRun, onRetry, onCancel, onApprove, onPush, onOpenArtifact }: {
+  task: BusinessTask;
+  notifyTargets: ScheduleNotifyTarget[];
+  sessionId: string;
+  onOpenSession?: (sid: string) => void;
+  actionBusy: boolean;
+  onBack?: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+  onRun: (resume: boolean) => void;
+  onRetry: () => void;
+  onCancel: () => void;
+  onApprove: (approved: boolean, note: string) => void;
+  onPush: () => void;
+  onOpenArtifact: (path: string) => void;
+}) {
+  const [note, setNote] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [openSteps, setOpenSteps] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    setNote("");
+    setConfirmDelete(false);
+  }, [task.id, task.status, task.pending_approval?.step_id]);
+
+  const pending = task.pending_approval;
+  const running = task.status === "running" || task.status === "queued";
+  const canEdit = ["draft", "failed", "cancelled"].includes(task.status);
+  const canDelete = !running;
+  const targetLabels = task.notify_targets.map((id) =>
+    notifyTargets.find((t) => t.id === id)?.label ?? id);
+  const notifySummary = targetLabels.length > 0 ? targetLabels.join("、") : "未配置";
+  const hasContent = task.artifacts.length > 0 || task.steps.some((s) => s.output);
+
+  return (
+    <div className="biz-detail-inner">
+      {onBack && (
+        <button type="button" className="biz-back" onClick={onBack}>← 返回任务列表</button>
+      )}
+      <div className="biz-detail-top">
+        <div className="biz-detail-title">
+          <span className="biz-tpl">{templateLabel(task)}</span>
+          <h3>{task.title}</h3>
+          <div className="biz-detail-meta">创建 {fmtTime(task.created_at)} · 更新 {fmtTime(task.updated_at)} · 运行 {task.run_count} 次</div>
+        </div>
+        <StatusPill status={task.status} />
+      </div>
+
+      {task.description && <p className="biz-desc">{task.description}</p>}
+
+      {task.status === "failed" && (
+        <div className="biz-alert bad" role="alert">
+          <strong>执行失败{task.reason_code ? `（${task.reason_code}）` : ""}</strong>
+          {task.last_error && <span>{task.last_error}</span>}
+        </div>
+      )}
+
+      {pending && (
+        <section className="biz-approval" aria-label="人工确认">
+          <div className="biz-approval-head">
+            <span className="biz-badge solid">待人工确认</span>
+            <strong>{pending.title}</strong>
+          </div>
+          <p className="biz-approval-hint">{pending.hint || "确认后才会继续执行后续步骤。"}</p>
+          <div className="biz-approval-summary"><Markdown text={pending.summary} local /></div>
+          <textarea rows={2} value={note} placeholder="确认备注（可选，例如：行动项归属已核对）"
+                    onChange={(e) => setNote(e.target.value)} />
+          <div className="biz-approval-actions">
+            <button type="button" className="biz-primary" disabled={actionBusy}
+                    onClick={() => onApprove(true, note)}>确认并继续</button>
+            <button type="button" className="biz-danger" disabled={actionBusy}
+                    onClick={() => onApprove(false, note)}>驳回并停止</button>
+          </div>
+        </section>
+      )}
+
+      <div className="biz-actions">
+        {(task.status === "draft") && (
+          <button type="button" className="biz-primary" disabled={actionBusy} onClick={() => onRun(false)}>开始执行</button>
+        )}
+        {task.status === "queued" && <button type="button" disabled>排队中…</button>}
+        {task.status === "running" && (
+          <button type="button" className="biz-danger" disabled={actionBusy} onClick={onCancel}>取消运行</button>
+        )}
+        {task.status === "waiting_approval" && (
+          <button type="button" className="biz-danger" disabled={actionBusy} onClick={onCancel}>取消任务</button>
+        )}
+        {(task.status === "failed" || task.status === "cancelled") && (
+          <button type="button" className="biz-primary" disabled={actionBusy} onClick={onRetry}>从断点重试</button>
+        )}
+        {task.status === "completed" && (
+          <button type="button" className="biz-primary" disabled={actionBusy} onClick={() => onRun(false)}>重新运行</button>
+        )}
+        {task.notify_targets.length > 0 && hasContent && !running && (
+          <button type="button" disabled={actionBusy} onClick={onPush}>推送到 IM</button>
+        )}
+        {canEdit && <button type="button" disabled={actionBusy} onClick={onEdit}>编辑</button>}
+        {task.knowledge_id && <span className="biz-archived">已归档到知识库</span>}
+        {canDelete && (confirmDelete ? (
+          <button type="button" className="biz-danger" disabled={actionBusy}
+                  onClick={() => { setConfirmDelete(false); onDelete(); }}>确认删除？</button>
+        ) : (
+          <button type="button" className="biz-danger-ghost" disabled={actionBusy} onClick={() => setConfirmDelete(true)}>删除</button>
+        ))}
+      </div>
+      {task.status === "completed" && sessionId && onOpenSession && (
+        <button type="button" className="biz-link-btn" onClick={() => onOpenSession(sessionId)}>打开业务执行会话 →</button>
+      )}
+
+      <div className="biz-facts">
+        <div><span>触发方式</span><b>{task.trigger?.kind === "manual" ? "手动 / 智能体调用" : String(task.trigger?.kind || "手动")}</b></div>
+        <div><span>IM 推送</span><b title={notifySummary}>{notifySummary}</b></div>
+        <div><span>进度</span><b>{task.steps.filter((s) => s.status === "completed" || s.status === "waiting_approval").length} / {task.steps.length} 步</b></div>
+        <div><span>最近运行</span><b>{task.last_run_id || "—"}</b></div>
+      </div>
+
+      <h4 className="biz-section-title">执行步骤</h4>
+      <ol className="biz-steps">
+        {task.steps.map((step, index) => (
+          <StepCard key={step.id} step={step} index={index}
+                    stepTitles={Object.fromEntries(task.steps.map((s) => [s.id, s.title]))}
+                    open={openSteps[step.id] ?? (step.id === pending?.step_id)}
+                    onToggle={(open) => setOpenSteps((prev) => ({ ...prev, [step.id]: open }))} />
+        ))}
+      </ol>
+
+      <h4 className="biz-section-title">产物文件 <span>{task.artifacts.length}</span></h4>
+      {task.artifacts.length === 0 ? (
+        <p className="biz-hint">还没有产物。步骤完成后，智能体保存的文件和步骤结果会自动出现在这里。</p>
+      ) : (
+        <ul className="biz-artifacts">
+          {task.artifacts.map((a, i) => (
+            <li key={`${a.path}-${i}`}>
+              <div className="biz-artifact-main">
+                <strong title={a.path}>{a.name}</strong>
+                <span className="biz-artifact-meta">
+                  {ACTION_LABEL[a.action ?? ""] ?? a.action ?? "产物"}{a.size !== undefined ? ` · ${fmtSize(a.size)}` : ""}
+                </span>
+              </div>
+              <div className="biz-artifact-actions">
+                <button type="button" onClick={() => onOpenArtifact(a.path)}>打开</button>
+                <button type="button" onClick={() => void navigator.clipboard?.writeText(a.path).catch(() => {})}>复制路径</button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {task.runs.length > 0 && (
+        <>
+          <h4 className="biz-section-title">运行记录</h4>
+          <ul className="biz-runs">
+            {[...task.runs].reverse().slice(0, 6).map((run) => (
+              <li key={run.run_id}>
+                <span className={`biz-st biz-st-${run.state === "ok" ? "completed" : run.state === "failed" ? "failed" : run.state === "waiting_approval" ? "waiting_approval" : run.state === "cancelled" ? "cancelled" : "running"}`}>
+                  {run.state === "ok" ? "成功" : run.state === "waiting_approval" ? "待确认" : run.state === "running" ? "运行中" : run.state === "failed" ? "失败" : run.state}
+                </span>
+                <span className="biz-run-trigger">{run.trigger || "manual"}</span>
+                <span className="biz-run-meta">{run.steps_done ?? 0}/{run.steps_total ?? task.steps.length} 步 · {fmtTime(run.started_at)}</span>
+                {run.reason_code && <code>{run.reason_code}</code>}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ---------------- 页面 ----------------
+
+export function BusinessPage({ projects = [], onOpenSession }: {
+  projects?: ProjectInfo[];
+  onOpenSession?: (sid: string) => void;
+}) {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [tasks, setTasks] = useState<BusinessTaskSummary[]>([]);
+  const [templates, setTemplates] = useState<BusinessTemplate[]>([]);
+  const [notifyTargets, setNotifyTargets] = useState<ScheduleNotifyTarget[]>([]);
+  const [sessionId, setSessionId] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<BusinessTask | null>(null);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [view, setView] = useState<"board" | "list">("board");
+  const [query, setQuery] = useState("");
+  const [editor, setEditor] = useState<EditorTarget>(null);
+  const [notice, setNotice] = useState<Notice>(null);
+  const [busy, setBusy] = useState(false);
+  const noticeTimer = useRef<number | null>(null);
+  const saveTimer = useRef<number | null>(null);
+  const selectedRef = useRef<string | null>(null);
+  const detailRef = useRef<BusinessTask | null>(null);
+  selectedRef.current = selectedId;
+  detailRef.current = detail;
+
+  function showNotice(ok: boolean, text: string) {
+    setNotice({ ok, text });
+    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => setNotice(null), 4200);
+  }
+
+  function handleMsg(m: RuntimeMsg) {
+    if (m.type === "business.state") {
+      const msg = m as BusinessStateMsg;
+      setEnabled(msg.enabled);
+      setTasks(msg.tasks ?? []);
+      setTemplates(msg.templates ?? []);
+      setNotifyTargets(msg.notify_targets ?? []);
+      setSessionId(msg.session_id ?? "");
+      const current = selectedRef.current;
+      if (current && !(msg.tasks ?? []).some((t) => t.id === current)) {
+        setSelectedId(null);
+        setDetail(null);
+      }
+      return;
+    }
+    if (m.type === "business.task") {
+      if (m.task) {
+        const current = selectedRef.current;
+        if (!current || m.task.id === current) {
+          setSelectedId(m.task.id);
+          setDetail(m.task);
+        }
+      } else {
+        if (m.error) {
+          showNotice(false, m.error);
+          if (selectedRef.current) setSelectedId(null);
+        }
+        setDetail(null);
+      }
+      return;
+    }
+    if (m.type === "business.ack") {
+      if (m.command === "business.save") {
+        if (saveTimer.current !== null) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
+        setBusy(false);
+        if (m.ok) {
+          setEditor(null);
+          if (m.task_id) {
+            setSelectedId(m.task_id);
+            void ipc.getBusinessTask(m.task_id);
+          }
+        }
+      }
+      if (m.ok && m.command === "business.delete") {
+        setSelectedId(null);
+        setDetail(null);
+      }
+      if (m.message) showNotice(m.ok, m.message);
+      return;
+    }
+    if (m.type === "business.log") {
+      const current = detailRef.current;
+      if (!current || current.id !== m.task_id) return;
+      setDetail((prev) => {
+        if (!prev || prev.id !== m.task_id) return prev;
+        return {
+          ...prev,
+          steps: prev.steps.map((step) => {
+            if (step.id !== m.step_id) return step;
+            const exists = step.logs.some((l) => l.at === m.log.at && l.text === m.log.text && l.kind === m.log.kind);
+            if (exists) return step;
+            return { ...step, logs: [...step.logs, m.log].slice(-80) };
+          }),
+        };
+      });
+    }
+  }
+
+  useEffect(() => {
+    const off = ipc.onMessage(handleMsg);
+    void ipc.getBusinessState().catch((e) => showNotice(false, String(e)));
+    return () => {
+      off();
+      if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
+      if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function selectTask(id: string) {
+    if (selectedId === id && detail?.id === id) return;
+    setSelectedId(id);
+    setDetail(null);
+    void ipc.getBusinessTask(id);
+  }
+
+  function refresh() {
+    void ipc.getBusinessState();
+    if (selectedId) void ipc.getBusinessTask(selectedId);
+  }
+
+  function saveTask(draft: BusinessTaskDraft) {
+    setBusy(true);
+    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => {
+      saveTimer.current = null;
+      setBusy(false);
+      showNotice(false, "保存超时：后台没有响应，请检查连接后重试");
+    }, 10000);
+    void ipc.saveBusinessTask(draft).catch((e) => {
+      if (saveTimer.current !== null) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
+      setBusy(false);
+      showNotice(false, String(e));
+    });
+  }
+
+  const counts = useMemo(() => ({
+    all: tasks.length,
+    active: tasks.filter((t) => matchesFilter(t, "active")).length,
+    waiting_approval: tasks.filter((t) => matchesFilter(t, "waiting_approval")).length,
+    completed: tasks.filter((t) => matchesFilter(t, "completed")).length,
+    failed: tasks.filter((t) => matchesFilter(t, "failed")).length,
+  }), [tasks]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return tasks.filter((t) => {
+      if (!matchesFilter(t, filter)) return false;
+      if (!q) return true;
+      return [t.title, t.description, templateLabel(t), t.last_error, t.reason_code]
+        .some((v) => String(v || "").toLowerCase().includes(q));
+    });
+  }, [tasks, filter, query]);
+
+  const detailTask = detail && detail.id === selectedId ? detail : null;
+
+  const actions = detailTask ? {
+    edit: () => setEditor({ mode: "edit", task: detailTask }),
+    remove: () => { setBusy(true); void ipc.deleteBusinessTask(detailTask.id).finally(() => setBusy(false)); },
+    run: (resume: boolean) => { void ipc.runBusinessTask(detailTask.id, resume).catch((e) => showNotice(false, String(e))); },
+    retry: () => { void ipc.retryBusinessTask(detailTask.id).catch((e) => showNotice(false, String(e))); },
+    cancel: () => { void ipc.cancelBusinessTask(detailTask.id).catch((e) => showNotice(false, String(e))); },
+    approve: (approved: boolean, note: string) => {
+      const stepId = detailTask.pending_approval?.step_id ?? "";
+      setBusy(true);
+      void ipc.approveBusinessTask(detailTask.id, stepId, approved, note)
+        .catch((e) => showNotice(false, String(e))).finally(() => setBusy(false));
+    },
+    push: () => { void ipc.pushBusinessTask(detailTask.id).catch((e) => showNotice(false, String(e))); },
+    openArtifact: (path: string) => { void ipc.openBusinessArtifact(detailTask.id, path).catch((e) => showNotice(false, String(e))); },
+  } : null;
+
+  return (
+    <div className="biz-page">
+      <header className="boundary-head biz-head">
+        <div>
+          <h2>业务任务</h2>
+          <p>从输入材料到可验收交付物：步骤依赖、人工确认、产物归档与 IM 推送都在一个任务里完成</p>
+        </div>
+        <div className="biz-head-actions">
+          {sessionId && onOpenSession && (
+            <button type="button" onClick={() => onOpenSession(sessionId)}>打开业务会话</button>
+          )}
+          <button type="button" onClick={refresh}>↻ 刷新</button>
+          <button type="button" className="biz-primary" onClick={() => setEditor({ mode: "new" })}>＋ 新建业务任务</button>
+        </div>
+      </header>
+
+      {enabled === false && (
+        <div className="biz-banner" role="status">
+          业务任务模块已关闭：移除环境变量 <code>YOAI_BUSINESS=0</code> 后重启 YoAi。
+        </div>
+      )}
+      {notice && (
+        <div className={`biz-notice ${notice.ok ? "ok" : "bad"}`} role="status">
+          <span>{notice.text}</span>
+          <button type="button" aria-label="关闭提示" onClick={() => setNotice(null)}>×</button>
+        </div>
+      )}
+
+      <div className="biz-stats" role="tablist" aria-label="按状态筛选">
+        {([
+          ["all", "全部任务"], ["active", "进行中"], ["waiting_approval", "待确认"],
+          ["completed", "已完成"], ["failed", "失败 / 取消"],
+        ] as Array<[Filter, string]>).map(([key, label]) => (
+          <button key={key} type="button" role="tab" aria-selected={filter === key}
+                  className={`biz-stat ${filter === key ? "on" : ""}`} onClick={() => setFilter(key)}>
+            <span>{label}</span><b>{counts[key]}</b>
+          </button>
+        ))}
+      </div>
+
+      <div className="biz-toolbar">
+        <div className="biz-view-switch" role="group" aria-label="视图">
+          <button type="button" aria-pressed={view === "board"} className={view === "board" ? "on" : ""}
+                  onClick={() => setView("board")}>看板</button>
+          <button type="button" aria-pressed={view === "list"} className={view === "list" ? "on" : ""}
+                  onClick={() => setView("list")}>列表</button>
+        </div>
+        <input className="biz-search" aria-label="搜索业务任务" value={query}
+               placeholder="搜索标题、模板或失败原因…" onChange={(e) => setQuery(e.target.value)} />
+        <span className="biz-count">显示 {filtered.length} / {tasks.length}</span>
+      </div>
+
+      <div className={`biz-layout ${selectedId ? "has-detail" : ""}`}>
+        <section className="biz-list-pane" aria-label="业务任务列表">
+          {tasks.length === 0 ? (
+            <div className="biz-empty">
+              <EmptyState kind="file" text="还没有业务任务" hint="从一个可验收的业务流程开始：选模板、填材料、人工确认后自动交付。" />
+              <button type="button" className="biz-primary" onClick={() => setEditor({ mode: "new" })}>＋ 新建业务任务</button>
+            </div>
+          ) : filtered.length === 0 ? (
+            <div className="biz-empty"><p>当前筛选下没有任务。</p><button type="button" onClick={() => { setFilter("all"); setQuery(""); }}>清除筛选</button></div>
+          ) : view === "board" ? (
+            <div className="biz-board">
+              {COLUMNS.map((col) => {
+                const items = filtered.filter((t) => col.statuses.includes(t.status));
+                return (
+                  <div key={col.key} className="biz-column" data-column={col.key}>
+                    <div className="biz-column-head"><span>{col.label}</span><b>{items.length}</b></div>
+                    <div className="biz-column-body">
+                      {items.length === 0 && <div className="biz-column-empty">暂无</div>}
+                      {items.map((task) => (
+                        <button key={task.id} type="button" data-task-id={task.id}
+                                className={`biz-card ${selectedId === task.id ? "sel" : ""} ${task.status === "waiting_approval" ? "needs" : ""}`}
+                                aria-pressed={selectedId === task.id} onClick={() => selectTask(task.id)}>
+                          <div className="biz-card-top">
+                            <span className="biz-tpl">{templateLabel(task)}</span>
+                            <StatusPill status={task.status} />
+                          </div>
+                          <strong className="biz-card-title">{task.title}</strong>
+                          {task.pending_approval && (
+                            <span className="biz-card-approval">待确认：{task.pending_approval.title}</span>
+                          )}
+                          {task.last_error && task.status === "failed" && (
+                            <span className="biz-card-error">{task.reason_code || "失败"} · {task.last_error}</span>
+                          )}
+                          <ProgressBar done={task.steps_done} total={task.steps_total} />
+                          <div className="biz-card-meta">
+                            <span>{task.steps_done}/{task.steps_total} 步</span>
+                            <span>{task.artifact_count} 个产物</span>
+                            <span>{fmtTime(task.updated_at)}</span>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="biz-table">
+              <div className="biz-table-head">
+                <span>任务</span><span>状态</span><span>进度</span><span>产物</span><span>更新时间</span>
+              </div>
+              {filtered.map((task) => (
+                <button key={task.id} type="button" data-task-id={task.id}
+                        className={`biz-row ${selectedId === task.id ? "sel" : ""}`}
+                        aria-pressed={selectedId === task.id} onClick={() => selectTask(task.id)}>
+                  <span className="biz-row-title">
+                    <strong>{task.title}</strong>
+                    <small>{templateLabel(task)}{task.last_error ? ` · ${task.last_error}` : ""}</small>
+                  </span>
+                  <StatusPill status={task.status} />
+                  <span className="biz-row-progress"><ProgressBar done={task.steps_done} total={task.steps_total} /><small>{task.steps_done}/{task.steps_total}</small></span>
+                  <span>{task.artifact_count}</span>
+                  <span>{fmtTime(task.updated_at)}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <aside className="biz-detail" aria-label="任务详情">
+          {detailTask && actions ? (
+            <TaskDetail task={detailTask} notifyTargets={notifyTargets} sessionId={sessionId}
+                        onOpenSession={onOpenSession} actionBusy={busy}
+                        onBack={() => { setSelectedId(""); setDetail(null); }}
+                        onEdit={actions.edit} onDelete={actions.remove}
+                        onRun={actions.run} onRetry={actions.retry} onCancel={actions.cancel}
+                        onApprove={actions.approve} onPush={actions.push} onOpenArtifact={actions.openArtifact} />
+          ) : selectedId ? (
+            <div className="biz-detail-empty"><p>正在载入任务详情…</p></div>
+          ) : (
+            <div className="biz-detail-empty">
+              <div className="biz-empty-mark">▤</div>
+              <h3>选择或新建一个业务任务</h3>
+              <p>任务详情会展示每一步的状态、工具日志、人工确认、产物文件和运行记录。</p>
+              <button type="button" className="biz-primary" onClick={() => setEditor({ mode: "new" })}>＋ 新建业务任务</button>
+            </div>
+          )}
+        </aside>
+      </div>
+
+      {editor && (
+        <TaskEditor initial={editor} templates={templates} notifyTargets={notifyTargets}
+                    projects={projects} saving={busy} onSave={saveTask} onCancel={() => setEditor(null)} />
+      )}
+    </div>
+  );
+}

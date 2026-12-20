@@ -1,0 +1,107 @@
+# 业务任务中心（业务工作流）
+
+YoAi 的业务任务不是"一次对话"，而是一条可验收、可重试、可交付的业务链：
+输入材料 → 按依赖执行步骤 → 人工确认 → 生成产物 → 可选 IM 推送 → 完成后归档到知识库。
+
+当前版本（0.2.13 开发线）提供内置样板链「会议纪要跟进」和通用「自定义业务任务」。
+
+## 1. 内置模板
+
+### 会议纪要跟进（`meeting_followup`）
+
+1. **提取行动项**（`extract_actions`，需要人工确认）：只从纪要中提取明确信息，输出 Markdown 表格并保存 `行动项清单.md`。
+2. **生成行动项跟进表**（`build_followup_table`）：依赖第 1 步，保存 `行动项跟进表.csv` 与 `行动项跟进表.md`。
+3. **生成跟进提醒**（`reminder_and_summary`）：依赖第 2 步，保存 `跟进提醒.md`。
+
+必填输入：会议纪要 / 转写文本（`transcript`）。可选输入：会议主题、参会人、默认截止时间。
+
+### 自定义业务任务（`custom`）
+
+单步 `execute`：按目标、补充材料、验收标准完成一次性整理/分析/报告，保存 `业务任务结果.md`（需要表格时另存 `.csv`）。必填输入：任务目标（`goal`）。
+
+## 2. 任务模型
+
+- 任务状态：`draft`（草稿）→ `queued`（排队）→ `running`（执行中）→ `waiting_approval`（待确认）→ `completed` / `failed` / `cancelled`。
+- 步骤状态：`pending` / `running` / `waiting_approval` / `completed` / `failed` / `skipped`；支持 `depends_on`、DAG 环检测、每步 `requires_approval`、`acceptance`、`allowed_tools`、`attempt`、`logs`。
+- 失败原因 `reason_code`：如 `agent_error`、`empty_output`、`agent_incomplete`、`approval_rejected`、`cancelled`、`interrupted`、`dependency_blocked`、`internal_error`。
+- 任务保留最近 20 次运行记录（`runs`）、最多 40 个产物引用、每步最近 80 条日志。
+
+## 3. 执行与人工确认
+
+- 业务任务在专用会话「💼 业务任务」中串行执行，不会切换用户当前会话，也不会和普通聊天抢占。
+- 每一步开始前清空上下文窗口（`RunWindowMemory`），提示词只带任务目标、验收标准、输入材料、已完成步骤摘要和当前步骤要求。
+- 每步运行前锁定为无人值守白名单策略：只读工具 + `business_write_artifact`；`business_create` / `business_run` / `business_approve` 等永远不会在无人值守模式放行。
+- 步骤写出的最终回答自动保存为 `<序号>_<步骤标题>.md`，保证任何成功步骤都有可回溯交付物。
+- 遇到 `requires_approval` 步骤，产出结果后停在 `waiting_approval`，推送（若配置）并等待业务页面确认：
+  - 确认并继续：记录审批人/备注，从下一步继续，已完成步骤不重跑；
+  - 驳回并停止：任务置 `failed`，`reason_code=approval_rejected`，保留现场和产物。
+- 失败/取消后「从断点重试」：`attempt` 递增，从首个未完成步骤继续；已完成步骤不重复执行。
+- 「重新运行」：清空步骤输出、产物与审批记录，整链重跑。
+- 进程退出时正在运行/排队的任务在下次启动时标记为 `failed/interrupted`，运行记录同步收尾。
+
+## 4. 产物与归档
+
+- 产物目录：`<data_dir>/business/artifacts/<task_id>/<run_id>/`。
+- `business_write_artifact(name, content)` 仅运行期有效；只接受纯文件名，单文件上限 2MB，一次运行最多约 10 个工具产物。
+- 业务页面可打开产物（仅限当前任务产物目录内且登记过的文件）或复制路径。
+- 任务全部步骤完成后，自动归档/更新一条知识库条目「业务任务 · <标题>」，来源 `source=business`，标签包含「业务任务」与模板名；有项目归属时写入项目作用域，否则写入全局作用域。
+
+## 5. IM 推送
+
+- 每个任务可配置 `notify_targets`（如 `telegram:<chat_id>`、`feishu`、`dingtalk`、`wecom`、`discord`）与 `notify_on`（`completed` / `waiting_approval` / `failed`），以及 `notify_files`。
+- 通知标题包含任务状态、标题、模板、进度、最后步骤摘要；完成时最多附带 5 个产物文件；待确认/失败通知包含下一步操作提示。
+- 业务页面支持手动「推送到 IM」（重发当前状态），不依赖 `notify_on`。
+
+## 6. 权限与数据
+
+- 数据目录：`<data_dir>/business/`
+  - `tasks/<task_id>.json`：原子写（临时文件 + fsync + `os.replace`），损坏 JSON 改名为 `.corrupt` 后跳过；
+  - `artifacts/<task_id>/<run_id>/`：产物；
+  - `meta.json`：专用会话 ID。
+- 删除任务会同时清理任务文件与 `artifacts/<task_id>/` 目录（需两步确认；运行/排队中不能删除）。
+- 环境变量 `YOAI_BUSINESS=0` 可关闭业务任务模块。
+- 业务会话不能移入项目，也不能修改权限档位（固定无人值守白名单）。
+
+## 7. 对智能体暴露的工具
+
+| 工具 | 作用 | 权限 |
+| --- | --- | --- |
+| `business_list` | 列任务与进度 | 只读，可进无人值守白名单 |
+| `business_get` | 查看任务详情、步骤摘要、产物 | 只读 |
+| `business_templates` | 查模板与输入字段 | 只读 |
+| `business_create` | 按模板创建草稿 | 需确认，无人值守永不放行 |
+| `business_run` | 加入执行队列 | 需确认，无人值守永不放行 |
+| `business_approve` | 确认/驳回待确认节点 | 需确认，无人值守永不放行 |
+| `business_write_artifact` | 运行期保存产物 | 仅业务步骤运行期有效 |
+
+## 8. 前端页面
+
+侧栏「业务」入口（`BusinessPage`）提供：
+
+- 状态统计筛选（全部 / 进行中 / 待确认 / 已完成 / 失败·取消）、看板与列表切换、搜索；
+- 任务详情：状态、进度、描述、失败原因、通知配置、步骤时间线、步骤输出 Markdown、工具日志、产物打开/复制、运行记录；
+- 待确认卡片：查看步骤摘要、填写备注、确认并继续 / 驳回并停止；
+- 新建/编辑弹窗：模板选择、动态输入字段、归属项目、IM 通知目标与推送时机、附带产物文件开关；
+- 生命周期操作：开始执行、从断点重试、重新运行、取消、编辑、两步确认删除、推送到 IM、打开业务执行会话。
+
+## 9. 验证命令
+
+```powershell
+# 后端业务测试
+& 'C:\Users\sheng\AppData\Local\Programs\Python\Python314\python.exe' -m pytest tests\test_business.py -q
+
+# 全量 Python 回归
+& 'C:\Users\sheng\AppData\Local\Programs\Python\Python314\python.exe' -m pytest -q
+
+# 前端
+cd apps\desktop-tauri
+npm run typecheck
+npm test
+npm run build
+```
+
+## 10. 当前边界
+
+- 业务任务目前由业务页面手动启动，或由主对话智能体调用工具创建/启动；定时任务/事件触发（`trigger.kind=schedule/event`）字段已预留，但尚未接入调度器。
+- 模板为代码内置，尚无用户自定义模板编辑界面。
+- 业务任务默认串行执行（全局一个 worker），并发度与优先级队列作为后续增强。

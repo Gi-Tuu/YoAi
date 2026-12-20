@@ -36,14 +36,14 @@ describe("App snapshot 消费", () => {
   it("新对话和按顺序固定的快捷入口，重开后保留并过滤无效项",()=>{
     const app=render(<App/>);
     const entries=()=>Array.from(document.querySelectorAll<HTMLElement>(".toc .rail-link[data-page]"),b=>b.dataset.page);
-    const base=["chat","galaxy","knowledge","schedule","comms"];
+    const base=["chat","galaxy","knowledge","business","schedule","comms"];
     expect(entries()).toEqual(base);
     fireEvent.click(screen.getByRole("button",{name:"设置"}));
     fireEvent.click(screen.getByLabelText("固定技能"));
     fireEvent.click(screen.getByLabelText("固定模型"));
     fireEvent.click(screen.getByText("← 返回应用"));
     expect(entries()).toEqual([...base,"skill","model"]);
-    expect(JSON.parse(localStorage.getItem("yoai-sidebar-links")!)).toEqual(["galaxy","knowledge","schedule","comms","skill","model"]);
+    expect(JSON.parse(localStorage.getItem("yoai-sidebar-links")!)).toEqual(["galaxy","knowledge","business","schedule","comms","skill","model"]);
     app.unmount();
     localStorage.setItem("yoai-sidebar-pins",JSON.stringify(["skill","chat","old","skill","model"]));
     render(<App/>);
@@ -52,6 +52,18 @@ describe("App snapshot 消费", () => {
     fireEvent.click(screen.getByLabelText("固定技能"));
     fireEvent.keyDown(window,{key:"Escape"});
     expect(entries()).toEqual([...base,"model"]);
+  });
+
+  it("老版本保存的侧栏顺序会自动补入业务入口，且只迁移一次",()=>{
+    localStorage.setItem("yoai-sidebar-links",JSON.stringify(["galaxy","knowledge","schedule","comms"]));
+    const first=render(<App/>);
+    const entries=()=>Array.from(document.querySelectorAll<HTMLElement>(".toc .rail-link[data-page]"),b=>b.dataset.page);
+    expect(entries()).toEqual(["chat","galaxy","knowledge","business","schedule","comms"]);
+    expect(JSON.parse(localStorage.getItem("yoai-sidebar-links")!)).toContain("business");
+    first.unmount();
+    localStorage.setItem("yoai-sidebar-links",JSON.stringify(["galaxy","schedule","comms"]));
+    render(<App/>);
+    expect(entries()).toEqual(["chat","galaxy","schedule","comms"]);
   });
 
   it("只有右侧工作面板放大盖住对话时才出现精简悬浮输入条，其他页面不出现", async () => {

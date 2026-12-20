@@ -49,6 +49,7 @@ import { InkSun } from "./components/InkSun";
 import { CommsPage } from "./components/CommsPage";
 import { GalaxyPage } from "./components/GalaxyPage";
 import { SchedulerPage } from "./components/SchedulerPage";
+import { BusinessPage } from "./components/BusinessPage";
 import { useMemoryFlight } from "./components/memoryFlight";
 import { GoalHint } from "./components/JourneyLog";
 import { GoalsPage } from "./components/GoalsPage";
@@ -546,6 +547,7 @@ export default function App() {
         // 导航徽标：握手后拉一次边界与定时状态，之后随 runtime 推送更新
         void ipc.getBoundary().catch(() => {});
         void ipc.getScheduleState().catch(() => {});
+        void ipc.getBusinessState().catch(() => {});
       }
       if (m.type === "boundary.state") {
         setNavFlags((prev) => ({ ...prev, weak: m.report.rows.filter((r) => r.status === "weak").length }));
@@ -1521,6 +1523,9 @@ export default function App() {
         {page === "galaxy" && <GalaxyPage target={archiveTarget} onLocated={()=>setArchiveTarget(undefined)} dark={theme==="dark"} weak={navFlags.weak} />}
         {page === "schedule" && (
           <SchedulerPage initialJob={jobTarget} onOpenSession={sid => enterSession(sid)} />
+        )}
+        {page === "business" && (
+          <BusinessPage projects={snap?.projects ?? []} onOpenSession={sid => enterSession(sid)} />
         )}
         {pulseLayer}
       </div>

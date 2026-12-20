@@ -21,6 +21,7 @@ READ_ONLY_TOOLS = frozenset({
     "web_search", "web_fetch",
     "now", "recent_events", "list_tools",
     "schedule_list", "schedule_runs",
+    "business_list", "business_get", "business_templates",
 })
 
 # 记忆 / 目标内部写（只改 YoAi 自己的状态，不碰用户文件和系统）
@@ -28,6 +29,8 @@ MEMORY_WRITE_TOOLS = frozenset({
     "remember_event", "remember_fact", "create_goal", "complete_goal",
     # 只写定时任务专属产物目录（<data_dir>/scheduler/artifacts），用于随 IM 通知发回
     "schedule_write_artifact",
+    # 只写业务任务专属产物目录（<data_dir>/business/artifacts），且仅在业务任务运行期生效
+    "business_write_artifact",
 })
 
 # 永远不允许无人值守——即使用户在 allowed_tools 里勾了也不放行
@@ -53,6 +56,8 @@ def is_never_allowed(tool: str) -> bool:
         return True
     if tool.startswith("schedule_") and tool not in READ_ONLY_TOOLS:
         return True                # 定时任务不能自我繁殖 / 自我改写
+    if tool.startswith("business_") and tool not in READ_ONLY_TOOLS and tool != "business_write_artifact":
+        return True                # 无人值守不能自行创建/启动/审批业务任务
     return tool.startswith(("mcp__", "mcp.", "skill__", "skill."))
 
 
