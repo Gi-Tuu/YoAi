@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import threading
 from dataclasses import dataclass, field
@@ -23,6 +24,8 @@ from typing import Any
 
 from yai_core.types import ToolSpec
 from yoai.security import wrap_untrusted
+
+_log = logging.getLogger(__name__)
 
 # McpClient / McpHttpClient 在 _refresh_async 里按需导入：无配置 MCP server 时
 # 启动不必加载 urllib 等 HTTP 传输依赖。
@@ -146,8 +149,8 @@ class McpManager:
         for client in list(self._clients.values()):
             try:
                 await client.close()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 - 关闭失败不影响重建
+                _log.debug("mcp client close failed during refresh: %s", exc)
         self._clients.clear()
         specs: list[ToolSpec] = []
         for config in self._load_configs():
@@ -239,7 +242,8 @@ class McpManager:
             return f"MCP server {server} 未连接"
         try:
             result = self._run(client.call_tool(tool, arguments))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 - 对外返回错误文本
+            _log.warning("MCP %s.%s call failed: %s", server, tool, exc, exc_info=True)
             return f"MCP {server}.{tool} 调用失败：{exc}"
         blocks = result.get("content") or []
         parts = []
@@ -287,13 +291,13 @@ class McpManager:
             try:
                 asyncio.run_coroutine_threadsafe(self._close_async(), loop).result(timeout=10)
                 loop.call_soon_threadsafe(loop.stop)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 - 线程退出阶段清理失败只能记录
+                _log.debug("mcp background loop stop failed: %s", exc)
 
     async def _close_async(self) -> None:
         for client in self._clients.values():
             try:
                 await client.close()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 - 关闭失败不影响其他 client
+                _log.debug("mcp client close failed: %s", exc)
         self._clients.clear()

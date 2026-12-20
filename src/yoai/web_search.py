@@ -18,6 +18,7 @@ import concurrent.futures
 import html
 import ipaddress
 import json
+import logging
 import os
 import re
 import socket
@@ -32,6 +33,8 @@ from typing import Any, Callable
 
 from yoai.model_config import mask_key
 from yoai.security import wrap_untrusted
+
+_log = logging.getLogger(__name__)
 
 DEFAULT_PROVIDER_TIMEOUT = 12.0
 DEFAULT_FETCH_TIMEOUT = 30.0
@@ -227,8 +230,8 @@ def _http_json(url: str, *, method: str = "GET", headers: dict[str, str] | None 
         body = ""
         try:
             body = exc.read(400).decode("utf-8", errors="replace")
-        except Exception:  # noqa: BLE001
-            pass
+        except (OSError, UnicodeError) as read_exc:
+            _log.debug("http error body read failed: %s", read_exc)
         raise RuntimeError(f"HTTP {exc.code} {body.strip()[:200]}") from exc
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(f"{type(exc).__name__}: {exc}") from exc
@@ -601,7 +604,8 @@ def _run_provider(provider: str, query: str, size: int, cfg: dict[str, Any],
         return provider, None, "未知 provider"
     try:
         return provider, fn(query, size, cfg, timeout), ""
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 - 单个源失败不拖垮聚合
+        _log.warning("search provider %s failed: %s: %s", provider, type(exc).__name__, exc)
         return provider, None, f"{type(exc).__name__}: {exc}"
 
 
@@ -869,7 +873,8 @@ def run_fetch(url: str, max_chars: int = 12000, *,
     if jina_mode != "always":
         try:
             local_result = _fetch_local(url, timeout)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 - 本地提取失败时再尝试 Jina
+            _log.debug("local fetch extraction failed for %s: %s", url, exc)
             local_error = f"{type(exc).__name__}: {exc}"
 
     need_jina = jina_mode == "always" or (
@@ -882,7 +887,8 @@ def run_fetch(url: str, max_chars: int = 12000, *,
     if need_jina:
         try:
             result = _jina_reader(url, jina_key, max(timeout, 30.0))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 - Jina 补抓失败按抓取失败返回
+            _log.debug("jina reader failed for %s: %s", url, exc)
             jina_error = f"{type(exc).__name__}: {exc}"
 
     if result is None:

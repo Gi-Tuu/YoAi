@@ -328,7 +328,8 @@ class SchedulerHost:
             if store is not None:
                 try:
                     records = store.load(session_id=self.session_id)
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001 - 历史读取失败按空处理
+                    self._log(f"scheduler history load failed: {exc}")
                     records = []
                 for rec in records:
                     if str(rec.get("run_id") or "") != run_id:
@@ -471,7 +472,8 @@ class SchedulerHost:
                 if collector is not None:
                     try:
                         collector.observe(ev)
-                    except Exception:  # noqa: BLE001 - 证据是旁路，坏了就不采
+                    except Exception as exc:  # noqa: BLE001 - 证据是旁路，坏了就不采
+                        self._log(f"scheduler evidence observe failed: {exc}")
                         collector = None
                 ev_name = _event_name(ev)
                 data = dict(getattr(ev, "data", {}) or {})
@@ -500,8 +502,8 @@ class SchedulerHost:
                 self._active_run = None
             try:
                 self.sessions.touch(self.session_id, delta=2)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 - 会话计数更新失败不影响定时任务
+                self._log(f"scheduler session touch failed: {exc}")
         evidence_id = self._record_evidence(collector, agent, task_text, prompt) if collector else ""
         artifacts = await self._collect_artifacts(record.run_id)
 

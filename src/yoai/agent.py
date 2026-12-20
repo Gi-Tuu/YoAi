@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import sys
 from dataclasses import dataclass
@@ -15,6 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from yai_core import AgentCore, EventType, ModelResponse, ScriptedModel, discover
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -559,7 +562,8 @@ class YoAiAgent:
                 rec_path = str(rec.get("path", ""))
                 try:
                     rec_abs = (root_p / rec_path).resolve()
-                except Exception:  # noqa: BLE001
+                except (OSError, ValueError, RuntimeError) as exc:
+                    _log.debug("revert_file_change skipped invalid path %r: %s", rec_path, exc)
                     continue
                 if rec_path == str(path) or rec_abs == target:
                     cand = rec
@@ -661,7 +665,8 @@ class YoAiAgent:
                     raise TypeError("插件需导出 TOOLS 列表或 build_tools() 返回列表")
                 specs.extend(tools)
                 self._plugin_mtimes[stem] = mtime   # 成功才记录；失败记 None 防重试
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 - 坏插件不能拖垮宿主
+                _log.warning("plugin %s load failed, disabled: %s", path.name, exc, exc_info=True)
                 self._plugin_mtimes[stem] = None
         return specs
 
@@ -764,20 +769,20 @@ class YoAiAgent:
             rebuilt += [s for s in builtin_tool_specs(root_path)
                         if s.name in ("file_list", "file_read", "file_create",
                                       "file_patch", "shell_run")]
-        except Exception:  # noqa: BLE001 - 重建失败由调用方回退宿主规格
-            pass
+        except Exception as exc:  # noqa: BLE001 - 重建失败由调用方回退宿主规格
+            _log.warning("rebuild root file tools failed, falling back to host specs: %s", exc, exc_info=True)
         if any(n.startswith("proj_") for n in host_names):
             try:
                 from yoai.project_tools import project_tool_specs
                 rebuilt += project_tool_specs(
                     root_path, getattr(self, "_project_name_value", ""))
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("rebuild project tools failed: %s", exc, exc_info=True)
         try:
             from yoai.code_tools import code_tool_specs
             rebuilt += code_tool_specs(root_path)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("rebuild code tools failed: %s", exc, exc_info=True)
         return rebuilt
 
     def record_subagent_run(self, data: dict) -> None:
@@ -793,7 +798,8 @@ class YoAiAgent:
         try:
             from yai_core.kernel.compaction import _SUMMARY_SYSTEM as summary_system
             return summary_system
-        except Exception:  # noqa: BLE001 - 与 Core 系统指令保持一致的镜像
+        except (ImportError, AttributeError) as exc:  # 与 Core 系统指令保持一致的镜像
+            _log.debug("core summary prompt unavailable, using built-in mirror: %s", exc)
             return (
                 "你是对话摘要器。把给定的对话历史压缩成简洁的中文摘要，务必保留："
                 "用户目标与关键约束、已确认的事实与数据、已完成的工具调用及其关键结果、"
@@ -807,8 +813,8 @@ class YoAiAgent:
                 bound = fn(role)
                 if bound is not None:
                     return bound
-            except Exception:  # noqa: BLE001 - 角色绑定失败回退主模型
-                pass
+            except Exception as exc:  # noqa: BLE001 - 角色绑定失败回退主模型
+                _log.warning("model_for_role(%s) failed, fallback to primary model: %s", role, exc, exc_info=True)
         return self.model
 
     async def compact_now(self, instruction: str = "") -> dict[str, Any]:
@@ -882,7 +888,8 @@ class YoAiAgent:
             commit_fn(summary, plan["hide_from"], plan["hide_until"])
             total_after = sum(len(str(getattr(m, "content", "") or ""))
                               for m in memory.history())
-        except Exception:  # noqa: BLE001 - 增强失败不拖垮主任务
+        except Exception as exc:  # noqa: BLE001 - 增强失败不拖垮主任务
+            _log.warning("memory compaction enhancement failed, skipped: %s", exc, exc_info=True)
             return None
         from yai_core.types import AgentEvent
         meta = plan.get("meta") or {}
@@ -898,8 +905,8 @@ class YoAiAgent:
         self.memory_gate.begin_turn(task)   # 长期记忆门控只认本轮原话
         try:
             self.refresh_tools()   # 插件热加载（无 plugins 目录时零开销）
-        except Exception:  # noqa: BLE001
-            pass                   # 热加载失败不反噬主任务
+        except Exception as exc:  # noqa: BLE001 - 热加载失败不反噬主任务
+            _log.warning("refresh_tools failed before turn: %s", exc, exc_info=True)
         self._apply_tool_filter(task)
         compacted = await self._compact_memory_if_needed()
         if compacted is not None:
@@ -948,7 +955,8 @@ class YoAiAgent:
                     out.extend(self._subagent_events)
                     self._subagent_events = []
                 return out
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 - 模型事件排水失败不影响主事件流
+                _log.warning("drain model events failed: %s", exc, exc_info=True)
                 return []
 
         async def _poll_outbox() -> None:
@@ -966,7 +974,8 @@ class YoAiAgent:
                     getattr(self, "knowledge_scope", "global"), task, max_chars=max(200, chars))
                 if block:
                     core_task_text = block + "【当前请求】\n" + task
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 - 知识注入失败退回原始任务
+                _log.warning("knowledge context block failed, using raw task: %s", exc, exc_info=True)
                 core_task_text = task
 
         poller = asyncio.create_task(_poll_outbox())
@@ -1037,16 +1046,16 @@ class YoAiAgent:
             if authorized and self._has_memory_worthy_fact(authorized):
                 try:
                     self.temporal_memory.remember_from_transcript(_turns(authorized))
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001 - 记忆回填失败不拖垮回复
+                    _log.warning("temporal memory remember failed: %s", exc, exc_info=True)
         # 阶段C：无条件叠加数字事实（内部按 existing 去重，不重复写）
         if self.number_supplement:
             authorized = self.memory_gate.authorized_transcript(task, "number_supplement")
             if authorized:
                 try:
                     self.temporal_memory.supplement_number_facts(_turns(authorized))
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001 - 数字事实回填失败不拖垮回复
+                    _log.warning("temporal memory number supplement failed: %s", exc, exc_info=True)
 
     @staticmethod
     def is_done(event: Any) -> bool:

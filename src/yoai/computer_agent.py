@@ -437,7 +437,7 @@ def _parse_json_obj(text: str) -> dict[str, Any] | None:
         start = s.find("{")
         if start != -1:
             return _repair_truncated_json(s[start:])
-    except Exception:  # noqa: BLE001
+    except (ValueError, TypeError, IndexError, KeyError):
         pass
     return None
 
@@ -446,7 +446,7 @@ def _jloads(raw: str) -> dict[str, Any]:
     try:
         data = json.loads(raw)
         return data if isinstance(data, dict) else {}
-    except Exception:  # noqa: BLE001
+    except (ValueError, TypeError):
         return {}
 
 
@@ -661,7 +661,7 @@ def _consume_control() -> str:
         return ""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001
+    except (OSError, ValueError, TypeError):
         data = {}
     try:
         path.unlink(missing_ok=True)
@@ -704,7 +704,7 @@ def _target_of_step(step: dict[str, Any]) -> dict[str, int] | None:
         try:
             p = _resolve_ref(ref)
             return {"x": int(p["x"]), "y": int(p["y"])}
-        except Exception:  # noqa: BLE001
+        except (ValueError, TypeError, KeyError, AttributeError):
             return None
     try:
         x, y = float(step.get("x", 0) or 0), float(step.get("y", 0) or 0)
@@ -714,7 +714,7 @@ def _target_of_step(step: dict[str, Any]) -> dict[str, int] | None:
         return None
     try:
         px, py = ct._resolve_point(x, y, str(step.get("coord") or "norm"))
-    except Exception:  # noqa: BLE001
+    except (ValueError, TypeError, AttributeError):
         return None
     return {"x": int(px), "y": int(py)}
 

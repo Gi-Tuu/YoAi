@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import time
@@ -27,6 +28,8 @@ from yoai.models.gateway_provider import GatewayModelProvider
 from yoai.models.openai_compat_adapter import OpenAICompatAdapter
 from yoai.models.responses_adapter import ResponsesAdapter
 from yoai.security import audit_security, sanitize_for_audit
+
+_log = logging.getLogger(__name__)
 
 ROLE_VALUES = ("main", "compaction", "subagent", "vision")
 ROLE_LABELS = {
@@ -361,7 +364,8 @@ class ModelRouterProvider:
                 if adapter is None or not adapter.available():
                     continue
                 gateway = GatewayModelProvider(adapter)
-            except Exception:  # noqa: BLE001 - 单个坏档案不影响其他供应商
+            except Exception as exc:  # noqa: BLE001 - 单个坏档案不影响其他供应商
+                _log.warning("provider profile %s unusable, skipped: %s", pid, exc, exc_info=True)
                 continue
             self.entries[pid] = {
                 "id": pid,
@@ -429,8 +433,8 @@ class ModelRouterProvider:
             if callable(fn):
                 try:
                     items.extend(fn() or [])
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001 - 增量提取失败不影响回复
+                    _log.warning("drain_text callback failed: %s", exc, exc_info=True)
         return items
 
     def drain_thinking(self) -> list[str]:
@@ -440,8 +444,8 @@ class ModelRouterProvider:
             if callable(fn):
                 try:
                     items.extend(fn() or [])
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001 - 思考流提取失败不影响回复
+                    _log.warning("drain_thinking callback failed: %s", exc, exc_info=True)
         return items
 
     def drain_notices(self) -> list[dict[str, Any]]:
@@ -533,6 +537,7 @@ class ModelRouterProvider:
                     if isinstance(raw_meta, dict):
                         call_meta = dict(raw_meta)
                 except Exception as exc:  # noqa: BLE001 - 防御性兜底，任何异常都走回退
+                    _log.warning("gateway call raised %s, switching to fallback chain: %s", type(exc).__name__, exc, exc_info=True)
                     response = ModelResponse(
                         content=f"[模型网关错误] {type(exc).__name__}: {exc}", usage=None)
                     err = {"detail": f"{type(exc).__name__}: {exc}",

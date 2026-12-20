@@ -354,7 +354,8 @@ class BusinessHost:
         if self._targets_provider is not None:
             try:
                 targets = list(self._targets_provider() or [])
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 - 推送目标获取失败按空处理
+                self._log(f"business targets resolve failed: {exc}")
                 targets = []
         await self._emit({
             "type": "business.state",
@@ -575,8 +576,8 @@ class BusinessHost:
                 try:
                     self.store.save(task)
                     self._schedule_state_push(task)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001 - 保存失败不回滚已启动任务
+                    self._log(f"business triggered task save failed: {exc}")
         return launched
 
     async def emit_event(self, event: str, **payload: Any) -> list[str]:
@@ -1623,8 +1624,8 @@ class BusinessHost:
             self._active_run = None
             try:
                 self.sessions.touch(self.session_id, delta=2)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 - 会话计数更新失败不影响业务任务
+                self._log(f"business session touch failed: {exc}")
         # 收集其他工具写入的产物（仅允许业务产物目录内文件）
         try:
             resolved = await self._resolve_artifacts(run_id)

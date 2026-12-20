@@ -216,8 +216,8 @@ class ChannelHost:
         if self.scheduler is not None:
             try:
                 await self.scheduler.push_state()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 - 通道重载后推送失败不影响配置返回
+                self._log(f"channel state push failed: {exc}")
         return cfg
 
     def _persist_bindings(self) -> None:
@@ -560,8 +560,8 @@ class ChannelHost:
         if previous and previous != session.id and self.sessions.get(previous) is not None:
             try:
                 self.sessions.switch(previous)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 - 切回旧会话失败只记录
+                self._log(f"channel session restore failed ({previous}): {exc}")
         return session
 
     def _ensure_binding(self, key: str, platform: str, msg: InboundMessage) -> dict[str, Any]:
@@ -1136,8 +1136,8 @@ class ChannelHost:
             await self._send_plain(ch, msg.chat_id, out)
             try:
                 self.sessions.touch(sid, delta=2)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 - 会话计数更新失败不影响回复
+                self._log(f"channel session touch failed ({sid}): {exc}")
             await self._on_history_changed()
         except Exception as exc:  # noqa: BLE001
             self._log(f"channel run failed ({key}): {exc}")

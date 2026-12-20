@@ -13,12 +13,15 @@ fallback_ids，也不能被任务剩余时间截断。这里提供最小可复�
 from __future__ import annotations
 
 import inspect
+import logging
 import os
 import time
 from pathlib import Path
 from typing import Any, Callable
 
 from yoai.models.openai_compat_adapter import OpenAICompatAdapter
+
+_log = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT_S = 90.0
 MIN_PROVIDER_BUDGET_S = 1.0
@@ -41,7 +44,8 @@ def _resolve_data_dir(data_dir: str | Path | None) -> Path:
     try:
         from yoai.agent import _default_data_dir
         return Path(_default_data_dir())
-    except Exception:  # noqa: BLE001
+    except (ImportError, OSError, RuntimeError) as exc:
+        _log.debug("resolve default data dir failed, using cwd/output: %s", exc)
         return Path.cwd() / "output"
 
 
@@ -50,7 +54,8 @@ def _provider_plan(data_dir: str | Path | None, role: str) -> list[dict[str, Any
     try:
         from yoai.model_config import ModelConfig
         payload = ModelConfig(_resolve_data_dir(data_dir)).routing()
-    except Exception:  # noqa: BLE001 - 配置损坏时退回环境变量适配器
+    except (OSError, ValueError, TypeError, KeyError) as exc:  # 配置损坏时退回环境变量适配器
+        _log.warning("routing config unreadable for role %s, fallback to env adapter: %s", role, exc)
         return []
     providers = {
         str(p.get("id", "")): p
@@ -123,7 +128,8 @@ def call_chat_with_failover(
             from yoai.context_governor import ContextGovernor
             model_hint = str(plan[0].get("model") or "") if plan else ""
             messages, gov_stats = ContextGovernor(model_name=model_hint).govern(messages)
-        except Exception:  # noqa: BLE001 - 治理失败不阻断调用
+        except Exception as exc:  # noqa: BLE001 - 治理失败不阻断调用
+            _log.warning("context governor failed, sending messages ungovened: %s", exc, exc_info=True)
             gov_stats = {}
 
     for pid, provider in candidates:
@@ -171,7 +177,8 @@ def call_chat_with_failover(
                 )
                 try:
                     model_name = str(adapter._config()[2] or "")  # noqa: SLF001 - 同包用途
-                except Exception:  # noqa: BLE001
+                except (AttributeError, IndexError, TypeError, ValueError) as exc:
+                    _log.debug("adapter model name unavailable for %s: %s", pid, exc)
                     model_name = ""
             if isinstance(adapter, OpenAICompatAdapter):
                 adapter.stream = False   # 非流式，避免污染主对话 outbox
@@ -179,6 +186,7 @@ def call_chat_with_failover(
                 last_error = "供应商不可用或配置不完整"
                 continue
         except Exception as exc:  # noqa: BLE001 - 单个坏供应商不影响后续
+            _log.warning("provider %s init failed, trying next: %s", pid, exc, exc_info=True)
             last_error = f"初始化失败：{type(exc).__name__}: {exc}"
             continue
 
@@ -186,6 +194,7 @@ def call_chat_with_failover(
         try:
             res, _t0, elapsed_s = _call_one(adapter, messages, deadline_monotonic)
         except Exception as exc:  # noqa: BLE001 - 适配器约定不抛，但兜底
+            _log.warning("provider %s call raised %s: %s", pid, type(exc).__name__, exc, exc_info=True)
             last_error = f"{type(exc).__name__}: {exc}"
             attempts.append({
                 "provider": pid, "model": model_name, "ok": False,
