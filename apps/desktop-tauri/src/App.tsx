@@ -26,7 +26,6 @@ import { WindowControls } from "./components/WindowControls";
 import { InkSun } from "./components/InkSun";
 import { SettingsPage } from "./components/SettingsPage";
 import { useMemoryFlight } from "./components/memoryFlight";
-import { ModalConfirm, ModalInput } from "./components/Dialog";
 import { matchSlashCommands } from "./lib/commands";
 import { ShareStudio } from "./components/ShareStudio";
 import type { Entry } from "./lib/folio";
@@ -39,6 +38,7 @@ import { useTheme } from "./app/useTheme";
 import { useComposerAttachments } from "./hooks/useComposerAttachments";
 import { useSettingsOverlay } from "./hooks/useSettingsOverlay";
 import { AppPages } from "./app/AppPages";
+import { SessionDialogs, type SessionDialog } from "./app/SessionDialogs";
 import { loadPendingQueue, savePendingQueue, type QueuedMessage } from "./app/pendingQueue";
 const newId = (p: string) => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
@@ -104,12 +104,7 @@ export default function App() {
   const [commandPulse, setCommandPulse] = useState(0);
   const [commandTabPulling, setCommandTabPulling] = useState(false);
   const commandPullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [dialog, setDialog] = useState<
-    | { kind: "rename"; sessionId: string; initial: string }
-    | { kind: "delete"; sessionId: string; name: string }
-    | { kind: "edit"; index: number; initial: string }
-    | null
-  >(null);
+  const [dialog, setDialog] = useState<SessionDialog | null>(null);
   const [theme, applyTheme] = useTheme();
   const { settingsTarget, setSettingsTarget, settingsOpen, openSettings, toggleThemeFromSun } =
     useSettingsOverlay(motion, theme, applyTheme);
@@ -966,17 +961,6 @@ export default function App() {
         />
       )}
 
-      {dialog?.kind === "rename" && (
-        <ModalInput title="重命名会话" placeholder="会话名称" initial={dialog.initial}
-                    onCancel={() => setDialog(null)}
-                    onOk={(name) => { void ipc.renameSession(dialog.sessionId, name); setDialog(null); }} />
-      )}
-      {dialog?.kind === "delete" && (
-        <ModalConfirm title="删除会话" text={`从列表删除「${dialog.name}」？`}
-                     detail="本地历史文件会保留。" okLabel="删除"
-                     onCancel={() => setDialog(null)}
-                     onOk={() => { void ipc.deleteSession(dialog.sessionId); setDialog(null); }} />
-      )}
       {settingsTarget !== null && (
         <SettingsPage key={settingsKey} horizon={horizon} windowControls={windowControls}
           onLocate={id=>openSettings(null,()=>{setArchiveTarget(id);setPage("galaxy")})}
@@ -1014,18 +998,16 @@ export default function App() {
           }}
         />
       )}
-      {dialog?.kind === "edit" && (
-        <ModalInput title="编辑提问" placeholder="修改后的提问" initial={dialog.initial}
-                    onCancel={() => setDialog(null)}
-                    onOk={(text) => {
-                      if (!text.trim()) return;
-                      const taskId = newId("t"); const runId = newId("r");
-                      beginRun(taskId, runId, text);
-                      void ipc.editMessage(dialog.index, text, taskId, runId)
-                        .catch((e) => setErr(String(e)));
-                      setDialog(null);
-                    }} />
-      )}
+      <SessionDialogs
+        dialog={dialog}
+        onClose={() => setDialog(null)}
+        onEdit={(index, text) => {
+          const taskId = newId("t"); const runId = newId("r");
+          beginRun(taskId, runId, text);
+          void ipc.editMessage(index, text, taskId, runId)
+            .catch((e) => setErr(String(e)));
+        }}
+      />
     </div>
   );
 }
