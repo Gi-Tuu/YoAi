@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 # 只读：查记忆 / 查文件 / 联网读
 READ_ONLY_TOOLS = frozenset({
@@ -66,19 +67,90 @@ def allowed_set(extra: list[str] | tuple[str, ...] = ()) -> set[str]:
     return {t for t in (DEFAULT_UNATTENDED | set(extra)) if not is_never_allowed(t)}
 
 
+def unattended_fetch_reason(arguments: object) -> str:
+    """无人值守下 web_fetch 的额外约束：禁止把数据拼进查询串 / 超长路径外带。
+
+    网页内容是不可信输入，模型可能被注入后把个人记忆拼进 URL 发出去。
+    定时/业务任务仍允许抓取普通文章，但只接受无 query、无 fragment、
+    路径短且不含长令牌（base64/hex 等）的 https 地址；不满足返回原因。
+    """
+    args = arguments if isinstance(arguments, dict) else {}
+    url = args.get("url")
+    if not isinstance(url, str) or not url.strip():
+        return "缺少 URL"
+    raw = url.strip()
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return "URL 无法解析"
+    if parts.scheme.lower() != "https":
+        return "仅允许 https"
+    if not parts.hostname:
+        return "缺少主机名"
+    if parts.username or parts.password:
+        return "禁止在 URL 中携带凭据"
+    if parts.query or parts.fragment:
+        return "无人值守禁止带查询参数或锚点的 URL（防止把数据拼进 URL 外发）"
+    path = parts.path or "/"
+    if len(path) > 120:
+        return "URL 路径过长（可能夹带外发数据）"
+    for seg in path.split("/"):
+        # 长且不含常见分词符的连续串（hex/base64 载荷）一律视为可疑
+        if len(seg) >= 32 and ("-" not in seg and "_" not in seg and "." not in seg):
+            return "URL 路径含可疑长令牌"
+    return ""
+
+
 @dataclass
 class UnattendedGate:
     """审批回调替身：不弹窗，按白名单立即给出 allow/deny，并记账。"""
 
     extra: list[str] = field(default_factory=list)
     denied: list[str] = field(default_factory=list)
+    denied_reasons: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self._allowed = allowed_set(self.extra)
 
-    def decide(self, tool: str) -> bool:
-        if tool in self._allowed:
-            return True
-        if tool not in self.denied:
+    def note_denied(self, tool: str, reason: str = "") -> None:
+        if tool and tool not in self.denied:
             self.denied.append(tool)
+        if reason:
+            self.denied_reasons.append(f"{tool}: {reason}")
+
+    def decide(self, tool: str, arguments: object = None) -> bool:
+        if tool in self._allowed:
+            if tool == "web_fetch":
+                why = unattended_fetch_reason(arguments)
+                if why:
+                    self.note_denied(tool, why)
+                    return False
+            return True
+        self.note_denied(tool)
         return False
+
+
+class UnattendedPolicy:
+    """无人值守权限策略：白名单内放行，白名单外交给 gate 审批（必拒）。
+
+    额外在策略层检查 web_fetch 参数——允许名单里的工具 Core 不会走审批回调，
+    所以参数级限制必须在这里生效。
+    """
+
+    def __init__(self, allowed: set[str], gate: UnattendedGate | None = None) -> None:
+        self.allowed = set(allowed)
+        self.mode = "auto"
+        self.gate = gate
+
+    async def check(self, tool_name: str, arguments: dict) -> object:
+        from yai_core.spi import PermissionDecision
+
+        if tool_name not in self.allowed:
+            return PermissionDecision.ASK
+        if tool_name == "web_fetch":
+            why = unattended_fetch_reason(arguments)
+            if why:
+                if self.gate is not None:
+                    self.gate.note_denied(tool_name, why)
+                return PermissionDecision.DENY
+        return PermissionDecision.ALLOW

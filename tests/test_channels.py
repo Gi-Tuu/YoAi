@@ -658,11 +658,22 @@ def test_host_approval_text_reply_and_timeout(tmp_path):
         sessions.scripts["*"] = script
         await host.handle_inbound(_msg("跑一下"))
         assert await _wait(lambda: getattr(ch, "approvals", []))
+        _chat_id, text, token = ch.approvals[-1]
+        code = token[:6].upper()
+        assert f"短码：{code}" in text
         # 等待期间发别的文字：提示先处理审批，不派新任务
         await host.handle_inbound(_msg("先干别的"))
         assert any("有待确认的审批" in t for _c, t in ch.sent)
-        # 文字「拒绝」应解决审批
-        await host.handle_inbound(_msg("拒绝"))
+        # 不带短码的「可以/ok」不能批准，也不能解决审批
+        await host.handle_inbound(_msg("可以"))
+        await host.handle_inbound(_msg("ok"))
+        assert not host._pending_approvals[token].done()
+        assert verdicts == []
+        # 短码不匹配也不能解决
+        await host.handle_inbound(_msg("拒绝 000000"))
+        assert not host._pending_approvals[token].done()
+        # 带短码的「拒绝」才解决审批
+        await host.handle_inbound(_msg(f"拒绝 {code}"))
         assert await _wait(lambda: not host._chat_tasks)
         assert verdicts == [False]
         assert any("❌ 已拒绝" in t for _c, _m, t in ch.edits)

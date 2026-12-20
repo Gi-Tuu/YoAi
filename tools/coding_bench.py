@@ -27,8 +27,10 @@ sys.path.insert(0, str(ROOT / "src"))
 def _find_core_src() -> str:
     """定位 YAI Agent Core 源码（与 tests/conftest.py 同口径：环境变量或向上搜索）。"""
     import os
-    env = os.environ.get("YAI_CORE_SRC", "")
-    candidates = [Path(env)] if env else []
+    env = os.environ.get("YAI_CORE_SRC", "").strip()
+    candidates: list[Path] = []
+    if env:
+        candidates += [Path(env) / "src", Path(env)]
     candidates += [ROOT.parent / "YAI Agent Core" / "src",
                    ROOT.parent.parent / "Competition" / "YAI Agent Core" / "src"]
     for anc in ROOT.parents:

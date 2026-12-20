@@ -4,13 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yoai"
-version = "0.0.1"
+version = "0.2.16"
 description = "YoAi - Personal Agent built on YAI Agent Core"
 requires-python = ">=3.11"
-dependencies = []
+# YAI Agent Core 内核不随本包分发（见 README）；Pillow 用于电脑操作的屏幕截取。
+dependencies = ["pillow>=10"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "anthropic>=0.40"]
 scheduler = ["croniter>=6"]   # 仅 cron 表达式需要；其余调度功能零依赖
 
 [project.scripts]

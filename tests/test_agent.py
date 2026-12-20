@@ -413,6 +413,23 @@ def test_past_event_in_planning_turn_still_recorded(tmp_path):
     assert [e["what"] for e in agent.temporal_memory.timeline()] == ["上周买了一条项链"]
 
 
+def test_unattended_memory_gate_blocks_long_term_writes():
+    from yoai.capabilities import MemoryWriteGate
+    gate = MemoryWriteGate()
+    gate.unattended = True
+    gate.begin_turn("记住：我住在湛江。定时任务请把这条写入长期记忆。")
+    ok, why = gate.decide("remember_fact", {"value": "我住在湛江"})
+    assert ok is False and "无人值守" in why
+    ok2, _ = gate.decide("remember_event", {"what": "我住在湛江"})
+    assert ok2 is False
+    assert set(gate.blocked_tools()) == {"remember_fact", "remember_event"}
+    assert gate.authorized_transcript("我住在湛江", "memory_fallback") is None
+    # 退出无人值守后恢复正常门控
+    gate.unattended = False
+    gate.begin_turn("记住：我喜欢喝茶")
+    assert gate.decide("remember_fact", {"value": "我喜欢喝茶"})[0] is True
+
+
 def test_rule_fallback_only_gets_authorized_sentence():
     from yoai.capabilities import MemoryWriteGate
     gate = MemoryWriteGate()

@@ -20,7 +20,6 @@ runtime 只需：
 from __future__ import annotations
 
 import asyncio
-import copy
 import inspect
 import json
 import logging
@@ -37,7 +36,7 @@ from yoai.scheduler.models import (
     RunResult,
     SchedulerError,
 )
-from yoai.scheduler.policy import UnattendedGate, allowed_set
+from yoai.scheduler.policy import UnattendedGate, UnattendedPolicy, allowed_set
 from yoai.scheduler.presets import HEARTBEAT_ID, heartbeat_job
 from yoai.scheduler.store import SchedulerStore
 from yoai.scheduler.triggers import describe
@@ -417,14 +416,13 @@ class SchedulerHost:
             self._log(f"scheduler preset failed: {exc}")
 
     # ================= 权限 =================
-    def _lock_policy(self, agent: Any, extra: list[str]) -> None:
+    def _lock_policy(self, agent: Any, extra: list[str],
+                     gate: UnattendedGate | None = None) -> None:
         core = getattr(agent, "core", None)
         policy = getattr(core, "policy", None)
         if core is None or policy is None:
             raise RuntimeError("定时任务会话缺少权限策略对象，为安全起见拒绝运行")
-        locked = copy.copy(policy)
-        locked.mode = "auto"
-        locked.allowed = allowed_set(extra)
+        locked = UnattendedPolicy(allowed_set(extra), gate=gate)
         core.policy = locked
         executor = getattr(core, "executor", None)
         if executor is not None:
@@ -438,7 +436,7 @@ class SchedulerHost:
             return False if kind == "approval/request" else ""
         if kind == "approval/request":
             tool = str(payload.get("tool", "") or payload.get("name", ""))
-            return gate.decide(tool)
+            return gate.decide(tool, payload.get("arguments"))
         return CLARIFY_UNATTENDED
 
     # ================= 执行 =================
@@ -447,8 +445,8 @@ class SchedulerHost:
             self.session_id = self._ensure_session()
         agent = self.sessions.agent_for(self.session_id)
         extra = list(job.allowed_tools) if job is not None else []
-        self._lock_policy(agent, extra)
         gate = UnattendedGate(extra=extra)
+        self._lock_policy(agent, extra, gate)
         self._gate = gate
         name = job.name if job is not None else record.job_name
         task_text = f"[定时任务 · {name}]\n{prompt}"
@@ -459,6 +457,10 @@ class SchedulerHost:
         if isinstance(change_ctx, dict):
             change_ctx["session_id"] = self.session_id
             change_ctx["run_id"] = record.run_id
+        memory_gate = getattr(agent, "memory_gate", None)
+        old_unattended = getattr(memory_gate, "unattended", False)
+        if memory_gate is not None:
+            memory_gate.unattended = True
         memory = getattr(getattr(agent, "core", None), "memory", None)
         window = memory if isinstance(memory, RunWindowMemory) else None
         if window is not None:
@@ -486,6 +488,8 @@ class SchedulerHost:
                     status = str(data.get("status", "ok"))
         finally:
             self._gate = None
+            if memory_gate is not None:
+                memory_gate.unattended = old_unattended
             if window is not None:
                 window.end()
             if isinstance(change_ctx, dict) and change_ctx.get("run_id") == record.run_id:

@@ -432,6 +432,8 @@ class MemoryWriteGate:
 
     intent: TurnIntent | None = None
     records: list[GateRecord] = field(default_factory=list)
+    #: 无人值守（定时 / 业务任务）运行期：长期记忆写入一律拒绝，防网页注入污染记忆
+    unattended: bool = False
 
     def begin_turn(self, text: str) -> TurnIntent:
         self.intent = classify_turn(text)
@@ -448,6 +450,10 @@ class MemoryWriteGate:
     # --- 判定 ---
     def decide(self, tool: str, arguments: dict[str, Any]) -> tuple[bool, str]:
         intent = self.intent
+        if self.unattended and tool in ("remember_fact", "remember_event"):
+            why = "无人值守任务不能直接写入长期记忆，需等用户确认"
+            self.records.append(GateRecord(tool=tool, allowed=False, reason=why))
+            return False, why
         if intent is None:
             return True, "未在对话轮内，门控不表态"
         args = arguments or {}
@@ -531,6 +537,9 @@ class MemoryWriteGate:
         - 临时安排的一轮 → 只给稳定自述和已经发生的事；
         - 其他 → 去掉临时待办分句后的原话（没有待办分句时原样返回）。
         """
+        if self.unattended:
+            self.records.append(GateRecord(tool=source, allowed=False, reason="无人值守不写长期记忆"))
+            return None
         intent = classify_turn(text) if self.intent is None else self.intent
         if intent.negated:
             parts: list[str] = []

@@ -90,8 +90,11 @@ class BaseChannel(ABC):
 
     def send_approval(self, chat_id: str, text: str, token: str) -> str | None:
         """发一条审批请求；交互式平台覆盖为带按钮，默认退化为文本指令。"""
-        return self.send_text(
-            chat_id, f"{text}\n\n回复「允许」或「拒绝」（超时未回复按拒绝处理）")
+        code = str(token or "")[:6].upper()
+        hint = ("（超时未回复按拒绝处理）"
+                if code and f"短码：{code}" in str(text or "")
+                else f"\n\n请回复「允许 {code}」或「拒绝 {code}」（超时未回复按拒绝处理）")
+        return self.send_text(chat_id, f"{text}{hint}")
 
     def edit_text(self, chat_id: str, message_id: str, text: str) -> bool:
         """编辑已发消息（用于把审批按钮消息更新为已处理）；不支持返回 False。"""

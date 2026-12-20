@@ -1,7 +1,7 @@
 """消息通道宿主：把 IM 消息接进 YoAi 的独立会话。
 
 - 每个聊天绑定一个专用会话；同一聊天串行处理、不同聊天可并行；
-- 审批/澄清路由到对应 IM 聊天（内联按钮或文字「允许/拒绝」），超时按拒绝/无人回答处理；
+- 审批/澄清路由到对应 IM 聊天（内联按钮或带短码的文字回复「允许 AB12CD」），超时按拒绝/无人回答处理；
 - 桌面端任务的关键节点（完成/失败/需审批）可推送到已启用的推送通道；
 - 未授权用户一律拒绝并回复自己的用户 ID，方便加入白名单（fail closed）；
 - 通道会话的权限固定为 smart（只读自动放行，其余走审批），不跟随桌面档位。
@@ -33,12 +33,20 @@ from yoai.channels.store import ChannelStore
 
 PROTOCOL_VERSION = 1
 APPROVAL_TIMEOUT_S = 600.0
+#: 文字回复审批必须带消息里的 6 位短码（只认按钮或「允许 AB12CD」），
+#: 避免群聊里随口一句「可以/ok」误批最新的待审批请求。
+APPROVAL_CODE_LEN = 6
+_APPROVAL_REPLY_RE = re.compile(
+    r"^\s*(允许|批准|approve|yes|拒绝|驳回|deny|reject|no)\s+([0-9a-fA-F]{6})\s*$",
+    re.IGNORECASE,
+)
 CLARIFY_TIMEOUT_S = 600.0
 CLARIFY_TIMEOUT_REPLY = "（没有人能回答这个问题。请按最合理的假设继续，并在结果里说明你做了哪些假设。）"
 MAX_CHAT_QUEUE = 5
 MAX_BINDINGS = 100
-APPROVE_WORDS = frozenset({"允许", "同意", "批准", "可以", "allow", "yes", "y", "ok"})
-DENY_WORDS = frozenset({"拒绝", "不同意", "不行", "取消", "deny", "no", "n"})
+#: 文字审批必须带短码；不带短码的「可以/ok」一律不当作批准。
+APPROVE_WORDS = frozenset({"允许", "批准", "approve", "yes"})
+DENY_WORDS = frozenset({"拒绝", "驳回", "deny", "reject", "no"})
 HELP_TEXT = (
     "YoAi 消息通道可用指令：\n"
     "/task 任务内容  让 YoAi 立即执行一个任务\n"
@@ -623,20 +631,33 @@ class ChannelHost:
             return
         key = f"{platform}:{msg.chat_id}"
 
-        # 有待审批：文字「允许/拒绝」也能处理
+        # 有待审批：只认按钮或带短码的文字回复（「允许 AB12CD」/「拒绝 AB12CD」）
         pending_tokens = [t for t in self._pending_by_chat.get(key, [])
                           if t in self._pending_approvals]
         if pending_tokens and not text.startswith("/"):
-            low = text.strip().lower()
-            if low in APPROVE_WORDS or low in DENY_WORDS:
-                token = pending_tokens[-1]
-                fut = self._pending_approvals.get(token)
-                if fut is not None and not fut.done():
-                    fut.set_result(low in APPROVE_WORDS)
+            match = _APPROVAL_REPLY_RE.match(text.strip())
+            codes = [f"{t[:APPROVAL_CODE_LEN].upper()}" for t in pending_tokens]
+            if match:
+                word, code = match.group(1).lower(), match.group(2).upper()
+                token = next(
+                    (t for t in pending_tokens
+                     if t[:APPROVAL_CODE_LEN].upper() == code),
+                    None,
+                )
+                if token is not None:
+                    fut = self._pending_approvals.get(token)
+                    if fut is not None and not fut.done():
+                        fut.set_result(word in APPROVE_WORDS)
+                    return
+                await self._send_plain(
+                    ch, msg.chat_id,
+                    f"审批短码 {code} 不匹配当前待审批（{', '.join(codes)}）；"
+                    "请点消息上的按钮，或回复「允许 短码」/「拒绝 短码」。")
                 return
             await self._send_plain(
                 ch, msg.chat_id,
-                "当前有待确认的审批：请点消息上的按钮，或回复「允许」/「拒绝」；发送 /stop 可取消任务。")
+                "当前有待确认的审批（短码：" + ", ".join(codes) + "）：请点消息上的按钮，"
+                "或回复「允许 短码」/「拒绝 短码」；发送 /stop 可取消任务。")
             return
 
         # 有待回答的澄清问题：下一条消息就是回答
@@ -1169,6 +1190,8 @@ class ChannelHost:
         if question:
             text += f"\n说明：{question[:300]}"
         token = uuid.uuid4().hex[:16]
+        code = token[:APPROVAL_CODE_LEN].upper()
+        text += f"\n短码：{code}\n请点下方按钮，或回复「允许 {code}」/「拒绝 {code}」"
         fut: asyncio.Future = loop.create_future()
         self._pending_approvals[token] = fut
         meta: dict[str, Any] = {

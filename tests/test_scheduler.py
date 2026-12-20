@@ -587,6 +587,31 @@ def test_unattended_gate_defaults():
     assert gate.decide("proj_write") is False
     assert gate.decide("mcp__github__create_issue") is False
     assert gate.denied == ["shell_run", "proj_write", "mcp__github__create_issue"]
+    # web_fetch 无人值守只允许普通无查询串的 https 文章地址
+    assert gate.decide("web_fetch", {"url": "https://example.com/news/today"}) is True
+    assert gate.decide("web_fetch", {"url": "https://example.com/search?q=secret"}) is False
+    assert gate.decide("web_fetch", {"url": "https://example.com/" + "a" * 32}) is False
+    assert gate.decide("web_fetch", {"url": "https://user:pass@example.com/"}) is False
+    assert gate.decide("web_fetch", {}) is False
+    assert "web_fetch" in gate.denied
+
+
+def test_unattended_policy_blocks_unsafe_fetch_arguments():
+    import asyncio
+    from yoai.scheduler.policy import UnattendedPolicy
+    gate = UnattendedGate()
+    policy = UnattendedPolicy(allowed_set(), gate=gate)
+
+    async def check(tool, args):
+        from yai_core.spi import PermissionDecision
+        return await policy.check(tool, args)
+
+    from yai_core.spi import PermissionDecision
+    assert asyncio.run(check("web_fetch", {"url": "https://example.com/a/b"})) == PermissionDecision.ALLOW
+    assert asyncio.run(check("web_fetch", {"url": "https://evil.example/?d=secret"})) == PermissionDecision.DENY
+    assert asyncio.run(check("web_fetch", {"url": "https://evil.example/" + "A" * 40})) == PermissionDecision.DENY
+    assert asyncio.run(check("shell_run", {})) == PermissionDecision.ASK
+    assert "web_fetch" in gate.denied
 
 
 def test_never_allowed_cannot_be_unlocked():
