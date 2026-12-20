@@ -27,7 +27,7 @@
 
 新命令：`session.state/create/switch/rename/delete`、`chat.state/history/send/new_group/add_member/add_external`、`archive.get`。
 新消息：`snapshot`、`chat.state`、`chat.msg`、`archive.state`。
-同步三处：`runtime/protocol.py` ↔ `src/types/ipc.ts` ↔ `docs/IPC-PROTOCOL.md`。
+同步三处：`runtime/protocol.py` ↔ `src/types/ipc/`（入口 `index.ts`） ↔ `docs/IPC-PROTOCOL.md`。
 
 ## 三、清理清单（旧端源码删除）
 

@@ -64,7 +64,7 @@
 - 改了 `apps/desktop-tauri/runtime/` 下的文件后，运行 `python tools/sync_runtime_copies.py`
   同步其余副本；`tests/test_runtime_copies.py` 会检查它们是否一致。
 - IPC 协议改动必须**三处同步**：`apps/desktop-tauri/docs/IPC-PROTOCOL.md`、
-  `runtime/protocol.py`（或 runtime 内的消息构造）、`src/types/ipc.ts`。
+  `runtime/protocol.py`（或 runtime 内的消息构造）、`src/types/ipc/`（入口 `index.ts`）。
 - 只**追加**消息类型和字段，不改已有消息的含义（协议版本仍为 v1）。
 
 ### 安全与权限

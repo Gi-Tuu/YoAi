@@ -1,28 +1,14 @@
-import {ChatReview} from "./components/MemoryReview";
 import {correctionIntent} from "./components/memoryMatching";
-import {createPortal as mountReview} from "react-dom";
 import { ProjectSpace } from "./components/ProjectSpace";
-import { PaperGate } from "./components/AttachmentPaper";
-import { ChatAtlas } from "./components/ChatAtlas";
-import { Approval } from "./components/Approval";
 import { Palette, focusMessage, type Action as SearchAction } from "./components/Palette";
-import { Welcome } from "./components/Welcome";
 import { useToasts } from "./components/Notice";
-import { Glyph, QueueContext, type QueueAction, flyPaper } from "./components/Queue";
+import { QueueContext, type QueueAction, flyPaper } from "./components/Queue";
 import { usePagePulse, type PageId } from "./components/PagePulse";
-import { FinalAnswer } from "./components/FinalAnswer";
-import { OrbitScroll } from "./components/OrbitScroll";
-import { WorkScene } from "./components/ChatDetails";
 import { isWorkspace, savedPins, pinKey, type Destination } from "./lib/sidebar";
-import { SettingsGear, SettingsPage } from "./components/SettingsPage";
 import { UpdateScene,useArrival } from "./components/UpdateScene";
-import { UpdateBanner } from "./components/UpdateBanner";
 import { useUpdater } from "./lib/useUpdater";
 import { readAutoCheckUpdate, writeAutoCheckUpdate } from "./lib/updater";
 import { prepareFlight } from "./lib/letterFlight";
-import dayLogo from "./assets/yoai-day.png";
-import nightLogo from "./assets/yoai-night.png";
-import { Landscape } from "./components/Landscape";
 /** YoAi 下一代桌面工作台（Tauri + React）。
  *  完整对齐旧 PySide6 端能力：会话管理（切换/新建/重命名/删除）、
  *  个人事实/长期目标/本轮记忆侧栏、错误可见（部分失败）、
@@ -34,15 +20,11 @@ import type { DragEvent as ReactDragEvent } from "react";
 import { flushSync } from "react-dom";
 import { ipc } from "./lib/ipc";
 import { CONVERSATION_DRAG_MIME, hasDroppableText, readDroppedText } from "./lib/dropText";
-import { useTaskStream, type RunState } from "./hooks/useTaskStream";
-import { ProcessPanel, formatDuration } from "./components/ProcessPanel";
-import { ComposerEditor, type ComposerEditorHandle } from "./components/ComposerEditor";
+import { useTaskStream } from "./hooks/useTaskStream";
 import { MiniComposer } from "./components/MiniComposer";
-import { Markdown } from "./components/Markdown";
+import type { ComposerEditorHandle } from "./components/ComposerEditor";
 import { usePanelHost,fileMime,takeWorkFile } from "./lib/panels";
-import { ToolDock } from "./components/ToolDock";
-import { ProjectPanel, Shortcuts } from "./components/ProjectPanel";
-import { DeliveryContext, FileGroup, type Delivery } from "./components/FileChanges";
+import { DeliveryContext, type Delivery } from "./components/FileChanges";
 import { shrinkWindow, restoreWindow } from "./lib/capsuleWindow";
 import { Capsule } from "./components/Capsule";
 import { WindowControls } from "./components/WindowControls";
@@ -51,262 +33,24 @@ import { CommsPage } from "./components/CommsPage";
 import { GalaxyPage } from "./components/GalaxyPage";
 import { SchedulerPage } from "./components/SchedulerPage";
 import { BusinessPage } from "./components/BusinessPage";
+import { SettingsPage } from "./components/SettingsPage";
 import { useMemoryFlight } from "./components/memoryFlight";
-import { GoalHint } from "./components/JourneyLog";
 import { GoalsPage } from "./components/GoalsPage";
 import { KnowledgePage } from "./components/KnowledgePage";
-import { InterruptedBanner } from "./components/InterruptedBanner";
 import { ModalConfirm, ModalInput } from "./components/Dialog";
-import { MessageActions } from "./components/MessageActions";
-import { SendStopControls } from "./components/SendStopControls";
 import { matchSlashCommands } from "./lib/commands";
 import { ShareStudio } from "./components/ShareStudio";
 import type { Entry } from "./lib/folio";
 import { open as openFile } from "@tauri-apps/plugin-dialog";
-import type { AttachmentInfo, CheckpointItem, InterruptedTurn, ModelFingerprintEventMsg, RuntimeMsg, SnapshotMsg, ThinkingRecord, PermissionLevel } from "./types/ipc";
-
+import type { AttachmentInfo, CheckpointItem, InterruptedTurn, ModelFingerprintEventMsg, RuntimeMsg, SnapshotMsg, PermissionLevel } from "./types/ipc";
+import { AppSidebar } from "./app/AppSidebar";
+import { ComposerPanel } from "./app/ComposerPanel";
+import { ChatLayout } from "./app/ChatLayout";
+import { HORIZON_STARS } from "./app/chrome";
+import { useTheme } from "./app/useTheme";
+import { loadPendingQueue, savePendingQueue, type QueuedMessage } from "./app/pendingQueue";
 const newId = (p: string) => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
-const messageClock = new Intl.DateTimeFormat("zh-CN", {
-  month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
-});
-
-/** 左侧底栏的星点：分层抖动撒点，避免模运算排成一条斜线。 */
-const HORIZON_STARS = (() => {
-  let seed = 0x5eed1234;
-  const next = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
-  const cols = 5, rows = 5;
-  const cells: [number, number][] = [];
-  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) cells.push([c, r]);
-  for (let i = cells.length - 1; i > 0; i--) {
-    const j = Math.floor(next() * (i + 1));
-    [cells[i], cells[j]] = [cells[j]!, cells[i]!];
-  }
-  return cells.slice(0, 23).map(([c, r]) => ({
-    left: `${((c + 0.08 + next() * 0.84) / cols * 100).toFixed(2)}%`,
-    top: `${((0.03 + (r + 0.08 + next() * 0.84) / rows * 0.6) * 100).toFixed(2)}%`,
-    animationDelay: `${(-next() * 42).toFixed(2)}s`,
-  }));
-})();
-
-function SidebarClock() {
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const tick = () => setNow(new Date());
-    const timer = window.setInterval(tick, 1000);
-    document.addEventListener("visibilitychange", tick);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", tick);
-    };
-  }, []);
-  const time = now.toTimeString().slice(0, 8);
-  return <time className="sidebar-clock" dateTime={time} title={now.toLocaleDateString("zh-CN")}>
-    {time.slice(0, 5)}<small>{time.slice(5)}</small>
-  </time>;
-}
-
-function MessageTime({ at }: { at?: string | number }) {
-  if (at === undefined) return null;
-  const date = new Date(at);
-  if (!Number.isFinite(date.getTime())) return null;
-  return <time className="run-time" dateTime={date.toISOString()}
-               title={date.toLocaleString("zh-CN")}>{messageClock.format(date)}</time>;
-}
-
-function UserMessage({ text, at, idx, onCopy, onShare, onEdit, onRetract, onFeedback }: {
-  text: string; at?: string | number; idx?: number;
-  onCopy: (text: string) => void; onShare: (text: string) => void;
-  onEdit?: (index: number, text: string) => void;
-  onRetract?: (index: number) => void;
-  onFeedback: (kind: string, text: string) => void;
-}) {
-  return <div className="user-turn" data-history={idx}>
-    <MessageTime at={at} />
-    <div className="user-msg">{text}</div>
-    <MessageActions idx={idx} role="user" onCopy={() => onCopy(text)} onShare={() => onShare(text)}
-      onEdit={onEdit ? () => onEdit(idx ?? -1, text) : undefined}
-      onRetract={onRetract && idx !== undefined ? () => onRetract(idx) : undefined}
-      onFeedback={(kind) => onFeedback(kind, text)} />
-  </div>;
-}
-
-/** 旧端 _clean_final_text 已在 runtime 完成；这里只兜底空文本。 */
-/** 从持久化记录里匹配本轮：优先按提问文本，再按完成时间取最接近的一条。 */
-function findThinkingRecord(log: ThinkingRecord[] | undefined, input?: string, at?: string) {
-  const needle = input?.trim();
-  if (!needle || !log?.length) return undefined;
-  const matches = log.filter(t => t.input && t.input.trim() === needle);
-  if (!matches.length) return undefined;
-  const target = at ? Date.parse(at) : NaN;
-  if (Number.isFinite(target)) {
-    let best = matches[matches.length - 1];
-    let diff = Infinity;
-    for (const row of matches) {
-      const ts = Date.parse(row.at);
-      if (!Number.isFinite(ts)) continue;
-      const gap = Math.abs(ts - target);
-      if (gap < diff) { diff = gap; best = row; }
-    }
-    return best;
-  }
-  return matches[matches.length - 1];
-}
-
-/** 历史消息：带可展开的 thinking 和用时（从 YoAi 侧持久化记录取回）。 */
-function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate, onCopy, onShare, onRegenerate, onFeedback }: {
-  text: string; thinking?: ThinkingRecord; durationMs?: number; at?: string; idx?: number; canRegenerate?: boolean;
-  onCopy: (text: string) => void; onShare: (text: string) => void;
-  onRegenerate: (index: number, text: string) => void;
-  onFeedback: (kind: string, text: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <article className="chat-run history-run" data-history={idx}>
-      <header className="run-head"><span className="who">YoAi</span><MessageTime at={at} /></header>
-      {(durationMs != null || thinking?.text?.trim()) && (
-        <div className="history-think">
-          <div className="process-head">
-            {durationMs != null && (
-              <span className="process-toggle">用时 {formatDuration(durationMs)} ›</span>
-            )}
-            {thinking?.text?.trim() && (
-              <button type="button" className="think-link" onClick={() => setOpen((v) => !v)}>
-                {open ? "▾ 收起思考过程" : `▸ 查看思考过程（${thinking.text.length} 字）`}
-              </button>
-            )}
-          </div>
-          {open && thinking?.text?.trim() && <div className="think-block">[思考] {thinking.text}</div>}
-        </div>
-      )}
-      <div className="final-answer"><Markdown text={text} /></div>
-      <MessageActions idx={idx} role="assistant" onCopy={() => onCopy(text)} onShare={() => onShare(text)}
-        onRegenerate={idx === undefined || !canRegenerate ? undefined : () => onRegenerate(idx, text)}
-        onFeedback={(kind) => onFeedback(kind, text)} />
-    </article>
-  );
-}
-
-function ChatRun({ assistantIndex,run, revealing, finish, follow, canRegenerate, onApproval, onCopy, onShare, onRegenerate, onFeedback }: {
-  assistantIndex?:number;run: RunState; revealing: boolean; finish: () => void; follow: () => void; canRegenerate?: boolean; onApproval: (runId: string, allow: boolean, seq:number) => void;
-  onCopy: (text: string) => void; onShare: (text: string) => void;
-  onRegenerate: (index: number, text: string) => void;
-  onFeedback: (kind: string, text: string) => void;
-}) {
-  // 静默失败修复（对齐旧端 _task_had_error）：报错后的"完成"必须标出来
-  const hadError = run.events.some((e) =>
-    e.name === "error" || e.name === "permission_denied" || e.name === "budget_exceeded");
-  const stateText = run.state === "done" && hadError ? "部分失败"
-    : run.state === "queued" ? "排队中" : run.state;
-
-  return (
-    <article data-memory-run={run.runId} className="chat-run" data-history={run.historyIndex==null?undefined:assistantIndex}>
-      <header className="run-head">
-        <span className="who">YoAi</span>
-        <span className="state" data-state={hadError && run.state === "done" ? "failed" : run.state}>
-          {stateText}
-        </span>
-        <MessageTime at={run.endedAt ?? run.startedAt} />
-        {run.evidenceRecorded && (
-          <span className="evidence-mark" title={`本轮已计入证据（${run.evidenceId}）`}>证据✓</span>
-        )}
-      </header>
-
-      {run.state === "queued"
-        ? <div className="queued-wait">排队中，等上一条完成后自动发送</div>
-        : <ProcessPanel key={run.runId} events={run.events} thinking={run.thinking} awaiting={!!run.approval}
-                        live={run.endedAt == null && !run.finalText}
-                        elapsed={run.endedAt == null ? undefined : run.endedAt - run.startedAt} />}
-
-      {/* 产物（新建文件）与文件改动（+X/-Y，可开展行级 diff）*/}
-      <FileGroup records={run.fileChanges} />
-
-      {/* 错误必须进正文（旧端静默失败修复语义） */}
-      {run.events.filter((e) => e.name === "error" || e.name === "permission_denied" || e.name === "budget_exceeded")
-        .map((e) => (
-          <div key={`err-${e.seq}`} className="run-error">
-            ⚠️ {String(e.data.error ?? e.data.reason ?? e.data.message ?? "执行出错")}
-          </div>
-        ))}
-
-      {/* 多模型编排：自动故障转移时在对话里直接给出提示 */}
-      {run.events.filter((e) => e.name === "model_failover").map((e) => {
-        const d = e.data;
-        const role = String(d.role_label ?? "主对话");
-        const from = String(d.from_name ?? d.from_id ?? "主供应商");
-        const to = String(d.to_name ?? d.to_id ?? "备用供应商");
-        const reason = String(d.reason ?? d.status ?? "");
-        return (
-          <div key={`failover-${e.seq}`} className="run-failover" role="status">
-            ↪ {role}：{from} 调用失败，已自动切到 {to}{reason ? `（${reason}）` : ""}
-          </div>
-        );
-      })}
-
-      {run.finalText && <FinalAnswer text={run.finalText} revealing={revealing} finish={finish} follow={follow} />}
-      {!revealing && run.finalText && (
-        <MessageActions idx={assistantIndex} role="assistant" onCopy={() => onCopy(run.finalText)}
-          onShare={() => onShare(run.finalText)}
-          onRegenerate={canRegenerate ? () => onRegenerate(-1, run.input) : undefined}
-          onFeedback={(kind) => onFeedback(kind, run.input)} />
-      )}
-
-      <Approval item={run.approval} receipt={run.receipt}
-                answer={allow=>run.approval && onApproval(run.runId,allow,run.approval.seq)}/>
-    </article>
-  );
-}
-
-function useTheme() {
-  const [theme, setTheme] = useState<"light" | "dark">(
-    () => (localStorage.getItem("yoai-theme") as "light" | "dark") || "light");
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-  }, [theme]);
-  const applyTheme = useCallback((next: "light" | "dark") => {
-    document.documentElement.dataset.theme = next;
-    localStorage.setItem("yoai-theme", next);
-    setTheme(next);
-  }, []);
-  return [theme, applyTheme] as const;
-}
-
-
-interface QueuedMessage {
-  id: string;
-  text: string;
-  payload: string;
-}
-
-// 待发送队列（“排队中”气泡）落盘：崩溃/更新重启后还能接着发；最多恢复 20 条。
-const QUEUE_STORE_KEY = "yoai-pending-queue";
-const QUEUE_STORE_MAX = 20;
-
-function loadPendingQueue(): QueuedMessage[] {
-  try {
-    const raw = JSON.parse(localStorage.getItem(QUEUE_STORE_KEY) || "[]");
-    if (!Array.isArray(raw)) return [];
-    const items: QueuedMessage[] = [];
-    for (const row of raw) {
-      if (!row || typeof row !== "object") continue;
-      const rec = row as Partial<QueuedMessage>;
-      const id = String(rec.id || "");
-      const text = String(rec.text || "");
-      if (!id || !text) continue;
-      items.push({ id, text, payload: String(rec.payload || text) });
-    }
-    return items.slice(0, QUEUE_STORE_MAX);
-  } catch {
-    return [];
-  }
-}
-
-function savePendingQueue(items: QueuedMessage[]): void {
-  try {
-    if (items.length) localStorage.setItem(QUEUE_STORE_KEY, JSON.stringify(items.slice(0, QUEUE_STORE_MAX)));
-    else localStorage.removeItem(QUEUE_STORE_KEY);
-  } catch { /* 忽略存储失败 */ }
-}
 
 export default function App() {
   const [msgs, setMsgs] = useState<RuntimeMsg[]>([]);
@@ -947,7 +691,6 @@ export default function App() {
     { id: "plan" as const, label: "Plan", desc: "只读调研并产出可执行计划" },
     { id: "goal" as const, label: "Goal", desc: "目标驱动持续执行直到验收" },
   ];
-  const currentModeInfo = agentModes.find((m) => m.id === agentMode) ?? agentModes[0];
   const errIsRaw = /TypeError|transformCallback|__TAURI|Cannot read/i.test(err);
   const friendlyErr = errIsRaw ? "本地服务未连接，应用可能尚未完全启动，请稍候或重启应用。" : err;
   const modelOptions = snap?.model_options ?? [];
@@ -966,7 +709,6 @@ export default function App() {
       return !represented;
     });
   }, [runList, snap]);
-  const liveOffset=(i:number)=>history.length+runList.slice(0,i).reduce((n,r)=>n+(r.finalText&&r.state==="done"?2:1),0);
   const shareConversation = (only?:number) => {
     const rows:Entry[]=history.filter(h=>h.role==="user"||h.role==="assistant");
     for(const run of runList){
@@ -1188,38 +930,31 @@ export default function App() {
       {(updating?(settingsOpen||page!=="chat"):!!arrival)&&<div className="us-floating">
         <UpdateScene state={updating?updater.state:{phase:"latest",arrival}} motion={motion} dark={theme==="dark"}/>
       </div>}
-      <nav className="toc" aria-label="目录" {...(settingsOpen?{inert:""}:{})}>
-        <div className="toc-masthead">
-          <Landscape dark={theme === "dark"} />
-          <img className="brand-mark" src={theme === "dark" ? nightLogo : dayLogo}
-               width="48" height="48" alt="YoAi" draggable={false} />
-          <SidebarClock />
-        </div>
-
-        <div className="rail-scroll">
-          <div id="rail-list" className="rail-viewport" ref={railScrollRef}>
-          <div className="toc-body">
-          <ProjectPanel space={page==="project"?space:undefined} onSpace={(id,source)=>{
-            if(page==="project"&&id!==space)pulse("project",source);
-            setSpace(id);navigate("project",source);
-          }} onSearch={()=>find(true)} projects={snap?.projects??[]} sessions={sessions}
-            currentSessionId={snap?.current_id??""} ready={ready} busy={busy}
-            onError={setErr} onNew={(source,request)=>enterSession("new",source,request)}
-            onPick={enterSession} sessionLabel={sessionLabel}
-            onEdit={(kind,s)=>setDialog(kind==="rename"
-              ?{kind,sessionId:s.id,initial:s.name}
-              :{kind,sessionId:s.id,name:s.name})}>
-            {page!=="chat"&&<button className="rail-link" onClick={e=>navigate("chat",e.currentTarget)}>← 返回对话</button>}
-            <Shortcuts pins={pins} reorder={setPins} page={page} weak={navFlags.weak} schedulerOff={navFlags.schedulerOff}
-              offlineDemo={offlineDemo} go={(id,source)=>isWorkspace(id)?navigate(id,source):openSettings(id)}/>
-          </ProjectPanel>
-          </div>
-          </div>
-          <OrbitScroll viewport={railScrollRef} controls="rail-list" label="侧栏滚动条"/>
-        </div>
-        <SettingsGear onClick={()=>openSettings("general")} />
-        {horizon}
-      </nav>
+      <AppSidebar
+        settingsOpen={settingsOpen}
+        theme={theme}
+        railScrollRef={railScrollRef}
+        page={page}
+        space={space}
+        setSpace={setSpace}
+        pulse={pulse}
+        navigate={navigate}
+        find={find}
+        snap={snap}
+        sessions={sessions}
+        ready={ready}
+        busy={busy}
+        setErr={setErr}
+        enterSession={enterSession}
+        sessionLabel={sessionLabel}
+        setDialog={setDialog}
+        pins={pins}
+        setPins={setPins}
+        navFlags={navFlags}
+        offlineDemo={offlineDemo}
+        openSettings={openSettings}
+        horizon={horizon}
+      />
 
       <div className="main-col" {...(settingsOpen?{inert:""}:{})}>
         <div className="window-drag-strip" data-tauri-drag-region aria-hidden="true" />
@@ -1253,262 +988,105 @@ export default function App() {
         {page === "chat" && (
           <DeliveryContext.Provider value={{view:delivery,choose,revert}}>
           <QueueContext.Provider value={{...queueView,act:queueAction,slot:queueSlot}}>
-          <main className="chat-layout">
-            <div className="chat-col">
-              <ChatAtlas viewport={chatScrollRef} session={snap?.current_id??""} history={snap?.history}
-                         dark={theme==="dark"} motion={motion} enabled={!settingsOpen&&!finding} onError={setErr}>
-              <div id="chat-log" className="chat-scroll" ref={chatScrollRef} onScroll={onChatScroll}
-                   onDragStart={onChatDragStart}>
-                <div className="chat-content">
-                {/* 历史消息（当前会话持久化历史） */}
-                {history.map((h, i, arr) => {
-                  const latest = !runList.length && h === lastUser && h.idx !== undefined;
-                  if (h.role === "user") return <UserMessage key={`h${i}`} text={h.text} at={h.at}
-                    idx={h.idx} onCopy={copyText} onShare={()=>shareConversation(i)}
-                    onEdit={latest ? startEdit : undefined} onRetract={latest ? retract : undefined} onFeedback={recordFeedback} />;
-                  // 对齐 thinking：找最近一条用户提问匹配该记录的 input
-                  const prevUser = [...arr.slice(0, i)].reverse().find((m) => m.role === "user");
-                  const think = findThinkingRecord(snap?.thinking_log, prevUser?.text, h.at);
-                  return <HistoryRun key={`h${i}`} text={h.text} thinking={think} durationMs={think?.duration_ms} at={h.at}
-                    idx={h.idx} canRegenerate={!runList.length && i === lastAssistantIdx}
-                    onCopy={copyText} onShare={()=>shareConversation(i)} onRegenerate={regenerate}
-                    onFeedback={recordFeedback} />;
-                })}
-                <Welcome key={snap?.current_id} active={!runList.length && !snap?.history?.length}
-                         dark={theme==="dark"} motion={motion}>
-                    <div className="empty-examples">
-                      {["查看你记住的关于我的事", "列出已有的定时任务", "帮我搜索一下今天值得关注的新闻"].map((example) => (
-                        <button key={example} type="button" disabled={!ready}
-                                onClick={() => { composerRef.current?.setTextAndFocus(example); }}>
-                          {example}
-                        </button>
-                      ))}
-                    </div>
-                    {sessions.filter((s) => s.id !== snap?.current_id).length > 0 && (
-                      <div className="empty-recent">
-                        <span className="empty-recent-hint">最近会话</span>
-                        {sessions.filter((s) => s.id !== snap?.current_id).slice(0, 3).map((session) => (
-                          <button key={session.id} type="button" disabled={!ready || busy || page !== "chat"}
-                                  onClick={() => enterSession(session.id)}>
-                            {session.project_id && `〔${projectName(session.project_id) ?? "项目未关联"}〕`}
-                            {sessionLabel(session)}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                </Welcome>
-                {!!archived.length&&<details className="delivery-history">
-                  <summary>会话文件 · {archived.length} 组</summary>
-                  {archived.map(([id,records])=><FileGroup key={id} records={records}/>)}
-                </details>}
-                {runList.map((run, ri) => (
-                  <div key={run.runId} data-turn={run.runId}>
-                    <UserMessage text={run.input} at={run.startedAt} idx={run.historyIndex}
-                      onCopy={copyText} onShare={()=>shareConversation(liveOffset(ri))}
-                      onEdit={run === runList[runList.length - 1] && !working && run.historyIndex !== undefined ? startEdit : undefined}
-                      onRetract={run === runList[runList.length - 1] && !working ? retract : undefined}
-                      onFeedback={recordFeedback} />
-                    <ChatRun assistantIndex={run.historyIndex==null?undefined:assistantByUser.get(run.historyIndex)} run={run} revealing={motion && run.runId === revealId}
-                             finish={finishReveal} follow={scrollToBottom}
-                             canRegenerate={ri === runList.length - 1}
-                             onCopy={copyText} onShare={text=>run.state==="done"?shareConversation(liveOffset(ri)+1):setSharing({rows:[{role:"assistant",text}]})} onRegenerate={regenerate}
-                             onFeedback={recordFeedback}
-                             onApproval={answerApproval} />
-                    {snap&&ri===runList.length-1&&!working&&run.state==="done"&&run.finalText&&
-                      !run.events.some(e=>["error","permission_denied","budget_exceeded"].includes(e.name))&&
-                      <GoalHint snap={snap} input={run.input} reply={run.finalText} run={run.runId} files={run.fileChanges} dark={theme==="dark"} motion={motion}/>}
-                  </div>
-                ))}
-                </div>
-              </div>
-              </ChatAtlas>
-
-              <InterruptedBanner
-                items={interrupted}
-                checkpoints={checkpoints}
-                currentSessionId={snap?.current_id ?? ""}
-                busy={!ready || runList.some((run) => run.state === "running" || run.state === "queued")}
-                link={link} motion={motion} onResend={recover}
-                onResume={recover}
-                onSwitch={sid => enterSession(sid)}
-                onDismiss={(runId) => { void ipc.dismissInterrupted(runId).catch((e) => setErr(String(e))); }}
-                onDismissCheckpoint={(id) => { void ipc.dismissCheckpoint(id).catch((e) => setErr(String(e))); }}
+          <ChatLayout
+            chatScrollRef={chatScrollRef}
+            composerRef={composerRef}
+            snap={snap}
+            theme={theme}
+            motion={motion}
+            settingsOpen={settingsOpen}
+            finding={finding}
+            ready={ready}
+            busy={busy}
+            page={page}
+            working={working}
+            revealId={revealId}
+            link={link}
+            interrupted={interrupted}
+            checkpoints={checkpoints}
+            offlineDemo={offlineDemo}
+            updating={updating}
+            fixing={fixing}
+            input={input}
+            toasts={toasts}
+            bypassFix={bypassFix}
+            history={history}
+            lastUser={lastUser}
+            lastAssistantIdx={lastAssistantIdx}
+            assistantByUser={assistantByUser}
+            archived={archived}
+            sessions={sessions}
+            runs={runs}
+            runList={runList}
+            updater={updater}
+            onChatScroll={onChatScroll}
+            onChatDragStart={onChatDragStart}
+            copyText={copyText}
+            shareConversation={shareConversation}
+            startEdit={startEdit}
+            retract={retract}
+            recordFeedback={recordFeedback}
+            regenerate={regenerate}
+            finishReveal={finishReveal}
+            scrollToBottom={scrollToBottom}
+            answerApproval={answerApproval}
+            enterSession={enterSession}
+            navigate={navigate}
+            focusGoal={focusGoal}
+            runTerminalCommand={runTerminalCommand}
+            projectName={projectName}
+            sessionLabel={sessionLabel}
+            recover={recover}
+            setErr={setErr}
+            setSharing={setSharing}
+            setInput={setInput}
+            setToast={setToast}
+            setFixing={setFixing}
+          >
+              <ComposerPanel
+                motion={motion}
+                working={working}
+                revealId={revealId}
+                theme={theme}
+                busy={busy}
+                ready={ready}
+                fileTransfers={fileTransfers}
+                input={input}
+                dropActive={composerDropActive}
+                fileHover={fileHover}
+                readingFile={readingFile}
+                queueBurst={queueBurst}
+                percent={percent}
+                contextLabel={contextLabel}
+                contextBarRef={contextBarRef}
+                modelMenuOpen={modelMenuOpen}
+                setModelMenuOpen={setModelMenuOpen}
+                modelOptions={modelOptions}
+                snap={snap}
+                agentMode={agentMode}
+                agentModes={agentModes}
+                permission={permission}
+                composerRef={composerRef}
+                attachments={attachmentsRef.current}
+                commandMatches={commandMatches}
+                commandTabPulling={commandTabPulling}
+                commandPulse={commandPulse}
+                setQueueSlot={setQueueSlot}
+                showJumpBottom={showJumpBottom}
+                setErr={setErr}
+                onDragOver={onComposerDragOver}
+                onDragLeave={onComposerDragLeave}
+                onDrop={onComposerDrop}
+                onPickAttachment={pickAttachment}
+                onShareConversation={() => shareConversation()}
+                onOpenCommandPalette={openCommandPalette}
+                onComposerChange={onComposerChange}
+                onFiles={addFiles}
+                onSend={send}
+                onCancel={cancel}
+                onScrollToBottom={scrollToBottom}
               />
-              {(!updating||!settingsOpen)&&<UpdateBanner dark={theme==="dark"} motion={motion}
-                state={updater.state}
-                onInstall={() => { void updater.installUpdate(); }}
-                onDismiss={updater.dismissUpdate}
-                onSkip={updater.skipVersion}
-              />}
-              {offlineDemo && (
-                <div className="offline-demo-banner" role="status" aria-label="模型配置提示">
-                  <strong>离线演示模式</strong>
-                  <span>当前未配置真实模型网关，回复由本地演示模型生成，不代表真实 AI 能力。请参照 .env.example 配置你自己的网关。</span>
-                </div>
-              )}
-              {toasts}
-              {fixing&&mountReview(<ChatReview text={fixing} project={sessions.find(s=>s.id===snap?.current_id)?.project_id}
-                dark={theme==="dark"} motion={motion} close={()=>{
-                  bypassFix.current=fixing;setFixing("");setToast("内容已保留，再次发送将作为普通对话。")
-                }} done={()=>{
-                  if(input.trim()===fixing){composerRef.current?.clear();setInput("")}
-                  setFixing("");setToast("已纠正记忆，未向模型发送。")
-                }}/>,document.body)}
-              <div className={`composer${composerDropActive ? " drop-target" : ""}`}
-                   onDragOver={onComposerDragOver}
-                   onDragLeave={onComposerDragLeave}
-                   onDrop={onComposerDrop}>
-                {motion && <WorkScene working={working || !!revealId} dark={theme === "dark"} />}
-                <div className="composer-top-row">
-                  <div className="composer-tabs" role="group" aria-label="输入区工具">
-                    <button type="button" className="composer-tab" title="添加附件"
-                            onClick={() => void pickAttachment()} aria-label="＋ 附件"><Glyph name="attachment"/><span>＋ 附件</span></button>
-                    <button type="button" className="composer-tab" title="导出当前会话"
-                            onClick={()=>shareConversation()} aria-label="分享会话"><Glyph name="share"/><span>分享会话</span></button>
-                    <button type="button" className={`composer-tab${commandTabPulling ? " is-pulling" : ""}`}
-                            title="斜杠指令（也可直接在输入框打 /）"
-                            aria-expanded={commandMatches.length>0} onClick={openCommandPalette} aria-label="指令 /"><Glyph name="command"/><span>指令 /</span></button>
-                  </div>
-                  <div className="queue-slot" ref={setQueueSlot} />
-                </div>
-                <PaperGate drag={composerDropActive&&fileHover} reading={readingFile}/>
-                {composerDropActive && !fileHover && (
-                  <div className="composer-drop-hint" role="status">松开放入输入框</div>
-                )}
-                <div className="composer-field">
-                  <div className="context-anchor">
-                    <div className="context-shell" data-open={modelMenuOpen}>
-                      <button ref={contextBarRef} type="button" className="context-bar"
-                              aria-label={`上下文 ${percent}%，选择模型`}
-                              aria-haspopup="dialog" aria-controls="model-panel" aria-expanded={modelMenuOpen}
-                              title={`${contextLabel} · ${snap?.model ?? "模型"} · 点击选择模型`}
-                              onClick={() => setModelMenuOpen((open) => !open)}>
-                        <span className="context-bar-fill" style={{ height: percent + "%" }} />
-                      </button>
-                      <div id="model-panel" aria-hidden={!modelMenuOpen} className="model-popover" role="dialog" aria-label="选择模型">
-                        <div className="model-popover-head">
-                          <strong>选择模型</strong>
-                          <span className="context-pct" title={contextLabel}>{usage ? `${percent}%` : "—"}</span>
-                        </div>
-                        <div className="model-popover-list">
-                          {modelOptions.length > 0 ? modelOptions.map((model) => {
-                            const selected = snap?.model_id === model.id;
-                            return (
-                              <button key={model.id} type="button" className="model-option"
-                                      aria-pressed={selected} disabled={!ready || busy}
-                                      onClick={() => {
-                                        setErr("");
-                                        setModelMenuOpen(false);
-                                        void ipc.send({ v: 1, type: "model.select", model_id: model.id })
-                                          .catch((error) => setErr(String(error)));
-                                      }}>
-                                <span>{model.label}</span>
-                                {selected && <span className="model-option-mark" aria-hidden="true">✓</span>}
-                              </button>
-                            );
-                          }) : (
-                            <div className="model-popover-empty" title={`当前模型：${snap?.model ?? "未连接"}`}>
-                              {snap?.model ?? (ready ? "未配置模型" : "未连接")}
-                            </div>
-                          )}
-                        </div>
-                        <div className="model-popover-settings">
-                          <label className="perm-control mode-control" title={currentModeInfo?.desc ?? ""}>
-                            <span>模式</span>
-                            <select value={agentMode}
-                                    data-mode={agentMode}
-                                    aria-label="工作模式"
-                                    disabled={!ready || busy}
-                                    onChange={(e) => {
-                                      setErr("");
-                                      void ipc.send({ v: 1, type: "session.set_mode", mode: e.target.value as typeof agentMode })
-                                        .catch((error) => setErr(String(error)));
-                                    }}>
-                              {agentModes.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-                            </select>
-                          </label>
-                          <label className="perm-control" title={permission.description}>
-                            <span>权限</span>
-                            <select value={permission.level}
-                                    aria-label="权限"
-                                    data-level={permission.level}
-                                    onChange={(e) => {
-                                      const level = e.target.value as PermissionLevel;
-                                      void ipc.setPermission(level).catch((err) => setErr(String(err)));
-                                    }}>
-                              <option value="readonly">只读访问</option>
-                              <option value="full">允许完全访问</option>
-                              <option value="smart">智能访问</option>
-                              <option value="manual">手批访问</option>
-                            </select>
-                          </label>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                  {commandMatches.length > 0 && (
-                    <div className="command-palette" role="listbox" aria-label="斜杠指令" key={`cmd-${commandPulse}`}>
-                      {commandMatches.map((c) => (
-                        <button key={c.name} type="button" role="option" aria-selected={false}
-                                className="command-item"
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={() => {
-                                  composerRef.current?.setTextAndFocus(`/${c.name}${c.takesArg ? " " : ""}`);
-                                }}>
-                          <code>{c.usage}</code><span>{c.desc}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  <ComposerEditor onFiles={addFiles} ref={composerRef} attachments={attachmentsRef.current}
-                                  empty={!input}
-                                  text={input}
-                                  placeholder="输入任务或/指令"
-                                  onChange={onComposerChange}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Tab" && commandMatches.length > 0) {
-                                      e.preventDefault();
-                                      const first = commandMatches[0]!;
-                                      composerRef.current?.setTextAndFocus(`/${first.name}${first.takesArg ? " " : ""}`);
-                                      return;
-                                    }
-                                    if (e.key === "Enter" && e.nativeEvent.isComposing) return;
-                                    if (e.key === "Enter" && !e.shiftKey) {
-                                      e.preventDefault();
-                                      send();
-                                    } else if (e.key === "Enter" && e.shiftKey) {
-                                      e.preventDefault();
-                                      composerRef.current?.insertText("\n");
-                                    } else if (e.key === "Escape" && input.startsWith("/")) {
-                                      e.preventDefault();
-                                      composerRef.current?.setTextAndFocus("");
-                                    }
-                                  }} />
-                  <SendStopControls
-                    dark={theme === "dark"}
-                    busy={busy}
-                    canSend={ready && !fileTransfers && !!input.trim()}
-                    motion={motion}
-                    queueBurst={queueBurst}
-                    onSend={send}
-                    onStop={cancel}
-                  />
-                </div>
-                {showJumpBottom && (
-                  <button type="button" className="composer-bottom-tab" title="回到底部" aria-label="回到底部"
-                          onClick={() => scrollToBottom(true)}>
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M12 4v13m0 0l-5-5m5 5l5-5M5 21h14" fill="none" stroke="currentColor"
-                            strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="right-rail">
-              <ToolDock onGoals={id=>{navigate("goals");focusGoal(id)}} snap={snap} runs={runs} ready={ready} onRunCommand={runTerminalCommand} onError={setErr} dark={theme === "dark"} />
-            </div>
-          </main>
+          </ChatLayout>
           </QueueContext.Provider>
           </DeliveryContext.Provider>
         )}

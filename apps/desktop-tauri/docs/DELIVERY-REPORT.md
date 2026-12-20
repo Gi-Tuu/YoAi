@@ -39,7 +39,7 @@
 | `apps/desktop-tauri/src/components/{ProcessPanel,Markdown}.tsx` | 虚拟化过程面板、Markdown 渲染 |
 | `apps/desktop-tauri/src/hooks/useTaskStream.ts` | 增量状态、seq 去重、流式累积、跟随底部 |
 | `apps/desktop-tauri/src/lib/ipc.ts` | IPC 客户端（rAF 批量、去重） |
-| `apps/desktop-tauri/src/types/ipc.ts` | 协议 TypeScript 类型 |
+| `apps/desktop-tauri/src/types/ipc/` | 协议 TypeScript 类型（按协议域拆分，入口 `index.ts`） |
 | `apps/desktop-tauri/src/styles/{tokens,app}.css` | 设计令牌 + 样式（尊重减少动效） |
 | `apps/desktop-tauri/runtime/{yoai_runtime,protocol,yai_core_sidecar_channel}.py` | Python IPC runtime |
 | `apps/desktop-tauri/src-tauri/{Cargo.toml,build.rs,tauri.conf.json,src/*.rs,capabilities/*}` | Rust 宿主 / IPC 桥 / 托盘 |

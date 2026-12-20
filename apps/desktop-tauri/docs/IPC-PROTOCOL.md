@@ -130,7 +130,7 @@
 
 ## TypeScript 类型
 
-见 `src/types/ipc.ts`（与本文件一一对应，改协议必须同步改类型与 runtime）。
+见 `src/types/ipc/`（入口 `index.ts`）（与本文件一一对应，改协议必须同步改类型与 runtime）。
 
 ## v1 扩展（2026-11-25 旧端搬迁）：会话管理 / 通讯 / 星图
 
