@@ -1,5 +1,4 @@
 import {correctionIntent} from "./components/memoryMatching";
-import { ProjectSpace } from "./components/ProjectSpace";
 import { Palette, focusMessage, type Action as SearchAction } from "./components/Palette";
 import { useToasts } from "./components/Notice";
 import { QueueContext, type QueueAction, flyPaper } from "./components/Queue";
@@ -26,14 +25,8 @@ import { shrinkWindow, restoreWindow } from "./lib/capsuleWindow";
 import { Capsule } from "./components/Capsule";
 import { WindowControls } from "./components/WindowControls";
 import { InkSun } from "./components/InkSun";
-import { CommsPage } from "./components/CommsPage";
-import { GalaxyPage } from "./components/GalaxyPage";
-import { SchedulerPage } from "./components/SchedulerPage";
-import { BusinessPage } from "./components/BusinessPage";
 import { SettingsPage } from "./components/SettingsPage";
 import { useMemoryFlight } from "./components/memoryFlight";
-import { GoalsPage } from "./components/GoalsPage";
-import { KnowledgePage } from "./components/KnowledgePage";
 import { ModalConfirm, ModalInput } from "./components/Dialog";
 import { matchSlashCommands } from "./lib/commands";
 import { ShareStudio } from "./components/ShareStudio";
@@ -45,6 +38,7 @@ import { ChatLayout } from "./app/ChatLayout";
 import { HORIZON_STARS } from "./app/chrome";
 import { useTheme } from "./app/useTheme";
 import { useComposerAttachments } from "./hooks/useComposerAttachments";
+import { AppPages } from "./app/AppPages";
 import { loadPendingQueue, savePendingQueue, type QueuedMessage } from "./app/pendingQueue";
 const newId = (p: string) => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
@@ -985,21 +979,29 @@ export default function App() {
           </DeliveryContext.Provider>
         )}
 
-        {page==="project"&&project&&<ProjectSpace key={project.id} project={project} sessions={sessions}
-          dark={theme==="dark"} motion={motion} busy={busy||!ready} current={snap?.current_id}
-          enter={enterSession} create={source=>enterSession("new",source,()=>ipc.newSessionInProject(project.id))}
-          edit={(kind,s)=>setDialog(kind==="rename"?{kind,sessionId:s.id,initial:s.name}:{kind,sessionId:s.id,name:s.name})}/>}
-        {page === "comms" && <CommsPage />}
-        {page==="goals"&&<GoalsPage snap={snap} target={goalTarget} motion={motion} dark={theme==="dark"} open={(kind,id)=>{if(kind==="project"){setSpace(id);navigate("project")}else if(kind==="session")enterSession(id);else{navigate("schedule");focusJob(id)}}}/>}
-        {page === "knowledge" && <KnowledgePage dark={theme==="dark"} motion={motion} sessions={sessions} openSession={sid=>enterSession(sid)} />}
-        {page === "galaxy" && <GalaxyPage target={archiveTarget} onLocated={()=>setArchiveTarget(undefined)} dark={theme==="dark"} weak={navFlags.weak} />}
-        {page === "schedule" && (
-          <SchedulerPage initialJob={jobTarget} onOpenSession={sid => enterSession(sid)} />
-        )}
-        {page === "business" && (
-          <BusinessPage projects={snap?.projects ?? []} onOpenSession={sid => enterSession(sid)} />
-        )}
-        {pulseLayer}
+        <AppPages
+          page={page}
+          snap={snap}
+          project={project}
+          sessions={sessions}
+          theme={theme}
+          motion={motion}
+          busy={busy}
+          ready={ready}
+          goalTarget={goalTarget}
+          archiveTarget={archiveTarget}
+          jobTarget={jobTarget}
+          navFlags={navFlags}
+          pulseLayer={pulseLayer}
+          enterSession={enterSession}
+          setSpace={setSpace}
+          navigate={navigate}
+          focusJob={focusJob}
+          setArchiveTarget={setArchiveTarget}
+          editSession={(kind, s) => setDialog(kind === "rename"
+            ? { kind, sessionId: s.id, initial: s.name }
+            : { kind, sessionId: s.id, name: s.name })}
+        />
       </div>
 
       {showMiniComposer && (
