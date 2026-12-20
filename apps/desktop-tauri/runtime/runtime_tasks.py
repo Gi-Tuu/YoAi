@@ -1,0 +1,611 @@
+"""Desktop runtime 对话任务队列、执行循环与取消。
+
+本文件由 ``yoai_runtime.py`` 按职责拆出，保持原有 Runtime 方法语义不变。
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import sys
+import time
+from collections import deque
+from pathlib import Path
+from typing import Any
+
+from protocol import (
+    PROTOCOL_VERSION, Seq, approval_recorded, approval_request, archive_state,
+    search_results, attachment_ready, boundary_state, browser_opened, chat_ack, chat_msg, chat_msg_updated, chat_state,
+    encode, error, event, evidence_recorded, file_changed, file_content, file_tree, final,
+    evolution_report, feedback_recorded, mcp_ack, mcp_config, mcp_state,
+    message_updated, model_config, model_config_ack, model_fingerprint_event,
+    search_config, search_config_ack,
+    permission_state, ready, rsi_meta_ack, rsi_meta_state,
+    rsi_promoted, rsi_rolled_back, rsi_triggered, rsi_validated, share_exported,
+    skill_ack, skill_config, skill_ct_result, skill_market_state, skill_state,
+    snapshot, status,
+    trial_report, trial_state, usage_state,
+)
+from runtime_helpers import (
+    _HIGH_RISK_TOOLS,
+    _append_run_usage,
+    _claim_guard_enabled,
+    _first_line,
+    _gate_blocked_tools,
+    _log,
+    _task_timeout_s,
+    _usage_snapshot,
+    runtime_claim_guard_enabled,
+    runtime_data_dir,
+    runtime_task_timeout_s,
+    search_local,
+)
+
+
+class RuntimeTaskMixin:
+    # ---- 任务执行 ----
+    _MAX_TASK_QUEUE = 20
+
+    def _persist_task_queue(self) -> None:
+        """把当前排队中的消息写盘（失败只记日志，不影响对话）。"""
+        store = getattr(self, "_queue_store", None)
+        if store is None:
+            return
+        try:
+            store.save([
+                {"task_id": tid, "run_id": rid, "input": inp, "session_id": sid}
+                for tid, rid, inp, sid in self.task_queue
+            ])
+        except Exception as exc:  # noqa: BLE001
+            _log(f"task queue persist failed: {exc}")
+
+    def _queue_session_id(self) -> str:
+        try:
+            return self._session_id()
+        except Exception:  # noqa: BLE001
+            return ""
+
+    async def _switch_for_queued(self, session_id: str) -> None:
+        """排队任务属于发它时的会话：出队时若已切到别的会话，先切回原会话再执行。"""
+        if not session_id or self.sessions is None:
+            return
+        current = getattr(self.sessions, "current", None)
+        if current is not None and str(getattr(current, "id", "")) == session_id:
+            return
+        if self.sessions.get(session_id) is None:
+            return
+        try:
+            self.sessions.switch(session_id)
+            self.agent = self.sessions.current_agent()
+            self._sync_permission_for_session(self.agent)
+            await self._push_snapshot()
+            await self._push_permission_state()
+        except Exception as exc:  # noqa: BLE001
+            _log(f"queued session switch failed: {exc}")
+
+    async def _restore_task_queue(self) -> None:
+        """启动时恢复上次退出/崩溃前还没跑到的排队消息，并继续串行消费。"""
+        store = getattr(self, "_queue_store", None)
+        if store is None or self.task_queue:
+            return
+        try:
+            rows = store.load()
+        except Exception as exc:  # noqa: BLE001
+            _log(f"task queue restore failed: {exc}")
+            return
+        restored: list[tuple[str, str, str, str]] = []
+        for row in rows:
+            session_id = str(row.get("session_id") or "")
+            if session_id and self.sessions is not None and self.sessions.get(session_id) is None:
+                continue  # 原会话已删除：丢弃
+            restored.append((str(row["task_id"]), str(row["run_id"]),
+                             str(row["input"]), session_id))
+        if not restored:
+            store.clear()
+            return
+        self.task_queue.extend(restored)
+        self._persist_task_queue()
+        for task_id, run_id, _text, _sid in restored:
+            await self.send(status(task_id, run_id, 0, "queued"))
+        if self._active_chat_run is None and not self._queue_pumping:
+            asyncio.create_task(self._pump_task_queue())
+
+    async def start_task(self, task_id: str, run_id: str, user_input: str) -> None:
+        """入口：空闲就直接跑，否则排进对话队列，等当前轮结束后自动出队。"""
+        if self._active_chat_run is not None or self._queue_pumping or self.task_queue:
+            if len(self.task_queue) >= self._MAX_TASK_QUEUE:
+                msg = (f"排队已满（最多 {self._MAX_TASK_QUEUE} 条），"
+                       "请等前面的任务跑完或先取消几条再发")
+                await self.send(error("runtime", msg, task_id=task_id, run_id=run_id))
+                await self.send(status(task_id, run_id, -1, "failed", msg))
+                return
+            self.task_queue.append((task_id, run_id, user_input, self._queue_session_id()))
+            self._persist_task_queue()
+            await self.send(status(task_id, run_id, 0, "queued"))
+            if self._active_chat_run is None and not self._queue_pumping:
+                asyncio.create_task(self._pump_task_queue())
+            return
+        await self._start_task_now(task_id, run_id, user_input)
+        if self._active_chat_run is None and self.task_queue and not self._queue_pumping:
+            asyncio.create_task(self._pump_task_queue())
+
+    async def _pump_task_queue(self) -> None:
+        """串行消费对话队列：前一轮完全结束后才启动下一轮。"""
+        if self._queue_pumping or self._active_chat_run is not None:
+            return
+        self._queue_pumping = True
+        try:
+            while self._active_chat_run is None and self.task_queue:
+                task_id, run_id, user_input, session_id = self.task_queue.popleft()
+                self._persist_task_queue()
+                await self._switch_for_queued(session_id)
+                await self._start_task_now(task_id, run_id, user_input)
+        finally:
+            self._queue_pumping = False
+
+    async def _start_task_now(self, task_id: str, run_id: str, user_input: str) -> None:
+        try:
+            self._ensure_agent()
+        except Exception as exc:  # noqa: BLE001
+            await self.send(error("startup", f"{type(exc).__name__}: {exc}",
+                                  task_id=task_id, run_id=run_id))
+            await self.send(status(task_id, run_id, -1, "failed", str(exc)))
+            return
+
+        # 桌面任务完成/失败的推送通知需要知道这轮的任务内容
+        ch_host = getattr(self, "channel_host", None)
+        if ch_host is not None:
+            try:
+                ch_host.note_run_input(run_id, user_input)
+            except Exception as exc:  # noqa: BLE001
+                _log(f"channel note input failed: {exc}")
+
+        if (self.scheduler is not None and self.scheduler.is_session(self._session_id())
+                and self.scheduler.busy()):
+            msg = "定时任务正在这个会话里运行，请稍后再发，或换到其他会话"
+            await self.send(error("runtime", msg, task_id=task_id, run_id=run_id))
+            await self.send(status(task_id, run_id, -1, "failed", msg))
+            return
+        if (getattr(self, "business", None) is not None and getattr(self, "business", None).is_session(self._session_id())
+                and getattr(self, "business", None).busy()):
+            msg = "业务任务正在这个会话里运行，请等待完成，或到其他会话继续对话"
+            await self.send(error("runtime", msg, task_id=task_id, run_id=run_id))
+            await self.send(status(task_id, run_id, -1, "failed", msg))
+            return
+
+        if self.inflight is not None:
+            try:
+                current = self.sessions.current if self.sessions is not None else None
+                self.inflight.start(run_id, task_id=task_id, session_id=self._session_id(),
+                                    session_name=getattr(current, "name", ""), user_input=user_input)
+            except Exception as exc:  # noqa: BLE001
+                _log(f"inflight start failed: {exc}")
+
+        # 斜杠指令：不进对话历史、不调主模型，直接执行并返回文本
+        from yoai.commands import parse_command
+        parsed = parse_command(user_input)
+        if parsed is not None:
+            if self.inflight is not None:
+                self.inflight.finish(run_id)
+            await self._run_slash_command(task_id, run_id, parsed, user_input)
+            return
+
+        self._active_task_id, self._active_run_id = task_id, run_id
+        self.seq.reset_run(task_id, run_id)
+        self.stream_text[run_id] = ""
+        await self.send(status(task_id, run_id, self.seq.for_run(task_id, run_id),
+                               "running"))
+
+        async def _run() -> None:
+            run_started = time.monotonic()
+            task_timeout = runtime_task_timeout_s()
+            deadline = (run_started + task_timeout) if task_timeout > 0 else 0.0
+            keep_inflight = False   # 被关应用 / 进程退出打断时保留记录，下次启动提示
+            run_status = "failed"
+            run_final_text = ""
+            run_model_calls = 0
+            run_session_id = self._session_id()
+            run_session_name = ""
+            try:
+                if self.sessions is not None and self.sessions.current is not None:
+                    run_session_name = str(getattr(self.sessions.current, "name", "") or "")
+            except Exception:  # noqa: BLE001
+                run_session_name = ""
+            tool_timing: dict[str, Any] = {"starts": {}, "duration_ms": 0, "failures": 0}
+            usage_start = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+            usage_provider: Any = None
+            self._run_tools = getattr(self, "_run_tools", {})
+            self._run_tools.setdefault(run_id, [])
+
+            def _save_checkpoint(reason: str, err: str) -> None:
+                if getattr(self, "checkpoints", None) is None:
+                    return
+                try:
+                    current = self.sessions.current if self.sessions is not None else None
+                    self.checkpoints.save(
+                        run_id=run_id, task_id=task_id,
+                        session_id=self._session_id(),
+                        session_name=getattr(current, "name", ""),
+                        input=user_input, reason=reason, error=err,
+                        tools=self._run_tools.get(run_id, []),
+                        partial_text=self.stream_text.get(run_id, ""),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"checkpoint save failed: {exc}")
+            # 让文件操作记录带上本轮 run_id（产物/改动卡片按轮次分组）
+            ctx = getattr(self.agent, "change_context", None)
+            if isinstance(ctx, dict):
+                ctx["run_id"] = run_id
+            evidence_meta: dict[str, Any] = {}
+            try:
+                from yoai.evidence import ExecutionEvidenceCollector
+                collector = (ExecutionEvidenceCollector()
+                             if self.evidence_store is not None else None)
+            except Exception:  # noqa: BLE001
+                collector = None
+            try:
+                # 证据元数据（旧端主窗口 evidence_meta 语义）
+                try:
+                    from yoai.evolution.fingerprint import fingerprint
+                    fp = fingerprint(user_input)
+                    evidence_meta = {
+                        "session_id": self.sessions.current.id if self.sessions.current else "",
+                        "task_fingerprint": fp.key,
+                        "fingerprint_tags": fp.tags,
+                        "sample_class": "evolution",
+                        "expert_id": None,
+                        "parent_id": None,
+                        "model_provider": getattr(self.agent, "model", None),
+                    }
+                except Exception:  # noqa: BLE001
+                    evidence_meta = {}
+
+                trial_for_task = self._trial_for_task(user_input)
+                if trial_for_task and evidence_meta:
+                    evidence_meta.update({
+                        "sample_class": "trial",
+                        "expert_id": trial_for_task.node_id,
+                        "parent_id": trial_for_task.parent_id,
+                        "trial_id": trial_for_task.id,
+                        "trial_role": "child",
+                    })
+
+                # 本轮用的 agent：门控记录挂在它身上，收尾时要取出来
+                agent = self.agent
+                # 工作模式（Plan/Goal）落策略与迭代上限；模式提示只加给模型输入
+                try:
+                    self._apply_agent_mode(agent)
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"apply agent mode failed: {exc}")
+                run_input = self._mode_prompt_input(agent, user_input)
+                usage_provider = getattr(agent, "model", None)
+                usage_start = _usage_snapshot(usage_provider)
+
+                kb_before: set[str] | None = None
+
+                async def _consume_impl(text_in: str) -> tuple[int, str, dict[str, Any], int]:
+                    """跑一轮对话，返回 (工具收据数, 最终文本, DONE 事件数据, DONE 的 seq)。"""
+                    from yoai.security import audit_security
+                    receipts = 0
+                    text_out = ""
+                    done_data: dict[str, Any] = {}
+                    done_seq = self.seq.for_run(task_id, run_id)
+                    nonlocal kb_before
+                    async for ev in agent.astream(text_in):
+                        name = getattr(ev.type, "value", str(ev.type))
+                        data = dict(getattr(ev, "data", {}) or {})
+                        seq = self.seq.for_run(task_id, run_id)
+                        if name == "tool_call":
+                            tool_name = str(data.get("tool") or data.get("name")
+                                            or data.get("tool_name") or "")
+                            if tool_name == "kb_remember" and kb_before is None:
+                                try:
+                                    kb_before = {e["id"] for e in self.knowledge.list_entries()}
+                                except Exception:
+                                    _log("knowledge baseline unavailable")
+                            if tool_name:
+                                self._run_tools.setdefault(run_id, []).append(tool_name)
+                                tool_timing["starts"].setdefault(tool_name, []).append(time.monotonic())
+                            audit_security(runtime_data_dir(), "tool_call",
+                                           task_id=task_id, run_id=run_id,
+                                           tool=tool_name,
+                                           args=data.get("arguments") or data.get("args") or {})
+                        if name == "tool_result":
+                            receipts += 1
+                            result_tool = str(data.get("tool") or data.get("name") or "")
+                            result_status = str(data.get("status") or "").strip().lower()
+                            raw_ok = data.get("ok")
+                            if not result_status and raw_ok is True:
+                                result_status = "ok"
+                            elif not result_status and raw_ok is False:
+                                result_status = "error"
+                            starts = tool_timing["starts"].get(result_tool)
+                            if starts:
+                                started_at = starts.pop(0)
+                                tool_timing["duration_ms"] += max(
+                                    0, int((time.monotonic() - started_at) * 1000))
+                            if result_status not in {"", "ok", "success", "done", "completed",
+                                                     "succeeded", "cached"}:
+                                tool_timing["failures"] += 1
+                            audit_security(runtime_data_dir(), "tool_result",
+                                           task_id=task_id, run_id=run_id,
+                                           tool=result_tool,
+                                           status=result_status)
+                        if collector is not None:
+                            collector.observe(ev)
+                        if name == "delta":
+                            self.stream_text[run_id] = (
+                                self.stream_text.get(run_id, "") + str(data.get("text", "")))
+                        if name == "thinking":
+                            self.think_buffer[run_id] = (
+                                self.think_buffer.get(run_id, "") + str(data.get("text", "")))
+                        if name == "done":
+                            done_data = data
+                            done_seq = seq
+                            text_out = str(data.get("final_text", ""))
+                        else:
+                            await self.send(event(task_id, run_id, seq, name, data))
+                    if done_data and not text_out.strip():
+                        # final 空但流式有内容（异常收尾/网关差异）→ 流式兜底
+                        text_out = self.stream_text.get(run_id, "")
+                    return receipts, text_out, done_data, done_seq
+
+                async def _consume(text_in: str) -> tuple[int, str, dict[str, Any], int]:
+                    coro = _consume_impl(text_in)
+                    if deadline <= 0:
+                        return await coro
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        coro.close()
+                        raise asyncio.TimeoutError()
+                    return await asyncio.wait_for(coro, timeout=remaining)
+
+                receipts, text, done_data, done_seq = await _consume(run_input)
+                try:
+                    run_model_calls = max(0, int(done_data.get("model_calls", 0) or 0))
+                except (TypeError, ValueError):
+                    run_model_calls = 0
+
+                # 护栏（2026-12-09）：模型宣称"已完成"但本轮**没有任何工具收据** →
+                # 实际根本没做。真实案例：说"已把目标状态改成进行中"，状态其实没变，
+                # 下一轮它自查才发现。追问一次，让它真去调工具；做不到就如实说。
+                # Plan 模式本来就只读调研，不触发"没工具收据"追问。
+                if runtime_claim_guard_enabled() and self._current_agent_mode() != "plan":
+                    from yoai.verification.unverified_claim import CLAIM_NUDGE, should_reask
+                    if should_reask(user_input, text, receipts):
+                        _log("claim guard: 宣称完成但无工具收据，追问一次")
+                        self.stream_text[run_id] = ""   # 第二轮的流式文本另记
+                        r2, t2, d2, s2 = await _consume(CLAIM_NUDGE)
+                        if t2:
+                            text, done_data, done_seq = t2, (d2 or done_data), s2
+                            try:
+                                run_model_calls = max(
+                                    0, int((d2 or {}).get("model_calls", 0) or 0))
+                            except (TypeError, ValueError):
+                                pass
+
+                if done_data:
+                    # thinking 与用时落盘（历史消息回放也能看到思考与用时）
+                    think = self.think_buffer.get(run_id, "")
+                    duration_ms = max(0, int((time.monotonic() - run_started) * 1000))
+                    if self.thinking_store is not None:
+                        try:
+                            sid = (self.sessions.current.id
+                                   if self.sessions and self.sessions.current else "")
+                            self.thinking_store.append(
+                                session_id=sid, run_id=run_id,
+                                text=think, user_input=user_input,
+                                duration_ms=duration_ms)
+                        except Exception as exc:  # noqa: BLE001
+                            _log(f"thinking persist failed: {exc}")
+                    try:
+                        from yoai.bootstrap import clean_final_text
+                        text = clean_final_text(text)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    # 本轮的文件操作 → file.changed，前端实时出产物/改动卡片
+                    if self.file_changes is not None:
+                        try:
+                            mine = [r for r in self.file_changes.load(
+                                session_id=self._session_id())
+                                if r.get("run_id") == run_id]
+                            for rec in mine:
+                                await self.send(file_changed(
+                                    task_id, run_id, self.seq.for_run(task_id, run_id),
+                                    record=self.file_changes._public(rec)))
+                        except Exception as exc:  # noqa: BLE001
+                            _log(f"file.changed push failed: {exc}")
+                    await self.send(final(task_id, run_id, done_seq, text))
+                    run_final_text = text
+                    run_status = "done"
+                    await self.send(status(task_id, run_id,
+                                           self.seq.for_run(task_id, run_id),
+                                           "done"))
+                    await self._capture_knowledge_after_run(
+                        user_input, text, run_session_id, run_id, kb_before)
+                    await self._push_snapshot()   # 刷新侧栏（记忆/事实/目标）
+                    if self.checkpoints is not None:
+                        self.checkpoints.remove(run_id)
+            except asyncio.CancelledError:
+                keep_inflight = run_id not in self._user_cancelled
+                self._user_cancelled.discard(run_id)
+                run_status = "cancelled"
+                await self.send(status(task_id, run_id,
+                                       self.seq.for_run(task_id, run_id),
+                                       "cancelled"))
+                return
+            except asyncio.TimeoutError:
+                run_status = "timeout"
+                msg = (f"任务超过 {task_timeout:g} 秒仍未完成，已中止并保存断点；"
+                       "可以点「继续执行」从当前进度接着跑。")
+                _save_checkpoint("timeout", msg)
+                await self._push_checkpoints()
+                await self.send(error("runtime", msg, task_id=task_id, run_id=run_id))
+                await self.send(status(task_id, run_id,
+                                       self.seq.for_run(task_id, run_id),
+                                       "failed", msg))
+                return
+            except Exception as exc:  # noqa: BLE001
+                run_status = "failed"
+                err_text = f"{type(exc).__name__}: {exc}"
+                _save_checkpoint("failed", err_text)
+                await self._push_checkpoints()
+                await self.send(error("runtime", err_text,
+                                      task_id=task_id, run_id=run_id))
+                await self.send(status(task_id, run_id,
+                                       self.seq.for_run(task_id, run_id),
+                                       "failed", err_text))
+                return
+            finally:
+                run_tool_count = len(self._run_tools.get(run_id, []))
+                self.stream_text.pop(run_id, None)
+                self.think_buffer.pop(run_id, None)
+                self._run_tools.pop(run_id, None)
+                try:
+                    usage_end = _usage_snapshot(usage_provider)
+                    _append_run_usage({
+                        "run_id": run_id, "task_id": task_id,
+                        "session_id": run_session_id,
+                        "session_name": run_session_name,
+                        "model_id": self.model_id,
+                        "status": run_status,
+                        "duration_ms": max(0, int((time.monotonic() - run_started) * 1000)),
+                        "prompt_tokens": usage_end["prompt_tokens"] - usage_start["prompt_tokens"],
+                        "completion_tokens": usage_end["completion_tokens"] - usage_start["completion_tokens"],
+                        "total_tokens": usage_end["total_tokens"] - usage_start["total_tokens"],
+                        "model_calls": run_model_calls,
+                        "tool_calls": run_tool_count,
+                        "tool_duration_ms": tool_timing["duration_ms"],
+                        "tool_failures": tool_timing["failures"],
+                        "final_chars": len(run_final_text),
+                        "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                    })
+                except Exception:  # noqa: BLE001
+                    pass
+                if self.inflight is not None and not keep_inflight:
+                    try:
+                        self.inflight.finish(run_id)
+                    except Exception as exc:  # noqa: BLE001
+                        _log(f"inflight finish failed: {exc}")
+            # 证据落盘（旁路，失败不影响任务结果；旧端 worker.py 语义）
+            if collector is not None and self.evidence_store is not None:
+                try:
+                    from yoai.evidence import AttributionEngine
+                    meta = evidence_meta
+                    provider = meta.get("model_provider")
+                    usage_override = (getattr(provider, "total_usage", None)
+                                      if provider else None)
+                    expert_id = meta.get("expert_id")
+                    parent_id = meta.get("parent_id")
+                    decision = None
+                    if provider is not None and hasattr(provider, "last_decision"):
+                        decision = getattr(provider, "last_decision", None)
+                        expert_id = getattr(provider, "last_expert_id", None) or expert_id
+                        get_parent = getattr(provider, "last_parent_id", None)
+                        parent_id = get_parent if get_parent is not None else parent_id
+                    # 接话短句（"？""再试一次"）继承同会话上一条证据的标签（evidence/tags.py）
+                    from yoai.evidence.tags import previous_session_tags
+                    prev_tags = previous_session_tags(
+                        self.evidence_store.query(), meta.get("session_id", ""))
+                    evidence = collector.finish(
+                        session_id=meta.get("session_id", ""),
+                        task=user_input,
+                        task_fingerprint=meta.get("task_fingerprint", ""),
+                        fingerprint_tags=tuple(meta.get("fingerprint_tags", ())),
+                        sample_class=meta.get("sample_class", "evolution"),
+                        expert_id=expert_id,
+                        parent_id=parent_id,
+                        usage_override=usage_override,
+                        route_decision=decision.to_dict() if decision else None,
+                        trial_id=meta.get("trial_id", ""),
+                        trial_role=meta.get("trial_role", ""),
+                        previous_tags=prev_tags,
+                        blocked_tools=_gate_blocked_tools(agent),
+                    )
+                    try:
+                        self.evidence_store.add(evidence)
+                    except Exception as exc:  # noqa: BLE001
+                        # 落盘失败也要让前端知道（本轮未计入证据），再按原样记日志走旁路捕获。
+                        try:
+                            await self.send(evidence_recorded(
+                                task_id, run_id, self.seq.for_run(task_id, run_id),
+                                recorded=False, error=str(exc)))
+                        except Exception:  # noqa: BLE001
+                            pass
+                        raise
+                    self.run_evidence[run_id] = evidence.id
+                    # 确认事件在落盘之后推（final 已先发）：前端据此标「已计入证据」。
+                    try:
+                        await self.send(evidence_recorded(
+                            task_id, run_id, self.seq.for_run(task_id, run_id),
+                            evidence_id=evidence.id))
+                    except Exception as exc:  # noqa: BLE001
+                        _log(f"evidence.recorded push failed: {exc}")
+                    # 未打标签证据的旁路模型分类（异步补标签，不挡本轮回复）：
+                    # 词典判不出的长句落盘后问一次主模型补进标签表，来源可审计。
+                    self._schedule_evidence_classify(evidence)
+                    if trial_for_task and trial_for_task.id == meta.get("trial_id", ""):
+                        await self._run_shadow_parent(user_input, trial_for_task)
+
+                    # R3.3：active 节点每次真实任务后做回归监控，命中则退役回退。
+                    if (expert_id and self.feedback_store is not None
+                            and self.evolution_reports is not None):
+                        from yoai.evolution import EvolutionArchive, RollbackMonitor
+                        active_archive = EvolutionArchive(
+                            runtime_data_dir() / "evolution" / "evolution.json")
+                        active_node = active_archive.get(expert_id)
+                        if active_node and active_node.lifecycle == "active":
+                            policy = self.meta_store.active() if self.meta_store else None
+                            rollback = RollbackMonitor(
+                                active_archive, self.evidence_store,
+                                self.feedback_store, self.evolution_reports,
+                                policy=policy).check(expert_id)
+                            if rollback.rolled_back:
+                                await self.send(rsi_rolled_back(decision=rollback.to_dict()))
+                                await self.send(self._archive_state())
+
+                    attribution = AttributionEngine(self.evidence_store).attribute(evidence)
+                    self.evidence_store.add_attribution(attribution)
+
+                    # 显式进化开关：默认关闭，避免每次对话都长分支。
+                    # 开启后也只在证据落盘成功后旁路尝试，失败不影响任务结果。
+                    if os.environ.get("YOAI_EVOLUTION", "0") == "1":
+                        from yoai.evolution import EvolutionArchive, EvolutionEngine
+                        archive = EvolutionArchive(runtime_data_dir() / "evolution" / "evolution.json")
+                        engine = EvolutionEngine(archive, self.evidence_store)
+                        report = engine.evolve(evidence.id)
+                        payload = report.to_dict()
+                        if self.evolution_reports is not None:
+                            self.evolution_reports.add(payload)
+                        await self.send(evolution_report(report=payload))
+                        await self.send(self._archive_state())
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"evidence record failed: {exc}")
+
+        self._active_chat_run = run_id
+        task = asyncio.create_task(_run())
+        self.tasks[run_id] = task
+
+        def _after_run(_task: asyncio.Task) -> None:
+            self.tasks.pop(run_id, None)
+            if self._active_chat_run == run_id:
+                self._active_chat_run = None
+                if self.task_queue and not self._queue_pumping:
+                    asyncio.create_task(self._pump_task_queue())
+
+        task.add_done_callback(_after_run)
+
+    async def cancel_task(self, task_id: str, run_id: str) -> None:
+        # 排队中的任务直接从队列摘掉并回 cancelled
+        for index, item in enumerate(self.task_queue):
+            if item[1] == run_id:
+                del self.task_queue[index]
+                self._persist_task_queue()
+                await self.send(status(task_id, run_id, 0, "cancelled"))
+                return
+        task = self.tasks.get(run_id)
+        if task and not task.done():
+            self._user_cancelled.add(run_id)   # 用户点停止：正常结束，不算"被打断"
+            task.cancel()
+
