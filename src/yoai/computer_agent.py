@@ -951,6 +951,72 @@ def _wait_monitor_change(monitor: Any, remaining: float, step_record: dict[str, 
         return None
 
 
+def _loop_reason_code(ok: bool, reason: str) -> str:
+    if ok:
+        return "done"
+    if "急停" in reason:
+        return "cancelled"
+    if "时间上限" in reason or "预算不足" in reason or "超时" in reason:
+        return "timeout"
+    if "卡住" in reason:
+        return "stuck"
+    if "模型" in reason:
+        return "model_error"
+    if "步数上限" in reason:
+        return "max_steps"
+    return "failed"
+
+
+def _finalize_loop_result(*, goal: str, max_steps: int, trace: list[dict[str, Any]],
+                           model_stats: dict[str, Any], tool_executed_total: int,
+                           vision_attachments: int, task_info: dict[str, Any],
+                           monitor: Any, ok: bool, done: bool, failed: bool,
+                           reason: str, summary: str, elapsed: float) -> dict[str, Any]:
+    if not summary:
+        summary = reason or ("已完成" if ok else "未完成")
+    reason_code = _loop_reason_code(ok, reason)
+    # 失败时把原因码也写进 trace 元信息，后续回放/Trace 查看不必再从 summary 猜原因。
+    if not ok and trace:
+        trace[-1].setdefault("reason_code", reason_code)
+    model_stats["avg_ms"] = (
+        int(round(model_stats["total_ms"] / model_stats["calls"]))
+        if model_stats.get("calls") else 0
+    )
+    result = {
+        "ok": ok,
+        "done": done,
+        "failed": failed,
+        "reason": reason,
+        "reason_code": reason_code,
+        "summary": summary,
+        "steps": len(trace),
+        "elapsed_s": elapsed,
+        "model_stats": model_stats,
+        "tools_executed": tool_executed_total,
+        "perception": {
+            "mode": task_info.get("mode", "ondemand"),
+            "source": task_info.get("source", "default"),
+            "needs_vision": bool(task_info.get("needs_vision")),
+            "vision_attachments": vision_attachments,
+            "monitor": monitor is not None,
+            "monitor_interval_s": task_info.get("monitor_interval_s"),
+            "monitor_error": task_info.get("monitor_error", ""),
+            "hits": task_info.get("hits") or [],
+        },
+        "trace": trace,
+    }
+    ct._audit("computer_task", {"goal": goal[:300], "max_steps": max_steps}, ok,
+              json.dumps({"summary": summary, "steps": len(trace), "elapsed_s": elapsed,
+                          "reason": reason, "reason_code": reason_code,
+                          "model_calls": model_stats.get("calls", 0),
+                          "model_ms": model_stats.get("total_ms", 0),
+                          "tools_executed": tool_executed_total}, ensure_ascii=False))
+    final_status = "done" if ok else ("stopped" if "急停" in reason else "failed")
+    _overlay_write(active=False, status=final_status, target=None, action="",
+                   message=str(summary)[:160], summary=summary)
+    return result
+
+
 def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
                     task_info: dict[str, Any] | None = None,
                     monitor: Any = None) -> dict[str, Any]:
@@ -1142,62 +1208,11 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
 
     elapsed = round(time.time() - t0, 2)
     ok = bool(done and not failed)
-    if not summary:
-        summary = reason or ("已完成" if ok else "未完成")
-    if ok:
-        reason_code = "done"
-    elif "急停" in reason:
-        reason_code = "cancelled"
-    elif "时间上限" in reason or "预算不足" in reason or "超时" in reason:
-        reason_code = "timeout"
-    elif "卡住" in reason:
-        reason_code = "stuck"
-    elif "模型" in reason:
-        reason_code = "model_error"
-    elif "步数上限" in reason:
-        reason_code = "max_steps"
-    else:
-        reason_code = "failed"
-    # 失败时把原因码也写进 trace 元信息，后续回放/Trace 查看不必再从 summary 猜原因。
-    if not ok and trace:
-        trace[-1].setdefault("reason_code", reason_code)
-    model_stats["avg_ms"] = (
-        int(round(model_stats["total_ms"] / model_stats["calls"]))
-        if model_stats.get("calls") else 0
-    )
-    result = {
-        "ok": ok,
-        "done": done,
-        "failed": failed,
-        "reason": reason,
-        "reason_code": reason_code,
-        "summary": summary,
-        "steps": len(trace),
-        "elapsed_s": elapsed,
-        "model_stats": model_stats,
-        "tools_executed": tool_executed_total,
-        "perception": {
-            "mode": task_info.get("mode", "ondemand"),
-            "source": task_info.get("source", "default"),
-            "needs_vision": bool(task_info.get("needs_vision")),
-            "vision_attachments": vision_attachments,
-            "monitor": monitor is not None,
-            "monitor_interval_s": task_info.get("monitor_interval_s"),
-            "monitor_error": task_info.get("monitor_error", ""),
-            "hits": task_info.get("hits") or [],
-        },
-        "trace": trace,
-    }
-    ct._audit("computer_task", {"goal": goal[:300], "max_steps": max_steps}, ok,
-              json.dumps({"summary": summary, "steps": len(trace), "elapsed_s": elapsed,
-                          "reason": reason, "reason_code": reason_code,
-                          "model_calls": model_stats.get("calls", 0),
-                          "model_ms": model_stats.get("total_ms", 0),
-                          "tools_executed": tool_executed_total}, ensure_ascii=False))
-    final_status = "done" if ok else ("stopped" if "急停" in reason else "failed")
-    _overlay_write(active=False, status=final_status, target=None, action="",
-                   message=str(summary)[:160], summary=summary)
-    return result
+    return _finalize_loop_result(
+        goal=goal, max_steps=max_steps, trace=trace, model_stats=model_stats,
+        tool_executed_total=tool_executed_total, vision_attachments=vision_attachments,
+        task_info=task_info, monitor=monitor, ok=ok, done=done, failed=failed,
+        reason=reason, summary=summary, elapsed=elapsed)
 
 
 def computer_task(goal: str, max_steps: int = _DEFAULT_MAX_STEPS,
