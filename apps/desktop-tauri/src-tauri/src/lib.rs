@@ -3,6 +3,7 @@
 
 mod panels;
 mod update_guard;
+mod updater_net;
 mod workbench;
 
 use std::io::{BufRead, BufReader, Write};
@@ -848,6 +849,7 @@ pub fn run() {
         }))
         .manage(RuntimeState::new())
         .manage(workbench::WorkbenchState::new())
+        .manage(updater_net::UpdaterSession::new())
         .setup(|app| {
             app.manage(load_prefs(app.handle()));
             if let Err(e) = ensure_data_schema(app.handle()) {
@@ -966,7 +968,9 @@ pub fn run() {
             overlay_set_interactive,
             update_guard::update_guard_prepare,
             update_guard::update_guard_cancel,
-            update_guard::update_guard_state
+            update_guard::update_guard_state,
+            updater_net::updater_check,
+            updater_net::updater_download_and_install
         ])
         .build(tauri::generate_context!())
         .expect("YoAi Tauri 启动失败")
