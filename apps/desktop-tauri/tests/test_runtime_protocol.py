@@ -354,3 +354,53 @@ async def test_memory_tool_receipt_in_stream(tmp_path, monkeypatch):
     assert not [m for m in messages if m["type"] == "error"]
     changed = [m for m in messages if m["type"] == "knowledge.changed"]
     assert len(changed) == 1 and changed[0]["saved"] == ["项目约定"]
+
+
+def test_goal_save_ack_and_stale_edit(tmp_path):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from yoai_runtime import Runtime
+    from yoai.goals import GoalManager
+
+    goals = GoalManager(tmp_path / "goals.json")
+    rt = SimpleNamespace(agent=SimpleNamespace(goals=goals), _ensure_agent=lambda: None,
+                         send=AsyncMock(), _push_snapshot=AsyncMock())
+    cmd = dict(type="goal.save", ticket="t", plan=dict(title="远行", steps=["准备"], checked=[False]))
+    asyncio.run(Runtime.handle(rt, cmd))
+    ack = rt.send.await_args.args[0]
+    assert ack["ticket"] == "t" and ack["type"] == "goal.saved"
+    gid = ack["id"]
+    cmd["plan"] = goals.get_goal(gid).copy()
+    goals.update_steps(gid, ["[x] 准备"])
+    asyncio.run(Runtime.handle(rt, cmd))
+    assert rt.send.await_args.args[0]["error"]
+    assert rt._push_snapshot.await_count == 2
+    assert goals.get_goal(gid)["checked"] == [True]
+
+
+def test_planning_requires_explicit_adoption(tmp_path):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from yoai_runtime import Runtime
+    from yoai.goals import GoalManager
+
+    async def plan():
+        goals = GoalManager(tmp_path / "plan.json")
+        gid = goals.create_goal("山行", ["第一站"])
+        before = goals.get_goal(gid).copy()
+        model = SimpleNamespace(achat=AsyncMock(return_value=SimpleNamespace(
+            content='[{"name":"近路","steps":["桥"]},{"name":"远路","steps":["渡口"]}]')))
+        rt = SimpleNamespace(agent=SimpleNamespace(goals=goals, model=model), _ensure_agent=lambda: None,
+                             send=AsyncMock(), _push_snapshot=AsyncMock())
+        await Runtime.handle(rt, dict(type="goal.propose", ticket="p", id=gid,
+                                     updated_at=before["updated_at"], prompt="尽量近"))
+        await rt._planning
+        response = rt.send.await_args.args[0]
+        assert response["ticket"] == "p" and len(response["options"]) == 2
+        assert before == goals.get_goal(gid)
+        await Runtime.handle(rt, dict(type="goal.save", ticket="s", plan=dict(
+            id=gid, updated_at=before["updated_at"], reroute=dict(response["options"][0],lane=-1))))
+        assert goals.get_goal(gid)["steps"] == ["桥"]
+        assert goals.get_goal(gid)["routes"][0]["steps"] == ["第一站"]
+        rt._push_snapshot.assert_awaited_once()
+    asyncio.run(plan())

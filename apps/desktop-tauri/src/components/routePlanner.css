@@ -1,0 +1,37 @@
+.goals-inner .planning-map{position:sticky;top:8px;z-index:3;box-shadow:0 10px 22px #12101413;margin-bottom:14px}
+.planning-map .goal-journey{max-height:36vh}
+.branch-desk{padding:4px 0 24px;border-bottom:1px solid var(--rule);margin:0 0 22px}
+.branch-desk header{margin-bottom:10px}
+.branch-desk header b{font:600 19px Georgia,STSong,serif;margin-right:auto}
+.branch-desk fieldset{padding:0;min-width:0;border:0;margin:0}
+.branch-desk .branch-ask,.branch-desk .branch-row{display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap}
+.branch-ask button{color:var(--accent);background:var(--surface)}
+.branch-desk :is(textarea,input){box-sizing:border-box;min-width:0;font:inherit}
+.branch-desk textarea{width:100%;display:block;resize:vertical;color:var(--ink);border:1px solid var(--rule);border-radius:10px;background:var(--surface);padding:10px 13px;line-height:1.6}
+.branch-ask textarea,.branch-row input:first-child{flex:1;min-width:180px}
+.branch-desk fieldset>input{width:100%;margin-top:8px}
+.branch-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(184px,100%),1fr));gap:10px;margin:16px 0}
+.branch-grid>div,.branch-grid>button{display:flex;flex-direction:column;align-items:flex-start;text-align:left;font-size:14px;gap:7px;padding:14px;border:1px solid var(--rule);border-radius:12px;min-width:0;overflow-wrap:anywhere;line-height:1.5}
+.branch-grid>button[aria-pressed=true]{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 6%,transparent)}
+.branch-grid b{color:var(--ink);font-size:16px}
+.branch-grid span{max-height:8em;overflow:auto}
+.branch-desk p{font-size:14px;line-height:1.6;color:var(--weak);margin:7px 0}
+.branch-desk [role=alert]{color:var(--bad)}
+.branch-desk footer{justify-content:flex-end;margin-top:14px}
+.branch-history details{border-top:1px solid var(--rule);padding:13px 0}
+.branch-history summary{cursor:pointer}
+.branch-history button{color:var(--accent)}
+.future-path{opacity:.79}
+.branch-turn,.route-commit{opacity:0}
+@media(prefers-reduced-motion:no-preference){
+ .goal-journey[data-motion=true] .forecast-flame{transform-origin:-8px 0;animation:forecast-burn .3s ease-in-out infinite alternate}
+ .goal-journey[data-motion=true] .forecast-ghost{transition:opacity .27s}
+ .goal-journey[data-motion=true] .route-commit{animation:branch-commit 2s ease-out both}
+ .goal-journey[data-motion=true] .branch-turn{animation:branch-unfold 1.6s both;transform-origin:7px -22px}
+ .goal-journey[data-motion=true] .future-path circle{animation:branch-orbit 1.8s ease-in-out infinite alternate}
+ .branch-grid button{transition:background .2s,border-color .25s}
+}
+@keyframes forecast-burn{to{transform:scale(.64,.82);opacity:.42}}
+@keyframes branch-commit{0%{opacity:0;stroke-dasharray:0 1;stroke-width:7}20%{opacity:.95}70%{opacity:.82}100%{stroke-dasharray:1 1;opacity:0;stroke-width:2}}
+@keyframes branch-unfold{0%,100%{opacity:0;transform:scaleX(.1)}24%,72%{opacity:1;transform:scaleX(1)}}
+@keyframes branch-orbit{to{stroke-width:2;opacity:.45}}

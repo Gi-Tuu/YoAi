@@ -29,6 +29,7 @@ interface TerminalEntry {
 }
 
 interface Props {
+  onGoals?:(id?:string)=>void;
   snap?: SnapshotMsg | null;
   runs: Map<string, RunState>;
   ready: boolean;
@@ -71,7 +72,7 @@ function formatResult(value: unknown): string {
   }
 }
 
-export function ToolDock({ snap = null, runs, ready, onRunCommand, onError, dark = false }: Props) {
+export function ToolDock({ onGoals, snap = null, runs, ready, onRunCommand, onError, dark = false }: Props) {
   const [filesOpen, setFilesOpen] = useState(false);
   const [notice, setNotice] = useState("");
 
@@ -203,5 +204,5 @@ export function ToolDock({ snap = null, runs, ready, onRunCommand, onError, dark
     { id:"reader", title:"文件预览", icon:"▧", width:480,height:440,dockHidden:true,body:<Reader/> },
     { id:"files", title:"查看文件", icon:"▤",width:520,height:460,body:<FileDesk session={snap?.current_id??""} key={snap?.current_id} ready={ready&&filesOpen} report={setNotice}/> },
   ];
-  return <SideCards snap={snap} extraCards={toolCards} onFilesOpen={setFilesOpen} toolNotice={notice} />;
+  return <SideCards onGoals={onGoals} snap={snap} extraCards={toolCards} onFilesOpen={setFilesOpen} toolNotice={notice} />;
 }

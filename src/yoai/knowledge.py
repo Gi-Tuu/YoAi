@@ -254,6 +254,8 @@ class KnowledgeStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self._entries: dict[str, dict[str, Any]] = {}
         self._edges: dict[str, dict[str, Any]] = {}
+        self._transaction = ""
+        self._uses = {}
         self._history: list[dict[str, Any]] = []
         self._candidates: list[dict[str, Any]] = []
         self._load()
@@ -267,6 +269,8 @@ class KnowledgeStore:
             entries = raw.get("entries") if isinstance(raw, dict) else []
             edges = raw.get("edges") if isinstance(raw, dict) else []
             candidates = raw.get("candidates") if isinstance(raw, dict) else []
+            self._transaction = raw.get("fact_transaction", "") if isinstance(raw, dict) else ""
+            self._uses = raw.get("context_uses", {}) if isinstance(raw, dict) else {}
             self._history = raw.get("history", []) if isinstance(raw, dict) else []
             self._entries = {
                 str(e["id"]): dict(e)
@@ -292,6 +296,8 @@ class KnowledgeStore:
         self.root.mkdir(parents=True, exist_ok=True)
         data = {
             "version": 1,
+            "fact_transaction": self._transaction,
+            "context_uses": self._uses,
             "history": self._history,
             "updated_at": _now(),
             "entries": list(self._entries.values()),
@@ -447,7 +453,80 @@ class KnowledgeStore:
                               "before": before, "reason": reason,
                               "after": self._stamp(self._slice(ids))})
 
-    def revise(self, command):
+    @staticmethod
+    def _facts_preview(ctx):
+        return [{"key": key, "value": row["value"], "stamp": KnowledgeStore._stamp(row)}
+                for key, row in ctx._facts.items() if isinstance(row.get("value"), str)]
+
+    def fact_preview(self, ctx):
+        with _LOCK, ctx._sync_lock:
+            ctx._fresh()
+            return self._facts_preview(ctx)
+
+    def recover_facts(self, ctx):
+        """On interruption, roll back only unchanged staged facts from an uncommitted revision."""
+        path = self.root / ".pending-facts.json"
+        with _LOCK, ctx._sync_lock:
+            if not path.exists():
+                return
+            self._load()
+            ctx._fresh()
+            tx = json.loads(path.read_text(encoding="utf8"))
+            if self._transaction != tx["id"]:
+                for key, prior in tx["before"].items():
+                    current = ctx._facts.get(key)
+                    if current not in (prior, tx["after"][key]):
+                        raise KnowledgeError("双库同步中断，个人事实已另有修改，请先核对")
+                ctx._facts.update(tx["before"])
+                ctx._save()
+            path.unlink(missing_ok=True)
+
+    def _commit_facts(self, ctx, before, after):
+        if not before:
+            self._save()
+            return
+        path = self.root / ".pending-facts.json"
+        self._transaction = uuid.uuid4().hex
+        fd, tmp = tempfile.mkstemp(dir=str(self.root), prefix=".pending-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf8") as fh:
+                json.dump({"id": self._transaction, "before": before, "after": after}, fh)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+        try:
+            for key, value in after.items():
+                if value is None:
+                    ctx._facts.pop(key, None)
+                else:
+                    ctx._facts[key] = value
+            ctx._save()
+            self._save()
+        except Exception:
+            self._load()
+            ctx._facts.update(before)
+            try:
+                ctx._save()
+            except Exception as exc:
+                raise KnowledgeError("双库回滚未完成，已保留恢复记录，请重新打开后核对") from exc
+            path.unlink(missing_ok=True)
+            raise
+        path.unlink(missing_ok=True)
+
+    def revise(self, command, ctx=None):
+        with _LOCK:
+            if ctx is None:
+                if command.get("facts"):
+                    raise KnowledgeError("无法连接个人事实库")
+                return self._revise(command, None)
+            with ctx._sync_lock:
+                self.recover_facts(ctx)
+                ctx._fresh()
+                return self._revise(command, ctx)
+
+    def _revise(self, command, ctx):
         """A revision and all incident edges are committed in one atomic file replacement."""
         with _LOCK:
             self._load()
@@ -464,11 +543,33 @@ class KnowledgeStore:
                 raise KnowledgeError("记忆或关联已变化，请重新预览")
             action = command.get("action")
             main = items[0]
+            chosen = command.get("facts") or {}
+            if chosen and (main["scope"] != "global" or action not in ("correct", "forget", "undo")):
+                raise KnowledgeError("只能明确同步个人记忆")
+            prior = {}
+            for key, stamp in chosen.items():
+                row = ctx._facts.get(key)
+                if not row or not isinstance(row["value"], str) or self._stamp(row) != stamp:
+                    raise KnowledgeError("个人事实已变化，请重新预览")
+                if any(key in e.get("fact_keys", []) and e["id"] not in ids
+                       for e in self._entries.values()):
+                    raise KnowledgeError("该事实已关联其他条目，请先核对")
+                prior[key] = deepcopy(row)
+            if action == "forget":
+                if len(ids) != 1 or not set(chosen).issubset(main.get("fact_keys", [])):
+                    raise KnowledgeError("只能遗忘已确认关联的个人事实")
+                self._remove(ids[0])
+                self._commit_facts(ctx, prior, dict.fromkeys(prior))
+                return ids[0]
             if action == "undo":
                 record = next((v for v in reversed(self._history)
                                if ids[0] in v["ids"]), None)
                 if not record or record["id"] != command.get("version"):
                     raise KnowledgeError("请从最新版本开始恢复")
+                restore = record.get("fact_before", {})
+                if set(restore) != set(chosen) or any(
+                        self._stamp(prior[k]) != record["fact_after"][k] for k in restore):
+                    raise KnowledgeError("同步后的个人事实已变化，不能覆盖，请先核对")
                 touched = record["ids"]
                 now = self._slice(touched)
                 before = record["before"]
@@ -485,7 +586,7 @@ class KnowledgeStore:
                     del self._edges[key]
                 self._edges.update(before["edges"])
                 self._history.remove(record)
-                self._save()
+                self._commit_facts(ctx, prior, restore)
                 return ids[0]
             before = deepcopy(self._slice(ids))
             reason = command.get("reason")
@@ -499,6 +600,7 @@ class KnowledgeStore:
                 main["tags"] = tags
                 main["pinned"] = any(e["pinned"] for e in items)
                 main["importance"] = max(e["importance"] for e in items)
+                main["fact_keys"] = list(dict.fromkeys(k for e in items for k in e.get("fact_keys", [])))
                 main["origins"] = list(dict.fromkeys(i for e in items for i in e.get("origins", [e["id"]])))
                 for key in before["edges"]:
                     del self._edges[key]
@@ -550,8 +652,18 @@ class KnowledgeStore:
                     raise KnowledgeError("请填写有效内容")
                 main.update(title=title, content=body, updated_at=_now())
                 main.pop("distinct", None)
+            if chosen:
+                main["fact_keys"] = list(dict.fromkeys([*main.get("fact_keys", []), *chosen]))
+            if action in ("correct", "keep", "merge", "separate"):
+                for item in items:
+                    item["reviewed"] = True
             self._record(before, reason)
-            self._save()
+            after = {}
+            if prior:
+                for key, row in prior.items():
+                    after[key] = dict(row, value=main["content"], updated_at=datetime.now(timezone.utc).isoformat())
+                self._history[-1].update(fact_before=prior, fact_after={k: self._stamp(v) for k,v in after.items()})
+            self._commit_facts(ctx, prior, after)
             return ids[0]
 
     def _paused(self):
@@ -580,6 +692,8 @@ class KnowledgeStore:
                 entry["importance"] = _clean_importance(importance)
             if pinned is not None:
                 entry["pinned"] = bool(pinned)
+            if title is not None or content is not None:
+                entry["reviewed"] = True
             entry["updated_at"] = _now()
             self._auto_link(entry)
             self._record(before, "编辑")
@@ -592,14 +706,19 @@ class KnowledgeStore:
             eid = str(entry_id or "")
             if eid not in self._entries:
                 return False
-            forgotten = set(self._entries[eid].get("origins", [eid])) | {eid}
-            self._history = [v for v in self._history if not forgotten.intersection(v["ids"])]
-            del self._entries[eid]
-            for edge_id, edge in list(self._edges.items()):
-                if eid in (edge.get("source"), edge.get("target")):
-                    del self._edges[edge_id]
+            self._remove(eid)
             self._save()
             return True
+
+    def _remove(self, eid):
+        self._uses.pop(eid, None)
+        forgotten = set(self._entries[eid].get("origins", [eid])) | {eid}
+        self._history = [v for v in self._history if not forgotten.intersection(v["ids"])]
+        del self._entries[eid]
+        for edge_id, edge in list(self._edges.items()):
+            if eid in (edge.get("source"), edge.get("target")):
+                del self._edges[edge_id]
+
 
     # ---------------- 候选收件箱 / 自动沉淀 ----------------
     def _find_duplicate(self, title: str, content: str, scope: str) -> dict[str, Any] | None:
@@ -691,6 +810,8 @@ class KnowledgeStore:
                 entry["merged_sources"] = extras
                 changed = True
         if changed:
+            if title is not None or content is not None:
+                entry["reviewed"] = True
             entry["updated_at"] = _now()
             self._auto_link(entry)
             self._record(before, reason)
@@ -950,12 +1071,15 @@ class KnowledgeStore:
                     continue
                 content = content[:MAX_CONTENT]
                 nt = _norm_text(title)
-                existing = next((
+                linked = next((e for e in self._entries.values()
+                               if e["scope"] == target and key in e.get("fact_keys", [])), None)
+                existing = linked or next((
                     e for e in self._entries.values()
                     if str(e.get("scope") or "global") == target and _norm_text(e.get("title")) == nt
                 ), None)
                 if existing is not None:
-                    if str(existing.get("source") or "") != "personal-facts":
+                    if existing.get("reviewed") or str(existing.get("source") or "") != "personal-facts" or (
+                            existing.get("fact_keys") and key not in existing["fact_keys"]):
                         skipped += 1
                         continue
                     if _norm_text(existing.get("content")) == _norm_text(content):
@@ -982,6 +1106,9 @@ class KnowledgeStore:
                 except KnowledgeError:
                     skipped += 1
                     continue
+                if target == "global":
+                    self._entries[entry["id"]]["fact_keys"] = [key]
+                    self._save()
                 created.append(entry["id"])
             if updated:
                 self._save()
@@ -1181,6 +1308,7 @@ class KnowledgeStore:
                 degree = degrees.get(entry["id"], 0)
                 nodes.append({
                     "id": entry["id"], "label": entry["title"], "kind": "entry",
+                    "linked": bool(entry.get("fact_keys")), "uses": self._uses.get(entry["id"], 0),
                     "entry_kind": entry.get("kind", "note"), "scope": entry.get("scope", "global"),
                     "tags": list(entry.get("tags") or []), "importance": int(entry.get("importance", 3)),
                     "pinned": bool(entry.get("pinned")), "degree": degree,
@@ -1223,7 +1351,8 @@ class KnowledgeStore:
                 item["stamp"] = self._stamp({"items": {key: item}, "edges": incident[key]})
                 item["paused"] = item["id"] in paused
             versions = [{"id": v["id"], "reason": v["reason"], "at": v["at"],
-                         "ids": v["ids"], "items": list(v["before"]["items"].values())}
+                         "ids": v["ids"], "items": list(v["before"]["items"].values()),
+                         "fact_restore": {k: row["value"] for k,row in v.get("fact_before", {}).items()}}
                         for v in reversed(self._history) if ids.intersection(v["ids"])]
             total_entries = len(self._entries)
             candidates = [dict(c) for c in self._candidates]
@@ -1290,6 +1419,17 @@ class KnowledgeStore:
                 suffix = f"（{tags}）" if tags else ""
                 lines.append(f"- [{entry.get('kind', 'note')}] {entry.get('title', '')}{suffix}"
                              + (f"：{content}" if content else ""))
+            # Count only snippets actually included, never management-page views.
+            used_chars = len(lines[0])
+            for item, line in zip(selected, lines[1:]):
+                if used_chars + 1 >= max_chars - 12:
+                    break
+                used_chars += len(line) + 1
+                self._uses[item["id"]] = self._uses.get(item["id"], 0) + 1
+            try:
+                self._save()
+            except OSError:
+                pass
             text = "\n".join(lines)
             if len(text) > max_chars:
                 text = text[:max_chars - 12].rstrip() + "\n…（已截断）"

@@ -523,6 +523,19 @@ def test_done_goals_are_not_stale(tmp_path):
     asyncio.run(main())
 
 
+def test_paused_goals_are_not_stale(tmp_path):
+    async def main():
+        clock = Clock(t(2026, 11, 27, 10))
+        goals = [{"id": "g1", "title": "x", "status": "active", "paused": True,
+                  "updated_at": t(2026, 11, 1).isoformat()}]
+        runner = FakeRunner()
+        _store, eng = make(tmp_path, clock, runner, goals_provider=lambda: goals, stale_check_s=0)
+        eng.add_job(Job(name="停滞", trigger=Trigger(kind="event", event="goal_stale"), prompt="p"))
+        await eng.tick()
+        assert runner.calls == []
+    asyncio.run(main())
+
+
 # ---------------- 持久化 ----------------
 
 def test_jobs_persist_across_instances(tmp_path):

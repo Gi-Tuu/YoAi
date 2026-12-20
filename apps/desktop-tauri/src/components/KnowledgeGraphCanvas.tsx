@@ -1,3 +1,4 @@
+import {MemoryDynamics} from "./memoryDynamics";
 import {arrange,paint,type Leaf} from "./MemoryScene";
 import { useEffect, useRef, useState } from "react";
 import type { KnowledgeGraph, KnowledgeGraphEdge } from "../types/ipc";
@@ -28,6 +29,16 @@ export function KnowledgeGraphCanvas({
   const night=useRef(dark);
   night.current=dark;
   const clock=useRef(0);
+  const physics=useRef<MemoryDynamics|null>(null);
+  const [paused,pause]=useState(false);
+  const [reduce,reduceMotion]=useState(()=>window.matchMedia?.("(prefers-reduced-motion: reduce)").matches??false);
+  const moving=motion&&!paused&&!reduce;
+  useEffect(()=>{
+    const media=window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    const update=()=>reduceMotion(!!media?.matches);
+    media?.addEventListener?.("change",update);
+    return ()=>media?.removeEventListener?.("change",update);
+  },[]);
   const sizeRef = useRef({ w: 800, h: 600, dpr: 1 });
   const viewRef = useRef({ k: 1, x: 0, y: 0 });
   const selectedRef = useRef<string | null>(selectedId);
@@ -63,6 +74,12 @@ export function KnowledgeGraphCanvas({
   function drawScene(ctx:CanvasRenderingContext2D,w:number,h:number){
     paint(ctx,w,h,viewRef.current,simRef.current,edgesRef.current,night.current,
       selectedRef.current,highlightRef.current,clock.current);
+    for(const p of physics.current?.drops??[]){
+      const at=worldToScreen(p.x,p.y,w,h);
+      ctx.globalAlpha=.7*(1-p.age/.68);ctx.fillStyle="#30493e";ctx.beginPath();
+      ctx.arc(at.x,at.y,1.7-p.age,0,Math.PI*2);ctx.fill();
+    }
+    ctx.globalAlpha=1;
   }
 
   function fitView(animate = false) {
@@ -89,6 +106,7 @@ export function KnowledgeGraphCanvas({
   useEffect(()=>{
     simRef.current=arrange(graph.nodes,dark);
     edgesRef.current=graph.edges;
+    physics.current=new MemoryDynamics(simRef.current,graph.edges,dark);
     setEmpty(!graph.nodes.length);
     setHover(null);
     autoFitRef.current=true;
@@ -96,14 +114,25 @@ export function KnowledgeGraphCanvas({
   },[graph,dark]);
 
   useEffect(()=>{
-    if(!motion||empty||window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)return;
-    const timer=window.setInterval(()=>{
-      if(document.hidden||!canvasRef.current?.getClientRects().length||dragRef.current)return;
-      clock.current=performance.now()/1000;
+    const scene=physics.current;
+    if(!moving||empty||!scene)return;
+    let frame=0,last=performance.now();
+    const tick=(now:number)=>{
+      frame=requestAnimationFrame(tick);
+      const elapsed=now-last;
+      if(document.hidden){last=now;return}
+      const active=scene.held||now<scene.activeUntil;
+      if(!active&&elapsed<(graph.nodes.length>100?62:40))return;
+      last=now;
+      if(!canvasRef.current?.getClientRects().length)return;
+      const dt=Math.min(.08,elapsed/1000);
+      clock.current+=dt;
+      scene.advance(dt,clock.current,!!selectedRef.current||!!document.querySelector(".rev-shade,.kb-modal"));
       drawNow();
-    },graph.nodes.length>90?200:90);
-    return ()=>clearInterval(timer);
-  },[motion,empty,graph.nodes.length]);
+    };
+    frame=requestAnimationFrame(tick);
+    return ()=>cancelAnimationFrame(frame);
+  },[moving,empty,graph,dark]);
 
   // 聚焦请求：选中并把节点移到视野中心
   useEffect(() => {
@@ -224,6 +253,7 @@ export function KnowledgeGraphCanvas({
     const node = viewRef.current.k<.65&&simRef.current.size>38&&!selectedRef.current&&!highlightRef.current?null:hitTest(p.x,p.y);
     ev.currentTarget.setPointerCapture?.(ev.pointerId);
     if (node) {
+      if(moving)physics.current?.grab(node.id,performance.now());
       dragRef.current = {
         mode: "node", id: node.id, startX: p.x, startY: p.y,
         originX: node.x, originY: node.y, moved: false,
@@ -252,14 +282,20 @@ export function KnowledgeGraphCanvas({
         const node = simRef.current.get(drag.id);
         if (node) {
           const k = viewRef.current.k;
-          node.x = (drag.originX ?? node.x) + dx / k;
-          node.y = (drag.originY ?? node.y) + dy / k;
-          drawNow();
+          const x=(drag.originX??node.x)+dx/k,y=(drag.originY??node.y)+dy/k;
+          if(moving)physics.current?.drag(x,y,performance.now());
+          else{node.x=x;node.y=y;drawNow()}
         }
       }
       return;
     }
     const node = viewRef.current.k<.65&&simRef.current.size>38&&!selectedRef.current&&!highlightRef.current?null:hitTest(p.x,p.y);
+    const scene=physics.current;
+    if(scene&&moving){
+      const v=viewRef.current;
+      scene.pointer={x:(p.x-sizeRef.current.w/2-v.x)/v.k,y:(p.y-sizeRef.current.h/2-v.y)/v.k};
+      scene.hovered=node?.id;scene.activeUntil=performance.now()+220;
+    }
     if (node) {
       if (!hover || hover.id !== node.id || Math.abs(hover.x - p.x) > 2 || Math.abs(hover.y - p.y) > 2) {
         setHover({ id: node.id, x: p.x, y: p.y });
@@ -274,6 +310,7 @@ export function KnowledgeGraphCanvas({
   function onPointerUp(ev: React.PointerEvent<HTMLCanvasElement>) {
     const drag = dragRef.current;
     dragRef.current = null;
+    physics.current?.release(performance.now(),!drag?.moved);
     try { ev.currentTarget.releasePointerCapture?.(ev.pointerId); } catch { /* noop */ }
     if (!drag) return;
     if (drag.mode === "node" && drag.id) {
@@ -299,11 +336,11 @@ export function KnowledgeGraphCanvas({
         role="img"
         aria-label={`知识关系图谱：${graph.nodes.length} 个节点，${graph.edges.length} 条连线`}
         onDoubleClick={()=>{autoFitRef.current=true;fitView()}}
-        onPointerCancel={()=>{dragRef.current=null}}
+        onPointerCancel={()=>{dragRef.current=null;physics.current?.release(performance.now(),true)}}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerLeave={() => { if (!dragRef.current) setHover(null); }}
+        onPointerLeave={() => { if (!dragRef.current) setHover(null);if(physics.current){physics.current.pointer=undefined;physics.current.hovered=undefined} }}
       />
       <div className="kb-graph-legend" aria-hidden="true">
         <span><i className="kb-dot solid" />知识条目</span>
@@ -311,6 +348,8 @@ export function KnowledgeGraphCanvas({
         <span><i className="kb-line" />关系 / 提及</span>
       </div>
       <div className="kb-graph-tools">
+        {motion&&!reduce&&<button type="button" title={paused?"继续运动":"暂停运动"} aria-label={paused?"继续运动":"暂停运动"} aria-pressed={paused}
+          onClick={()=>pause(!paused)}>{paused?"▷":"Ⅱ"}</button>}
         <button type="button" title="放大" aria-label="放大图谱" onClick={() => zoomBy(1.22)}>＋</button>
         <button type="button" title="缩小" aria-label="缩小图谱" onClick={() => zoomBy(0.82)}>－</button>
         <button type="button" title="适应画布" aria-label="适应画布" onClick={() => fitView(true)}>⤢</button>
@@ -320,6 +359,7 @@ export function KnowledgeGraphCanvas({
           <strong>{hoveredNode.label}</strong>
           <small>{hoveredNode.kind === "tag" ? `标签 · ${hoveredNode.degree} 条知识`
             : `${hoverEntry?.entry_kind ?? hoveredNode.entry_kind} · ${hoveredNode.degree} 条关系`}</small>
+          {hoveredNode.kind==="entry"&&<small>{hoveredNode.linked?"双库关联 · ":""}纳入上下文 {hoveredNode.uses??0} 次</small>}
         </div>
       )}
       {empty && (

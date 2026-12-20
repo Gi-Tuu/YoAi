@@ -50,6 +50,8 @@ import { CommsPage } from "./components/CommsPage";
 import { GalaxyPage } from "./components/GalaxyPage";
 import { SchedulerPage } from "./components/SchedulerPage";
 import { useMemoryFlight } from "./components/memoryFlight";
+import { GoalHint } from "./components/JourneyLog";
+import { GoalsPage } from "./components/GoalsPage";
 import { KnowledgePage } from "./components/KnowledgePage";
 import { InterruptedBanner } from "./components/InterruptedBanner";
 import { ModalConfirm, ModalInput } from "./components/Dialog";
@@ -999,7 +1001,11 @@ export default function App() {
   },[page,project,snap?.projects]);
   const projectName = (id?: string) => snap?.projects?.find(p => p.id === id)?.name;
 
+  const [goalTarget,focusGoal]=useState<string>();
+  const [jobTarget,focusJob]=useState<string>();
   const navigate = (next: PageId, source?: HTMLElement) => {
+    if(next==="goals")focusGoal(undefined);
+    if(next==="schedule")focusJob(undefined);
     if (page === "chat" && next !== "chat") saveChatScroll();
     if (page !== next) pulse(next, source);
     setPage(next);
@@ -1150,7 +1156,8 @@ export default function App() {
         if(a.idx!=null)jumpTo(a);
         enterSession(a.sid);
       }
-      if(a.kind==="tool"){navigate("chat");launch(a.id)}
+      if(a.kind==="goal"){navigate("goals");focusGoal(a.id)}
+      else if(a.kind==="tool"){navigate("chat");launch(a.id)}
     };
     if(settingsOpen)openSettings(null,go);else go();
   }
@@ -1305,6 +1312,9 @@ export default function App() {
                              onCopy={copyText} onShare={shareSingle} onRegenerate={regenerate}
                              onFeedback={recordFeedback}
                              onApproval={answerApproval} />
+                    {snap&&ri===runList.length-1&&!working&&run.state==="done"&&run.finalText&&
+                      !run.events.some(e=>["error","permission_denied","budget_exceeded"].includes(e.name))&&
+                      <GoalHint snap={snap} input={run.input} reply={run.finalText} run={run.runId} files={run.fileChanges} dark={theme==="dark"} motion={motion}/>}
                   </div>
                 ))}
                 </div>
@@ -1494,7 +1504,7 @@ export default function App() {
               </div>
             </div>
             <div className="right-rail">
-              <ToolDock snap={snap} runs={runs} ready={ready} onRunCommand={runTerminalCommand} onError={setErr} dark={theme === "dark"} />
+              <ToolDock onGoals={id=>{navigate("goals");focusGoal(id)}} snap={snap} runs={runs} ready={ready} onRunCommand={runTerminalCommand} onError={setErr} dark={theme === "dark"} />
             </div>
           </main>
           </QueueContext.Provider>
@@ -1506,10 +1516,11 @@ export default function App() {
           enter={enterSession} create={source=>enterSession("new",source,()=>ipc.newSessionInProject(project.id))}
           edit={(kind,s)=>setDialog(kind==="rename"?{kind,sessionId:s.id,initial:s.name}:{kind,sessionId:s.id,name:s.name})}/>}
         {page === "comms" && <CommsPage />}
+        {page==="goals"&&<GoalsPage snap={snap} target={goalTarget} motion={motion} dark={theme==="dark"} open={(kind,id)=>{if(kind==="project"){setSpace(id);navigate("project")}else if(kind==="session")enterSession(id);else{navigate("schedule");focusJob(id)}}}/>}
         {page === "knowledge" && <KnowledgePage dark={theme==="dark"} motion={motion} sessions={sessions} openSession={sid=>enterSession(sid)} />}
         {page === "galaxy" && <GalaxyPage target={archiveTarget} onLocated={()=>setArchiveTarget(undefined)} dark={theme==="dark"} weak={navFlags.weak} />}
         {page === "schedule" && (
-          <SchedulerPage onOpenSession={sid => enterSession(sid)} />
+          <SchedulerPage initialJob={jobTarget} onOpenSession={sid => enterSession(sid)} />
         )}
         {pulseLayer}
       </div>

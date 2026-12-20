@@ -406,3 +406,18 @@ it("待整理按归属比较，确认后才写入选中的记忆",async()=>{
   await feed({v:1,type:"knowledge.ack",command:"knowledge.revise",ok:true,id:"k1"});
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+it("双库纠正只默认提交已有来源键，未核对旧事实不自动更新",async()=>{
+  const send=vi.spyOn(ipc,"send").mockResolvedValue();
+  render(<KnowledgePage motion={false}/>);
+  await feed(state([entry({stamp:"entry",fact_keys:["绑定"]})],{personal:[
+    {key:"绑定",value:"原始值",stamp:"original"},{key:"发布约定",value:"待核对值",stamp:"other"}]}));
+  fireEvent.click(screen.getByText("发布约定"));
+  fireEvent.click(screen.getByText("纠正"));
+  expect((screen.getByLabelText(/绑定 · 已关联/) as HTMLInputElement).checked).toBe(true);
+  expect((screen.getByLabelText(/发布约定 · 待核对/) as HTMLInputElement).checked).toBe(false);
+  fireEvent.change(screen.getByLabelText("生效内容"),{target:{value:"新内容"}});
+  fireEvent.click(screen.getByText("确认纠正"));
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({type:"knowledge.revise",facts:{"绑定":"original"}}));
+  await feed({v:1,type:"knowledge.ack",command:"knowledge.revise",ok:true,id:"k1"});
+});

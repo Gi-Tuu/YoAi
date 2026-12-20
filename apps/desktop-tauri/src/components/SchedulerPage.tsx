@@ -385,13 +385,13 @@ function RunList({ runs, showJob }: { runs: ScheduleRun[]; showJob: boolean }) {
 
 // ---------------- 页面 ----------------
 
-export function SchedulerPage({ onOpenSession }: { onOpenSession?: (sessionId: string) => void }) {
+export function SchedulerPage({ initialJob,onOpenSession }: { initialJob?:string; onOpenSession?: (sessionId: string) => void }) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [loaded,setLoaded] = useState(false);
   const [jobs, setJobs] = useState<ScheduleJob[]>([]);
   const [session, setSession] = useState({ id: "", name: "⏰ 定时任务" });
   const [notifyTargets, setNotifyTargets] = useState<ScheduleNotifyTarget[]>([]);
-  const [selected, selectId] = useState<string | null>(null);   // job id / "new" / null
+  const [selected, selectId] = useState<string | null>(initialJob??null);   // job id / "new" / null
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [runs, setRuns] = useState<ScheduleRun[]>([]);

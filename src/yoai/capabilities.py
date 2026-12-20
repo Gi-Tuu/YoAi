@@ -110,7 +110,8 @@ class PersonalCapabilities:
         那会在列表里留下同名重复目标。goal_id 不确定时先用 list_goals 查准确 id。
 
         mode="replace"（默认）整份替换成你给的步骤；mode="append" 追加到现有步骤后面。
-        返回更新后的步骤数。"""
+        整份替换时，步骤名前加 [x] 表示该步已完成，[ ] 表示未完成。不加标记沿用同名步骤进度。
+        目标整体完成仍需更新目标状态。返回更新后的步骤数。"""
         goal = self._goals.get_goal(goal_id)
         if goal is None:
             return f"找不到目标 {goal_id}；先用 list_goals 查准确 id。"

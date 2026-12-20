@@ -489,6 +489,8 @@ class Runtime:
             _log(f"channel host init failed: {exc}")
             self.channel_host = None
         self.agent = self.sessions.current_agent()
+        if getattr(self.agent, "context", None) is not None:
+            self.knowledge.recover_facts(self.agent.context)
 
         # thinking 持久化（YoAi 侧，内核零改动）：历史消息也能看思考过程
         try:
@@ -689,7 +691,7 @@ class Runtime:
             pass
         goals: list[dict[str, Any]] = []
         try:
-            goals = [dict(g) for g in self.agent.goals.list_goals()]
+            goals = [dict(g) for g in self.agent.goals.list_goals(journey=True)]
         except Exception:  # noqa: BLE001
             pass
         write_stats: dict[str, int] = {}
@@ -2790,6 +2792,43 @@ class Runtime:
         task_id = str(cmd.get("task_id", ""))
         run_id = str(cmd.get("run_id", ""))
 
+        if typ == "goal.propose":
+            from yoai.goals import propose_routes
+            ticket = str(cmd.get("ticket", ""))
+            reply = {"v": PROTOCOL_VERSION, "type": "goal.proposals", "ticket": ticket}
+            if getattr(self, "_planning", None) and not self._planning.done():
+                await self.send(dict(reply, error="已有路线正在生成，请稍后再试"))
+                return True
+            self._ensure_agent()
+            agent = self.agent
+            goal = agent.goals.get_goal(str(cmd.get("id", "")))
+            if not goal or goal.get("updated_at") != cmd.get("updated_at"):
+                await self.send(dict(reply, error="目标已更新，请重新打开路线规划"))
+                return True
+
+            async def propose():
+                try:
+                    options = await asyncio.wait_for(propose_routes(
+                        agent.model, goal, cmd.get("prompt"), cmd.get("drafts", [])), timeout=75)
+                    await self.send(dict(reply, options=options))
+                except ValueError as exc:
+                    await self.send(dict(reply, error=str(exc)[:160]))
+                except Exception:
+                    await self.send(dict(reply, error="规划模型未响应，请检查当前模型或手动调整路线"))
+            self._planning = asyncio.create_task(propose())
+            return True
+        if typ == "goal.save":
+            ticket = str(cmd.get("ticket", ""))
+            try:
+                self._ensure_agent()
+                gid = self.agent.goals.save_plan(cmd["plan"])
+            except (ValueError, TypeError, KeyError, OSError) as exc:
+                await self.send({"v": PROTOCOL_VERSION, "type": "goal.saved", "ticket": ticket,
+                                 "error": str(exc)})
+            else:
+                await self.send({"v": PROTOCOL_VERSION, "type": "goal.saved", "ticket": ticket, "id": gid})
+            await self._push_snapshot()
+            return True
         if typ == "search.local":
             import threading
             previous = getattr(self, "_search_stop", None)
@@ -3729,6 +3768,9 @@ class Runtime:
                              "error": "知识库模块未加载"})
             return
         snap = store.snapshot(scope=scope or None)
+        ctx = getattr(getattr(self, "agent", None), "context", None)
+        if scope in ("global", None, "") and hasattr(ctx, "_sync_lock"):
+            snap["personal"] = store.fact_preview(ctx)
         payload: dict[str, Any] = {"v": PROTOCOL_VERSION, "type": "knowledge.state",
                                    "scope": scope or "",
                                    "projects": [{"id": p.get("id", ""), "name": p.get("name", "")}
@@ -3813,8 +3855,11 @@ class Runtime:
                 await self._push_knowledge_state(scope)
                 return
             if typ == "knowledge.revise":
-                ack["id"] = store.revise(cmd)
-                ack["message"] = "记忆已更新"
+                ctx = getattr(getattr(self, "agent", None), "context", None)
+                ack["id"] = store.revise(cmd, ctx if hasattr(ctx, "_sync_lock") else None)
+                ack["message"] = ("已同步个人事实与知识库" if cmd.get("facts") else "记忆已更新")
+                if cmd.get("action") == "forget":
+                    ack.update(command="knowledge.delete", message="已删除知识条目及勾选的个人事实")
             elif typ == "knowledge.add":
                 links = cmd.get("links") or []
                 if isinstance(links, str):
@@ -3996,6 +4041,8 @@ class Runtime:
             return
         await self.send({"v": PROTOCOL_VERSION, "type": "knowledge.ack", **ack})
         await self._push_knowledge_state(scope)
+        if typ == "knowledge.revise" and cmd.get("facts"):
+            await self._push_snapshot()
 
     async def _handle_chat_admin(self, typ: str, cmd: dict[str, Any]) -> None:
         """通讯页会话管理：建群/拉人/移出/改名/删除/清历史/打开外部智能体单聊。"""

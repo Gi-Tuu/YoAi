@@ -89,7 +89,22 @@ export interface HistoryEntry {
   idx?: number;                 // 原始 Core 历史序号（撤回/编辑定位用）
 }
 
+export interface JourneyEvent {
+  kind:"arrive"|"undo"|"finish"|"note"|"pause"|"resume";at:string;label:string;station?:string;
+  note?:string;session?:string;file?:string;run?:string;stages?:string[];
+}
+export interface RouteChoice { name:string; steps:string[]; risk:string; estimate:string }
+export interface RouteVersion {
+  name:string;steps:string[];ids:string[];checked:boolean[];due:string;reason:string;at:string;
+  lane?:number;fork?:number;
+}
 export interface GoalInfo {
+  routes?:RouteVersion[];route_marks?:number[];
+  reroute?:{name:string;steps:string[];reason:string;lane:number;due:string};
+  station_ids?:string[];paused?:boolean;reminder_days?:number;journey?:JourneyEvent[];
+  evidence?:{station:string;note:string;session?:string;run?:string;file?:string};
+  steps?:string[];checked?:boolean[];updated_at?:string;created_at?:string;
+  due?:string;project_id?:string;session_id?:string;job_id?:string;artifact?:string;
   id: string;
   title: string;
   status: string;
@@ -773,10 +788,13 @@ export interface ScheduleRunsMsg extends BaseMsg {
 // ---- 项目记忆 / 个人知识库 ----
 export type KnowledgeKind = "note" | "fact" | "decision" | "convention" | "goal" | "file" | "insight";
 
+export interface FactPreview {key:string; value:string; stamp:string}
 export interface KnowledgeVersion {
+  fact_restore?:Record<string,string>;
   id:string;reason:string;at:string;ids:string[];items:KnowledgeEntry[];
 }
 export interface KnowledgeEntry {
+  fact_keys?:string[];
   stamp?:string; paused?:boolean; origins?:string[]; distinct?:string[];
   id: string;
   title: string;
@@ -801,6 +819,7 @@ export interface KnowledgeEdge {
 }
 
 export interface KnowledgeGraphNode {
+  linked?:boolean; uses?:number;
   id: string;
   label: string;
   kind: "entry" | "tag";
@@ -841,6 +860,7 @@ export interface KnowledgeCandidate {
 }
 
 export interface KnowledgeStateMsg extends BaseMsg {
+  personal?:FactPreview[];
   type: "knowledge.state";
   scope: string;
   projects: { id: string; name: string }[];
@@ -1385,6 +1405,8 @@ export type RuntimeMsg =
   | SearchResults
   | ReadyMsg | StatusMsg | EventMsg | FinalMsg | EvidenceRecordedMsg | ApprovalRequestMsg | ErrorMsg
   | SnapshotMsg | ChatStateMsg | ChatMsgMsg | ChatMsgUpdatedMsg | ChatAckMsg | ArchiveStateMsg | PermissionStateMsg
+  | (BaseMsg & {type:"goal.proposals";ticket:string;options?:RouteChoice[];error?:string})
+  | (BaseMsg & {type:"goal.saved";ticket:string;id?:string;error?:string})
   | (BaseMsg & { type:"project.file";project_id:string;ticket:string;result:FileTreeMsg|FileContentMsg|ErrorMsg })
   | FileChangedMsg | BrowserOpenedMsg | FileTreeMsg | FileContentMsg
   | AttachmentReadyMsg | MessageUpdatedMsg | ShareExportedMsg | FeedbackRecordedMsg
@@ -1412,6 +1434,8 @@ export type Command =
   | { v: 1; type: "model.select"; model_id: string }
   | { v: 1; type: "session.switch"; session_id: string }
   | { v: 1; type: "session.rename"; session_id: string; name: string }
+  | {v:1;type:"goal.propose";ticket:string;id:string;updated_at?:string;prompt:string;drafts:RouteChoice[]}
+  | {v:1;type:"goal.save";ticket:string;plan:GoalInfo}
   | { v: 1; type: "session.set_mode"; mode: AgentMode }
   | { v: 1; type: "session.delete"; session_id: string }
   | { v: 1; type: "chat.state" }
@@ -1509,7 +1533,7 @@ export type Command =
   | { v: 1; type: "schedule.cancel"; job_id: string }
   | { v: 1; type: "schedule.runs"; job_id?: string; limit?: number }
   | {v:1;type:"knowledge.revise";scope:string;ids:string[];stamps:Record<string,string>;action:string;
-      reason?:string;version?:string;content?:string;title?:string;conditions?:Record<string,string>}
+      facts?:Record<string,string>;reason?:string;version?:string;content?:string;title?:string;conditions?:Record<string,string>}
   | { v: 1; type: "knowledge.state"; scope?: string }
   | { v: 1; type: "knowledge.add"; title: string; content: string; kind?: string; tags?: string;
       scope?: string; importance?: number; pinned?: boolean; links?: string[] }

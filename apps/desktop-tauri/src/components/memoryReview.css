@@ -45,3 +45,18 @@
 .rev-compare{max-height:190px;overflow:auto;margin:10px 0 15px;color:var(--ink)}
 .rev-paper summary{list-style:revert}
 .rev-paper fieldset:disabled{pointer-events:none}
+
+.rev-sync{padding:14px;border:1px solid var(--rule);border-radius:12px;margin-top:12px}
+.rev-fact{padding:6px 0;border-bottom:1px solid var(--rule)}
+.rev-fact p,.rev-fact button{font-size:13px}
+.rev-fact b{color:var(--accent)}
+.rev-twins{float:right;display:flex;align-items:center;gap:3px;margin:3px 7px}
+.rev-twins i{width:12px;height:12px;border-radius:100% 0;background:currentColor}
+.rev-shade[data-dark=true] .rev-twins i{border-radius:50%;box-shadow:0 0 10px currentColor}
+.rev-twins b{width:54px;height:1px;background:var(--rule);position:relative}
+.rev-twins b:after{content:"";position:absolute;inset:-1px 0;background:var(--accent);transform:scaleX(0);transform-origin:left}
+.rev-paper[data-linked=true] .rev-twins b:after{animation:ink-vein .68s ease-out both}
+.rev-paper[data-linked=true] .rev-twins i{animation:twin-pulse .48s ease-out both}
+.rev-paper[data-linked=true] .rev-twins i:last-child{animation-delay:.49s}
+@keyframes ink-vein{to{transform:scaleX(1)}}
+@keyframes twin-pulse{50%{transform:scale(1.45);color:var(--accent)}}

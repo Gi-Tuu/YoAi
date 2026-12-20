@@ -74,6 +74,8 @@ export function paint(ctx:CanvasRenderingContext2D,w:number,h:number,view:Point&
     const seen=new Set<Point>();
     for(const leaf of leaves.values()){
       const fork=pos(leaf.fork);
+      const breeze=Math.sin(time*.92-leaf.fork.x*.008);
+      fork.x+=k*5*breeze;fork.y+=k*1.6*breeze;
       if(!seen.has(leaf.fork)){
         seen.add(leaf.fork);limb(root,fork,7*k,12*k,.74);
         for(let j=0;j<7;j++){
@@ -114,7 +116,13 @@ export function paint(ctx:CanvasRenderingContext2D,w:number,h:number,view:Point&
       ctx.lineDashOffset=-time*(dark?12:4);
       ctx.strokeStyle=dark?"#ff836a":"#b53524";
       ctx.stroke();ctx.setLineDash?.([]);ctx.lineDashOffset=0;
-    }else{ctx.strokeStyle=active?accent:ink;ctx.stroke()}
+    }else{
+      ctx.strokeStyle=active?accent:ink;ctx.stroke();
+      const seed=noise(edge.id.length+(edge.id.charCodeAt(2)||0));
+      const t=(time*.25+seed*4)%4;
+      if(dark&&t<1&&(active||!selected&&seed<.31))
+        disc({x:p.x+(q.x-p.x)*t,y:p.y+(q.y-p.y)*t},1.5,ink,Math.sin(t*Math.PI)*.8);
+    }
   }
   const labels:Point[]=[];
   const ordered=[...leaves.values()].sort((a,b)=>Number(b.id===selected)-Number(a.id===selected)||b.degree-a.degree);
@@ -126,14 +134,30 @@ export function paint(ctx:CanvasRenderingContext2D,w:number,h:number,view:Point&
     const color=conflict?(dark?"#ff8268":"#b53524"):focus||hit?accent:ink;
     if(conflict&&!fade)glow(p,16+4*Math.sin(time*2),color,.24);
     const r=(focus?9:4+n.importance*.65)*Math.min(1.45,Math.max(.6,k));
-    const pulse=Math.sin(time*1.4+p.x);
+    const seed=noise(n.id.charCodeAt(n.id.length-1)+n.label.length);
+    const pulse=Math.sin(time*(1.05+seed*.6)+seed*6);
+    const energy=Math.min(1,Math.log2(1+(n.uses??0))/5);
+    if(n.linked){
+      const angle=time*.53+seed*6;
+      const q={x:p.x+Math.cos(dark?angle:-.48)*r*2.2,y:p.y+Math.sin(dark?angle:-.48)*r*1.65};
+      ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(q.x,q.y);ctx.strokeStyle=color;
+      ctx.globalAlpha=fade?.09:.54;ctx.lineWidth=1;ctx.stroke();
+      if(dark)glow(q,r*1.65,color,fade?.1:.56);
+      if(dark)disc(q,r*.38,color,fade?.2:1);
+      else{
+        ctx.beginPath();ctx.moveTo(q.x-r*.8,q.y+r*.4);
+        ctx.quadraticCurveTo(q.x,q.y-r*.7,q.x+r*.7,q.y-r*.45);
+        ctx.quadraticCurveTo(q.x,q.y+r*.65,q.x-r*.8,q.y+r*.4);
+        ctx.fillStyle=color;ctx.fill();
+      }
+    }
     if(dark){
-      glow(p,r*3.9,color,fade?.06:.43+.1*pulse);
+      glow(p,r*3.9,color,fade?.06:.34+energy*.31+.09*pulse);
       disc(p,r*.7,color,fade?.21:.94);
       if(n.pinned||focus){ctx.fillStyle=color;ctx.fillRect(p.x-r*1.7,p.y-.5,r*3.4,1);ctx.fillRect(p.x-.5,p.y-r*1.7,1,r*3.4)}
     }else{
-      ctx.save();ctx.translate(p.x,p.y);ctx.rotate(.65*Math.sin(p.x)+.09*pulse);
-      ctx.globalAlpha=fade?.25:1;ctx.fillStyle=color;ctx.beginPath();
+      ctx.save();ctx.translate(p.x,p.y);ctx.rotate(1.2*(seed-.5)+.14*pulse);
+      ctx.globalAlpha=fade?.25:.74+.26*energy;ctx.fillStyle=color;ctx.beginPath();
       ctx.moveTo(-r*1.65,0);ctx.quadraticCurveTo(0,-r*1.65,r*1.65,0);ctx.quadraticCurveTo(0,r*1.65,-r*1.65,0);ctx.fill();ctx.restore();
     }
     if(n.kind==="tag")disc(p,r*.42,dark?"#191514":"#faf7ed");

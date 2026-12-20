@@ -385,7 +385,7 @@ class SchedulerEngine:
                 if gid not in live_ids:
                     fired.pop(gid)
             for goal in goals:
-                if goal.get("status") not in ("pending", "active"):
+                if goal.get("paused") or goal.get("status") not in ("pending", "active"):
                     continue
                 gid, updated_raw = str(goal.get("id", "")), str(goal.get("updated_at", ""))
                 updated = from_iso(updated_raw)

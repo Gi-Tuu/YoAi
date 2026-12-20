@@ -18,6 +18,143 @@ from typing import Any, Callable
 
 from yoai.shared_state import SharedJsonFile, synced
 
+def _stations(goal):
+    return goal.get("station_ids") or ["old-" + str(i) for i in range(len(goal.get("steps", [])))]
+
+
+def _route_snapshot(g, name, reason, at):
+    return dict(name=name, reason=reason, at=at, steps=list(g["steps"]), ids=_stations(g),
+                checked=list(g.get("checked", [False] * len(g["steps"]))), due=g.get("due", ""))
+
+
+def _branch(g, request, now):
+    """Only replace the unfinished suffix. The server owns identity, history and geometry."""
+    if not isinstance(request, dict) or g["status"] not in ("pending", "active"):
+        raise ValueError("只能为未结束的目标改道")
+    name = str(request.get("name") or "").strip()[:64]
+    reason = str(request.get("reason") or "").strip()[:600]
+    labels = request.get("steps")
+    lane = request.get("lane")
+    if not name or not isinstance(labels, list) or len(labels) > 100 or lane not in (-2, -1, 1, 2):
+        raise ValueError("请检查路线名称、方向和阶段数量")
+    if not all(isinstance(x, str) and 0 < len(x.strip()) <= 240 for x in labels):
+        raise ValueError("请填写每个阶段，单项不超过 240 字")
+    old = _route_snapshot(g, "", "", now)
+    done = [(sid, text) for sid, text, flag in zip(old["ids"], old["steps"], old["checked"]) if flag]
+    reserved = {sid for sid, _ in done}
+    versions = list(g.get("routes", []))
+    if not versions:
+        versions.append(_route_snapshot(g, "初始路线", "", g.get("created_at", now)))
+    else:
+        current = versions[-1]
+        versions[-1] = {**current, **_route_snapshot(g, current["name"], current["reason"], current["at"])}
+    candidates = {}
+    for entry in reversed(versions):
+        for sid, text in zip(entry["ids"], entry["steps"]):
+            if sid not in reserved and sid not in candidates:
+                candidates[sid] = text
+    future = []
+    for text in labels:
+        text = text.strip()
+        sid = next((k for k, v in candidates.items() if v == text), None)
+        if sid:
+            del candidates[sid]
+        future.append((sid or uuid.uuid4().hex, text))
+    n = len(done)
+    marks = _route_marks(g)[:n + 1]
+    goal = {**g, "steps":[text for _, text in done + future],
+            "station_ids":[sid for sid, _ in done + future],
+            "checked":[True] * n + [False] * len(future), "updated_at":now,
+            "due":str(request.get("due", g.get("due", "")) or ""),
+            "paused":False, "route_marks":marks}
+    if goal["due"]:
+        from datetime import date
+        date.fromisoformat(goal["due"])
+    versions.append(dict(_route_snapshot(goal, name, reason, now), fork=marks[-1], lane=lane))
+    goal["routes"] = versions
+    return goal
+
+
+def _route_marks(goal):
+    count = len(goal["steps"]) + 1
+    fixed = goal.get("route_marks", [0])[:count]
+    remaining = count + 1 - len(fixed)
+    return fixed + [fixed[-1] + (1-fixed[-1])*i/remaining for i in range(1, remaining+1)]
+
+
+async def propose_routes(model, goal, prompt, drafts):
+    """Single text-only request. No tools, journal excerpts or writes."""
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 1200:
+        raise ValueError("请用 1200 字以内描述新的要求")
+    context = {key:goal.get(key) for key in ("title", "steps", "checked", "due")}
+    context["成果数量"] = sum(bool(e.get("file")) for e in goal.get("journey", []))
+    context["候选方案"] = drafts
+    context["要求"] = prompt
+    payload = json.dumps(context, ensure_ascii=False)
+    if len(payload) > 24000:
+        raise ValueError("计划内容过长，请精简候选阶段")
+    messages = [{"role":"system", "content":(
+        "你是目标规划助手。参考目标、已完成阶段与用户新约束，给出两到三个差异明确的中文后续方案。"
+        "只列未完成的阶段，能沿用的保持原名。不执行任何任务。只输出 JSON 数组，每个对象格式为"
+        '{"name":"名称","steps":["一步"],"risk":"风险和取舍","estimate":"预计耗时、每天投入及依据"}。'
+        "没有依据的估算写未知。每个方案最多 30 步。")},
+        {"role":"user", "content":payload}]
+    try:
+        result = await model.achat(messages, tools=None, tier="standard")
+    except Exception as exc:
+        raise RuntimeError("规划模型不可用") from exc
+    raw = str(getattr(result, "content", "") or "").strip()
+    try:
+        options = json.loads(raw[raw.index("["):raw.rindex("]")+1])
+    except ValueError:
+        raise ValueError("模型未返回可用路线，可手动编辑候选或重新生成") from None
+    clean = []
+    for option in options:
+        if not isinstance(option, dict):
+            continue
+        steps = option.get("steps")
+        if not (isinstance(steps, list) and 0 < len(steps) <= 30 and
+                all(isinstance(x, str) and 0 < len(x.strip()) <= 240 for x in steps)):
+            continue
+        item = {key:str(option.get(key) or "未知")[:240] for key in ("name","risk","estimate")}
+        clean.append(dict(item, name=item["name"][:64], steps=[x.strip() for x in steps]))
+    if len(clean) < 2:
+        raise ValueError("可用方案不足两条，原草稿仍在，请调整要求或手动改道")
+    return clean[:3]
+
+
+def _journal(goal, before, evidence=None):
+    """Keep the log append-only, including removed stages and previous summits."""
+    now = goal["updated_at"]
+    log = list(before.get("journey", []))
+    old = dict(zip(_stations(before), before.get("checked", [before.get("status") == "done"] * len(_stations(before)))))
+    ids = goal["station_ids"] = _stations(goal)
+    flags = goal.get("checked", [])
+    arrivals = []
+    for sid, label, done in zip(ids, goal["steps"], flags):
+        if done != old.get(sid, False):
+            event = dict(kind="arrive" if done else "undo", at=now, station=sid, label=label)
+            log.append(event)
+            if done:
+                arrivals.append(event)
+    if evidence:
+        sid = evidence.get("station")
+        if sid not in ids or not str(evidence.get("note", "")).strip():
+            raise ValueError("请选择阶段并填写进展")
+        event = next((e for e in arrivals if e["station"] == sid), None)
+        if not event:
+            event = dict(at=now, station=sid, label=goal["steps"][ids.index(sid)], kind="note")
+            log.append(event)
+        for key in ("note", "session", "run", "file"):
+            event[key] = str(evidence.get(key) or "")[:600]
+    if goal["status"] == "done" and before.get("status") != "done":
+        log.append(dict(kind="finish", at=now, label=goal["title"], stages=list(goal["steps"]),
+                        file=goal.get("artifact", ""), session=goal.get("session_id", "")))
+    if goal.get("paused") != before.get("paused", False) and (goal.get("paused") or before.get("paused")):
+        log.append(dict(kind="pause" if goal.get("paused") else "resume", at=now, label=goal["title"]))
+    goal["journey"] = log
+
+
 VALID_STATUS = ("pending", "active", "done", "cancelled")
 
 # 目标变化监听（S5-1）：定时任务的「新建目标时 / 目标状态变化时」事件从这里来。
@@ -114,9 +251,14 @@ class GoalManager(SharedJsonFile):
         goal = self._goals.get(goal_id)
         if not goal:
             return False
+        before = dict(goal)
         old_status = goal.get("status", "")
+        if status in ("done", "pending") or (status == "active" and old_status == "done"):
+            goal["checked"] = [status == "done"] * len(goal.get("steps", []))
         goal["status"] = status
         goal["updated_at"] = datetime.now(timezone.utc).isoformat()
+        goal["paused"] = False
+        _journal(goal, before)
         self._save()
         if old_status != status:
             _notify("goal_status_changed", goal, self, old_status=old_status)
@@ -137,15 +279,99 @@ class GoalManager(SharedJsonFile):
         goal = self._goals.get(goal_id)
         if not goal:
             return False
-        cleaned = [str(s).strip() for s in (steps or []) if str(s).strip()]
+        before = dict(goal)
+        old = goal.get("steps", [])
+        flags = goal.get("checked", [goal["status"] == "done"] * len(old))
+        by_title: dict[str, list[tuple[bool, str]]] = {}
+        for step, flag, sid in zip(old, flags, _stations(goal)):
+            by_title.setdefault(step, []).append((flag, sid))
+        ids = list(_stations(goal)) if mode == "append" else []
+        cleaned, checked = [], []
+        for raw in steps or []:
+            text = str(raw).strip()
+            marked = text[:3].lower() in ("[x]", "[ ]")
+            label = text[3:].strip() if marked else text
+            if not label:
+                continue
+            matches = by_title.get(label, [])
+            prior, sid = matches.pop(0) if matches and mode != "append" else (False, uuid.uuid4().hex)
+            ids.append(sid)
+            cleaned.append(label)
+            checked.append(text[:3].lower() == "[x]" if marked else prior)
+        goal["station_ids"] = ids
+        goal["checked"] = flags + checked if mode == "append" else checked
         if mode == "append":
             existing = [str(s) for s in (goal.get("steps") or [])]
             goal["steps"] = existing + cleaned
         else:
             goal["steps"] = cleaned
         goal["updated_at"] = datetime.now(timezone.utc).isoformat()
+        _journal(goal, before)
         self._save()
         return True
+
+    @synced
+    def save_plan(self, plan: dict[str, Any]) -> str:
+        """Commit a complete desktop edit without overwriting intervening agent updates."""
+        from datetime import date
+        gid = str(plan.get("id") or "")
+        prev = self._goals.get(gid)
+        if gid and (not prev or plan.get("updated_at") != prev.get("updated_at")):
+            raise ValueError("目标已变化，请重新打开后编辑")
+        if "reroute" in plan:
+            if not prev:
+                raise ValueError("请先创建目标")
+            goal = _branch(prev, plan["reroute"], datetime.now(timezone.utc).isoformat())
+            _journal(goal, prev)
+            status = goal["status"]
+        else:
+            title = str(plan.get("title") or "").strip()
+            steps = plan.get("steps", [])
+            checked = plan.get("checked", [])
+            status = plan.get("status", "pending")
+            if not title or status not in VALID_STATUS:
+                raise ValueError("请填写目标名称并选择状态")
+            if (not isinstance(steps, list) or not isinstance(checked, list) or len(steps) != len(checked)
+                    or not all(isinstance(t, str) and t.strip() for t in steps)
+                    or not all(isinstance(t, bool) for t in checked)):
+                raise ValueError("请检查阶段名称与进度")
+            due = str(plan.get("due") or "")
+            if due:
+                date.fromisoformat(due)
+            gid = gid or uuid.uuid4().hex[:8]
+            now = datetime.now(timezone.utc).isoformat()
+            goal = {**(prev or {}), "id": gid, "title": title, "status": status,
+                    "steps": [t.strip() for t in steps], "checked": checked, "due": due,
+                    "created_at": prev["created_at"] if prev else now, "updated_at": now}
+            if status == "done" or (status == "pending" and prev and prev["status"] != "pending"):
+                goal["checked"] = [status == "done"] * len(steps)
+            for key in ("project_id", "session_id", "job_id", "artifact"):
+                goal[key] = str(plan.get(key) or "")
+            ids = plan.get("station_ids", _stations(prev or {}))[:len(steps)]
+            ids = list(ids) + [uuid.uuid4().hex for _ in range(len(steps) - len(ids))]
+            if not all(isinstance(x, str) and x and len(x) <= 64 for x in ids) or len(set(ids)) != len(ids):
+                raise ValueError("阶段标识重复或无效")
+            goal["station_ids"] = ids
+            goal["paused"] = bool(plan.get("paused")) and status in ("active", "pending")
+            days = plan.get("reminder_days", 7)
+            if days not in (0, 3, 7, 14, 30):
+                raise ValueError("提醒周期无效")
+            goal["reminder_days"] = days
+            _journal(goal, prev or {}, plan.get("evidence"))
+        self._goals[gid] = goal
+        try:
+            self._save()
+        except Exception:
+            if prev:
+                self._goals[gid] = prev
+            else:
+                del self._goals[gid]
+            raise
+        if not prev:
+            _notify("goal_created", goal, self)
+        elif prev["status"] != status:
+            _notify("goal_status_changed", goal, self, old_status=prev["status"])
+        return gid
 
     @synced
     def get_goal(self, goal_id: str) -> dict[str, Any] | None:
@@ -153,11 +379,13 @@ class GoalManager(SharedJsonFile):
         return self._goals.get(goal_id)
 
     @synced
-    def list_goals(self, status: str = "") -> list[dict[str, Any]]:
+    def list_goals(self, status: str = "", *, journey: bool = False) -> list[dict[str, Any]]:
         """列出目标，可按 status 过滤。"""
         goals = list(self._goals.values())
         if status:
             goals = [g for g in goals if g["status"] == status]
+        if not journey:
+            goals = [{k: v for k, v in g.items() if k not in ("journey", "routes", "route_marks")} for g in goals]
         return sorted(goals, key=lambda g: g["created_at"])
 
     @synced

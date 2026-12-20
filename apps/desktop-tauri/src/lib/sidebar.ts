@@ -4,6 +4,7 @@ type Item = {id:PageId;label:string;hint:string};
 export const mainEntries = [
   {id:"galaxy",label:"星球",hint:"进化谱系与能力边界"},
   {id:"knowledge",label:"记忆",hint:"项目记忆与知识图谱"},
+  {id:"goals",label:"长期目标",hint:"旅程、看板与清单"},
   {id:"schedule",label:"定时",hint:"定时任务"},
   {id:"comms",label:"通讯",hint:"通讯"},
 ] as const satisfies readonly Item[];
@@ -38,7 +39,7 @@ export function isShortcut(id:unknown):id is Shortcut{
 }
 export const pinKey="yoai-sidebar-links";
 export function savedPins():Destination[]{
-  const defaults:Destination[]=mainEntries.map(item=>item.id);
+  const defaults:Destination[]=mainEntries.filter(x=>x.id!=="goals").map(item=>item.id);
   try{
     const links=localStorage.getItem(pinKey);
     const stored:unknown=JSON.parse(links??localStorage.getItem("yoai-sidebar-pins")??"[]");

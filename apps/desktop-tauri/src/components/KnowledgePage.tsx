@@ -202,6 +202,7 @@ const modes=["图谱","列表","时间线"];
 export function KnowledgePage({dark=false,motion=true,sessions=[],openSession}:{
   dark?:boolean;motion?:boolean;sessions?:{id:string;name:string}[];openSession?:(id:string)=>void
 }={}) {
+  const [forget,forgetKeys]=useState<string[]>([]);
   const [review,reviewing]=useState<Review|null>(null);
   const [mode,changeMode]=useState(()=>{
     try{return modes.find(v=>v===localStorage.getItem("yoai-kb-view"))??modes[0]}catch{return modes[0]}
@@ -529,6 +530,7 @@ export function KnowledgePage({dark=false,motion=true,sessions=[],openSession}:{
                 const source=sessions.find(s=>s.id===originOf(id));
                 return id!==selectedEntry.id&&source&&openSession?<button key={id} className="kb-origin" onClick={()=>openSession(source.id)}>合并来源 · {source.name} ↗</button>:null;
               })}
+              {!!selectedEntry.fact_keys?.length&&<small className="kb-muted">关联个人事实 · {selectedEntry.fact_keys.join("、")}{selectedEntry.fact_keys.some(k=>data?.personal?.find(f=>f.key===k)?.value!==selectedEntry.content)?" · 待核对":""}</small>}
               <div className="kb-detail-actions">
                 <button type="button" onClick={()=>reviewing({kind:"纠正",items:[selectedEntry]})}>纠正</button>
                 <button type="button" onClick={()=>reviewing({kind:"历史",items:[selectedEntry]})}>历史</button>
@@ -536,7 +538,7 @@ export function KnowledgePage({dark=false,motion=true,sessions=[],openSession}:{
                 <button type="button" onClick={() => {
                   void ipc.updateKnowledge({ id: selectedEntry.id, pinned: !selectedEntry.pinned });
                 }}>{selectedEntry.pinned ? "取消置顶" : "置顶"}</button>
-                <button type="button" className="kb-danger" onClick={() => setModal({ kind: "delete", entry: selectedEntry })}>删除</button>
+                <button type="button" className="kb-danger" onClick={() => {forgetKeys([]);setModal({ kind: "delete", entry: selectedEntry })}}>删除</button>
               </div>
 
               <section className="kb-relations">
@@ -731,12 +733,18 @@ export function KnowledgePage({dark=false,motion=true,sessions=[],openSession}:{
               <button type="button" className="kb-icon-btn" aria-label="关闭" onClick={() => setModal(null)}>×</button>
             </header>
             <div className="kb-modal-body">
+              {data?.personal?.filter(f=>modal.entry.fact_keys?.includes(f.key)).map(f=><label className="kb-check" key={f.key}>
+                <input type="checkbox" checked={forget.includes(f.key)} onChange={e=>forgetKeys(e.target.checked?[...forget,f.key]:forget.filter(k=>k!==f.key))}/>
+                同时永久遗忘个人事实「{f.key}」 · {f.value}</label>)}
               <p className="kb-delete-text">「{modal.entry.title}」及其关联和相关版本历史会被永久删除，无法恢复。</p>
             </div>
             <footer className="kb-modal-foot">
               <button type="button" onClick={() => setModal(null)}>取消</button>
               <button type="button" className="kb-danger-solid"
-                onClick={() => { void ipc.deleteKnowledge(modal.entry.id, scope); }}>确认删除</button>
+                onClick={() => { if(!forget.length)void ipc.deleteKnowledge(modal.entry.id,scope);
+                  else void ipc.send({v:1,type:"knowledge.revise",action:"forget",ids:[modal.entry.id],scope,
+                    stamps:{[modal.entry.id]:modal.entry.stamp??""},
+                    facts:Object.fromEntries(forget.map(k=>[k,data?.personal?.find(f=>f.key===k)?.stamp??""]))}); }}>确认删除</button>
             </footer>
           </div>
         </div>

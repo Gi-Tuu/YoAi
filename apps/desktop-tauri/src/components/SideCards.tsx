@@ -8,7 +8,8 @@ const GOAL_MARKS: Record<string, string> = {
   pending: "○", active: "●", done: "✓", cancelled: "×",
 };
 
-export function SideCards({ snap, extraCards = [], onFilesOpen, toolNotice }: {
+export function SideCards({ onGoals, snap, extraCards = [], onFilesOpen, toolNotice }: {
+  onGoals?:(id?:string)=>void;
   snap: SnapshotMsg | null;
   extraCards?: Card[];
   onFilesOpen?: (opened: boolean) => void;
@@ -35,7 +36,7 @@ export function SideCards({ snap, extraCards = [], onFilesOpen, toolNotice }: {
     },
     {
       id: "goals", title: "长期目标", count: goals.length,
-      body: goals.length ? <>
+      body: <>{onGoals&&<button className="goal-jump" onClick={()=>onGoals()}>打开目标旅程 ↗</button>}{goals.length ? <>
         <div className="goal-overview">
           已完成 {completed} / {goals.length}
           <progress value={completed} max={goals.length} aria-label="目标完成进度" />
@@ -43,10 +44,10 @@ export function SideCards({ snap, extraCards = [], onFilesOpen, toolNotice }: {
         {goals.map((g) => (
         <div key={g.id} className="side-row" title={`状态：${g.status} · ID：${g.id}`}>
           <span className="side-mark">{GOAL_MARKS[g.status] ?? "○"}</span>
-          <span className="side-val">{g.title}</span>
+          {onGoals?<button className="goal-jump" onClick={()=>onGoals(g.id)}>{g.title} {g.steps?.length? (g.status==="done"?g.steps.length:g.checked?.filter(Boolean).length??0)+"/"+g.steps.length:""}</button>:<span className="side-val">{g.title}</span>}
           <small className="goal-state">{{ pending:"待开始", active:"进行中", done:"已完成", cancelled:"已取消" }[g.status] ?? g.status}</small>
         </div>
-      ))}</> : <EmptyState kind="seed" text="还没有长期目标。"/>,
+      ))}</> : <EmptyState kind="seed" text="还没有长期目标。"/>}</>,
     },
     {
       id: "memory", title: "本轮记忆", count: events,

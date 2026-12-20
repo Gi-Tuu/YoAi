@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from "react";
 import type {KnowledgeEntry as Entry,KnowledgeStateMsg as State,KnowledgeVersion} from "../types/ipc";
 import {ipc} from "../lib/ipc";
 import {originOf} from "./memoryFlight";
-import {reviewGroups,suggestions} from "./memoryMatching";
+import {normalized,reviewGroups,suggestions} from "./memoryMatching";
 import "./memoryReview.css";
 
 export type Review={kind:"纠正"|"合并"|"冲突"|"历史"|"待整理";items:Entry[]};
@@ -45,6 +45,14 @@ export function MemoryReview({data,initial,close,dark,motion,done,inbox,chat,ope
   const first=picked[0];
   const [body,write]=useState(chat?chat.replace(/^(不对|你记错了|记错了|纠正记忆|更正记忆)[，,：:！!。\s]*/,"").split(/(?:其实|我自己还是|应该改成|应该是)/).pop()??"":first?.content??"");
   const [title,name]=useState(first?.title??"");
+  const [overrides,override]=useState<Record<string,boolean>>({});
+  const links=first?.fact_keys??[];
+  const personal=first?.scope==="global"?(data.personal??[]):[];
+  const visibleFacts=personal.filter(f=>links.includes(f.key)||!data.entries.some(e=>e.id!==first?.id&&e.fact_keys?.includes(f.key)));
+  const related=visibleFacts.filter(f=>links.includes(f.key)||normalized(f.key)===normalized(first?.title??"")||
+    (!!normalized(f.value)&&normalized(f.value)===normalized(first?.content??"")));
+  const checked=(key:string)=>overrides[key]??links.includes(key);
+  const syncing=visibleFacts.filter(f=>checked(f.key));
   const [reason,why]=useState("理解有误");
   const [conditions,limit]=useState<Record<string,string>>({});
   const [manual,compare]=useState<Entry[]>([]);
@@ -59,6 +67,9 @@ export function MemoryReview({data,initial,close,dark,motion,done,inbox,chat,ope
   const names=new Set(affected.map(e=>ids.includes(e.source)?e.target:e.source));
   const versions=data.versions?.filter(v=>v.ids.includes(first?.id??""))??[];
   const groups=kind==="待整理"?reviewGroups(data):null;
+  const audits=groups?data.entries.filter(e=>e.scope==="global"&&data.personal?.some(f=>
+    e.fact_keys?.includes(f.key)?e.content!==f.value:!e.fact_keys?.length&&
+      (normalized(e.title)===normalized(f.key)||!!normalized(f.value)&&normalized(e.content)===normalized(f.value)))):[];
   function choose(next:Entry[]){
     pick(next);name(next[0]?.title??"");write(next.map(e=>e.content).join("\n"));fail("");
   }
@@ -66,6 +77,8 @@ export function MemoryReview({data,initial,close,dark,motion,done,inbox,chat,ope
     if(busy||!targets.length)return;
     lock(true);fail("");
     const target=targets[0]!;
+    const keys=action==="undo"?Object.keys(version?.fact_restore??{}):action==="correct"?syncing.map(f=>f.key):[];
+    const facts=Object.fromEntries(keys.map(key=>[key,personal.find(f=>f.key===key)?.stamp??""]));
     const timer=window.setTimeout(()=>reject("未收到保存回执，请刷新后核对。"),12000);
     function reject(text:string){release.current();lock(false);fail(text)}
     const off=ipc.onMessage(m=>{
@@ -78,14 +91,24 @@ export function MemoryReview({data,initial,close,dark,motion,done,inbox,chat,ope
         done(target.id);return;
       }
       el.dataset.success=action;
+      if(keys.length){el.dataset.linked="true";el.querySelector(".rev-twins")?.scrollIntoView?.({block:"nearest"})}
       if(action==="merge")converge(el,dark);
-      const delay=setTimeout(()=>done(target.id),action==="merge"?1280:560);
+      const delay=setTimeout(()=>done(target.id),action==="merge"?1280:keys.length?980:560);
       release.current=()=>clearTimeout(delay);
     });
     release.current=()=>{off();clearTimeout(timer)};
     void ipc.send({v:1,type:"knowledge.revise",ids:targets.map(e=>e.id),scope:data.scope,action,
       stamps:Object.fromEntries(targets.map(e=>[e.id,e.stamp??""])),reason,title,content:body,
-      version:version?.id,conditions}).catch(e=>reject(String(e)));
+      version:version?.id,conditions,facts}).catch(e=>reject(String(e)));
+  }
+  function factRow(f:NonNullable<State["personal"]>[number]){
+    return <div className="rev-fact" key={f.key}>
+      <label><input type="checkbox" checked={checked(f.key)}
+        onChange={e=>override({...overrides,[f.key]:e.target.checked})}/>
+        {f.key} · {links.includes(f.key)?"已关联":"待核对"}</label>
+      <p>{f.value}{checked(f.key)&&body!==f.value&&<b> → {body}</b>}</p>
+      {body!==f.value&&<button type="button" onClick={()=>{write(f.value);override({...overrides,[f.key]:true})}}>采用事实值</button>}
+    </div>
   }
   return <div className={"rev-shade"+(chat?" chat-fix":"")} data-dark={dark}>
     <div ref={panel} className="rev-paper" role="dialog" aria-label={chat?"对话纠正":kind+"记忆"}>
@@ -95,6 +118,11 @@ export function MemoryReview({data,initial,close,dark,motion,done,inbox,chat,ope
       <div className="rev-body"><fieldset disabled={busy}>
       {groups&&<>
         {!!data.candidates?.length&&<button onClick={inbox}>待确认 · {data.candidates.length} 条　›</button>}
+        {!!audits.length&&<section><h4>双库待核对 · {audits.length} 条</h4>
+          {audits.map(e=><button className="rev-row" key={e.id} onClick={()=>{
+            show({kind:"纠正",items:[e]});choose([e]);
+          }}><small>{e.fact_keys?.length?"关联值不同":"可能对应个人事实"}</small>{e.title}　›</button>)}
+        </section>}
         <details><summary>手动选择要比较的记忆</summary>
           <div className="rev-compare">{data.entries.map(e=><label key={e.id}>
             <input type="checkbox" disabled={!!manual.length&&manual[0]?.scope!==e.scope}
@@ -115,7 +143,7 @@ export function MemoryReview({data,initial,close,dark,motion,done,inbox,chat,ope
       </>}
       {chat&&<p>原话 · {chat}</p>}
       {chat&&items.length>1&&<select aria-label="要纠正的记忆" value={first?.id} onChange={e=>{
-        const item=items.find(x=>x.id===e.target.value)!;pick([item]);name(item.title);
+        const item=items.find(x=>x.id===e.target.value)!;pick([item]);override({});name(item.title);
       }}>{items.map(e=><option key={e.id} value={e.id}>{label(data,e)} · {e.title}</option>)}</select>}
       <div className="rev-pair">
         {(chat?picked:items).map((e,i)=>{
@@ -142,6 +170,7 @@ export function MemoryReview({data,initial,close,dark,motion,done,inbox,chat,ope
           {v.items.map(e=><p key={e.id}><b>{e.title}</b>　{e.content}</p>)}
           {!i&&<button onClick={()=>preview(v)}>预览恢复</button>}</div>)}
         {version&&<div className="rev-destination">撤销「{version.reason}」，恢复 {version.items.length} 条原始记忆及当时的关联。后续有改动时将阻止覆盖。
+          {Object.entries(version.fact_restore??{}).map(([key,value])=><p key={key}>个人事实 · {key}　{personal.find(f=>f.key===key)?.value??"已不存在"} → {value}</p>)}
           <button onClick={()=>submit("undo")}>确认恢复</button></div>}
       </>}
       {(kind==="纠正"||kind==="合并")&&<div className="rev-destination">
@@ -152,13 +181,22 @@ export function MemoryReview({data,initial,close,dark,motion,done,inbox,chat,ope
         <label>{reason==="限定条件"?"写清适用范围和结论":"生效内容"}<textarea rows={3} value={body} onChange={e=>write(e.target.value)}/></label>
         <small>原内容仅存入历史。{reason==="偏好变化"?"新偏好从确认时生效。":""}</small>
       </div>}
+      {kind==="纠正"&&visibleFacts.length>0&&<section className="rev-sync">
+        <strong>个人事实 · 同步 {syncing.length} 项</strong>
+        <div className="rev-twins" aria-hidden="true"><i/><b/><i/></div>
+        <small>勾选的事实将使用上方生效内容。取消勾选仅修改知识库。</small>
+        {related.map(factRow)}
+        {visibleFacts.length>related.length&&<details><summary>手动关联其他个人事实</summary>
+          {visibleFacts.filter(f=>!related.includes(f)).map(factRow)}</details>}
+      </section>}
+      {kind==="纠正"&&links.some(key=>!personal.some(f=>f.key===key))&&<p>存在缺失或非文本的关联事实，本次不会改写这些值。</p>}
       {names.size>0&&<details><summary>涉及 {names.size} 条关联 · 不改写关联正文</summary>
         {data.entries.filter(e=>names.has(e.id)).map(e=><p key={e.id}>{e.title}</p>)}</details>}
       </fieldset></div>
       {error&&<p role="alert">{error}</p>}
       <footer><button disabled={busy} onClick={close}>{chat?"返回输入框":"关闭"}</button>
         {(kind==="合并"||kind==="纠正")&&<button className="rev-confirm"
-          disabled={busy||!title.trim()||!body.trim()||(kind==="纠正"&&title===first?.title&&body===first?.content)||(kind==="合并"&&picked.length<2)}
+          disabled={busy||!title.trim()||!body.trim()||(kind==="纠正"&&title===first?.title&&body===first?.content&&!syncing.some(f=>!links.includes(f.key)||f.value!==body))||(kind==="合并"&&picked.length<2)}
           onClick={()=>submit(kind==="合并"?"merge":"correct",kind==="纠正"?picked.slice(0,1):picked)}>确认{kind}</button>}
       </footer>
     </div>

@@ -92,3 +92,62 @@ async def test_desktop_review_receipt(tmp_path):
     await Runtime.handle(rt,dict(request,type="knowledge.revise",v=1))
     assert out[0]["command"]=="knowledge.revise" and out[0]["ok"]
     assert out[1]["versions"][0]["items"][0]["content"]=="B"
+
+
+def linked_pair(tmp_path):
+    from yoai.context import PersonalContext
+    ctx = PersonalContext(tmp_path / "context.json")
+    ctx.remember("color", "blue", tag="preference")
+    s = KnowledgeStore(tmp_path / "knowledge")
+    i = s.import_personal_facts(ctx.list_all())["ids"][0]
+    return s, ctx, i
+
+
+def both(s, ctx, i, action="correct", **options):
+    stamps = {f["key"]: f["stamp"] for f in s.fact_preview(ctx)}
+    return cmd(s, action, i, reason="理解有误", title="palette", content="green", facts=stamps, **options)
+
+
+def test_dual_correct_undo_forget(tmp_path):
+    s, ctx, i = linked_pair(tmp_path)
+    assert s.get(i)["fact_keys"] == ["color"]
+    s.revise(both(s, ctx, i), ctx)
+    assert ctx.recall("color") == "green" and ctx._facts["color"]["tag"] == "preference"
+    assert s.import_personal_facts({"color":"blue"})["updated"] == 0
+    assert len(s.list_entries()) == 1 and s.get(i)["content"] == "green"
+    v = s.snapshot()["versions"][0]
+    assert v["fact_restore"] == {"color":"blue"}
+    s.revise(both(s,ctx,i,"undo",version=v["id"]),ctx)
+    assert ctx.recall("color") == s.get(i)["content"] == "blue"
+    s.revise(both(s,ctx,i,"forget"),ctx)
+    assert not ctx.list_all() and not s.list_entries() and not s.snapshot()["versions"]
+
+
+def test_dual_stale_and_failure(tmp_path, monkeypatch):
+    s, ctx, i = linked_pair(tmp_path)
+    pending = both(s,ctx,i)
+    ctx.remember("color","red")
+    with pytest.raises(KnowledgeError):
+        s.revise(pending,ctx)
+    assert ctx.recall("color") == "red"
+    def failed():
+        raise OSError("simulated disk failure")
+    monkeypatch.setattr(s,"_save",failed)
+    with pytest.raises(OSError):
+        s.revise(both(s,ctx,i),ctx)
+    assert ctx.recall("color") == "red" and s.get(i)["content"] == "blue"
+
+
+def test_dual_no_projects_and_recovery(tmp_path, monkeypatch):
+    s, ctx, i = linked_pair(tmp_path)
+    other = s.add("color","blue",scope="p")["id"]
+    with pytest.raises(KnowledgeError):
+        s.revise(both(s,ctx,other),ctx)
+    def stop():
+        raise KeyboardInterrupt()
+    monkeypatch.setattr(s,"_save",stop)
+    with pytest.raises(KeyboardInterrupt):
+        s.revise(both(s,ctx,i),ctx)
+    assert ctx.recall("color") == "green"
+    KnowledgeStore(s.root).recover_facts(ctx)
+    assert ctx.recall("color") == "blue"

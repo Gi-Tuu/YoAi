@@ -11,6 +11,7 @@ type Category=typeof categories[number];
 export type Action=
   | {kind:"chat";sid:string;idx?:number;query?:string}
   | {kind:"page";id:Destination}
+  | {kind:"goal";id:string}
   | {kind:"tool";id:string}
   | {kind:"file";path:string}
   | {kind:"theme"|"new"}
@@ -113,7 +114,7 @@ export function Palette({snap,busy,compact,close,choose,motion}:{
     for(const [key,text] of Object.entries(snap?.facts??{}))if(matches(key+" "+text))
       add({type:"记忆",title:key,note:text,action:{kind:"tool",id:"facts"}});
     for(const g of snap?.goals??[])if(matches(g.title))
-      add({type:"记忆",title:g.title,note:"长期目标",action:{kind:"tool",id:"goals"}});
+      add({type:"记忆",title:g.title,note:"长期目标",action:{kind:"goal",id:g.id}});
     if(type==="全部"&&!q)shortcuts.forEach(add);
     for(const d of destinations){
       const title=d.label, note="hint" in d?d.hint:"设置";

@@ -367,3 +367,19 @@
 ### 记忆整理（第二期）
 
 knowledge.state 的条目带 stamp（含关联的版本校验）、paused、可选 origins、distinct。versions 仅供桌面管理页查看历史。knowledge.revise 接收同一范围的 ids、stamps、action 和刷新范围 scope。correct 需 reason/title/content，merge 需 title/content，keep 保留首条，pause 标记冲突，separate 需逐条 conditions，undo 需最新 version。成功返回 knowledge.ack 后刷新状态。修改和关联快照一起原子保存，旧版本不注入对话，永久删除同时清理关联历史。个人事实库独立，不反向改写。聊天纠正仅本地生成建议，确认才提交。
+
+### 双库联动与图谱
+
+个人/全部范围的 knowledge.state 可以携带 personal 文本事实预览（key、value、stamp），条目 fact_keys 表示已确认的键。项目范围不带个人事实预览。knowledge.revise 的 facts 只允许 correct、undo、forget，提交时逐键验证版本和归属。未选择时不触碰个人事实。新回填写入原始键，已纠正的内容禁止被自动回填覆盖。同步前暂存涉及的原始事实，先提交个人事实再原子提交知识图，失败回滚，进程中断后按图内事务编号恢复。版本恢复会检查事实是否再次变动。非文本事实不自动转换或覆盖。
+
+图谱 uses 表示被选入知识库上下文的次数，不是浏览次数，linked 标记已关联的记忆。拖动使用受阻尼弹簧和局部网格排斥，暂停或减少动态效果时保留静态探索。
+
+## 长期目标旅程
+
+桌面端发送 goal.save（ticket、plan），运行时返回 goal.saved（同一 ticket，成功含 id，失败含 error），再推送快照。编辑携带原 updated_at 以拒绝过期修改。steps 仍为字符串列表，checked 逐项对应。due 使用日期，project_id、session_id、job_id、artifact 仅关联已有内容。阶段全部勾选后仍由用户确认完成。
+
+### 旅程记录
+阶段通过 station_ids 关联。goal.save 可带一次性 evidence（station、note，以及可选的 session、run、file）。桌面快照的 journey 由运行时追加生成，客户端不能覆盖历史。普通 list_goals 不返回旅程摘录。paused 暂停停滞事件，reminder_days 控制旅程页提示，0 关闭。时刻采用 UTC ISO 8601。
+
+### 路线规划
+goal.propose 带 ticket、id、updated_at、prompt、drafts，通过当前模型生成纯文本 JSON 候选，不启用工具。goal.proposals 同票返回 options 或 error，不修改目标。手动草稿保存在本机。goal.save 附 reroute（name、reason、lane、steps、due）时，只提交后续阶段。运行时检查版本，锁定已完成站点、历史游记及 route_marks 坐标，生成追加式 routes 版本。重走旧版也通过同一入口，保留后来的成果。
