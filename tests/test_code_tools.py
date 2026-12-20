@@ -603,7 +603,7 @@ while True:
 def test_lsp_pool_reuse_and_crash_recovery(tmp_path, monkeypatch):
     """会话池：连续两次 hover 只起一个服务器进程（复用）；服务器回答后暴毙，
     下一次调用自动换新会话成功；YOAI_LSP_REUSE=0 时每次新建。"""
-    import yoai.code_tools as ct
+    import yoai.code_tools.lsp as ct_lsp
     from yoai.code_tools import code_tool_specs
     proj = tmp_path / "proj"
     (proj / "src").mkdir(parents=True)
@@ -612,16 +612,16 @@ def test_lsp_pool_reuse_and_crash_recovery(tmp_path, monkeypatch):
     fake = tmp_path / "fake_lsp.py"
     fake.write_text(_FAKE_LSP_SERVER, encoding="utf-8")
     monkeypatch.setenv("YOAI_PYRIGHT_LS_BIN", str(fake))
-    ct._lsp_pool_close_all()
+    ct_lsp._lsp_pool_close_all()
     made = {"n": 0}
-    real_client = ct._LspClient
+    real_client = ct_lsp._LspClient
 
     class CountingClient(real_client):
         def __init__(self, *a, **kw):
             made["n"] += 1
             super().__init__(*a, **kw)
 
-    monkeypatch.setattr(ct, "_LspClient", CountingClient)
+    monkeypatch.setattr(ct_lsp, "_LspClient", CountingClient)
     specs = {s.name: s for s in code_tool_specs(proj)}
     for _ in range(2):
         hov = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=1, character=10))
@@ -639,16 +639,16 @@ def test_lsp_pool_reuse_and_crash_recovery(tmp_path, monkeypatch):
         assert hov4["available"] is True
     assert made["n"] == 3, f"REUSE=0 应每次新建，实际累计 {made['n']}"
     monkeypatch.delenv("YOAI_LSP_REUSE")
-    ct._lsp_pool_close_all()
+    ct_lsp._lsp_pool_close_all()
     # 暴毙恢复：换崩溃替身，两次 hover 都应成功（第二次靠换新会话）
     crashy = tmp_path / "crashy_lsp.py"
     crashy.write_text(_CRASHY_LSP_SERVER, encoding="utf-8")
     monkeypatch.setenv("YOAI_PYRIGHT_LS_BIN", str(crashy))
-    monkeypatch.setattr(ct, "_LspClient", real_client)
+    monkeypatch.setattr(ct_lsp, "_LspClient", real_client)
     for _ in range(2):
         hov5 = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=1, character=10))
         assert hov5["available"] is True and hov5["hover"] == "alive", hov5
-    ct._lsp_pool_close_all()
+    ct_lsp._lsp_pool_close_all()
 
 
 def test_whole_file_patch_descriptions_steer_to_patch_text(tmp_path):

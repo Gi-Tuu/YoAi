@@ -1,0 +1,206 @@
+"""代码工具共用基础：根边界、忽略规则、文本读取、符号提取与 git 调用。"""
+from __future__ import annotations
+
+import ast
+import fnmatch
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+from typing import Any, Callable
+
+#: 遍历时跳过的目录（与主流工具体验一致；显式传 path 命中这些目录内文件时，
+#: grep/glob 仍跳过——需要时用户可把目录改名或用只读挂载）。
+IGNORED_DIRS = frozenset({
+    ".git", ".hg", ".svn", "__pycache__", ".venv", "venv", "node_modules",
+    "dist", "build", "target", ".tox", ".pytest_cache", ".mypy_cache",
+    ".ruff_cache", ".idea",
+})
+
+_MAX_FILE_BYTES = 1_000_000     # grep 跳过超大文件（生成物/数据文件）
+_MAX_PATCH_FILE_BYTES = 2_000_000
+_MAX_RESULTS_HARD = 200
+_MAX_GLOB_HARD = 500
+_MAX_LINE_CHARS = 300
+_OUTPUT_CAP = 16_000
+
+OnChange = Callable[[str, str, str, str], None]
+
+
+def _err(message: str) -> str:
+    return json.dumps({"error": message}, ensure_ascii=False)
+
+
+def _within(root: Path, target: Path) -> bool:
+    try:
+        target.resolve().relative_to(root.resolve())
+        return True
+    except (ValueError, RuntimeError):
+        return False
+
+
+def _resolve_in_root(root: Path, path: str = "") -> Path | None:
+    """把相对路径解析进根内；越界/绝对盘符路径返回 None。"""
+    p = Path(str(path or ""))
+    candidate = (root / p) if not p.is_absolute() else p
+    if not _within(root, candidate):
+        return None
+    return candidate.resolve()
+
+
+def _gitignore_patterns(root: Path) -> list[str]:
+    patterns: list[str] = []
+    gi = root / ".gitignore"
+    try:
+        lines = gi.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return patterns
+    for line in lines:
+        s = line.strip()
+        if not s or s.startswith("#") or s.startswith("!"):
+            continue
+        patterns.append(s)
+    return patterns
+
+
+def _ignored(rel_posix: str, is_dir: bool, patterns: list[str]) -> bool:
+    parts = rel_posix.split("/")
+    if any(part in IGNORED_DIRS for part in parts):
+        return True
+    for pat in patterns:
+        p = pat.rstrip("/")
+        if not p:
+            continue
+        anchored = p.startswith("/")
+        p = p.lstrip("/")
+        if "/" not in p:
+            # 无斜杠模式匹配任意一层名称（含目录）
+            if any(fnmatch.fnmatchcase(part, p) for part in parts):
+                return True
+        else:
+            if fnmatch.fnmatchcase(rel_posix, p) or fnmatch.fnmatchcase(
+                    rel_posix, p + "/*"):
+                return True
+            if anchored and fnmatch.fnmatchcase(rel_posix, p):
+                return True
+    return False
+
+
+def _walk_files(root: Path, start: Path, patterns: list[str]):
+    """产出 (绝对路径, 相对根 posix) —— start 须在根内_sorted 确定性顺序。"""
+    if start.is_file():
+        rel = start.relative_to(root.resolve()).as_posix()
+        if not _ignored(rel, False, patterns):
+            yield start, rel
+        return
+    for dirpath, dirnames, filenames in os.walk(start):
+        dirnames.sort()
+        filenames.sort()
+        kept = []
+        for d in dirnames:
+            full = Path(dirpath) / d
+            rel = full.relative_to(root.resolve()).as_posix()
+            if not _ignored(rel, True, patterns):
+                kept.append(d)
+        dirnames[:] = kept
+        for name in filenames:
+            full = Path(dirpath) / name
+            rel = full.relative_to(root.resolve()).as_posix()
+            if _ignored(rel, False, patterns):
+                continue
+            yield full, rel
+
+
+def _read_text_file(p: Path, max_bytes: int) -> str | None:
+    try:
+        if p.stat().st_size > max_bytes:
+            return None
+        raw = p.read_bytes()
+    except OSError:
+        return None
+    if b"\x00" in raw[:4096]:
+        return None                      # 二进制
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+#: 符号索引覆盖的源码扩展名（大纲/符号搜索/引用查找共用）。
+_SYMBOL_EXTS = frozenset({
+    ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
+    ".go", ".rs", ".java", ".c", ".h", ".cpp", ".cc", ".hpp", ".cs",
+    ".rb", ".php", ".swift", ".kt", ".kts", ".scala", ".lua", ".sh",
+})
+_MAX_INDEX_FILE_BYTES = 512_000
+_MAX_INDEX_FILES = 5000
+
+#: 行级符号正则（非 Python 或 ast 无结果时的回退）：JS/TS 函数与类、Rust fn、
+#: Go func、裸 def/class 与类型声明。
+_SYMBOL_REGEXES = [
+    (r"^\s*(?:export\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)", "function"),
+    (r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(", "function"),
+    (r"^\s*(?:export\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)", "class"),
+    (r"^\s*(?:export\s+)?(?:interface|type|enum)\s+([A-Za-z_$][\w$]*)", "type"),
+    (r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][\w]*)", "function"),
+    (r"^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_][\w]*)", "function"),
+    (r"^\s*(?:def|class)\s+([A-Za-z_][\w]*)", "function"),
+    (r"^\s*(?:pub\s+)?(?:struct|enum|trait|type)\s+([A-Za-z_][\w]*)", "type"),
+    (r"^\s*(?:public|private|protected|static|\s)+[\w<>\[\]]+\s+([A-Za-z_][\w]*)\s*\(", "function"),
+]
+_COMPILED_SYMBOL_REGEXES = [(re.compile(p), kind) for p, kind in _SYMBOL_REGEXES]
+
+
+def _extract_symbols(suffix: str, text: str) -> list[dict[str, Any]]:
+    """从一段源文本提取符号（name/kind/line/signature）。
+
+    Python 走 ast（函数含签名参数名、类）；ast 解析失败或无符号时回退行级正则，
+    其余语言直接行级正则。file_outline 与仓库符号索引共用这一份提取逻辑。
+    """
+    symbols: list[dict[str, Any]] = []
+    if suffix == ".py":
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            tree = None
+        if tree is not None:
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    args = [a.arg for a in (getattr(node.args, "posonlyargs", []) + node.args.args)]
+                    symbols.append({"name": node.name, "kind": "function",
+                                    "line": node.lineno,
+                                    "signature": f"{node.name}({', '.join(args)})"[:160]})
+                elif isinstance(node, ast.ClassDef):
+                    symbols.append({"name": node.name, "kind": "class",
+                                    "line": node.lineno, "signature": f"class {node.name}"})
+            symbols.sort(key=lambda s: s["line"])
+    if not symbols:
+        for i, line in enumerate(text.splitlines(), start=1):
+            for rx, kind in _COMPILED_SYMBOL_REGEXES:
+                m = rx.match(line)
+                if m:
+                    symbols.append({"name": m.group(1), "kind": kind, "line": i,
+                                    "signature": line.strip()[:160]})
+                    break
+    return symbols
+
+
+def _cap_text(text: str, cap: int = _OUTPUT_CAP) -> tuple[str, bool]:
+    if len(text) <= cap:
+        return text, False
+    return text[:cap], True
+
+
+def _run_git(root: Path, args: list[str], timeout: float = 20.0):
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True, text=True, timeout=timeout,
+            encoding="utf-8", errors="replace",
+        )
+        return proc.returncode, proc.stdout or "", proc.stderr or ""
+    except FileNotFoundError:
+        return None, "", "git 未安装或不在 PATH"
+    except subprocess.TimeoutExpired:
+        return None, "", f"git 超时（{timeout:g}s）"
