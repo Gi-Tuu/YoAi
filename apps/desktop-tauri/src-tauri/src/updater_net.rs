@@ -65,6 +65,8 @@ struct ProgressPayload {
     percent: Option<u32>,
     received: Option<u64>,
     total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ticket: Option<u32>,
 }
 
 fn emit_progress(
@@ -81,8 +83,42 @@ fn emit_progress(
             percent,
             received,
             total,
+            ticket: None,
         },
     );
+}
+
+// Never block the webview thread or make installation depend on a renderer.
+static FINALE: Mutex<Option<(u32, std::sync::mpsc::Sender<()>)>> = Mutex::new(None);
+
+#[tauri::command]
+pub fn updater_scene_done(ticket: u32) {
+    if let Ok(mut slot) = FINALE.lock() {
+        if slot.as_ref().map(|(id, _)| *id) == Some(ticket) {
+            if let Some((_, sender)) = slot.take() {
+                let _ = sender.send(());
+            }
+        }
+    }
+}
+
+async fn verified_finale(app: &AppHandle) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    let ticket = NEXT.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Ok(mut slot) = FINALE.lock() {
+        *slot = Some((ticket, tx));
+    }
+    if app.emit(PROGRESS_EVENT, ProgressPayload {
+        phase: "installing", percent: Some(100), received: None, total: None,
+        ticket: Some(ticket),
+    }).is_ok() {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ = rx.recv_timeout(Duration::from_millis(2400));
+        }).await;
+    }
+    updater_scene_done(ticket);
 }
 
 fn strategy_order(preferred: Option<Strategy>) -> [Strategy; 2] {
@@ -207,7 +243,7 @@ async fn download_and_install_with(
         .await
         .map_err(|err| format!("下载或验签失败：{err}"))?;
 
-    emit_progress(app, "installing", Some(100), None, None);
+    verified_finale(app).await;
 
     // 安装器会覆盖安装目录下的随包 Python。先停掉 runtime / 私人工作台并关闭
     // Job Object，确保没有子进程还锁着资源文件，再交给插件安装并退出当前进程。
@@ -303,5 +339,21 @@ mod tests {
     fn opposite_strategy_is_symmetric() {
         assert_eq!(Strategy::System.opposite(), Strategy::Direct);
         assert_eq!(Strategy::Direct.opposite(), Strategy::System);
+    }
+}
+#[cfg(test)]
+mod scene_tests {
+    use super::*;
+
+    #[test]
+    fn only_current_ticket_releases_the_installer() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        *FINALE.lock().unwrap() = Some((17, tx));
+        updater_scene_done(16);
+        assert!(rx.try_recv().is_err());
+        updater_scene_done(17);
+        assert!(rx.try_recv().is_ok());
+        updater_scene_done(17);
+        assert!(FINALE.lock().unwrap().is_none());
     }
 }

@@ -99,7 +99,8 @@ class PersonalCapabilities:
         if canonical not in VALID_STATUS:
             return (f"状态只能是 {'/'.join(VALID_STATUS)}（或中文说法"
                     f"「待开始/进行中/已完成/已取消」），收到的是 {status!r}。")
-        self._goals.set_status(goal_id, canonical)
+        if not self._goals.set_status(goal_id, canonical):
+            return "目标状态未修改，请先在并行路线中汇合或收队。"
         return f"目标 {goal_id}（{goal.get('title', '')}）的状态已改为 {canonical}。"
 
     def update_goal_steps(self, goal_id: str, steps: list[str],

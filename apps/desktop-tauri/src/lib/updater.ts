@@ -13,15 +13,20 @@ export type UpdateInfo = {
 export type UpdatePhase = "idle" | "checking" | "available" | "latest" | "downloading" | "installing" | "error";
 
 export type UpdateState = {
+  arrival?: string;
   phase: UpdatePhase;
   info?: UpdateInfo;
   percent?: number;
+  ticket?: number;
+  received?: number;
   error?: string;
 };
 
 export type UpdateProgress = {
   phase: "downloading" | "installing";
   percent?: number;
+  ticket?: number;
+  received?: number;
 };
 
 type UpdateMetadata = {
@@ -111,7 +116,7 @@ export async function downloadAndInstallUpdate(
     }).catch(() => {});
     onProgress?.({ phase: "downloading", percent: 0 });
     unlisten = await listen<UpdateProgress>("updater://progress", (event) => {
-      onProgress?.(event.payload);
+      onProgress?.({...event.payload,percent:event.payload.percent??undefined});
     });
     // Rust 侧完成下载、验签与安装；若当前链路下载失败会自动重新检查并切换系统代理/直连重试。
     await invoke("updater_download_and_install");

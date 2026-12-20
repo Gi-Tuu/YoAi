@@ -15,6 +15,7 @@ import { OrbitScroll } from "./components/OrbitScroll";
 import { WorkScene } from "./components/ChatDetails";
 import { isWorkspace, savedPins, pinKey, type Destination } from "./lib/sidebar";
 import { SettingsGear, SettingsPage } from "./components/SettingsPage";
+import { UpdateScene,useArrival } from "./components/UpdateScene";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { useUpdater } from "./lib/useUpdater";
 import { readAutoCheckUpdate, writeAutoCheckUpdate } from "./lib/updater";
@@ -352,6 +353,8 @@ export default function App() {
   const [showJumpBottom, setShowJumpBottom] = useState(false);
   const [navFlags, setNavFlags] = useState({ weak: 0, schedulerOff: false });   // 导航徽标：薄弱边界数 / 定时是否被关闭
   const [floating, setFloating] = useState(false);
+  const arrival=useArrival(ready&&!floating);
+  const updating=updater.state.phase==="installing"||updater.state.phase==="downloading";
   const savedWindow = useRef<Awaited<ReturnType<typeof shrinkWindow>> | null>(null);
   const changingWindow = useRef(false);
   const [space,setSpace]=useState("");
@@ -1188,6 +1191,9 @@ export default function App() {
     <div className="app-shell" data-launch-ready={ready || !!err}
          data-panel-covered={panelCovered ? "true" : undefined}>
       {finder}
+      {(updating?(settingsOpen||page!=="chat"):!!arrival)&&<div className="us-floating">
+        <UpdateScene state={updating?updater.state:{phase:"latest",arrival}} motion={motion} dark={theme==="dark"}/>
+      </div>}
       <nav className="toc" aria-label="目录" {...(settingsOpen?{inert:""}:{})}>
         <div className="toc-masthead">
           <Landscape dark={theme === "dark"} />
@@ -1334,12 +1340,12 @@ export default function App() {
                 onDismiss={(runId) => { void ipc.dismissInterrupted(runId).catch((e) => setErr(String(e))); }}
                 onDismissCheckpoint={(id) => { void ipc.dismissCheckpoint(id).catch((e) => setErr(String(e))); }}
               />
-              <UpdateBanner
+              {(!updating||!settingsOpen)&&<UpdateBanner dark={theme==="dark"} motion={motion}
                 state={updater.state}
                 onInstall={() => { void updater.installUpdate(); }}
                 onDismiss={updater.dismissUpdate}
                 onSkip={updater.skipVersion}
-              />
+              />}
               {offlineDemo && (
                 <div className="offline-demo-banner" role="status" aria-label="模型配置提示">
                   <strong>离线演示模式</strong>

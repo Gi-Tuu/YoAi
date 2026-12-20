@@ -59,6 +59,7 @@ export function useUpdater() {
           ...prev,
           phase: progress.phase,
           percent: progress.percent,
+          ticket:progress.ticket,received:progress.received,
           info: prev.info ?? info,
           error: undefined,
         }));

@@ -44,7 +44,7 @@ export function matchStage(snap:SnapshotMsg,input:string,reply:string,run:string
   const project=snap.sessions.find(s=>s.id===snap.current_id)?.project_id;
   let best:{g:Goal;i:number;score:number}|undefined;
   for(const g of snap.goals){
-    if(g.paused||!["active","pending"].includes(g.status)||g.journey?.some(e=>e.run===run))continue;
+    if(g.team||g.paused||!["active","pending"].includes(g.status)||g.journey?.some(e=>e.run===run))continue;
     if(g.session_id&&g.session_id!==snap.current_id||g.project_id&&g.project_id!==project)continue;
     const done=checks(g);
     for(const [i,label] of (g.steps??[]).entries()){
@@ -93,7 +93,7 @@ export function GoalHint({snap,input,reply,files,run,dark,motion}:{snap:Snapshot
     const ticket=pending.current=crypto.randomUUID();
     lock(true);fail("");
     timer.current=window.setTimeout(()=>{if(pending.current===ticket){pending.current="";lock(false);fail("未收到保存结果，请核对旅程记录")}},12000);
-    void ipc.send({v:1,type:"goal.save",ticket,plan:{...g,journey:undefined,routes:undefined,status:"active",checked:flags,
+    void ipc.send({v:1,type:"goal.save",ticket,plan:{...g,journey:undefined,routes:undefined,reel:undefined,expeditions:undefined,status:"active",checked:flags,
       evidence:{station:stations(g)[i]!,note:reply.slice(0,240),session:snap.current_id,run,file}}})
       .catch(e=>{pending.current="";lock(false);fail(String(e))});
   }

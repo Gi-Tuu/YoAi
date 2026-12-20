@@ -1,3 +1,4 @@
+import {Panorama,TeamPanel} from "./ExpeditionPanel";
 import {useEffect,useRef,useState} from "react";
 import {ipc} from "../lib/ipc";
 import type {GoalInfo as Goal,SnapshotMsg,ScheduleJob} from "../types/ipc";
@@ -58,10 +59,12 @@ export function GoalsPage({snap,dark,motion,target,open}:{snap:SnapshotMsg|null;
   const [jobs,setJobs]=useState<ScheduleJob[]>([]);
   const [busy,lock]=useState(false);
   const [error,fail]=useState("");
+  const [setup,setSetup]=useState(false);
+  const [showFilm,film]=useState(false);
   const [planning,planRoute]=useState(false);
   const [forecast,showRoute]=useState<Forecast|null>(null);
   const [station,inspect]=useState("");
-  useEffect(()=>{inspect("");planRoute(false);showRoute(null)},[g?.id,mode]);
+  useEffect(()=>{inspect("");setSetup(false);film(false);planRoute(false);showRoute(null)},[g?.id,mode]);
   const [preview,play]=useState(0);
   const [query,search]=useState("");
   const ticket=useRef("");
@@ -73,7 +76,7 @@ export function GoalsPage({snap,dark,motion,target,open}:{snap:SnapshotMsg|null;
       clearTimeout(timeout.current);ticket.current="";lock(false);
       if(m.error){fail(m.error);return}
       if(m.id)select(m.id);
-      edit(null);planRoute(false);showRoute(null);fail("");
+      edit(null);setSetup(false);planRoute(false);showRoute(null);fail("");
     });
     void ipc.getScheduleState().catch(()=>{});
     return ()=>{off();clearTimeout(timeout.current)};
@@ -84,7 +87,7 @@ export function GoalsPage({snap,dark,motion,target,open}:{snap:SnapshotMsg|null;
     const key=ticket.current=crypto.randomUUID();
     const reject=(message:string)=>{if(ticket.current===key){ticket.current="";lock(false);fail(message)}};
     timeout.current=window.setTimeout(()=>reject("未收到保存结果，请核对目标状态。"),12000);
-    void ipc.send({v:1,type:"goal.save",ticket:key,plan:plan.reroute?{id:plan.id,title:plan.title,status:plan.status,updated_at:plan.updated_at,reroute:plan.reroute}:{...plan,journey:undefined,routes:undefined}}).catch(e=>reject(String(e)));
+    void ipc.send({v:1,type:"goal.save",ticket:key,plan:plan.expedition?{id:plan.id,title:plan.title,status:plan.status,updated_at:plan.updated_at,expedition:plan.expedition}:plan.reroute?{id:plan.id,title:plan.title,status:plan.status,updated_at:plan.updated_at,reroute:plan.reroute}:{...plan,journey:undefined,routes:undefined,reel:undefined,expeditions:undefined}}).catch(e=>reject(String(e)));
   }
   function status(item:Goal,next:string){
     if(next===item.status)return;
@@ -122,14 +125,19 @@ export function GoalsPage({snap,dark,motion,target,open}:{snap:SnapshotMsg|null;
           <select aria-label="选择长期目标" value={g.id} onChange={e=>select(e.target.value)}>
             {goals.map(x=><option key={x.id} value={x.id}>{x.title}</option>)}
           </select>
-          <button aria-expanded={planning} disabled={busy} onClick={()=>{fail("");planRoute(!planning)}}>{planning?"收起规划":g.status==="done"||g.status==="cancelled"?"路线历史":"重新规划"}</button>
+          <button onClick={()=>film(true)}>全景纪念</button>
+          {!g.team&&!setup&&!g.paused&&!planning&&["active","pending"].includes(g.status)&&checks(g).includes(false)&&
+            <button title="将下一站拆成多条支线" disabled={busy} onClick={()=>setSetup(true)}>并行路线</button>}
+          {!g.team&&!setup&&<button aria-expanded={planning} disabled={busy} onClick={()=>{fail("");planRoute(!planning)}}>{planning?"收起规划":g.status==="done"||g.status==="cancelled"?"路线历史":"重新规划"}</button>}
           <span>{g.paused?"休整中":states[g.status]}</span>
-          <button disabled={busy} onClick={()=>{fail("");edit({...g,checked:checks(g)})}}>编辑目标</button>
+          {!g.team&&!setup&&<button disabled={busy} onClick={()=>{fail("");edit({...g,checked:checks(g)})}}>编辑目标</button>}
         </div>}
         <div className={"journey-frame"+(planning?" planning-map":"")}>
           <GoalJourney forecast={forecast} key={g?.id??"empty"} goal={g??blank} dark={dark} motion={motion} preview={preview} rest={!!g&&resting(g)} inspect={inspect}/>
-          {motion&&!planning&&<button className="goal-preview" title="演示全程，不改变目标进度" onClick={()=>play(n=>n+1)}>▷ 试播全程</button>}
+          {motion&&!planning&&!g?.team&&!setup&&<button className="goal-preview" title="演示全程，不改变目标进度" onClick={()=>play(n=>n+1)}>▷ 试播全程</button>}
         </div>
+        {g&&showFilm&&<Panorama goal={g} dark={dark} motion={motion} close={()=>film(false)}/>}
+        {g&&(g.team||setup)&&<TeamPanel key={g.team?.id??"setup"} goal={g} busy={busy} dark={dark} close={()=>setSetup(false)} send={action=>save({...g,expedition:action})}/>}
         {planning&&g&&<RoutePlanner key={g.id} goal={g} dark={dark} busy={busy} forecast={showRoute} save={save} close={()=>planRoute(false)}/>}
         {!g?<div className="goal-empty"><h3>{dark?"第一条航线，想去哪里？":"从山脚，迈出第一步"}</h3>
           <button onClick={()=>edit(blank)}>创建第一个目标</button></div>:<>
@@ -137,7 +145,7 @@ export function GoalsPage({snap,dark,motion,target,open}:{snap:SnapshotMsg|null;
             <b>{g.paused?"旅程已暂停":(dark?"飞船巡航中":"山亭小憩")+" · 已休息 "+idleDays(g)+" 天"}</b>
             <span>{g.steps?.find((_,i)=>!checks(g)[i])??"回来看看上次的成果吧"}</span>
             <button disabled={busy} onClick={()=>save({...g,paused:false,status:"active",checked:checks(g)})}>继续推进</button>
-            <button disabled={busy} onClick={()=>planRoute(true)}>重新规划</button>
+            {!g.team&&<button disabled={busy} onClick={()=>planRoute(true)}>重新规划</button>}
           </div>}
           {station&&<JourneyLog key={station+g.updated_at} station={station} goal={g} dark={dark} snap={snap} busy={busy}
             save={save} open={id=>open("session",id)} close={()=>inspect("")}/>}
@@ -145,10 +153,10 @@ export function GoalsPage({snap,dark,motion,target,open}:{snap:SnapshotMsg|null;
             <button onClick={()=>inspect("all")}>{g.status==="done"?(dark?"星海留名":"山河留名"):"旅程记录"}</button>
             {!g.paused&&g.status!=="done"&&g.status!=="cancelled"&&<button disabled={busy} onClick={()=>save({...g,checked:checks(g),paused:true})}>暂时搁置</button>}
             {g.status!=="done"&&g.status!=="cancelled"&&<button disabled={busy} onClick={()=>status(g,"cancelled")}>取消目标</button>}
-            {!g.paused&&<button className="goal-primary" disabled={busy} onClick={()=>status(g,g.status==="active"?"done":"active")}>
+            {!g.paused&&(!g.team||g.status==="cancelled")&&<button className="goal-primary" disabled={busy} onClick={()=>status(g,g.status==="active"?"done":"active")}>
               {g.status==="active"?"确认完成":g.status==="pending"?"开始旅程":g.status==="done"?"重新开始":"恢复目标"}</button>}</div>
-          <StageList goal={g} change={save} inspect={inspect} disabled={busy||!!g.paused||g.status==="cancelled"||g.status==="done"}/>
-          {!g.steps?.length&&<button onClick={()=>edit({...g,steps:[""],checked:[false]})}>＋ 拆分阶段</button>}
+          <StageList goal={g} change={save} inspect={inspect} disabled={busy||!!g.team||!!g.paused||g.status==="cancelled"||g.status==="done"}/>
+          {!g.steps?.length&&<><button onClick={()=>edit({...g,steps:[""],checked:[false]})}>＋ 拆分阶段</button><small>添加阶段后即可安排并行路线</small></>}
           <div className="goal-links">
             {project&&<button onClick={()=>open("project",project.id)}>项目 · {project.name} ↗</button>}
             {session&&<button onClick={()=>open("session",session.id)}>对话 · {session.name} ↗</button>}

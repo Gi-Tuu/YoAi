@@ -186,9 +186,15 @@ class TelegramChannel(BaseChannel):
             kind = "retry"
             value = parts[1]
             approved = True
+        elif len(parts) == 3 and parts[0] == "bab" and parts[1] and parts[2] in ("0", "1"):
+            kind = "business_approval"
+            value = f"{parts[1]}:{parts[2]}"
+            approved = parts[2] == "1"
         answer = ("已允许" if approved else "已拒绝") if approved is not None else "已失效"
         if kind == "retry":
             answer = "正在重试"
+        elif kind == "business_approval":
+            answer = "正在批准业务任务" if approved else "正在驳回业务任务"
         try:
             self._api("answerCallbackQuery", {
                 "callback_query_id": cq_id, "text": answer,

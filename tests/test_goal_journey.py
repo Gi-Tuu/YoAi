@@ -101,3 +101,50 @@ def test_proposal_no_write(tmp_path):
     model.achat.return_value.content = "invalid"
     with pytest.raises(ValueError):
         asyncio.run(propose_routes(model,goal,"时间很少",[]))
+
+
+def test_parallel_gate_replay_and_reload(tmp_path):
+    file = tmp_path / "goals.json"
+    m = GoalManager(file)
+    gid = m.create_goal("旅程", ["第一站","终点前"])
+    def command(**action):
+        return m.save_plan(dict(id=gid, updated_at=m.get_goal(gid)["updated_at"], expedition=action))
+    command(action="start", branches=[dict(name="前端", tasks=["设计","实现"]),
+                                      dict(name="文档", tasks=["介绍"], required=False)])
+    started = m.get_goal(gid)
+    key = started["team"]["id"]
+    with pytest.raises(ValueError):
+        command(action="join", id=key)
+    with pytest.raises(ValueError):
+        m.save_plan({**started, "status":"done"})
+    with pytest.raises(ValueError):
+        m.save_plan({**started, "reroute":dict(name="改道", steps=[], lane=1)})
+    assert not m.set_status(gid,"done")
+    assert not m.update_steps(gid, ["别的"])
+    command(action="toggle", id=key, lane=0, step=0)
+    command(action="toggle", id=key, lane=0, step=1)
+    command(action="join", id=key)
+    after = GoalManager(file).get_goal(gid)
+    assert after["team"] is None and after["checked"] == [True,False]
+    assert after["expeditions"][0]["branches"][1]["done"] == [False]
+    assert after["reel"][-3]["team"]["branches"][0]["done"] == [True,False]
+    assert after["reel"][-1]["groups"] == 1
+    assert after["reel"][1]["team"]["branches"][0]["done"] == [False,False]
+    assert "reel" not in m.list_goals()[0]
+    assert "reel" in m.list_goals(journey=True)[0]
+    with pytest.raises(ValueError):
+        command(action="join", id=key)
+
+
+def test_team_retire_and_validation(tmp_path):
+    m = GoalManager(tmp_path / "team.json")
+    gid = m.create_goal("旅程", ["汇合"])
+    g = m.get_goal(gid)
+    lanes = [dict(name="甲", tasks=["a"]), dict(name="乙", tasks=["b"])]
+    with pytest.raises(ValueError):
+        m.save_plan({**g,"expedition":dict(action="start",branches=lanes[:1])})
+    m.save_plan({**g,"expedition":dict(action="start",branches=lanes)})
+    active = m.get_goal(gid)
+    m.save_plan({**active, "expedition":dict(action="retire",id=active["team"]["id"])})
+    assert m.get_goal(gid)["checked"] == [False]
+    assert m.get_goal(gid)["expeditions"][0]["outcome"] == "retire"

@@ -9,6 +9,7 @@ import type {
   ScheduleNotifyTarget,
 } from "../types/ipc";
 import { isoToLocalInput, localInputToIso } from "./SchedulerPage";
+import { TemplateEditor, TemplateManager } from "./BusinessTemplates";
 import "./business.css";
 
 type Notice = { ok: boolean; text: string } | null;
@@ -49,6 +50,18 @@ const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
 const TRIGGER_RESULT_LABEL: Record<string, string> = {
   queued: "已排队", skipped: "已跳过", error: "出错", completed: "已完成", failed: "失败",
 };
+const RUN_TRIGGER_LABEL: Record<string, string> = {
+  manual: "手动启动", agent: "智能体调用", schedule: "定时触发",
+  approval: "人工确认后继续", retry: "手动重试", auto_retry: "自动重试",
+  test: "测试触发", im: "IM 指令", event: "事件触发",
+};
+type TriggerPreview = { ok: boolean; message: string; next_fire_at?: string } | null;
+
+function runTriggerLabel(run: { trigger?: string; trigger_label?: string }): string {
+  if (run.trigger_label) return run.trigger_label;
+  const base = String(run.trigger || "manual").split(":", 1)[0] || "manual";
+  return (RUN_TRIGGER_LABEL as Record<string, string>)[base] || base || "手动启动";
+}
 
 function triggerSummary(trigger?: BusinessTrigger, triggerText?: string): string {
   if (triggerText) return triggerText;
@@ -113,14 +126,16 @@ function ProgressBar({ done, total }: { done: number; total: number }) {
 
 // ---------------- 新建 / 编辑弹窗 ----------------
 
-function TaskEditor({ initial, templates, notifyTargets, projects, saving, onSave, onCancel }: {
+function TaskEditor({ initial, templates, notifyTargets, projects, saving, triggerPreview, onSave, onCancel, onPreviewTrigger }: {
   initial: EditorTarget;
   templates: BusinessTemplate[];
   notifyTargets: ScheduleNotifyTarget[];
   projects: ProjectInfo[];
   saving: boolean;
+  triggerPreview: TriggerPreview;
   onSave: (draft: BusinessTaskDraft) => void;
   onCancel: () => void;
+  onPreviewTrigger: (trigger: BusinessTrigger) => void;
 }) {
   const editing = initial?.mode === "edit" ? initial.task : null;
   const [templateId, setTemplateId] = useState(editing?.template_id || templates[0]?.id || "meeting_followup");
@@ -138,6 +153,8 @@ function TaskEditor({ initial, templates, notifyTargets, projects, saving, onSav
   const [notifyOn, setNotifyOn] = useState<BusinessNotifyOn[]>(
     editing?.notify_on ?? ["completed", "waiting_approval", "failed"]);
   const [notifyFiles, setNotifyFiles] = useState(editing?.notify_files ?? true);
+  const [retryMax, setRetryMax] = useState(String(editing?.retry_max ?? 0));
+  const [retryBackoff, setRetryBackoff] = useState(String(editing?.retry_backoff_s ?? 60));
   const initTrigger = editing?.trigger;
   const initSched = initTrigger?.kind === "schedule" ? initTrigger.schedule : undefined;
   const initEventParams = (initTrigger?.kind === "event" ? initTrigger.params : {}) ?? {};
@@ -198,37 +215,27 @@ function TaskEditor({ initial, templates, notifyTargets, projects, saving, onSav
     setNotifyOn((prev) => prev.includes(mode) ? prev.filter((x) => x !== mode) : [...prev, mode]);
   }
 
-  function submit() {
-    if (!template) return setError("没有可用的业务模板");
-    const clean: Record<string, string> = {};
-    for (const field of template.inputs) {
-      const value = (inputs[field.key] ?? "").trim();
-      if (field.required && !value) {
-        setError(`请填写「${field.label}」`);
-        return;
-      }
-      if (value) clean[field.key] = value;
-    }
+  function buildTrigger(): BusinessTrigger | null {
     let trigger: BusinessTrigger;
     if (triggerKind === "schedule") {
       let schedule: NonNullable<BusinessTrigger["schedule"]>;
       if (schedKind === "once") {
         const at = localInputToIso(onceAt);
-        if (!at) return setError("请选择一次性定时触发的时间");
+        if (!at) { setError("请选择一次性定时触发的时间"); return null; }
         schedule = { kind: "once", at };
       } else if (schedKind === "interval") {
         const minutes = Number(everyMinutes);
-        if (!Number.isFinite(minutes) || minutes < 5) return setError("固定间隔至少 5 分钟");
+        if (!Number.isFinite(minutes) || minutes < 5) { setError("固定间隔至少 5 分钟"); return null; }
         schedule = { kind: "interval", every_s: Math.round(minutes * 60) };
       } else if (schedKind === "daily") {
-        if (!fireTime) return setError("请选择每天触发时刻");
+        if (!fireTime) { setError("请选择每天触发时刻"); return null; }
         schedule = { kind: "daily", time: fireTime };
       } else if (schedKind === "weekly") {
-        if (weekdays.length === 0) return setError("每周触发至少选择一天");
-        if (!fireTime) return setError("请选择每周触发时刻");
+        if (weekdays.length === 0) { setError("每周触发至少选择一天"); return null; }
+        if (!fireTime) { setError("请选择每周触发时刻"); return null; }
         schedule = { kind: "weekly", weekdays: [...weekdays].sort((a, b) => a - b), time: fireTime };
       } else {
-        if (!cronExpr.trim()) return setError("请填写 cron 表达式");
+        if (!cronExpr.trim()) { setError("请填写 cron 表达式"); return null; }
         schedule = { kind: "cron", expr: cronExpr.trim() };
       }
       if (triggerTz.trim()) schedule.tz = triggerTz.trim();
@@ -242,13 +249,33 @@ function TaskEditor({ initial, templates, notifyTargets, projects, saving, onSav
         if (evContains.trim()) params.contains = evContains.trim();
       } else if (eventName === "goal_stale") {
         const days = Number(evDays);
-        if (!Number.isFinite(days) || days < 1) return setError("目标停滞天数至少为 1");
+        if (!Number.isFinite(days) || days < 1) { setError("目标停滞天数至少为 1"); return null; }
         params.days = days;
       }
       trigger = { kind: "event", enabled: triggerEnabled, event: eventName, params };
     } else {
       trigger = { kind: "manual" };
     }
+    return trigger;
+  }
+
+  function submit() {
+    if (!template) return setError("没有可用的业务模板");
+    const clean: Record<string, string> = {};
+    for (const field of template.inputs) {
+      const value = (inputs[field.key] ?? "").trim();
+      if (field.required && !value) {
+        setError(`请填写「${field.label}」`);
+        return;
+      }
+      if (value) clean[field.key] = value;
+    }
+    const trigger = buildTrigger();
+    if (!trigger) return;
+    const retryMaxN = Number(retryMax);
+    if (!Number.isInteger(retryMaxN) || retryMaxN < 0 || retryMaxN > 5) return setError("自动重试次数需为 0–5 的整数");
+    const retryBackoffN = Number(retryBackoff);
+    if (!Number.isFinite(retryBackoffN) || retryBackoffN < 5 || retryBackoffN > 3600) return setError("重试退避基数需为 5–3600 秒");
     const draft: BusinessTaskDraft = {
       ...(editing ? { id: editing.id } : {}),
       template_id: templateId,
@@ -260,6 +287,8 @@ function TaskEditor({ initial, templates, notifyTargets, projects, saving, onSav
       notify_on: [...notifyOn],
       notify_files: notifyFiles,
       trigger,
+      retry_max: retryMaxN,
+      retry_backoff_s: Math.round(retryBackoffN),
     };
     onSave(draft);
   }
@@ -442,6 +471,46 @@ function TaskEditor({ initial, templates, notifyTargets, projects, saving, onSav
                     )}
                   </div>
                 )}
+                {triggerKind !== "manual" && (
+                  <div className="biz-trigger-preview-row">
+                    <button type="button" onClick={() => {
+                      setError("");
+                      const built = buildTrigger();
+                      if (built) onPreviewTrigger(built);
+                    }}>预览下次触发</button>
+                    {triggerPreview && (
+                      <span role="status" className={`biz-trigger-preview ${triggerPreview.ok ? "ok" : "bad"}`}>
+                        {triggerPreview.ok
+                          ? (triggerPreview.next_fire_at
+                            ? `下次触发：${fmtTime(triggerPreview.next_fire_at)}（${triggerPreview.message}）`
+                            : `触发规则有效：${triggerPreview.message}`)
+                          : triggerPreview.message}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </section>
+
+              <section className="biz-retry" aria-label="失败自动重试">
+                <div className="biz-notify-head">
+                  <b>失败自动重试</b>
+                  <small>智能体超时、空输出等可恢复失败会按退避时间自动从断点重试；人工驳回不会自动重试。</small>
+                </div>
+                <div className="biz-trigger-grid">
+                  <label>最多自动重试次数
+                    <select aria-label="自动重试次数" value={retryMax} onChange={(e) => setRetryMax(e.target.value)}>
+                      {[0, 1, 2, 3, 4, 5].map((n) => <option key={n} value={String(n)}>{n === 0 ? "不自动重试" : `最多 ${n} 次`}</option>)}
+                    </select>
+                  </label>
+                  <label>退避基数（秒）
+                    <input aria-label="重试退避秒" type="number" min={5} max={3600} value={retryBackoff}
+                           disabled={retryMax === "0"}
+                           onChange={(e) => setRetryBackoff(e.target.value)} />
+                  </label>
+                </div>
+                {retryMax !== "0" && (
+                  <small className="biz-hint">第 1 次等待 {retryBackoff || "60"} 秒，之后每次翻倍（单次最多 1 小时）。</small>
+                )}
               </section>
 
               <section className="biz-notify" aria-label="结果推送到 IM">
@@ -535,7 +604,7 @@ function StepCard({ step, index, stepTitles, open, onToggle }: {
   );
 }
 
-function TaskDetail({ task, notifyTargets, onOpenSession, sessionId, actionBusy, onBack, onEdit, onDelete, onRun, onRetry, onCancel, onApprove, onPush, onOpenArtifact, onToggleTrigger }: {
+function TaskDetail({ task, notifyTargets, onOpenSession, sessionId, actionBusy, onBack, onEdit, onDelete, onRun, onRetry, onCancel, onApprove, onPush, onOpenArtifact, onToggleTrigger, onTestTrigger }: {
   task: BusinessTask;
   notifyTargets: ScheduleNotifyTarget[];
   sessionId: string;
@@ -551,6 +620,7 @@ function TaskDetail({ task, notifyTargets, onOpenSession, sessionId, actionBusy,
   onPush: () => void;
   onOpenArtifact: (path: string) => void;
   onToggleTrigger: (enabled: boolean) => void;
+  onTestTrigger: () => void;
 }) {
   const [note, setNote] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -574,6 +644,8 @@ function TaskDetail({ task, notifyTargets, onOpenSession, sessionId, actionBusy,
   const triggerLabel = triggerSummary(trigger, task.trigger_text);
   const lastResult = trigger?.last_result ? (TRIGGER_RESULT_LABEL[trigger.last_result] ?? trigger.last_result) : "";
   const triggerNote = trigger?.last_skip_reason || trigger?.last_error || "";
+  const retryState = task.retry_state ?? {};
+  const retryScheduled = task.status === "failed" && Boolean(retryState.next_retry_at);
 
   return (
     <div className="biz-detail-inner">
@@ -637,6 +709,9 @@ function TaskDetail({ task, notifyTargets, onOpenSession, sessionId, actionBusy,
         {task.notify_targets.length > 0 && hasContent && !running && (
           <button type="button" disabled={actionBusy} onClick={onPush}>推送到 IM</button>
         )}
+        {triggerKind !== "manual" && !running && task.status !== "waiting_approval" && (
+          <button type="button" disabled={actionBusy} onClick={onTestTrigger}>测试触发</button>
+        )}
         {triggerKind !== "manual" && (
           <button type="button" disabled={actionBusy} onClick={() => onToggleTrigger(!triggerEnabled)}>
             {triggerEnabled ? "暂停自动触发" : "启用自动触发"}
@@ -663,6 +738,7 @@ function TaskDetail({ task, notifyTargets, onOpenSession, sessionId, actionBusy,
         {triggerKind !== "manual" && (
           <div><span>最近触发</span><b>{trigger?.last_fired_at ? `${fmtTime(trigger.last_fired_at)}${lastResult ? ` · ${lastResult}` : ""}` : "尚未触发"}</b></div>
         )}
+        <div><span>自动重试</span><b>{(task.retry_max ?? 0) > 0 ? `最多 ${task.retry_max} 次 · 退避基数 ${task.retry_backoff_s ?? 60} 秒` : "未开启"}</b></div>
         <div><span>IM 推送</span><b title={notifySummary}>{notifySummary}</b></div>
         <div><span>进度</span><b>{task.steps.filter((s) => s.status === "completed" || s.status === "waiting_approval").length} / {task.steps.length} 步</b></div>
         <div><span>最近运行</span><b>{task.last_run_id || "—"}</b></div>
@@ -670,6 +746,11 @@ function TaskDetail({ task, notifyTargets, onOpenSession, sessionId, actionBusy,
       {triggerKind !== "manual" && triggerNote && (
         <div className="biz-trigger-note" role="status">
           {trigger?.last_skip_reason ? `上次跳过：${trigger.last_skip_reason}` : `触发出错：${trigger?.last_error}`}
+        </div>
+      )}
+      {retryScheduled && (
+        <div className="biz-trigger-note retry" role="status">
+          将在 {fmtTime(retryState.next_retry_at)} 自动重试（第 {retryState.attempt ?? 1}/{retryState.max ?? task.retry_max ?? 1} 次，退避 {retryState.delay_s ?? task.retry_backoff_s ?? 60} 秒）
         </div>
       )}
 
@@ -714,7 +795,7 @@ function TaskDetail({ task, notifyTargets, onOpenSession, sessionId, actionBusy,
                 <span className={`biz-st biz-st-${run.state === "ok" ? "completed" : run.state === "failed" ? "failed" : run.state === "waiting_approval" ? "waiting_approval" : run.state === "cancelled" ? "cancelled" : "running"}`}>
                   {run.state === "ok" ? "成功" : run.state === "waiting_approval" ? "待确认" : run.state === "running" ? "运行中" : run.state === "failed" ? "失败" : run.state}
                 </span>
-                <span className="biz-run-trigger">{run.trigger || "manual"}</span>
+                <span className="biz-run-trigger">{runTriggerLabel(run)}</span>
                 <span className="biz-run-meta">{run.steps_done ?? 0}/{run.steps_total ?? task.steps.length} 步 · {fmtTime(run.started_at)}</span>
                 {run.reason_code && <code>{run.reason_code}</code>}
               </li>
@@ -743,10 +824,15 @@ export function BusinessPage({ projects = [], onOpenSession }: {
   const [view, setView] = useState<"board" | "list">("board");
   const [query, setQuery] = useState("");
   const [editor, setEditor] = useState<EditorTarget>(null);
+  const [triggerPreview, setTriggerPreview] = useState<TriggerPreview>(null);
+  const [templateManagerOpen, setTemplateManagerOpen] = useState(false);
+  const [templateEditor, setTemplateEditor] = useState<{ template: BusinessTemplate | null; editingExisting: boolean } | null>(null);
+  const [tplBusy, setTplBusy] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
   const [busy, setBusy] = useState(false);
   const noticeTimer = useRef<number | null>(null);
   const saveTimer = useRef<number | null>(null);
+  const tplTimer = useRef<number | null>(null);
   const selectedRef = useRef<string | null>(null);
   const detailRef = useRef<BusinessTask | null>(null);
   selectedRef.current = selectedId;
@@ -790,6 +876,17 @@ export function BusinessPage({ projects = [], onOpenSession }: {
       return;
     }
     if (m.type === "business.ack") {
+      if (m.command === "business.trigger_preview") {
+        setTriggerPreview({ ok: m.ok, message: m.message, next_fire_at: m.next_fire_at });
+        return;
+      }
+      if (m.command === "business.template_save" || m.command === "business.template_delete") {
+        if (tplTimer.current !== null) { window.clearTimeout(tplTimer.current); tplTimer.current = null; }
+        setTplBusy(false);
+        if (m.command === "business.template_save" && m.ok) setTemplateEditor(null);
+        if (m.message) showNotice(m.ok, m.message);
+        return;
+      }
       if (m.command === "business.save") {
         if (saveTimer.current !== null) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
         setBusy(false);
@@ -833,6 +930,7 @@ export function BusinessPage({ projects = [], onOpenSession }: {
       off();
       if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
       if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+      if (tplTimer.current !== null) window.clearTimeout(tplTimer.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -864,6 +962,41 @@ export function BusinessPage({ projects = [], onOpenSession }: {
     });
   }
 
+  function openNewEditor() {
+    setTriggerPreview(null);
+    setEditor({ mode: "new" });
+  }
+
+  function saveTemplate(draft: Partial<BusinessTemplate>) {
+    setTplBusy(true);
+    if (tplTimer.current !== null) window.clearTimeout(tplTimer.current);
+    tplTimer.current = window.setTimeout(() => {
+      tplTimer.current = null;
+      setTplBusy(false);
+      showNotice(false, "保存模板超时：后台没有响应，请检查连接后重试");
+    }, 10000);
+    void ipc.saveBusinessTemplate(draft).catch((e) => {
+      if (tplTimer.current !== null) { window.clearTimeout(tplTimer.current); tplTimer.current = null; }
+      setTplBusy(false);
+      showNotice(false, String(e));
+    });
+  }
+
+  function deleteTemplate(tpl: BusinessTemplate) {
+    setTplBusy(true);
+    if (tplTimer.current !== null) window.clearTimeout(tplTimer.current);
+    tplTimer.current = window.setTimeout(() => {
+      tplTimer.current = null;
+      setTplBusy(false);
+      showNotice(false, "删除模板超时：后台没有响应，请检查连接后重试");
+    }, 10000);
+    void ipc.deleteBusinessTemplate(tpl.id).catch((e) => {
+      if (tplTimer.current !== null) { window.clearTimeout(tplTimer.current); tplTimer.current = null; }
+      setTplBusy(false);
+      showNotice(false, String(e));
+    });
+  }
+
   const counts = useMemo(() => ({
     all: tasks.length,
     active: tasks.filter((t) => matchesFilter(t, "active")).length,
@@ -885,7 +1018,7 @@ export function BusinessPage({ projects = [], onOpenSession }: {
   const detailTask = detail && detail.id === selectedId ? detail : null;
 
   const actions = detailTask ? {
-    edit: () => setEditor({ mode: "edit", task: detailTask }),
+    edit: () => { setTriggerPreview(null); setTemplateEditor(null); setTemplateManagerOpen(false); setEditor({ mode: "edit", task: detailTask }); },
     remove: () => { setBusy(true); void ipc.deleteBusinessTask(detailTask.id).finally(() => setBusy(false)); },
     run: (resume: boolean) => { void ipc.runBusinessTask(detailTask.id, resume).catch((e) => showNotice(false, String(e))); },
     retry: () => { void ipc.retryBusinessTask(detailTask.id).catch((e) => showNotice(false, String(e))); },
@@ -903,6 +1036,11 @@ export function BusinessPage({ projects = [], onOpenSession }: {
       void ipc.toggleBusinessTrigger(detailTask.id, enabled)
         .catch((e) => showNotice(false, String(e))).finally(() => setBusy(false));
     },
+    testTrigger: () => {
+      setBusy(true);
+      void ipc.testBusinessTrigger(detailTask.id)
+        .catch((e) => showNotice(false, String(e))).finally(() => setBusy(false));
+    },
   } : null;
 
   return (
@@ -916,8 +1054,9 @@ export function BusinessPage({ projects = [], onOpenSession }: {
           {sessionId && onOpenSession && (
             <button type="button" onClick={() => onOpenSession(sessionId)}>打开业务会话</button>
           )}
+          <button type="button" onClick={() => setTemplateManagerOpen(true)}>模板管理</button>
           <button type="button" onClick={refresh}>↻ 刷新</button>
-          <button type="button" className="biz-primary" onClick={() => setEditor({ mode: "new" })}>＋ 新建业务任务</button>
+          <button type="button" className="biz-primary" onClick={openNewEditor}>＋ 新建业务任务</button>
         </div>
       </header>
 
@@ -962,7 +1101,7 @@ export function BusinessPage({ projects = [], onOpenSession }: {
           {tasks.length === 0 ? (
             <div className="biz-empty">
               <EmptyState kind="file" text="还没有业务任务" hint="从一个可验收的业务流程开始：选模板、填材料、人工确认后自动交付。" />
-              <button type="button" className="biz-primary" onClick={() => setEditor({ mode: "new" })}>＋ 新建业务任务</button>
+              <button type="button" className="biz-primary" onClick={openNewEditor}>＋ 新建业务任务</button>
             </div>
           ) : filtered.length === 0 ? (
             <div className="biz-empty"><p>当前筛选下没有任务。</p><button type="button" onClick={() => { setFilter("all"); setQuery(""); }}>清除筛选</button></div>
@@ -1034,7 +1173,7 @@ export function BusinessPage({ projects = [], onOpenSession }: {
                         onEdit={actions.edit} onDelete={actions.remove}
                         onRun={actions.run} onRetry={actions.retry} onCancel={actions.cancel}
                         onApprove={actions.approve} onPush={actions.push} onOpenArtifact={actions.openArtifact}
-                        onToggleTrigger={actions.toggleTrigger} />
+                        onToggleTrigger={actions.toggleTrigger} onTestTrigger={actions.testTrigger} />
           ) : selectedId ? (
             <div className="biz-detail-empty"><p>正在载入任务详情…</p></div>
           ) : (
@@ -1042,7 +1181,7 @@ export function BusinessPage({ projects = [], onOpenSession }: {
               <div className="biz-empty-mark">▤</div>
               <h3>选择或新建一个业务任务</h3>
               <p>任务详情会展示每一步的状态、工具日志、人工确认、产物文件和运行记录。</p>
-              <button type="button" className="biz-primary" onClick={() => setEditor({ mode: "new" })}>＋ 新建业务任务</button>
+              <button type="button" className="biz-primary" onClick={openNewEditor}>＋ 新建业务任务</button>
             </div>
           )}
         </aside>
@@ -1050,7 +1189,28 @@ export function BusinessPage({ projects = [], onOpenSession }: {
 
       {editor && (
         <TaskEditor initial={editor} templates={templates} notifyTargets={notifyTargets}
-                    projects={projects} saving={busy} onSave={saveTask} onCancel={() => setEditor(null)} />
+                    projects={projects} saving={busy} triggerPreview={triggerPreview}
+                    onSave={saveTask} onCancel={() => { setEditor(null); setTriggerPreview(null); }}
+                    onPreviewTrigger={(trig) => {
+                      setTriggerPreview(null);
+                      void ipc.previewBusinessTrigger(trig).catch((e) => showNotice(false, String(e)));
+                    }} />
+      )}
+      {templateManagerOpen && (
+        <TemplateManager templates={templates} saving={tplBusy}
+                         onNew={() => setTemplateEditor({ template: null, editingExisting: false })}
+                         onCopy={(tpl) => setTemplateEditor({
+                           template: { ...tpl, name: `${tpl.name} 副本`, builtin: false },
+                           editingExisting: false,
+                         })}
+                         onEdit={(tpl) => setTemplateEditor({ template: tpl, editingExisting: true })}
+                         onDelete={deleteTemplate}
+                         onClose={() => { setTemplateManagerOpen(false); setTemplateEditor(null); }} />
+      )}
+      {templateEditor && (
+        <TemplateEditor initial={templateEditor.template} editingExisting={templateEditor.editingExisting}
+                        saving={tplBusy} onSave={saveTemplate}
+                        onCancel={() => setTemplateEditor(null)} />
       )}
     </div>
   );

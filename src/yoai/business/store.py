@@ -38,7 +38,9 @@ class BusinessStore:
         self.root = Path(root)
         self.tasks_dir = self.root / "tasks"
         self.artifacts_dir = self.root / "artifacts"
+        self.templates_dir = self.root / "templates"
         self.tasks_dir.mkdir(parents=True, exist_ok=True)
+        self.templates_dir.mkdir(parents=True, exist_ok=True)
 
     def _path(self, task_id: str) -> Path:
         return self.tasks_dir / (_safe_task_id(task_id) + ".json")
@@ -146,3 +148,74 @@ class BusinessStore:
                     os.unlink(tmp)
                 except OSError:
                     pass
+
+    # ================= 自定义业务模板 =================
+    def _template_path(self, template_id: str) -> Path:
+        return self.templates_dir / (_safe_task_id(template_id) + ".json")
+
+    def list_templates(self) -> list[dict[str, Any]]:
+        with _LOCK:
+            out: list[dict[str, Any]] = []
+            for path in sorted(self.templates_dir.glob("*.json")):
+                try:
+                    raw = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        out.append(raw)
+                except (OSError, ValueError, TypeError):
+                    try:
+                        path.replace(path.with_suffix(".json.corrupt"))
+                    except OSError:
+                        pass
+            return out
+
+    def get_template(self, template_id: str) -> dict[str, Any] | None:
+        with _LOCK:
+            try:
+                path = self._template_path(template_id)
+            except BusinessError:
+                return None
+            if not path.exists():
+                return None
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                return raw if isinstance(raw, dict) else None
+            except (OSError, ValueError, TypeError):
+                return None
+
+    def save_template(self, raw: dict[str, Any]) -> dict[str, Any]:
+        from yoai.business.templates import clean_template
+        with _LOCK:
+            existing_id = str(raw.get("id") or "").strip()
+            existing = self.get_template(existing_id) if existing_id else None
+            tmpl = clean_template(raw, existing_id=existing_id if existing else "")
+            tmpl["updated_at"] = now_iso()
+            tmpl.setdefault("created_at", tmpl["updated_at"])
+            path = self._template_path(tmpl["id"])
+            fd, tmp = tempfile.mkstemp(dir=str(self.templates_dir), prefix=".tpl-", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(tmpl, fh, ensure_ascii=False, indent=2, sort_keys=True)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp, path)
+            finally:
+                if os.path.exists(tmp):
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+            return tmpl
+
+    def delete_template(self, template_id: str) -> bool:
+        with _LOCK:
+            try:
+                path = self._template_path(template_id)
+            except BusinessError:
+                return False
+            if not path.exists():
+                return False
+            try:
+                path.unlink()
+            except OSError:
+                return False
+            return True

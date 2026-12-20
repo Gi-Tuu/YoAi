@@ -780,3 +780,196 @@ def test_event_trigger_chain_self_guard_and_im_filter(tmp_path):
 
     asyncio.run(run())
 
+
+
+# ---------------- v0.2.15: 自定义模板 / 触发预览 / 自动重试 / 队列优先级 ----------------
+
+def _custom_template_payload(name="周报汇总"):
+    return {
+        "name": name,
+        "summary": "收集周报并汇总成周报摘要",
+        "description": "把各仓库周报整理成一份可分发摘要",
+        "inputs": [
+            {"key": "repo", "label": "仓库名称", "type": "text", "required": True},
+            {"key": "notes", "label": "补充说明", "type": "textarea", "required": False},
+        ],
+        "steps": [
+            {"id": "collect", "title": "收集周报", "prompt": "收集 {{repo}} 的本周周报",
+             "acceptance": "列出全部周报要点", "requires_approval": False},
+            {"id": "summary", "title": "汇总摘要", "prompt": "基于上一步汇总周报",
+             "depends_on": ["collect"], "acceptance": "摘要可分发", "requires_approval": True},
+        ],
+    }
+
+
+def test_custom_template_crud_and_task_creation(tmp_path):
+    async def run():
+        host, _sessions, sent, _calls = make_host(tmp_path)
+        await host.start()
+        # 内置模板不能保存覆盖 / 删除
+        builtin = _custom_template_payload("照抄内置")
+        builtin["id"] = "custom"
+        await host.handle("business.template_save", {"template": builtin})
+        ack = [m for m in sent if m["type"] == "business.ack" and m["command"] == "business.template_save"][-1]
+        assert ack["ok"] is False and "内置模板" in ack["message"]
+        await host.handle("business.template_delete", {"template_id": "meeting_followup"})
+        ack = [m for m in sent if m["type"] == "business.ack" and m["command"] == "business.template_delete"][-1]
+        assert ack["ok"] is False and "内置模板" in ack["message"]
+
+        # 新建自定义模板（未知 id 按新建生成，不覆盖）
+        payload = _custom_template_payload()
+        payload["id"] = "tpl_not_exists"
+        await host.handle("business.template_save", {"template": payload})
+        ack = [m for m in sent if m["type"] == "business.ack" and m["command"] == "business.template_save"][-1]
+        assert ack["ok"] is True and ack["template_id"].startswith("tpl_")
+        tpl_id = ack["template_id"]
+        tpl = host.store.get_template(tpl_id)
+        assert tpl and tpl["name"] == "周报汇总" and tpl["steps_count"] == 2 and tpl["approval_steps"] == 1
+        assert tpl["builtin"] is False
+
+        # 非法模板被拒绝
+        bad = _custom_template_payload("坏模板")
+        bad["inputs"].append({"key": "repo", "label": "重复键", "type": "text"})
+        await host.handle("business.template_save", {"template": bad})
+        ack = [m for m in sent if m["type"] == "business.ack" and m["command"] == "business.template_save"][-1]
+        assert ack["ok"] is False and "重复" in ack["message"]
+
+        # 模板列表与自定义模板创建任务
+        await host.handle("business.templates", {})
+        state = [m for m in sent if m["type"] == "business.state"][-1]
+        assert any(t["id"] == tpl_id and t["steps"] for t in state["templates"])
+        await host.handle("business.save", {"task": {
+            "template_id": tpl_id, "title": "第 50 周周报",
+            "inputs": {"repo": "YoAi", "notes": "含桌面端"},
+            "retry_max": 2, "retry_backoff_s": 30,
+        }})
+        ack = [m for m in sent if m["type"] == "business.ack" and m["command"] == "business.save"][-1]
+        assert ack["ok"] is True and ack["task_id"]
+        task_id = ack["task_id"]
+        task = host.store.get(task_id)
+        assert task.template_name == "周报汇总" and len(task.steps) == 2
+        rendered = host._build_step_prompt(task, task.steps[0], 1, 2)
+        assert "收集 YoAi 的本周周报" in rendered and "{{repo}}" not in rendered
+        assert task.steps[1].requires_approval is True
+        assert task.retry_max == 2 and task.retry_backoff_s == 30
+
+        # 被任务引用时不能删除模板
+        await host.handle("business.template_delete", {"template_id": tpl_id})
+        ack = [m for m in sent if m["type"] == "business.ack" and m["command"] == "business.template_delete"][-1]
+        assert ack["ok"] is False and "使用该模板" in ack["message"]
+        await host.handle("business.delete", {"task_id": task_id})
+        await host.handle("business.template_delete", {"template_id": tpl_id})
+        ack = [m for m in sent if m["type"] == "business.ack" and m["command"] == "business.template_delete"][-1]
+        assert ack["ok"] is True and host.store.get_template(tpl_id) is None
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_trigger_preview_and_manual_test_trigger(tmp_path):
+    from datetime import datetime, timezone
+
+    async def run():
+        now = datetime(2026, 12, 20, 8, 0, tzinfo=timezone.utc)  # 上海 16:00
+        host, sessions, sent, _calls = make_host(tmp_path, tick_s=0, clock=lambda: now)
+        await host.start()
+        # 定时触发预览：返回中文摘要与下次触发时间
+        await host.handle("business.trigger_preview", {"trigger": {
+            "kind": "schedule", "enabled": True,
+            "schedule": {"kind": "daily", "time": "09:00", "tz": "Asia/Shanghai"},
+        }})
+        ack = [m for m in sent if m["type"] == "business.ack" and m["command"] == "business.trigger_preview"][-1]
+        assert ack["ok"] is True and ack["trigger_kind"] == "schedule"
+        assert "每天" in ack["trigger_text"] and ack["next_fire_at"].startswith("2026-12-21T09:00:00")
+        # 非法配置返回 ok=false 而不是抛异常
+        await host.handle("business.trigger_preview", {"trigger": {"kind": "weird"}})
+        ack = [m for m in sent if m["type"] == "business.ack" and m["command"] == "business.trigger_preview"][-1]
+        assert ack["ok"] is False and "未知触发方式" in ack["message"]
+        # 手动任务无下次触发时间
+        await host.handle("business.trigger_preview", {"trigger": {"kind": "manual"}})
+        ack = [m for m in sent if m["type"] == "business.ack" and m["command"] == "business.trigger_preview"][-1]
+        assert ack["ok"] is True and ack["trigger_kind"] == "manual" and ack["next_fire_at"] == ""
+
+        # 测试触发：手动任务拒绝，事件任务入队并以 test 来源记录
+        manual = _custom_task(host, "手动任务")
+        await host.handle("business.trigger_test", {"task_id": manual.id})
+        ack = [m for m in sent if m["type"] == "business.ack" and m["command"] == "business.trigger_test"][-1]
+        assert ack["ok"] is False and "手动任务" in ack["message"]
+        event_task = _custom_task(host, "事件任务", {
+            "kind": "event", "enabled": True, "event": "app_started", "params": {},
+        })
+        sessions.agent_for(host.session_id).responder = ready_responder(host)
+        await host.handle("business.trigger_test", {"task_id": event_task.id})
+        ack = [m for m in sent if m["type"] == "business.ack" and m["command"] == "business.trigger_test"][-1]
+        assert ack["ok"] is True and "测试触发" in ack["message"]
+        await wait_until(lambda: host.store.get(event_task.id).status == "completed")
+        done = host.store.get(event_task.id)
+        assert done.runs[-1]["trigger"] == "test" and done.runs[-1]["trigger_label"] == "测试触发"
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_auto_retry_backoff_exhaustion_and_queue_priority(tmp_path):
+    from collections import deque
+    from datetime import datetime, timedelta, timezone
+
+    async def run():
+        now = datetime(2026, 12, 20, 8, 0, tzinfo=timezone.utc)
+        host, sessions, _sent, _calls = make_host(tmp_path, tick_s=0, clock=lambda: now)
+        await host.start()
+        task = _custom_task(host, "会失败的任务")
+        task.retry_max = 2
+        task.retry_backoff_s = 30
+        host.store.save(task)
+        agent = sessions.agent_for(host.session_id)
+        agent.responder = lambda prompt: [("error", {"message": "模型超时"}),
+                                          ("done", {"final_text": "", "status": "failed"})]
+        host.enqueue(task.id)
+        await wait_until(lambda: host.store.get(task.id).status == "failed"
+                         and host.store.get(task.id).retry_state.get("attempt") == 1)
+        first = host.store.get(task.id)
+        assert first.reason_code == "agent_error"
+        assert first.retry_state["attempt"] == 1 and first.retry_state["max"] == 2
+        assert first.retry_state["delay_s"] == 30
+        due1 = datetime.fromisoformat(first.retry_state["next_retry_at"])
+        assert due1 == now + timedelta(seconds=30)
+
+        # 未到时间不重试，到时间后自动入队并从断点继续
+        assert await host.tick_retries(now=now + timedelta(seconds=10)) == []
+        assert await host.tick_retries(now=due1 + timedelta(seconds=1)) == [task.id]
+        await wait_until(lambda: host.store.get(task.id).status == "failed"
+                         and host.store.get(task.id).retry_state.get("attempt") == 2)
+        second = host.store.get(task.id)
+        assert second.retry_state["delay_s"] == 60  # 指数退避：30 * 2
+        assert second.runs[-1]["trigger"] == "auto_retry"
+        assert second.runs[-1]["trigger_label"] == "自动重试"
+        due2 = datetime.fromisoformat(second.retry_state["next_retry_at"])
+        assert await host.tick_retries(now=due2 + timedelta(seconds=1)) == [task.id]
+        # 第 3 次失败超过上限：清空 retry_state，不再自动重试
+        await wait_until(lambda: host.store.get(task.id).status == "failed"
+                         and host.store.get(task.id).runs[-1]["trigger"] == "auto_retry"
+                         and host.store.get(task.id).retry_state == {})
+        exhausted = host.store.get(task.id)
+        assert exhausted.reason_code == "agent_error" and len(exhausted.runs) == 3
+        assert await host.tick_retries(now=due2 + timedelta(hours=2)) == []
+
+        # 不可自动重试的失败类型不安排重试
+        task2 = _custom_task(host, "驳回不重试")
+        task2.retry_max = 3
+        task2.status = "failed"
+        assert host._schedule_auto_retry(task2, "approval_rejected") is False
+        assert task2.retry_state == {}
+        assert host._schedule_auto_retry(task2, "agent_error") is True
+        assert task2.retry_state["attempt"] == 1 and task2.retry_state["delay_s"] == 60
+
+        # 队列优先级：审批 > 手动/测试 > 定时/自动重试 > 事件
+        host._queue = deque()
+        for trig in ["event:im_message", "schedule", "manual", "test", "auto_retry", "approval"]:
+            host._queue_push((trig, False, trig, 0))
+        assert [it[2] for it in host._queue] == [
+            "approval", "manual", "test", "schedule", "auto_retry", "event:im_message",
+        ]
+        await host.shutdown()
+
+    asyncio.run(run())

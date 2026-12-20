@@ -52,7 +52,7 @@ export function buildPath(base:string,key:string){
   }
   const point=route(branches);
   const last=branches.at(-1);
-  return {point,main:branches.length?sample(point):base,
+  return {point,history:()=>branches.map((s,i)=>sample(route(branches.slice(0,i)),s.fork)),main:branches.length?sample(point):base,
     archived:last?sample(route(branches.slice(0,-1)),last.fork):"",
     adopted:last?sample(point,last.fork):"",
     ahead:(fork:number,lane:number,count:number)=>{

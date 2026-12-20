@@ -3,7 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { BusinessTaskDraft, ChannelConfigPatch, ChatAgentPayload, ChatTaskCreatePayload, Command, RuntimeMsg, ScheduleJobDraft } from "../types/ipc";
+import type { BusinessTaskDraft, BusinessTemplate, BusinessTrigger, ChannelConfigPatch, ChatAgentPayload, ChatTaskCreatePayload, Command, RuntimeMsg, ScheduleJobDraft } from "../types/ipc";
 import { PROTOCOL_VERSION } from "../types/ipc";
 
 type Listener = (msg: RuntimeMsg) => void;
@@ -541,6 +541,22 @@ export class IpcClient {
 
   async toggleBusinessTrigger(taskId: string, enabled: boolean): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "business.trigger_toggle", task_id: taskId, enabled });
+  }
+
+  async previewBusinessTrigger(trigger: BusinessTrigger): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "business.trigger_preview", trigger });
+  }
+
+  async testBusinessTrigger(taskId: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "business.trigger_test", task_id: taskId });
+  }
+
+  async saveBusinessTemplate(template: Partial<BusinessTemplate>): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "business.template_save", template });
+  }
+
+  async deleteBusinessTemplate(templateId: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "business.template_delete", template_id: templateId });
   }
 
   // ---- 项目记忆 / 个人知识库 ----

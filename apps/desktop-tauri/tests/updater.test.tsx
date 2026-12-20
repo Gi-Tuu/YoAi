@@ -155,3 +155,29 @@ describe("更新横幅", () => {
     }
   });
 });
+
+describe("更新旅程",()=>{
+  const props={onInstall:vi.fn(),onDismiss:vi.fn()};
+  it("总大小未知时待命，验签前不点火",()=>{
+    const {container,rerender}=render(<UpdateBanner {...props} dark state={{phase:"downloading"}}/>);
+    expect(screen.getByRole("progressbar").hasAttribute("aria-valuenow")).toBe(false);
+    expect(container.querySelector(".update-scene")?.getAttribute("data-stage")).toBe("rest");
+    rerender(<UpdateBanner {...props} dark state={{phase:"downloading",percent:99}}/>);
+    expect(container.querySelector(".us-core")).toBeNull();
+    expect(container.querySelectorAll(".us-drone")).toHaveLength(3);
+  });
+  it("只在验签通过后落锤，关闭动画时直接确认",()=>{
+    const {container}=render(<UpdateBanner {...props} motion={false} state={{phase:"installing",ticket:42}}/>);
+    expect(container.querySelector(".us-seal")).toBeTruthy();
+    expect(mockedInvoke).toHaveBeenCalledWith("updater_scene_done",{ticket:42});
+    expect(screen.queryByText(/更新成功/)).toBeNull();
+  });
+  it("健康启动后展示抵达画面，安装错误不显示成功",()=>{
+    const {container,rerender}=render(<UpdateBanner {...props} dark state={{phase:"latest",arrival:"0.2.15"}}/>);
+    expect(screen.getByText("已抵达新星域")).toBeTruthy();
+    expect(container.querySelector(".us-drone")).toBeNull();
+    rerender(<UpdateBanner {...props} state={{phase:"error",percent:42,info:updateMeta}}/>);
+    expect(screen.getByText("工程暂停")).toBeTruthy();
+    expect(screen.getByText("重试")).toBeTruthy();
+  });
+});

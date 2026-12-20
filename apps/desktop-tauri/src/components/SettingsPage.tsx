@@ -579,7 +579,7 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
           keywords: "update upgrade 升级 更新 新版本 release",
           control:
             updateState.phase === "checking" ? <span className="settings-value">检查中…</span>
-            : updateState.phase === "downloading" ? <progress className="about-progress" aria-label="更新下载进度" max={100} value={updateState.percent}/>
+            : updateState.phase === "downloading" ? <span className="settings-value">下载中…</span>
             : updateState.phase === "installing" ? <span className="settings-value">安装中…</span>
             : updateState.phase === "available" ? <LinkButton onClick={onInstallUpdate}>更新到 v{updateState.info?.version}</LinkButton>
             : updateState.phase === "error" ? (

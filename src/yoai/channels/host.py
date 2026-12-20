@@ -50,7 +50,7 @@ HELP_TEXT = (
     "/jobs 查看定时任务\n"
     "/job run|off|on|delete <id>  运行 / 暂停 / 恢复 / 删除定时任务\n"
     "/retry <id>  立即重试一次定时任务\n"
-    "/biz 查看业务任务；/biz run|approve|reject|retry|cancel <id> 管理业务任务\n"
+    "/biz 查看业务任务；/biz show|run|approve|reject|retry|cancel <id> 管理业务任务\n"
     "/new 开启新会话\n"
     "/stop 停止当前任务并清空排队\n"
     "/status 查看当前会话与运行状态\n"
@@ -442,6 +442,8 @@ class ChannelHost:
         raw_files = payload.get("files") if isinstance(payload.get("files"), list) else []
         files = [f for f in raw_files if isinstance(f, dict) and f.get("path")][:5]
         retry_job_id = str(payload.get("retry_job_id") or "")
+        approval = payload.get("approval") if isinstance(payload.get("approval"), dict) else None
+        approval_task_id = str((approval or {}).get("task_id") or "")
         targets, errors = self._resolve_push_targets(payload.get("targets"))
         results: list[dict[str, Any]] = [{"target": "?", "ok": False, "error": e} for e in errors]
 
@@ -450,7 +452,12 @@ class ChannelHost:
             if files and not ch.supports_files:
                 send_text += self._inline_artifact_preview(files)
             buttons = None
-            if retry_job_id and ch.interactive:
+            if approval_task_id and ch.interactive:
+                buttons = [[
+                    {"text": "✅ 批准继续", "callback_data": f"bab:{approval_task_id}:1"},
+                    {"text": "❌ 驳回停止", "callback_data": f"bab:{approval_task_id}:0"},
+                ]]
+            elif retry_job_id and ch.interactive:
                 buttons = [[{"text": "🔁 重试", "callback_data": f"jbr:{retry_job_id}"}]]
             try:
                 sent = await asyncio.to_thread(ch.send_text, chat_id, send_text, buttons=buttons)
@@ -799,9 +806,53 @@ class ChannelHost:
                 status = {"draft": "草稿", "queued": "排队", "running": "运行中",
                           "waiting_approval": "待确认", "completed": "已完成",
                           "failed": "失败", "cancelled": "已取消"}.get(task.status, task.status)
-                lines.append(f"· {task.id}｜{task.title}｜{status}｜{task.trigger_text()}")
+                extra = ""
+                if task.status == "waiting_approval" and isinstance(task.pending_approval, dict):
+                    extra = f"｜待确认：{task.pending_approval.get('title', '')}"
+                else:
+                    retry_state = getattr(task, "retry_state", None)
+                    if isinstance(retry_state, dict) and retry_state.get("next_retry_at"):
+                        extra = (f"｜自动重试第 {retry_state.get('attempt', 1)}/"
+                                 f"{retry_state.get('max', getattr(task, 'retry_max', 0))} 次：{retry_state.get('next_retry_at')}")
+                lines.append(f"· {task.id}｜{task.title}｜{status}｜{task.trigger_text()}{extra}")
             if len(tasks) > 20:
                 lines.append(f"…还有 {len(tasks) - 20} 个，请在 YoAi 业务任务页查看。")
+            await self._send_plain(ch, msg.chat_id, "\n".join(lines))
+            return True
+        if sub in ("show", "detail", "详情", "查看"):
+            task, err = self._find_business_task(arg)
+            if task is None:
+                await self._send_plain(ch, msg.chat_id, err or "找不到业务任务。")
+                return True
+            status = {"draft": "草稿", "queued": "排队", "running": "运行中",
+                      "waiting_approval": "待确认", "completed": "已完成",
+                      "failed": "失败", "cancelled": "已取消"}.get(task.status, task.status)
+            lines = [
+                f"业务任务「{task.title}」",
+                f"id：{task.id}",
+                f"状态：{status}｜进度：{task.completed_step_count()}/{len(task.steps)} 步",
+                f"触发：{task.trigger_text()}",
+            ]
+            if task.description:
+                lines.append(f"说明：{task.description[:200]}")
+            if task.status == "waiting_approval" and isinstance(task.pending_approval, dict):
+                lines.extend([
+                    f"待确认：{task.pending_approval.get('title', '')}",
+                    f"摘要：{str(task.pending_approval.get('summary') or '')[:500]}",
+                    f"处理：/biz approve {task.id} 或 /biz reject {task.id}",
+                ])
+            retry_state = getattr(task, "retry_state", None)
+            if isinstance(retry_state, dict) and retry_state.get("next_retry_at"):
+                lines.append(
+                    f"自动重试：第 {retry_state.get('attempt', 1)}/"
+                    f"{retry_state.get('max', getattr(task, 'retry_max', 0))} 次，"
+                    f"预计 {retry_state.get('next_retry_at')}")
+            if task.last_error:
+                lines.append(f"原因：{task.last_error[:300]}")
+            if task.artifacts:
+                names = "、".join(str(a.get("name") or "") for a in task.artifacts[:8] if isinstance(a, dict))
+                lines.append(f"产物（{len(task.artifacts)}）：{names}")
+            lines.append("可用指令：/biz run|approve|reject|retry|cancel " + task.id)
             await self._send_plain(ch, msg.chat_id, "\n".join(lines))
             return True
         if sub in ("run", "执行"):
@@ -857,7 +908,7 @@ class ChannelHost:
             return True
         await self._send_plain(
             ch, msg.chat_id,
-            "用法：/biz [list]｜/biz run <id>｜/biz approve|reject <id>｜/biz retry <id>｜/biz cancel <id>")
+            "用法：/biz [list]｜/biz show <id>｜/biz run <id>｜/biz approve|reject <id>｜/biz retry <id>｜/biz cancel <id>")
         return True
 
     async def _handle_scheduler_command(self, cmd: str, ch: BaseChannel,
@@ -1186,6 +1237,27 @@ class ChannelHost:
                 self._pending_clarify.pop(key, None)
 
     async def handle_action(self, action: ChannelAction) -> None:
+        if action.kind == "business_approval":
+            if not self._is_user_authorized(action.platform, action.user_id):
+                return
+            ch = self._channels.get(action.platform)
+            if ch is None or not action.chat_id:
+                return
+            task_id, _, flag = str(action.value or "").partition(":")
+            approved = flag == "1"
+            if self.business is None:
+                note = "业务任务中心未开启。"
+            elif not task_id:
+                note = "审批按钮已失效。"
+            else:
+                try:
+                    note = self.business.approve(
+                        task_id, "", approved, note="IM 按钮确认",
+                        by=f"IM 用户 {action.user_id}".strip())
+                except Exception as exc:  # noqa: BLE001
+                    note = f"操作失败：{exc}"
+            await self._send_plain(ch, action.chat_id, note)
+            return
         if action.kind == "retry":
             if not self._is_user_authorized(action.platform, action.user_id):
                 return

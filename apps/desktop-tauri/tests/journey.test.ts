@@ -37,3 +37,18 @@ it("restores only unfinished steps and counts duplicates",()=>{
     {name:"x",steps:["a","b"],ids:["a","b"],checked:[],reason:"",due:"",at:""})).toEqual(["b"]);
   expect(diffSteps(["a","a"],["a","b"])).toEqual({added:["b"],removed:["a"]});
 });
+
+import {readyToJoin} from "../src/components/TeamScene";
+import {atFrame} from "../src/components/ExpeditionPanel";
+it("requires mandatory branches only and hides later groups on rewind",()=>{
+  const lane={name:"a",tasks:["a"],done:[false],required:true};
+  const team={id:"team",at:"1",start:0,end:.5,station:"a",label:"a",branches:[lane,{...lane,required:false}]};
+  expect(readyToJoin(team)).toBe(false);
+  lane.done[0]=true;
+  expect(readyToJoin(team)).toBe(true);
+  const replay=atFrame({...goal,expeditions:[team],journey:[{kind:"finish",at:"2",label:"done"}]},
+    {at:"1",caption:"a",steps:["a"],ids:["s"],checked:[false],paused:false,status:"active",marks:[0],version:0,groups:0,team});
+  expect(replay.journey).toEqual([]);
+  expect(replay.expeditions).toEqual([]);
+  expect(replay.team?.id).toBe("team");
+});

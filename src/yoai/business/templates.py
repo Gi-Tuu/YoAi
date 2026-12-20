@@ -1,4 +1,4 @@
-"""内置业务任务模板：首批提供「会议纪要跟进」样板链与自定义任务。
+"""业务任务模板：内置「会议纪要跟进」「自定义业务任务」以及持久化的自定义模板。
 
 模板只描述业务步骤和验收标准，不绑定任何外部项目或第三方服务；
 执行全部复用 YoAi 自己的智能体、知识库、产物目录和 IM 通道。
@@ -7,9 +7,12 @@
 from __future__ import annotations
 
 import copy
+import re
+import uuid
 from typing import Any
 
 from yoai.business.models import (
+    MAX_STEPS,
     BusinessError,
     BusinessStep,
     BusinessTask,
@@ -20,6 +23,12 @@ from yoai.business.models import (
 
 MEETING_FOLLOWUP_ID = "meeting_followup"
 CUSTOM_ID = "custom"
+BUILTIN_TEMPLATE_IDS = {MEETING_FOLLOWUP_ID, CUSTOM_ID}
+_TEMPLATE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+_INPUT_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+_INPUT_TYPES = ("text", "textarea", "date")
+MAX_TEMPLATE_INPUTS = 20
+MAX_TEMPLATE_SUMMARY = 240
 
 _TEMPLATES: list[dict[str, Any]] = [
     {
@@ -27,6 +36,7 @@ _TEMPLATES: list[dict[str, Any]] = [
         "name": "会议纪要跟进",
         "summary": "会议纪要 → 提取行动项 → 人工确认 → 生成跟进表 → 跟进提醒",
         "description": "把会议纪要转成可执行的行动项清单、跟进表和提醒话术；行动项先经人工确认，再进入后续交付。",
+        "builtin": True,
         "steps_count": 3,
         "approval_steps": 1,
         "inputs": [
@@ -53,6 +63,7 @@ _TEMPLATES: list[dict[str, Any]] = [
         "name": "自定义业务任务",
         "summary": "写清目标、材料与验收标准，由单个执行步骤产出交付物",
         "description": "适合一次性报告、整理、分析等业务任务；输入材料越完整，产出越稳定。",
+        "builtin": True,
         "steps_count": 1,
         "approval_steps": 0,
         "inputs": [
@@ -71,18 +82,6 @@ _TEMPLATES: list[dict[str, Any]] = [
         ],
     },
 ]
-
-
-def template_list() -> list[dict[str, Any]]:
-    return copy.deepcopy(_TEMPLATES)
-
-
-def get_template(template_id: str) -> dict[str, Any] | None:
-    key = str(template_id or "").strip()
-    for item in _TEMPLATES:
-        if item["id"] == key:
-            return copy.deepcopy(item)
-    return None
 
 
 def _meeting_steps(title: str) -> list[BusinessStep]:
@@ -153,9 +152,164 @@ def _custom_steps() -> list[BusinessStep]:
     ]
 
 
-def validate_template_inputs(template_id: str, inputs: dict[str, Any] | None) -> dict[str, Any]:
+def _step_blueprint(step: BusinessStep) -> dict[str, Any]:
+    return {
+        "id": step.id, "title": step.title, "prompt": step.prompt,
+        "depends_on": list(step.depends_on), "acceptance": step.acceptance,
+        "requires_approval": bool(step.requires_approval),
+        "allowed_tools": list(step.allowed_tools),
+    }
+
+
+def _builtin_templates() -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for meta in _TEMPLATES:
+        tmpl = copy.deepcopy(meta)
+        steps = _meeting_steps("") if tmpl["id"] == MEETING_FOLLOWUP_ID else _custom_steps()
+        tmpl["steps"] = [_step_blueprint(s) for s in steps]
+        tmpl["steps_count"] = len(tmpl["steps"])
+        tmpl["approval_steps"] = sum(1 for s in tmpl["steps"] if s["requires_approval"])
+        out.append(tmpl)
+    return out
+
+
+def clean_template(raw: Any, *, existing_id: str = "") -> dict[str, Any]:
+    """校验并规范化一个自定义业务模板。内置模板不可覆盖。"""
+    if not isinstance(raw, dict):
+        raise BusinessError("模板定义必须是对象")
+    name = _clean_line(raw.get("name"), 80, "模板名称", required=True)
+    summary = _clean_line(raw.get("summary"), MAX_TEMPLATE_SUMMARY, "一句话说明")
+    description = _clean_block(raw.get("description"), 4000, "模板描述")
+    raw_id = str(existing_id or raw.get("id") or "").strip().lower()
+    if existing_id:
+        if existing_id in BUILTIN_TEMPLATE_IDS:
+            raise BusinessError("内置模板不能修改；请复制为自定义模板后再编辑")
+        if not _TEMPLATE_ID_RE.match(existing_id):
+            raise BusinessError("模板 id 不合法")
+        tid = existing_id
+    elif raw_id:
+        if raw_id in BUILTIN_TEMPLATE_IDS:
+            raise BusinessError("内置模板不能覆盖；请更换模板名称或使用复制")
+        if not _TEMPLATE_ID_RE.match(raw_id):
+            raise BusinessError("模板 id 不合法")
+        tid = raw_id
+    else:
+        tid = "tpl_" + uuid.uuid4().hex[:10]
+
+    raw_inputs = raw.get("inputs") if isinstance(raw.get("inputs"), list) else []
+    if len(raw_inputs) > MAX_TEMPLATE_INPUTS:
+        raise BusinessError(f"模板输入字段最多 {MAX_TEMPLATE_INPUTS} 个")
+    inputs: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for i, item in enumerate(raw_inputs):
+        if not isinstance(item, dict):
+            raise BusinessError(f"第 {i + 1} 个输入字段格式不正确")
+        key = str(item.get("key") or "").strip().lower()
+        if not _INPUT_KEY_RE.match(key):
+            raise BusinessError(
+                f"第 {i + 1} 个输入字段的键名不合法：需以小写字母开头，仅含小写字母、数字、下划线，最长 40 位")
+        if key in seen_keys:
+            raise BusinessError(f"输入字段键名重复：{key}")
+        seen_keys.add(key)
+        label = _clean_line(item.get("label"), 60, f"第 {i + 1} 个输入字段名称", required=True)
+        typ = str(item.get("type") or "text").strip().lower()
+        if typ not in _INPUT_TYPES:
+            raise BusinessError(f"输入字段「{label}」类型不支持：{typ}")
+        inputs.append({
+            "key": key, "label": label, "type": typ,
+            "required": bool(item.get("required", False)),
+            "placeholder": _clean_line(item.get("placeholder"), 200, f"输入字段「{label}」占位提示"),
+        })
+
+    raw_steps = raw.get("steps") if isinstance(raw.get("steps"), list) else []
+    if not raw_steps:
+        raise BusinessError("自定义模板至少需要一个步骤")
+    if len(raw_steps) > MAX_STEPS:
+        raise BusinessError(f"自定义模板最多 {MAX_STEPS} 个步骤")
+    steps: list[BusinessStep] = []
+    used_ids: set[str] = set()
+    for i, item in enumerate(raw_steps):
+        if not isinstance(item, dict):
+            raise BusinessError(f"第 {i + 1} 个步骤格式不正确")
+        step_id = str(item.get("id") or f"st_{i + 1}").strip()
+        if step_id in used_ids:
+            step_id = f"st_{i + 1}"
+            while step_id in used_ids:
+                step_id = "st_" + uuid.uuid4().hex[:6]
+        used_ids.add(step_id)
+        step = BusinessStep(
+            id=step_id,
+            title=str(item.get("title") or ""),
+            prompt=str(item.get("prompt") or ""),
+            acceptance=str(item.get("acceptance") or ""),
+            depends_on=list(item.get("depends_on") or []) if isinstance(item.get("depends_on"), list) else [],
+            requires_approval=bool(item.get("requires_approval", False)),
+            allowed_tools=list(item.get("allowed_tools") or []) if isinstance(item.get("allowed_tools"), list) else [],
+        )
+        step.validate()
+        steps.append(step)
+    # 复用任务级校验：依赖存在性 / 自依赖 / 循环依赖
+    BusinessTask(title=name, template_id="custom", steps=steps).validate()
+
+    return {
+        "id": tid,
+        "name": name,
+        "summary": summary,
+        "description": description,
+        "builtin": False,
+        "inputs": inputs,
+        "steps": [_step_blueprint(s) for s in steps],
+        "steps_count": len(steps),
+        "approval_steps": sum(1 for s in steps if s.requires_approval),
+    }
+
+
+def _custom_templates_from_store(store: Any) -> list[dict[str, Any]]:
+    if store is None or not hasattr(store, "list_templates"):
+        return []
+    out: list[dict[str, Any]] = []
+    for raw in store.list_templates():
+        try:
+            tid = str(raw.get("id") or "")
+            if tid in BUILTIN_TEMPLATE_IDS:
+                continue
+            tmpl = clean_template(raw, existing_id=tid)
+            tmpl["created_at"] = str(raw.get("created_at") or "")
+            tmpl["updated_at"] = str(raw.get("updated_at") or "")
+            out.append(tmpl)
+        except BusinessError:
+            continue
+    return out
+
+
+def template_list(business_store: Any = None) -> list[dict[str, Any]]:
+    """返回内置模板 + 已保存的自定义模板（含完整步骤，供前端管理与复制）。"""
+    items = _builtin_templates() + _custom_templates_from_store(business_store)
+    return copy.deepcopy(items)
+
+
+def get_template(template_id: str, business_store: Any = None) -> dict[str, Any] | None:
+    key = str(template_id or "").strip()
+    for item in _builtin_templates():
+        if item["id"] == key:
+            return copy.deepcopy(item)
+    if business_store is not None and hasattr(business_store, "get_template"):
+        raw = business_store.get_template(key)
+        if isinstance(raw, dict) and key not in BUILTIN_TEMPLATE_IDS:
+            try:
+                tmpl = clean_template(raw, existing_id=key)
+                tmpl["created_at"] = str(raw.get("created_at") or "")
+                tmpl["updated_at"] = str(raw.get("updated_at") or "")
+                return copy.deepcopy(tmpl)
+            except BusinessError:
+                return None
+    return None
+
+
+def validate_template_inputs(template_id: str, inputs: dict[str, Any] | None,
+                             business_store: Any = None) -> dict[str, Any]:
     """清理并校验模板输入；编辑已有任务时复用，避免必填材料被清空。"""
-    tmpl = get_template(template_id)
+    tmpl = get_template(template_id, business_store)
     if tmpl is None:
         raise BusinessError(f"未知业务模板：{template_id}")
     data = clean_inputs(inputs or {})
@@ -165,6 +319,25 @@ def validate_template_inputs(template_id: str, inputs: dict[str, Any] | None) ->
             if not raw:
                 raise BusinessError(f"请填写「{field_spec['label']}」")
     return data
+
+
+def _steps_from_template(tmpl: dict[str, Any]) -> list[BusinessStep]:
+    steps: list[BusinessStep] = []
+    for raw in tmpl.get("steps") or []:
+        if not isinstance(raw, dict):
+            continue
+        step = BusinessStep(
+            id=str(raw.get("id") or ""),
+            title=str(raw.get("title") or ""),
+            prompt=str(raw.get("prompt") or ""),
+            depends_on=list(raw.get("depends_on") or []),
+            acceptance=str(raw.get("acceptance") or ""),
+            requires_approval=bool(raw.get("requires_approval", False)),
+            allowed_tools=list(raw.get("allowed_tools") or []),
+        )
+        step.validate()
+        steps.append(step)
+    return steps
 
 
 def build_task_from_template(
@@ -178,38 +351,58 @@ def build_task_from_template(
     notify_targets: list[str] | None = None,
     notify_on: list[str] | None = None,
     notify_files: bool = True,
+    retry_max: int = 0,
+    retry_backoff_s: int = 60,
     created_by: str = "user",
     task_id: str = "",
+    business_store: Any = None,
 ) -> BusinessTask:
-    tmpl = get_template(template_id)
+    tmpl = get_template(template_id, business_store)
     if tmpl is None:
         raise BusinessError(f"未知业务模板：{template_id}")
-    data = validate_template_inputs(template_id, inputs)
+    data = validate_template_inputs(template_id, inputs, business_store)
+    is_builtin = template_id in BUILTIN_TEMPLATE_IDS
     if template_id == MEETING_FOLLOWUP_ID:
         steps = _meeting_steps(title)
         meeting_title = str(data.get("meeting_title") or "").strip()
         final_title = _clean_line(title or meeting_title or "会议纪要跟进", 120, "任务标题", required=True)
         final_description = _clean_block(
-            description or f"从会议纪要提取行动项，人工确认后生成跟进表与提醒。", 4000, "任务说明")
-    else:
+            description or "从会议纪要提取行动项，人工确认后生成跟进表与提醒。", 4000, "任务说明")
+    elif template_id == CUSTOM_ID:
         steps = _custom_steps()
         goal = str(data.get("goal") or "").strip()
         final_title = _clean_line(title or (goal[:36] if goal else "自定义业务任务"), 120, "任务标题", required=True)
         final_description = _clean_block(description or goal, 4000, "任务说明")
         if not acceptance and str(data.get("acceptance") or "").strip():
             acceptance = str(data["acceptance"])
+    else:
+        steps = _steps_from_template(tmpl)
+        first_input = next((str(v).strip() for v in data.values() if str(v).strip()), "")
+        title_fallback = first_input.splitlines()[0][:36] if first_input else tmpl["name"]
+        final_title = _clean_line(title or title_fallback, 120, "任务标题", required=True)
+        final_description = _clean_block(
+            description or str(data.get("goal") or data.get("context") or first_input or tmpl.get("description") or tmpl["name"]),
+            4000, "任务说明")
+        if not acceptance and str(data.get("acceptance") or "").strip():
+            acceptance = str(data["acceptance"])
+    default_acceptance = (
+        "所有步骤按验收标准完成并产出文件。" if template_id == MEETING_FOLLOWUP_ID
+        else ("按模板步骤与验收标准完整交付。" if not is_builtin else "")
+    )
     task = BusinessTask(
         title=final_title or tmpl["name"],
         template_id=template_id,
         template_name=tmpl["name"],
         description=final_description,
         inputs=data,
-        acceptance=_clean_block(acceptance or ("所有步骤按验收标准完成并产出文件。" if template_id == MEETING_FOLLOWUP_ID else ""), 4000, "验收标准"),
+        acceptance=_clean_block(acceptance or default_acceptance, 4000, "验收标准"),
         steps=steps,
         project_id=project_id,
         notify_targets=list(notify_targets or []),
         notify_on=list(notify_on if notify_on is not None else ["completed", "waiting_approval", "failed"]),
         notify_files=notify_files,
+        retry_max=retry_max,
+        retry_backoff_s=retry_backoff_s,
         created_by=created_by,
     )
     if task_id:

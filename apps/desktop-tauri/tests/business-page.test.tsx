@@ -14,7 +14,10 @@ import type {
 const templates: BusinessTemplate[] = [
   {
     id: "meeting_followup", name: "会议纪要跟进",
-    summary: "提取行动项，人工确认后生成跟进表与提醒", description: "", steps_count: 3, approval_steps: 1,
+    summary: "提取行动项，人工确认后生成跟进表与提醒", description: "", builtin: true, steps: [{
+      id: "extract_actions", title: "提取行动项", prompt: "从 {{transcript}} 提取行动项", depends_on: [],
+      acceptance: "写入清单", requires_approval: true, allowed_tools: [],
+    }], steps_count: 3, approval_steps: 1,
     inputs: [
       { key: "meeting_title", label: "会议主题", type: "text", required: true, placeholder: "如 12 月产品周会" },
       { key: "transcript", label: "会议纪要原文", type: "textarea", required: true, placeholder: "粘贴纪要" },
@@ -22,7 +25,7 @@ const templates: BusinessTemplate[] = [
   },
   {
     id: "custom", name: "自定义业务任务",
-    summary: "单步目标与验收", description: "", steps_count: 1, approval_steps: 0,
+    summary: "单步目标与验收", description: "", builtin: true, steps: [], steps_count: 1, approval_steps: 0,
     inputs: [
       { key: "goal", label: "任务目标", type: "textarea", required: true, placeholder: "要完成什么" },
       { key: "context", label: "补充背景", type: "textarea", required: false },
@@ -237,3 +240,96 @@ describe("业务任务触发器配置", () => {
   });
 });
 
+
+describe("业务任务 v0.2.15：模板管理、预览与自动重试", () => {
+  it("预览事件触发并在提交草稿时带上重试配置", async () => {
+    vi.spyOn(ipc, "getBusinessState").mockResolvedValue();
+    const preview = vi.spyOn(ipc, "previewBusinessTrigger").mockResolvedValue();
+    const save = vi.spyOn(ipc, "saveBusinessTask").mockResolvedValue();
+    render(<BusinessPage />);
+    await feed(state([]));
+    fireEvent.click(screen.getAllByRole("button", { name: /新建业务任务/ })[0]!);
+    fireEvent.click(screen.getByRole("button", { name: /自定义业务任务/ }));
+    fireEvent.change(screen.getByLabelText(/任务目标/), { target: { value: "定期整理复盘" } });
+    fireEvent.change(screen.getByLabelText("业务触发方式"), { target: { value: "event" } });
+    fireEvent.click(screen.getByRole("button", { name: "预览下次触发" }));
+    await waitFor(() => expect(preview).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "event", enabled: true, event: "business_task_completed",
+    })));
+    await feed({
+      v: 1, type: "business.ack", command: "business.trigger_preview", ok: true,
+      message: "事件触发 · 业务任务完成", trigger_text: "事件触发 · 业务任务完成",
+      next_fire_at: "", trigger_kind: "event",
+    });
+    expect(screen.getByText("触发规则有效：事件触发 · 业务任务完成")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("自动重试次数"), { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText("重试退避秒"), { target: { value: "30" } });
+    fireEvent.click(screen.getByRole("button", { name: /创建任务/ }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({
+      trigger: { kind: "event", enabled: true, event: "business_task_completed", params: {} },
+      retry_max: 2, retry_backoff_s: 30,
+    })));
+  });
+
+  it("模板管理可复制内置模板并保存为自定义模板", async () => {
+    vi.spyOn(ipc, "getBusinessState").mockResolvedValue();
+    const saveTpl = vi.spyOn(ipc, "saveBusinessTemplate").mockResolvedValue();
+    render(<BusinessPage />);
+    await feed(state([]));
+    fireEvent.click(screen.getByRole("button", { name: "模板管理" }));
+    expect(screen.getByRole("dialog", { name: "业务模板管理" })).toBeTruthy();
+    const card = document.querySelector('[data-template-id="meeting_followup"]') as HTMLElement;
+    fireEvent.click(card.querySelector('button') as HTMLElement);  // 内置模板仅「复制」按钮
+    expect(screen.getByRole("dialog", { name: "新建自定义模板" })).toBeTruthy();
+    expect((screen.getByLabelText("模板名称") as HTMLInputElement).value).toBe("会议纪要跟进 副本");
+    fireEvent.click(screen.getByRole("button", { name: "保存模板" }));
+    await waitFor(() => expect(saveTpl).toHaveBeenCalledWith(expect.objectContaining({
+      name: "会议纪要跟进 副本", builtin: false,
+      steps: [expect.objectContaining({ id: "extract_actions", title: "提取行动项", requires_approval: true })],
+    })));
+    await feed({
+      v: 1, type: "business.ack", command: "business.template_save", ok: true,
+      message: "已保存模板：会议纪要跟进 副本", template_id: "tpl_new",
+    });
+    expect(screen.queryByRole("dialog", { name: "新建自定义模板" })).toBeNull();
+  });
+
+  it("详情展示自动重试状态、运行来源并可手动测试触发", async () => {
+    vi.spyOn(ipc, "getBusinessState").mockResolvedValue();
+    vi.spyOn(ipc, "getBusinessTask").mockResolvedValue();
+    const testTrigger = vi.spyOn(ipc, "testBusinessTrigger").mockResolvedValue();
+    const { container } = render(<BusinessPage />);
+    const scheduled = summary({
+      id: "bt8", title: "每天巡检", status: "failed", reason_code: "agent_error", last_error: "模型超时",
+      trigger: {
+        kind: "schedule", enabled: true, schedule_text: "每天 09:00",
+        next_fire_at: "2026-12-21T09:00:00+08:00",
+      },
+      trigger_text: "定时 · 每天 09:00",
+      retry_max: 2, retry_backoff_s: 30,
+      retry_state: {
+        attempt: 1, max: 2, next_retry_at: "2026-12-20T10:00:00+08:00",
+        delay_s: 30, reason_code: "agent_error",
+      },
+    });
+    await feed(state([scheduled]));
+    fireEvent.click(container.querySelector('[data-task-id="bt8"]') as HTMLElement);
+    await feed({
+      v: 1, type: "business.task",
+      task: detail({
+        ...scheduled,
+        runs: [{
+          run_id: "br9", trigger: "auto_retry", trigger_label: "自动重试",
+          started_at: "2026-12-20T09:30:00+08:00", state: "failed", reason_code: "agent_error",
+          steps_done: 0, steps_total: 1,
+        }],
+      }),
+    });
+    expect(screen.getByText(/最多 2 次 · 退避基数 30 秒/)).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("自动重试（第 1/2 次，退避 30 秒）");
+    expect(screen.getAllByText("自动重试").length).toBeGreaterThanOrEqual(2);  // 事实字段 + 运行记录来源标签
+    fireEvent.click(screen.getByRole("button", { name: "测试触发" }));
+    await waitFor(() => expect(testTrigger).toHaveBeenCalledWith("bt8"));
+  });
+});

@@ -1,3 +1,4 @@
+import {TeamScene} from "./TeamScene";
 import {useMemo,useId,useLayoutEffect,useRef,useState} from "react";
 import type {GoalInfo} from "../types/ipc";
 
@@ -26,13 +27,14 @@ function Pine({x,y,s}:{x:number;y:number;s:number}){
     {[0,1,2,3].map(i=><path key={i} transform={"translate("+(i%2?4:-4)+" "+(-24-i*8)+") scale("+(1-i*.15)+")"} d="M-22 2Q-15-4-10-3Q-4-8 2-4Q8-6 13-2L22 3L7 1L0 4L-11 2Z"/>)}
   </g>
 }
-export function GoalJourney({goal,dark,motion,preview,rest,inspect,forecast}:{forecast?:Forecast|null;rest:boolean;inspect:(id:string)=>void;goal:GoalInfo;dark:boolean;motion:boolean;preview:number}){
+export function GoalJourney({goal,dark,motion,preview,rest,inspect,forecast,panorama=false}:{panorama?:boolean;forecast?:Forecast|null;rest:boolean;inspect:(id:string)=>void;goal:GoalInfo;dark:boolean;motion:boolean;preview:number}){
   const seed=Array.from(goal.id).reduce((n,c)=>(n*31+c.charCodeAt(0))%997,0);
   const ranges=[0,1,2].map(layer=>range(layer,seed));
   const base=trail.replace("491 181","491 "+(165+seed%33)).replace("694 128","694 "+(113+seed%30));
   const key=JSON.stringify((goal.routes??[]).slice(1).map(({fork,lane})=>({fork,lane})));
   const paths=useMemo(()=>buildPath(base,key),[base,key]);
   const track=paths.main;
+  const oldPaths=useMemo(()=>panorama?paths.history():[],[panorama,paths]);
   const rank=goal.status==="done"?(goal.steps?.length??0)+1:checks(goal).filter(Boolean).length;
   const positions=marks(goal);
   const version=goal.routes?.at(-1)?.at;
@@ -52,7 +54,7 @@ export function GoalJourney({goal,dark,motion,preview,rest,inspect,forecast}:{fo
   const last=goal.journey?.filter(e=>e.kind==="arrive"||e.kind==="finish"||e.kind==="undo").at(-1);
   const marker="yoai-arrival-"+goal.id;
   const [initial]=useState(()=>{
-    if(!last||last.kind==="undo"||localStorage.getItem(marker)===last.at)return actual;
+    if(panorama||!last||last.kind==="undo"||localStorage.getItem(marker)===last.at)return actual;
     return positions[Math.max(0,rank-1)]!;
   });
   const previous=useRef({p:actual,preview}),position=useRef(initial);
@@ -79,7 +81,7 @@ export function GoalJourney({goal,dark,motion,preview,rest,inspect,forecast}:{fo
     const demo=animate&&preview!==previous.current.preview;
     const from=demo?0:position.current,to=demo?1:actual;
     previous.current={p:actual,preview};
-    const travel=animate&&from!==to?Math.min(dark?2900:6100,(dark?920:580)+Math.abs(to-from)*(dark?2200:5900)):0;
+    const travel=animate&&from!==to?Math.min(panorama?1150:dark?2900:6100,(dark?920:580)+Math.abs(to-from)*(dark?2200:5900)):0;
     const mid=Math.max(1,Math.round(count/2)),halt=demo&&count>1?2300:0;
     const start=performance.now(),direction=to>=from?1:-1;
     let segment=0;
@@ -136,7 +138,7 @@ export function GoalJourney({goal,dark,motion,preview,rest,inspect,forecast}:{fo
       }
       if(t===1&&!arrived&&(!halt||second)){
         arrived=true;land(to===1);
-        if(!demo&&last)localStorage.setItem(marker,last.at);
+        if(!panorama&&!demo&&last)localStorage.setItem(marker,last.at);
         if(travel&&to>from){
           release.current=(now/4300-Math.PI/2)*180/Math.PI;
           arrive(demo?count:rank);celebration(to===1);
@@ -173,7 +175,19 @@ export function GoalJourney({goal,dark,motion,preview,rest,inspect,forecast}:{fo
       <path d="M603 145v-25h25v21m-34-25q15 0 21-13 9 12 23 13l-10 5h-25Z" fill="none" stroke="#345148" strokeWidth="3"/>
       <g className="journey-birds" stroke="#263f36" fill="none" strokeWidth="2">{[0,1,2,3,4].map(i=><path key={i} d={"M"+(674+i*28)+" "+(80-Math.sin(i)*12)+"q8-3 12 5 4-9 12-9"}/>)}</g>
     </g>}
-    {paths.archived&&<path d={paths.archived} fill="none" stroke={dark?"#e5bd98":"#4d7054"} strokeDasharray="2 6" strokeWidth="2" opacity=".36"/>}
+    <g visibility={goal.team?"hidden":"visible"}>
+    {panorama&&oldPaths.map((d,i)=><path className="old-path" key={i} d={d} stroke={dark?"#e5bd98":"#4d7054"} strokeWidth="1.8" opacity=".48" fill="none"/>)}
+    {goal.expeditions?.map((team,k)=>{
+      const a=paths.point(team.start),b=paths.point(team.end);
+      return <g key={team.id} fill="none" stroke={dark?"#e8b77e":"#3c5f4a"} opacity={team.outcome==="retire"?.28:.72}>
+        {team.branches.map((lane,j)=>{
+          const dy=(j-(team.branches.length-1)/2)*Math.min(44,(b.x-a.x)*.4);
+          return <path className="past-lane" key={j} d={"M"+a.x+" "+a.y+"C"+(a.x+(b.x-a.x)*.33)+" "+(a.y+dy)+" "+(b.x-(b.x-a.x)*.33)+" "+(b.y+dy)+" "+b.x+" "+b.y}
+            strokeWidth="1.7" strokeDasharray={lane.done.every(Boolean)?"none":"4 5"} style={{animationDelay:k*.13+j*.09+"s"}}><title>{lane.name}</title></path>;
+        })}
+      </g>
+    })}
+    {!panorama&&paths.archived&&<path d={paths.archived} fill="none" stroke={dark?"#e5bd98":"#4d7054"} strokeDasharray="2 6" strokeWidth="2" opacity=".36"/>}
     <path ref={line} d={track} fill="none" stroke={dark?"#ecb996":"#35544b"} strokeDasharray="4 6" opacity=".65" strokeWidth="2"/>
     {adopted&&<path key={adopted} d={paths.adopted} className="route-commit" pathLength="1" fill="none" stroke={dark?"#ffc78b":"#204632"} strokeLinecap="round"/>}
     <path ref={route} d={track} fill="none" stroke={dark?"#ffd59b":"#203e37"} pathLength="1" strokeWidth="3" strokeLinecap="round"/>
@@ -221,7 +235,9 @@ export function GoalJourney({goal,dark,motion,preview,rest,inspect,forecast}:{fo
         </g>}
     </g>}
     </g>
-    {stops.map(({x,y,i})=>{
+    {goal.team&&<TeamScene team={goal.team} dark={dark} motion={motion&&!goal.paused}/>}
+    </g>
+    {!panorama&&!goal.team&&stops.map(({x,y,i})=>{
       const label=i===0?"起点":i===count?"完成目标":goal.steps?.[i-1];
       const event=goal.journey?.filter(e=>i===count?e.kind==="finish":e.station===(goal.station_ids?.[i-1]??"old-"+(i-1))&&e.kind==="arrive").at(-1);
       const show=()=>inspect(i===0||i===count?"all":goal.station_ids?.[i-1]??"old-"+(i-1));

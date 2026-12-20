@@ -39,6 +39,18 @@ pub const RELEASES_BASE: &str = "https://github.com/Gi-Tuu/YoAi/releases/downloa
 
 static STATE_LOCK: Mutex<()> = Mutex::new(());
 static HEALTHY: AtomicBool = AtomicBool::new(false);
+static ARRIVAL: Mutex<Option<String>> = Mutex::new(None);
+
+fn arrival_matches(pending: &Pending, current: &str, already_ready: bool) -> bool {
+    !already_ready && pending.to_version == current && pending.from_version != current
+}
+
+/// Only the process that actually reached ready on the target version may play it.
+#[tauri::command]
+pub fn take_update_arrival() -> Option<String> {
+    ARRIVAL.lock().ok()?.take()
+}
+
 static STARTUP_NOTICE: Mutex<Option<String>> = Mutex::new(None);
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -291,6 +303,11 @@ pub fn mark_healthy(app: &tauri::AppHandle) -> bool {
         if let Some(pending) = state.pending.clone() {
             state.pending = None;
             if pending.to_version == current_version {
+                if arrival_matches(&pending, &current_version, was_healthy) {
+                    if let Ok(mut arrival) = ARRIVAL.lock() {
+                        *arrival = Some(current_version.clone());
+                    }
+                }
                 state.last_update = Some(LastUpdate {
                     result: "healthy".into(),
                     from: pending.from_version,
@@ -515,6 +532,17 @@ pub fn update_guard_state(app: tauri::AppHandle) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn arrival_only_once_for_target_version() {
+        let pending = Pending { from_version: "1.0".into(), to_version: "1.1".into(), ..Default::default() };
+        assert!(!arrival_matches(&pending, "1.0", false));
+        assert!(!arrival_matches(&pending, "1.1", true));
+        assert!(arrival_matches(&pending, "1.1", false));
+        *ARRIVAL.lock().unwrap() = Some("1.1".into());
+        assert_eq!(take_update_arrival().as_deref(), Some("1.1"));
+        assert_eq!(take_update_arrival(), None);
+    }
+
     use super::*;
 
     #[test]

@@ -43,6 +43,8 @@ def business_tool_functions(host: Any) -> dict[str, Any]:
                 "pending_approval": (task.pending_approval or {}).get("step_id", "") if task.pending_approval else "",
                 "reason_code": task.reason_code, "last_error": task.last_error,
                 "artifact_count": len(task.artifacts),
+                "trigger_text": task.trigger_text(),
+                "retry_state": dict(task.retry_state),
                 "updated_at": task.updated_at,
             })
         return _short_json({"total": len(tasks), "tasks": rows})
@@ -60,6 +62,15 @@ def business_tool_functions(host: Any) -> dict[str, Any]:
             "pending_approval": task.pending_approval,
             "reason_code": task.reason_code, "last_error": task.last_error,
             "notify_targets": task.notify_targets, "notify_on": task.notify_on,
+            "trigger": dict(task.trigger), "trigger_text": task.trigger_text(),
+            "retry_max": task.retry_max, "retry_backoff_s": task.retry_backoff_s,
+            "retry_state": dict(task.retry_state),
+            "recent_runs": [
+                {"trigger": r.get("trigger"), "trigger_label": r.get("trigger_label"),
+                 "state": r.get("state"), "started_at": r.get("started_at"),
+                 "reason_code": r.get("reason_code")}
+                for r in task.runs[-5:]
+            ],
             "steps": [
                 {
                     "id": step.id, "title": step.title, "status": step.status,
@@ -81,9 +92,10 @@ def business_tool_functions(host: Any) -> dict[str, Any]:
     def business_templates() -> str:
         """列出可用的业务任务模板与每个模板需要填写的输入字段（只读）。"""
         out = []
-        for tmpl in template_list():
+        for tmpl in template_list(host.store):
             out.append({
                 "id": tmpl["id"], "name": tmpl["name"], "summary": tmpl["summary"],
+                "builtin": bool(tmpl.get("builtin", False)),
                 "steps_count": tmpl["steps_count"], "approval_steps": tmpl["approval_steps"],
                 "inputs": [
                     {"key": i["key"], "label": i["label"], "type": i["type"],
@@ -94,8 +106,9 @@ def business_tool_functions(host: Any) -> dict[str, Any]:
         return _short_json(out)
 
     def business_create(template_id: str, title: str = "", inputs_json: str = "{}",
-                        description: str = "", notify_targets: str = "") -> str:
-        """创建业务任务（草稿）。template_id 用 business_templates 查到的 id；inputs_json 是 JSON 对象字符串，填模板要求的输入（如会议纪要的 transcript）；notify_targets 为逗号分隔的 IM 目标（如 feishu,telegram:123）。"""
+                        description: str = "", notify_targets: str = "",
+                        retry_max: int = 0, retry_backoff_s: int = 60) -> str:
+        """创建业务任务（草稿）。template_id 用 business_templates 查到的 id（内置或自定义）；inputs_json 是 JSON 对象字符串，填模板要求的输入（如会议纪要的 transcript）；notify_targets 为逗号分隔的 IM 目标（如 feishu,telegram:123）；retry_max 失败自动重试次数（0-5），retry_backoff_s 重试退避基数秒（5-3600）。"""
         try:
             raw_inputs = json.loads(inputs_json or "{}")
             if not isinstance(raw_inputs, dict):
@@ -105,7 +118,8 @@ def business_tool_functions(host: Any) -> dict[str, Any]:
                 str(template_id or "custom").strip(),
                 title=str(title or ""), inputs=raw_inputs,
                 description=str(description or ""), notify_targets=targets,
-                created_by="agent",
+                retry_max=retry_max, retry_backoff_s=retry_backoff_s,
+                created_by="agent", business_store=host.store,
             )
             host.store.save(task)
             host._schedule_state_push(task)

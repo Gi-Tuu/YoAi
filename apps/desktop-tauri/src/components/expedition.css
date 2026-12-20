@@ -1,0 +1,47 @@
+.expedition{margin:0 0 24px;border-bottom:1px solid var(--rule);padding-bottom:14px}
+.expedition header,.journey-theatre header{justify-content:space-between}
+.expedition fieldset{border:0;margin:0;padding:0;min-width:0}
+.expedition p,.expedition label{font-size:14px;color:var(--weak)}
+.expedition footer{flex-wrap:wrap;justify-content:flex-end;margin-top:12px}
+.lane-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(194px,100%),1fr));gap:10px}
+.lane-grid section{border:1px solid var(--rule);border-radius:14px;background:var(--surface);padding:15px;min-width:0}
+.lane-grid [data-done=true]{border-color:var(--accent)}
+.lane-grid small{display:block;margin:5px 0 12px}
+.lane-grid textarea,.lane-grid input:not([type=checkbox]){box-sizing:border-box;width:100%;background:var(--bg);border:1px solid var(--rule);color:var(--ink);border-radius:8px;resize:vertical;padding:9px;font:inherit}
+.lane-grid textarea{margin:8px 0}
+.lane-grid label{display:flex;align-items:baseline;gap:7px;padding:5px 0;cursor:pointer;color:var(--ink)}
+.lane-grid label:has(:checked){color:var(--weak)}
+.lane-grid input[type=checkbox]{accent-color:var(--accent);flex-shrink:0}
+.journey-theatre{box-sizing:border-box;width:min(1120px,94vw);max-height:88vh;padding:clamp(16px,3vw,36px);border:1px solid var(--rule);border-radius:20px;background:var(--bg);color:var(--ink);box-shadow:0 24px 95px #0005;overflow:auto}
+.journey-theatre::backdrop{background:#070708ac}
+.journey-theatre header button{font-size:24px}
+.theatre-screen{overflow:hidden;border-radius:14px;background:var(--surface)}
+.theatre-screen svg{max-height:46vh}
+.journey-stats,.reel-controls,.reel-caption{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 0}
+.journey-stats{font:14px var(--font);color:var(--weak);padding:5px 0 16px;border-bottom:1px solid var(--rule);gap:20px}
+.reel-caption{justify-content:space-between}
+.reel-controls input[type=range]{flex:1;min-width:100px;accent-color:var(--accent);cursor:pointer}
+.reel-controls button:first-child{color:var(--accent);background:var(--surface)}
+.journey-theatre details{margin:14px 0;border-top:1px solid var(--rule);padding-top:10px}
+.journey-theatre summary{cursor:pointer}
+@media(prefers-reduced-motion:no-preference){
+ .team-scene[data-move=true] .kneel{animation:kneel .98s ease-in-out}
+ .team-scene[data-move=true] .tinder{animation:touch-flame .84s both}
+ .team-scene[data-move=true] .docking-signal{animation:dock-ring 1s ease-out both}
+ .team-scene[data-move=true] .camp{animation:camp-start .55s ease-out both;transform-box:fill-box}
+ .team-scene[data-move=true] .camp-light{animation:camp-flicker .48s infinite alternate ease-in-out}
+ .team-scene[data-move=true] .ember{animation:camp-ember 1.45s infinite ease-out}
+ .theatre-screen [data-motion=true] .journey-land{animation:atlas-open 1.65s cubic-bezier(.2,.68,.2,1);transform-origin:50% 50%}
+ .theatre-screen [data-motion=true] .old-path,.theatre-screen [data-motion=true] .past-lane{animation:atlas-trace 1.45s ease-out both}
+ .theatre-screen [data-motion=true] .final-sign{animation:goal-seal .6s 1.4s both;transform-origin:25px 25px}
+}
+@keyframes camp-flicker{0%{transform:skewX(8deg) scaleY(.87)}54%{transform:skewX(-6deg) scaleY(1.05)}100%{transform:skewX(4deg) scaleY(.94)}}
+@keyframes camp-start{from{opacity:0}to{opacity:1}}
+@keyframes camp-ember{from{transform:translate(0,0);opacity:1}to{transform:translate(11px,-35px);opacity:0}}
+@keyframes atlas-open{from{transform:scale(1.24)}to{transform:scale(1)}}
+@keyframes atlas-trace{0%{opacity:0;stroke-dasharray:0 1200}80%{opacity:.86;stroke-dasharray:1200 0}}
+
+.tinder,.docking-signal{opacity:0}
+@keyframes kneel{0%,100%{transform:none}42%,60%{transform:translate(2px,2px) rotate(12deg) scaleY(.86)}}
+@keyframes touch-flame{0%,100%{opacity:0}30%,68%{opacity:1}}
+@keyframes dock-ring{from{transform:scale(.35);opacity:1}to{transform:scale(2.25);opacity:0}}

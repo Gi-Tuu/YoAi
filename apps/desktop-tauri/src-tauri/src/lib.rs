@@ -993,6 +993,8 @@ pub fn run() {
             update_guard::update_guard_prepare,
             update_guard::update_guard_cancel,
             update_guard::update_guard_state,
+            update_guard::take_update_arrival,
+            updater_net::updater_scene_done,
             updater_net::updater_check,
             updater_net::updater_download_and_install
         ])

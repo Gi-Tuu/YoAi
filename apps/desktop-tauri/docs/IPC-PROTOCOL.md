@@ -383,3 +383,9 @@ knowledge.state 的条目带 stamp（含关联的版本校验）、paused、可�
 
 ### 路线规划
 goal.propose 带 ticket、id、updated_at、prompt、drafts，通过当前模型生成纯文本 JSON 候选，不启用工具。goal.proposals 同票返回 options 或 error，不修改目标。手动草稿保存在本机。goal.save 附 reroute（name、reason、lane、steps、due）时，只提交后续阶段。运行时检查版本，锁定已完成站点、历史游记及 route_marks 坐标，生成追加式 routes 版本。重走旧版也通过同一入口，保留后来的成果。
+
+### 并行路线与全景回放
+goal.save 携带 expedition 操作，要求当前 id 与 updated_at。start 在下一个未完成站点创建 2 至 4 条支线；toggle 按队伍 ID 与 lane、step 切换子步骤；join 要求所有必经路线完成并推进一站；retire 仅归档。分队期间主线完成、改道和改步骤受限。team 保存当前队伍，expeditions 为归档，reel 为桌面只读历史快照。回放不重发任务，不修改进度，旧目标从第一份可用快照起回放。
+
+### 更新旅程
+updater://progress 下载阶段最高 99%，无总大小时不展示比例。验签通过后 installing 携带 100% 与 ticket，前端播放落锤或点火后调用 updater_scene_done。安装最多等待 2400ms，关动画时立即确认。目标版本首次收到运行时 ready 时设置一次性抵达标记，主窗口开屏结束后调用 take_update_arrival 消费。安装器启动不代表更新成功。

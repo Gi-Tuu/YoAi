@@ -98,7 +98,12 @@ export interface RouteVersion {
   name:string;steps:string[];ids:string[];checked:boolean[];due:string;reason:string;at:string;
   lane?:number;fork?:number;
 }
+export type TeamLane={name:string;tasks:string[];required:boolean;done:boolean[]};
+export type Expedition={id:string;station:string;label:string;start:number;end:number;at:string;branches:TeamLane[];outcome?:"join"|"retire";ended?:string};
+export type TeamAction={action:"start";branches:Omit<TeamLane,"done">[]}|{action:"join"|"retire";id:string}|{action:"toggle";id:string;lane:number;step:number};
+export type JourneyFrame={at:string;caption:string;steps:string[];ids:string[];checked:boolean[];status:string;paused:boolean;marks:number[];version:number;team?:Expedition|null;groups:number};
 export interface GoalInfo {
+  team?:Expedition|null;expeditions?:Expedition[];reel?:JourneyFrame[];expedition?:TeamAction;
   routes?:RouteVersion[];route_marks?:number[];
   reroute?:{name:string;steps:string[];reason:string;lane:number;due:string};
   station_ids?:string[];paused?:boolean;reminder_days?:number;journey?:JourneyEvent[];
@@ -878,12 +883,21 @@ export interface BusinessApprovalRecord {
 export interface BusinessRun {
   run_id: string;
   trigger: string;
+  trigger_label?: string;
   started_at: string;
   finished_at?: string;
   state: string;
   reason_code?: string;
   steps_done?: number;
   steps_total?: number;
+}
+
+export interface BusinessRetryState {
+  attempt?: number;
+  max?: number;
+  next_retry_at?: string;
+  delay_s?: number;
+  reason_code?: string;
 }
 
 export interface BusinessTaskSummary {
@@ -905,6 +919,9 @@ export interface BusinessTaskSummary {
   notify_on: BusinessNotifyOn[];
   trigger: BusinessTrigger;
   trigger_text?: string;
+  retry_max?: number;
+  retry_backoff_s?: number;
+  retry_state?: BusinessRetryState;
   created_at: string;
   updated_at: string;
   started_at: string;
@@ -933,14 +950,28 @@ export interface BusinessTemplateInput {
   placeholder?: string;
 }
 
+export interface BusinessTemplateStep {
+  id: string;
+  title: string;
+  prompt: string;
+  depends_on: string[];
+  acceptance: string;
+  requires_approval: boolean;
+  allowed_tools: string[];
+}
+
 export interface BusinessTemplate {
   id: string;
   name: string;
   summary: string;
   description: string;
+  builtin?: boolean;
   steps_count: number;
   approval_steps: number;
   inputs: BusinessTemplateInput[];
+  steps: BusinessTemplateStep[];
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface BusinessTaskDraft {
@@ -955,6 +986,8 @@ export interface BusinessTaskDraft {
   notify_on?: BusinessNotifyOn[];
   notify_files?: boolean;
   trigger?: BusinessTrigger;
+  retry_max?: number;
+  retry_backoff_s?: number;
 }
 
 export interface BusinessStateMsg extends BaseMsg {
@@ -978,6 +1011,10 @@ export interface BusinessAckMsg extends BaseMsg {
   ok: boolean;
   message: string;
   task_id?: string;
+  template_id?: string;
+  trigger_text?: string;
+  next_fire_at?: string;
+  trigger_kind?: string;
 }
 
 export interface BusinessLogMsg extends BaseMsg {
@@ -1746,6 +1783,10 @@ export type Command =
   | { v: 1; type: "business.push"; task_id: string; targets?: string[] }
   | { v: 1; type: "business.open_artifact"; task_id: string; path: string }
   | { v: 1; type: "business.trigger_toggle"; task_id: string; enabled: boolean }
+  | { v: 1; type: "business.trigger_preview"; trigger: BusinessTrigger }
+  | { v: 1; type: "business.trigger_test"; task_id: string }
+  | { v: 1; type: "business.template_save"; template: Partial<BusinessTemplate> }
+  | { v: 1; type: "business.template_delete"; template_id: string }
   | {v:1;type:"knowledge.revise";scope:string;ids:string[];stamps:Record<string,string>;action:string;
       facts?:Record<string,string>;reason?:string;version?:string;content?:string;title?:string;conditions?:Record<string,string>}
   | { v: 1; type: "knowledge.state"; scope?: string }

@@ -238,6 +238,9 @@ class BusinessTask:
     notify_targets: list[str] = field(default_factory=list)
     notify_on: list[str] = field(default_factory=lambda: list(DEFAULT_NOTIFY_ON))
     notify_files: bool = True
+    retry_max: int = 0
+    retry_backoff_s: int = 60
+    retry_state: dict[str, Any] = field(default_factory=dict)
     current_step_id: str = ""
     last_run_id: str = ""
     run_count: int = 0
@@ -287,6 +290,31 @@ class BusinessTask:
             raise BusinessError(f"未知推送时机：{bad[0]}")
         self.notify_on = [m for m in NOTIFY_ON_VALUES if m in modes]
         self.notify_files = bool(self.notify_files)
+        try:
+            self.retry_max = max(0, min(5, int(self.retry_max or 0)))
+        except (TypeError, ValueError):
+            self.retry_max = 0
+        try:
+            self.retry_backoff_s = max(5, min(3600, int(self.retry_backoff_s or 60)))
+        except (TypeError, ValueError):
+            self.retry_backoff_s = 60
+        raw_retry = self.retry_state if isinstance(self.retry_state, dict) else {}
+        clean_retry: dict[str, Any] = {}
+        if raw_retry:
+            try:
+                attempt = max(0, min(10, int(raw_retry.get("attempt") or 0)))
+            except (TypeError, ValueError):
+                attempt = 0
+            next_at = str(raw_retry.get("next_retry_at") or "").strip()[:64]
+            if attempt and next_at:
+                clean_retry = {
+                    "attempt": attempt,
+                    "max": max(0, min(5, int(raw_retry.get("max") or self.retry_max))),
+                    "next_retry_at": next_at,
+                    "delay_s": max(0, min(86400, int(raw_retry.get("delay_s") or 0))),
+                    "reason_code": str(raw_retry.get("reason_code") or "")[:80],
+                }
+        self.retry_state = clean_retry
         from yoai.business.triggers import clean_trigger
         self.trigger = clean_trigger(self.trigger)
         self.last_error = str(self.last_error or "")[:500]
@@ -360,6 +388,9 @@ class BusinessTask:
             "notify_on": list(self.notify_on),
             "trigger": dict(self.trigger),
             "trigger_text": self.trigger_text(),
+            "retry_max": self.retry_max,
+            "retry_backoff_s": self.retry_backoff_s,
+            "retry_state": dict(self.retry_state),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "started_at": self.started_at,
@@ -410,6 +441,9 @@ def summary_from_dict(raw: dict[str, Any]) -> dict[str, Any]:
         "notify_on": list(raw.get("notify_on") or []),
         "trigger": raw.get("trigger") if isinstance(raw.get("trigger"), dict) else {"kind": "manual"},
         "trigger_text": str(raw.get("trigger_text") or ""),
+        "retry_max": int(raw.get("retry_max") or 0),
+        "retry_backoff_s": int(raw.get("retry_backoff_s") or 60),
+        "retry_state": raw.get("retry_state") if isinstance(raw.get("retry_state"), dict) else {},
         "created_at": str(raw.get("created_at") or ""),
         "updated_at": str(raw.get("updated_at") or ""),
         "started_at": str(raw.get("started_at") or ""),

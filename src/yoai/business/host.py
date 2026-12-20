@@ -16,6 +16,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -43,12 +44,16 @@ from yoai.business.models import (
 )
 from yoai.business.store import BusinessStore
 from yoai.business.triggers import (
+    EVENT_LABELS,
     _RUNTIME_KEYS,
+    clean_trigger,
+    describe_trigger,
     event_matches,
     next_after_fire,
     prepare_schedule_trigger,
 )
 from yoai.business.templates import (
+    BUILTIN_TEMPLATE_IDS,
     build_task_from_template, get_template, template_list, validate_template_inputs,
 )
 from yoai.scheduler.memory_window import RunWindowMemory
@@ -62,7 +67,16 @@ _CLARIFY_UNATTENDED = (
 _EDITABLE_FIELDS = (
     "title", "description", "inputs", "acceptance", "project_id",
     "notify_targets", "notify_on", "notify_files", "trigger",
+    "retry_max", "retry_backoff_s",
 )
+MAX_QUEUE_DEPTH = 100
+_RETRYABLE_REASONS = {"agent_error", "empty_output"}
+_TRIGGER_PRIORITY = {
+    "approval": 0,
+    "manual": 1, "agent": 1, "retry": 1, "im": 1, "test": 1,
+    "schedule": 2, "auto_retry": 2,
+    "event": 3,
+}
 
 RequestHost = Callable[[str, dict[str, Any]], Awaitable[Any]]
 
@@ -108,6 +122,31 @@ def _fmt_size(value: Any) -> str:
     return f"{size / (1024 * 1024):.1f} MB"
 
 
+def trigger_priority(trigger: str) -> int:
+    base = str(trigger or "manual").split(":", 1)[0]
+    return _TRIGGER_PRIORITY.get(base, 2)
+
+
+def describe_run_trigger(trigger: str) -> str:
+    raw = str(trigger or "manual")
+    base, _, detail = raw.partition(":")
+    labels = {
+        "manual": "手动启动", "agent": "智能体调用", "schedule": "定时触发",
+        "approval": "人工确认后继续", "retry": "手动重试", "auto_retry": "自动重试",
+        "test": "测试触发", "im": "IM 指令",
+    }
+    if base == "event":
+        name = detail.split(":", 1)[0] if detail else ""
+        label = EVENT_LABELS.get(name, name or "业务事件")
+        return f"事件触发 · {label}"
+    return labels.get(base, base or "手动启动")
+
+
+def retryable_failure(reason_code: str) -> bool:
+    code = str(reason_code or "")
+    return code in _RETRYABLE_REASONS or code.startswith("agent_")
+
+
 def task_state_headline(state: str) -> str:
     return {
         "completed": "✅ 业务任务完成",
@@ -137,13 +176,25 @@ def build_task_notification(task: BusinessTask, state: str,
             size = _fmt_size(item.get("size"))
             lines.append("· " + name + (f"（{size}）" if size else ""))
     if state == "waiting_approval":
-        lines.extend(["", "请到 YoAi 的「业务」页查看结果并确认，确认后才会继续下一步。"])
+        lines.extend([
+            "", "确认后才继续下一步：",
+            f"· 回复 /biz approve {task.id} 批准继续",
+            f"· 回复 /biz reject {task.id} 驳回停止",
+            "· 或在 YoAi 的「业务」页查看结果后确认",
+        ])
     elif state == "failed":
         reason = task.reason_code or "unknown"
         if task.last_error:
             lines.append(f"原因：{task.last_error[:400]}")
         lines.append(f"失败码：{reason}")
-        lines.extend(["", "可在 YoAi 的「业务」页点击重试，已完成步骤不会重复执行。"])
+        retry_state = task.retry_state if isinstance(task.retry_state, dict) else {}
+        if retry_state.get("next_retry_at"):
+            lines.append(
+                f"已安排自动重试（第 {retry_state.get('attempt', 1)}/{retry_state.get('max', task.retry_max)} 次），"
+                f"预计 {retry_state.get('next_retry_at')}")
+        else:
+            lines.extend(["", "可在 YoAi 的「业务」页点击重试，完成后步骤不会重复执行；或回复 "
+                              f"/biz retry {task.id}"])
     return "\n".join(lines)
 
 
@@ -310,7 +361,7 @@ class BusinessHost:
             "type": "business.state",
             "enabled": True,
             "tasks": [summary_from_dict(t.to_dict()) for t in self.store.list()],
-            "templates": template_list(),
+            "templates": template_list(self.store),
             "notify_targets": targets,
             "session_id": self.session_id,
         })
@@ -323,10 +374,11 @@ class BusinessHost:
         })
 
     async def _ack(self, command: str, ok: bool, message: str = "",
-                   task_id: str = "") -> None:
+                   task_id: str = "", **extra: Any) -> None:
         await self._emit({
             "type": "business.ack", "command": command, "ok": ok,
             "message": message, **({"task_id": task_id} if task_id else {}),
+            **{k: v for k, v in extra.items() if v is not None},
         })
 
     def _schedule_state_push(self, task: BusinessTask | None = None,
@@ -353,6 +405,7 @@ class BusinessHost:
             task.status = "failed"
             task.reason_code = "interrupted"
             task.last_error = "上次运行被中断，可点击重试；已完成步骤会保留"
+            task.retry_state = {}
             task.finished_at = now_iso()
             task.current_step_id = ""
             for step in task.steps:
@@ -431,6 +484,7 @@ class BusinessHost:
     async def _trigger_loop(self) -> None:
         while not self._shutting_down:
             try:
+                await self.tick_retries()
                 await self.tick_triggers()
             except Exception as exc:  # noqa: BLE001
                 self._log(f"business trigger tick failed: {exc}")
@@ -623,6 +677,54 @@ class BusinessHost:
             if typ in ("business.list", "business.state", "business.templates"):
                 await self.push_state()
                 return
+            if typ == "business.template_save":
+                raw_tpl = cmd.get("template")
+                if not isinstance(raw_tpl, dict):
+                    raise BusinessError("缺少模板定义 template")
+                raw_copy = dict(raw_tpl)
+                raw_id = str(raw_copy.get("id") or "").strip()
+                if raw_id in BUILTIN_TEMPLATE_IDS:
+                    raise BusinessError("内置模板不能修改；请复制为自定义模板后再编辑")
+                if raw_id and self.store.get_template(raw_id) is None:
+                    raw_copy.pop("id", None)  # 未知 id 按新模板生成，避免误覆盖
+                saved = self.store.save_template(raw_copy)
+                await self._ack(typ, True, f"已保存模板：{saved['name']}", template_id=saved["id"])
+                await self.push_state()
+                return
+            if typ == "business.template_delete":
+                tid = str(cmd.get("template_id") or task_id or "").strip()
+                if not tid:
+                    raise BusinessError("缺少模板 id")
+                if tid in BUILTIN_TEMPLATE_IDS:
+                    raise BusinessError("内置模板不能删除")
+                if self.store.get_template(tid) is None:
+                    raise BusinessError(f"找不到自定义模板 {tid}")
+                used = [t for t in self.store.list() if t.template_id == tid]
+                if used:
+                    raise BusinessError(f"仍有 {len(used)} 个业务任务使用该模板，请先删除或改换这些任务")
+                self.store.delete_template(tid)
+                await self._ack(typ, True, "已删除自定义模板", template_id=tid)
+                await self.push_state()
+                return
+            if typ == "business.trigger_preview":
+                preview = self.preview_trigger(cmd.get("trigger"))
+                await self._ack(
+                    typ, True, preview["trigger_text"], task_id,
+                    trigger_text=preview["trigger_text"],
+                    next_fire_at=preview.get("next_fire_at", ""),
+                    trigger_kind=preview.get("kind", "manual"),
+                )
+                return
+            if typ == "business.trigger_test":
+                task = self.store.get(task_id)
+                if task is None:
+                    raise BusinessError(f"找不到业务任务 {task_id}")
+                if task.trigger.get("kind") == "manual":
+                    raise BusinessError("手动任务直接点击开始执行即可")
+                msg = self.enqueue(task.id, trigger="test")
+                await self._ack(typ, True, f"测试触发：{msg}", task.id)
+                await self.push_state()
+                return
             if typ == "business.get":
                 task = self.store.get(task_id)
                 if task is None:
@@ -733,6 +835,19 @@ class BusinessHost:
         except Exception as exc:  # noqa: BLE001
             await self._ack(typ, False, f"{type(exc).__name__}: {exc}", task_id)
 
+    def preview_trigger(self, raw: Any) -> dict[str, Any]:
+        """校验触发配置并返回中文摘要与下次触发时间（不落盘）。"""
+        trig = clean_trigger(raw)
+        out: dict[str, Any] = {
+            "kind": trig.get("kind", "manual"),
+            "trigger_text": describe_trigger(trig),
+            "next_fire_at": "",
+        }
+        if trig.get("kind") == "schedule" and trig.get("enabled", True):
+            prepared = prepare_schedule_trigger(trig, now=self._now(), previous=None)
+            out["next_fire_at"] = str(prepared.get("next_fire_at") or "")
+        return out
+
     def _prepare_trigger_for_save(self, task: BusinessTask,
                                   previous: dict[str, Any] | None = None) -> None:
         if task.trigger.get("kind") == "schedule":
@@ -761,19 +876,25 @@ class BusinessHost:
                 raise BusinessError("任务正在运行，不能编辑")
             if "template_id" in raw and str(raw.get("template_id") or "") != existing.template_id:
                 raise BusinessError("编辑任务时不能更换模板，请新建任务")
-            tmpl = get_template(existing.template_id)
+            tmpl = get_template(existing.template_id, self.store)
             if tmpl is None:
                 raise BusinessError("模板不存在，无法编辑")
             previous_trigger = dict(existing.trigger)
+            retry_changed = (
+                ("retry_max" in raw and str(raw.get("retry_max")) != str(existing.retry_max))
+                or ("retry_backoff_s" in raw and str(raw.get("retry_backoff_s")) != str(existing.retry_backoff_s))
+            )
             data = existing.to_dict()
             for key in _EDITABLE_FIELDS:
                 if key in raw:
                     data[key] = raw[key]
             data["trigger"] = self._merge_trigger_runtime(data.get("trigger"), previous_trigger)
             data["template_name"] = tmpl["name"]
-            data["inputs"] = validate_template_inputs(existing.template_id, data.get("inputs"))
-            if existing.template_id == "custom" and "acceptance" not in raw:
+            data["inputs"] = validate_template_inputs(existing.template_id, data.get("inputs"), self.store)
+            if "acceptance" not in raw and any(f.get("key") == "acceptance" for f in tmpl.get("inputs", [])):
                 data["acceptance"] = str(data["inputs"].get("acceptance") or "")
+            if retry_changed or raw.get("reset_steps"):
+                data["retry_state"] = {}
             if raw.get("reset_steps"):
                 if existing.status != "draft":
                     raise BusinessError("只有草稿状态的任务可以重置步骤")
@@ -787,8 +908,11 @@ class BusinessHost:
                     notify_targets=data.get("notify_targets") or [],
                     notify_on=data.get("notify_on") or [],
                     notify_files=bool(data.get("notify_files", True)),
+                    retry_max=existing.retry_max,
+                    retry_backoff_s=existing.retry_backoff_s,
                     created_by=existing.created_by,
                     task_id=existing.id,
+                    business_store=self.store,
                 )
                 rebuilt.created_at = existing.created_at
                 rebuilt.trigger = data.get("trigger") if isinstance(data.get("trigger"), dict) else previous_trigger
@@ -814,7 +938,10 @@ class BusinessHost:
             notify_on=notify_on if isinstance(notify_on, list) else None,
             notify_files=bool(raw.get("notify_files", True)),
             created_by=str(raw.get("created_by") or "user"),
+            business_store=self.store,
         )
+        task.retry_max = raw.get("retry_max", 0)
+        task.retry_backoff_s = raw.get("retry_backoff_s", 60)
         if "trigger" in raw and isinstance(raw.get("trigger"), dict):
             task.trigger = dict(raw["trigger"])
         task.validate()
@@ -830,6 +957,52 @@ class BusinessHost:
             except RuntimeError:
                 self._worker_task = None
 
+    def _queue_push(self, item: tuple[str, bool, str, int]) -> None:
+        if len(self._queue) >= MAX_QUEUE_DEPTH:
+            raise BusinessError(f"执行队列已满（最多 {MAX_QUEUE_DEPTH} 个），请稍后再试")
+        self._queue.append(item)
+        # 稳定排序：优先级高的先执行，同优先级保持先进先出
+        self._queue = deque(sorted(self._queue, key=lambda it: trigger_priority(it[2])))
+
+    async def tick_retries(self, now: datetime | None = None) -> list[str]:
+        """检查到期的自动重试任务并重新入队（从已完成步骤之后继续）。"""
+        now = now or self._now()
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        from yoai.scheduler.models import from_iso
+
+        launched: list[str] = []
+        for task in self.store.list():
+            if task.status != "failed":
+                continue
+            state = task.retry_state if isinstance(task.retry_state, dict) else {}
+            due = from_iso(str(state.get("next_retry_at") or ""))
+            if due is None or due > now:
+                continue
+            try:
+                self.enqueue(task.id, resume=True, trigger="auto_retry")
+                launched.append(task.id)
+            except BusinessError as exc:
+                self._log(f"business auto retry skipped ({task.id}): {exc}")
+        return launched
+
+    def _schedule_auto_retry(self, task: BusinessTask, reason: str) -> bool:
+        """按指数退避安排下一次自动重试；不适用于人工驳回 / 不支持的失败类型。"""
+        existing = task.retry_state if isinstance(task.retry_state, dict) else {}
+        attempt = int(existing.get("attempt") or 0) + 1
+        if task.retry_max <= 0 or not retryable_failure(reason) or attempt > task.retry_max:
+            task.retry_state = {}
+            return False
+        base = max(5, min(3600, int(task.retry_backoff_s or 60)))
+        delay = min(3600, base * (2 ** (attempt - 1)))
+        next_at = (self._now() + timedelta(seconds=delay)).isoformat()
+        task.retry_state = {
+            "attempt": attempt, "max": int(task.retry_max),
+            "next_retry_at": next_at, "delay_s": delay,
+            "reason_code": str(reason or "")[:80],
+        }
+        return True
+
     def enqueue(self, task_id: str, *, resume: bool = False, trigger: str = "manual",
                 depth: int = 0) -> str:
         task = self.store.get(task_id)
@@ -839,16 +1012,21 @@ class BusinessHost:
             raise BusinessError("任务正在排队、运行或等待人工确认")
         if resume and task.status not in ("failed", "cancelled"):
             resume = False
+        if len(self._queue) >= MAX_QUEUE_DEPTH:
+            raise BusinessError(f"执行队列已满（最多 {MAX_QUEUE_DEPTH} 个），请稍后再试")
+        trig = str(trigger or "manual")
+        if trig != "auto_retry":
+            task.retry_state = {}
         task.status = "queued"
         task.last_error = ""
         task.reason_code = ""
         task.current_step_id = ""
         task.finished_at = ""
         self.store.save(task)
-        self._queue.append((task.id, bool(resume), str(trigger or "manual"), max(0, int(depth))))
+        self._queue_push((task.id, bool(resume), trig, max(0, int(depth))))
         self._schedule_state_push(task)
         self._ensure_worker()
-        return "已加入执行队列" if len(self._queue) > 1 else "已开始执行"
+        return "已加入执行队列" if (len(self._queue) > 1 or self.busy()) else "已开始执行"
 
     async def cancel_task(self, task_id: str) -> str:
         task = self.store.get(task_id)
@@ -859,6 +1037,7 @@ class BusinessHost:
             task.status = "cancelled"
             task.reason_code = "cancelled"
             task.last_error = "用户取消"
+            task.retry_state = {}
             task.finished_at = now_iso()
             task.current_step_id = ""
             self.store.save(task)
@@ -881,6 +1060,7 @@ class BusinessHost:
             task.reason_code = "cancelled"
             task.last_error = "用户取消"
             task.pending_approval = None
+            task.retry_state = {}
             task.finished_at = now_iso()
             task.current_step_id = ""
             self.store.save(task)
@@ -919,9 +1099,10 @@ class BusinessHost:
             task.status = "queued"
             task.reason_code = ""
             task.last_error = ""
+            task.retry_state = {}
             task.finished_at = ""
             self.store.save(task)
-            self._queue.append((task.id, True, "approval", 0))
+            self._queue_push((task.id, True, "approval", 0))
             self._ensure_worker()
             self._schedule_state_push(task)
             return "已确认，继续执行下一步"
@@ -932,6 +1113,7 @@ class BusinessHost:
         task.status = "failed"
         task.reason_code = "approval_rejected"
         task.last_error = clean_note or "人工确认未通过"
+        task.retry_state = {}
         task.finished_at = now_iso()
         task.current_step_id = ""
         self._finish_run(task, task.last_run_id, "failed", "approval_rejected")
@@ -998,7 +1180,9 @@ class BusinessHost:
         task.last_error = ""
         task.runs = [r for r in task.runs if isinstance(r, dict)][-(MAX_RUNS - 1):]
         task.runs.append({
-            "run_id": run_id, "trigger": trigger, "started_at": started,
+            "run_id": run_id, "trigger": trigger,
+            "trigger_label": describe_run_trigger(trigger),
+            "started_at": started,
             "finished_at": "", "state": "running", "reason_code": "",
             "steps_done": task.completed_step_count(), "steps_total": len(task.steps),
         })
@@ -1022,6 +1206,7 @@ class BusinessHost:
                 task.status = "failed"
                 task.reason_code = "dependency_blocked"
                 task.last_error = "存在无法开始执行的步骤（依赖未完成）"
+                task.retry_state = {}
                 task.finished_at = now_iso()
                 task.current_step_id = ""
                 self._finish_run(task, run_id, "failed", task.reason_code)
@@ -1036,6 +1221,7 @@ class BusinessHost:
             task.status = "completed"
             task.reason_code = ""
             task.last_error = ""
+            task.retry_state = {}
             task.finished_at = now_iso()
             task.pending_approval = None
             task.current_step_id = ""
@@ -1065,6 +1251,7 @@ class BusinessHost:
             fresh.status = "cancelled" if by_user else "failed"
             fresh.reason_code = "cancelled" if by_user else "interrupted"
             fresh.last_error = "用户取消" if by_user else "应用关闭或进程退出导致中断"
+            fresh.retry_state = {}
             fresh.finished_at = now_iso()
             fresh.pending_approval = None
             for step in fresh.steps:
@@ -1089,6 +1276,7 @@ class BusinessHost:
             fresh.status = "failed"
             fresh.reason_code = "internal_error"
             fresh.last_error = f"{type(exc).__name__}: {exc}"[:500]
+            fresh.retry_state = {}
             fresh.finished_at = now_iso()
             fresh.current_step_id = ""
             for step in fresh.steps:
@@ -1121,8 +1309,10 @@ class BusinessHost:
         if record is None:
             record = {"run_id": run_id, "trigger": "", "started_at": task.started_at}
             task.runs.append(record)
+        trigger = str(record.get("trigger") or "")
         record.update({
             "finished_at": now_iso(), "state": state, "reason_code": reason_code,
+            "trigger_label": record.get("trigger_label") or describe_run_trigger(trigger),
             "steps_done": task.completed_step_count(), "steps_total": len(task.steps),
         })
         task.runs = task.runs[-MAX_RUNS:]
@@ -1273,6 +1463,18 @@ class BusinessHost:
         task.artifacts = merged[-MAX_ARTIFACTS:]
         return entries
 
+    @staticmethod
+    def _render_step_prompt(text: str, inputs: dict[str, Any]) -> str:
+        """把自定义模板里的 {{字段key}} 占位符替换成对应输入值；未知字段保持原样。"""
+        def replace(match: re.Match[str]) -> str:
+            key = match.group(1)
+            if key not in inputs:
+                return match.group(0)
+            value = inputs[key]
+            shown = json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else str(value)
+            return shown[:4000] + ("…（已截断）" if len(shown) > 4000 else "")
+        return re.sub(r"\{\{\s*([a-z][a-z0-9_]{0,39})\s*\}\}", replace, text or "")
+
     def _build_step_prompt(self, task: BusinessTask, step: BusinessStep,
                            index: int, total: int) -> str:
         lines = [
@@ -1317,9 +1519,9 @@ class BusinessHost:
                     break
         if step.depends_on:
             lines.extend(["", "本步骤依赖：" + "、".join(step.depends_on)])
-        lines.extend(["", "## 当前步骤要求", step.prompt])
+        lines.extend(["", "## 当前步骤要求", self._render_step_prompt(step.prompt, task.inputs or {})])
         if step.acceptance:
-            lines.extend(["", "## 本步骤验收标准", step.acceptance])
+            lines.extend(["", "## 本步骤验收标准", self._render_step_prompt(step.acceptance, task.inputs or {})])
         lines.extend([
             "",
             "## 产物与结束要求",
@@ -1451,6 +1653,7 @@ class BusinessHost:
             task.finished_at = now_iso()
             task.current_step_id = ""
             self._record_log(task, step, "error", f"步骤失败：{step.error}")
+            self._schedule_auto_retry(task, reason)
             self._finish_run(task, run_id, "failed", reason)
             self.store.save(task)
             if not self._shutting_down:
@@ -1470,6 +1673,7 @@ class BusinessHost:
         if step.requires_approval:
             step.status = "waiting_approval"
             task.status = "waiting_approval"
+            task.retry_state = {}
             task.pending_approval = {
                 "step_id": step.id, "title": step.title,
                 "summary": step.output[:1000],
@@ -1518,9 +1722,17 @@ class BusinessHost:
             if task.notify_files else []
         text = build_task_notification(task, state, files)
         try:
+            approval = None
+            if state == "waiting_approval" and isinstance(task.pending_approval, dict):
+                approval = {
+                    "task_id": task.id,
+                    "step_id": str(task.pending_approval.get("step_id") or ""),
+                    "title": str(task.pending_approval.get("title") or ""),
+                }
             result = await self._notify_push({
                 "task_id": task.id, "run_id": task.last_run_id, "state": state,
                 "targets": target_list, "text": text, "files": files[:5],
+                "approval": approval,
             })
             return result if isinstance(result, list) else []
         except Exception as exc:  # noqa: BLE001

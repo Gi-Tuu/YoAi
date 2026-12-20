@@ -123,7 +123,76 @@ async def propose_routes(model, goal, prompt, drafts):
     return clean[:3]
 
 
-def _journal(goal, before, evidence=None):
+def _expedition(before, command, now):
+    from copy import deepcopy
+    if not isinstance(command, dict) or before["status"] not in ("pending", "active"):
+        raise ValueError("请先恢复目标")
+    action = command.get("action")
+    if before.get("paused") and action != "retire":
+        raise ValueError("请先结束休整")
+    ids = _stations(before)
+    flags = list(before.get("checked", [False] * len(ids)))
+    team = deepcopy(before.get("team"))
+    goal = dict(before, updated_at=now, station_ids=ids, checked=flags, status="active")
+    if action == "start":
+        if team or False not in flags:
+            raise ValueError("请先添加一个未完成的汇合阶段")
+        branches = command.get("branches")
+        if not isinstance(branches, list) or not 2 <= len(branches) <= 4:
+            raise ValueError("请选择两至四条路线")
+        lanes = []
+        for raw in branches:
+            if not isinstance(raw, dict):
+                raise ValueError("无效支线")
+            name = str(raw.get("name") or "").strip()
+            tasks = raw.get("tasks")
+            if not name or len(name) > 50 or any(b["name"] == name for b in lanes):
+                raise ValueError("路线名称需填写且不能重复")
+            if not isinstance(tasks, list) or not 1 <= len(tasks) <= 20 or not all(
+                    isinstance(x, str) and 0 < len(x.strip()) <= 160 for x in tasks):
+                raise ValueError("每条路线填写 1 至 20 步，每步最多 160 字")
+            lanes.append(dict(name=name, tasks=[x.strip() for x in tasks],
+                              required=raw.get("required") is not False, done=[False]*len(tasks)))
+        if not any(b["required"] for b in lanes):
+            raise ValueError("至少保留一条必经路线")
+        i = flags.index(False)
+        marks = _route_marks(before)
+        team = dict(id=uuid.uuid4().hex, station=ids[i], label=before["steps"][i],
+                    start=marks[sum(flags)], end=marks[sum(flags)+1], branches=lanes, at=now)
+        caption = "分队出发 · " + team["label"]
+    elif not team or team["id"] != command.get("id"):
+        raise ValueError("分队已变化，请刷新")
+    elif action == "toggle":
+        i, j = command.get("lane"), command.get("step")
+        if not (type(i) is int and 0 <= i < len(team["branches"]) and
+                type(j) is int and 0 <= j < len(team["branches"][i]["tasks"])):
+            raise ValueError("步骤不存在")
+        branch = team["branches"][i]
+        branch["done"][j] = not branch["done"][j]
+        caption = branch["name"] + (" · 完成 " if branch["done"][j] else " · 重开 ") + branch["tasks"][j]
+    elif action in ("join", "retire"):
+        if action == "join":
+            if any(b["required"] and not all(b["done"]) for b in team["branches"]):
+                raise ValueError("仍有必经路线未抵达")
+            flags[ids.index(team["station"])] = True
+        goal["expeditions"] = [*before.get("expeditions", []), dict(team, outcome=action, ended=now)]
+        caption = ("全队汇合 · " if action == "join" else "收队 · ") + team["label"]
+        team = None
+    else:
+        raise ValueError("未知分队操作")
+    goal["team"] = team
+    _journal(goal, before, caption=caption)
+    return goal
+
+
+def _frame(goal, caption):
+    return dict(at=goal["updated_at"], caption=caption, steps=goal["steps"], ids=_stations(goal),
+                checked=goal.get("checked", []), status=goal["status"], paused=goal.get("paused", False),
+                marks=goal.get("route_marks", [0]), version=len(goal.get("routes", [])),
+                team=goal.get("team"), groups=len(goal.get("expeditions", [])))
+
+
+def _journal(goal, before, evidence=None, caption=None):
     """Keep the log append-only, including removed stages and previous summits."""
     now = goal["updated_at"]
     log = list(before.get("journey", []))
@@ -153,6 +222,20 @@ def _journal(goal, before, evidence=None):
     if goal.get("paused") != before.get("paused", False) and (goal.get("paused") or before.get("paused")):
         log.append(dict(kind="pause" if goal.get("paused") else "resume", at=now, label=goal["title"]))
     goal["journey"] = log
+    frames = list(before.get("reel", []))
+    if not frames and before:
+        frames.append(_frame(before, "上次记录"))
+    if not caption:
+        if len(goal.get("routes", [])) > len(before.get("routes", [])):
+            caption = "改道 · " + goal["routes"][-1]["name"]
+        elif len(log) > len(before.get("journey", [])):
+            e = log[-1]
+            verb = {"arrive":"抵达", "undo":"重开", "finish":"完成", "pause":"休整",
+                    "resume":"出发", "note":"进展"}.get(e["kind"], "记录")
+            caption = verb + " · " + e["label"]
+        else:
+            caption = "调整计划" if before else "启程"
+    goal["reel"] = [*frames, _frame(goal, caption)]
 
 
 VALID_STATUS = ("pending", "active", "done", "cancelled")
@@ -253,6 +336,8 @@ class GoalManager(SharedJsonFile):
             return False
         before = dict(goal)
         old_status = goal.get("status", "")
+        if goal.get("team") and status in ("done", "pending"):
+            return False
         if status in ("done", "pending") or (status == "active" and old_status == "done"):
             goal["checked"] = [status == "done"] * len(goal.get("steps", []))
         goal["status"] = status
@@ -280,6 +365,8 @@ class GoalManager(SharedJsonFile):
         if not goal:
             return False
         before = dict(goal)
+        if goal.get("team"):
+            return False
         old = goal.get("steps", [])
         flags = goal.get("checked", [goal["status"] == "done"] * len(old))
         by_title: dict[str, list[tuple[bool, str]]] = {}
@@ -318,7 +405,14 @@ class GoalManager(SharedJsonFile):
         prev = self._goals.get(gid)
         if gid and (not prev or plan.get("updated_at") != prev.get("updated_at")):
             raise ValueError("目标已变化，请重新打开后编辑")
-        if "reroute" in plan:
+        if "expedition" in plan:
+            if not prev:
+                raise ValueError("请先创建目标")
+            goal = _expedition(prev, plan["expedition"], datetime.now(timezone.utc).isoformat())
+            status = goal["status"]
+        elif "reroute" in plan:
+            if prev and prev.get("team"):
+                raise ValueError("请先汇合或收队再改道")
             if not prev:
                 raise ValueError("请先创建目标")
             goal = _branch(prev, plan["reroute"], datetime.now(timezone.utc).isoformat())
@@ -357,6 +451,10 @@ class GoalManager(SharedJsonFile):
             if days not in (0, 3, 7, 14, 30):
                 raise ValueError("提醒周期无效")
             goal["reminder_days"] = days
+            if prev and prev.get("team") and (
+                    status in ("pending", "done") or ids != _stations(prev) or steps != prev["steps"]
+                    or goal["checked"] != prev.get("checked")):
+                raise ValueError("请在并行路线中推进，先汇合或收队再修改主线")
             _journal(goal, prev or {}, plan.get("evidence"))
         self._goals[gid] = goal
         try:
@@ -385,7 +483,7 @@ class GoalManager(SharedJsonFile):
         if status:
             goals = [g for g in goals if g["status"] == status]
         if not journey:
-            goals = [{k: v for k, v in g.items() if k not in ("journey", "routes", "route_marks")} for g in goals]
+            goals = [{k: v for k, v in g.items() if k not in ("journey", "routes", "route_marks", "reel", "expeditions")} for g in goals]
         return sorted(goals, key=lambda g: g["created_at"])
 
     @synced

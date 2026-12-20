@@ -1117,3 +1117,97 @@ def test_host_inbound_event_callback_and_biz_commands(tmp_path):
 
     asyncio.run(main())
 
+
+
+def test_business_approval_buttons_and_show_command(tmp_path):
+    _config_file(tmp_path)
+
+    class _ShowTask:
+        def __init__(self):
+            self.id = "bt_abc123"
+            self.title = "会议跟进"
+            self.status = "waiting_approval"
+            self.trigger_text = lambda: "定时 · 每天 09:00"
+            self.completed_step_count = lambda: 1
+            self.steps = [1, 2, 3]
+            self.description = "整理会议行动项"
+            self.pending_approval = {"task_id": self.id, "step_id": "s1", "title": "确认行动项清单", "summary": "共 3 条行动项"}
+            self.retry_state = {}
+            self.retry_max = 2
+            self.last_error = ""
+            self.artifacts = [{"name": "行动项清单.md"}]
+
+    class _Biz:
+        def __init__(self):
+            self.task = _ShowTask()
+            self.calls = []
+            holder = self
+
+            class _Store:
+                def list(self_inner):
+                    return [holder.task]
+
+            self.store = _Store()
+
+        def approve(self, task_id, step_id, approved, **kw):
+            self.calls.append(("approve", task_id, approved, kw))
+            return "已确认，继续执行" if approved else "已驳回"
+
+    async def main():
+        host, _sessions, _events, _h = _make_host(tmp_path)
+        biz = _Biz()
+        host.business = biz
+        await host.start()
+        tg = host._channels["telegram"]
+        fs = host._channels["feishu"]
+
+        # 待确认推送：Telegram 带批准/驳回按钮，群机器人不带
+        res = await host.push({
+            "targets": ["telegram:99", "feishu"], "text": "⏸ 业务任务待确认「会议跟进」",
+            "approval": {"task_id": "bt_abc123", "step_id": "s1", "title": "确认行动项清单"},
+        })
+        assert all(r["ok"] for r in res)
+        assert tg.buttons and [b["callback_data"] for b in tg.buttons[-1][0]] == ["bab:bt_abc123:1", "bab:bt_abc123:0"]
+        assert not fs.buttons
+
+        # /biz show 输出详情（状态、进度、待确认、可用指令）
+        await host.handle_inbound(_msg("/biz show bt_abc"))
+        detail = tg.sent[-1][1]
+        assert "业务任务「会议跟进」" in detail and "待确认：确认行动项清单" in detail
+        assert "进度：1/3 步" in detail and "/biz approve bt_abc123" in detail
+        assert "行动项清单.md" in detail
+        await host.handle_inbound(_msg("/biz detail bt_abc"))
+        assert "/biz reject bt_abc123" in tg.sent[-1][1]
+
+        # 按钮回调：批准 / 驳回
+        await host.handle_action(ChannelAction(
+            platform="telegram", token="", approved=True, chat_id="99",
+            user_id="42", kind="business_approval", value="bt_abc123:1"))
+        assert biz.calls[-1][0] == "approve" and biz.calls[-1][1] == "bt_abc123" and biz.calls[-1][2] is True
+        assert biz.calls[-1][3].get("note") == "IM 按钮确认" and "IM 用户 42" in biz.calls[-1][3].get("by", "")
+        assert "已确认" in tg.sent[-1][1]
+        await host.handle_action(ChannelAction(
+            platform="telegram", token="", approved=False, chat_id="99",
+            user_id="42", kind="business_approval", value="bt_abc123:0"))
+        assert biz.calls[-1][2] is False and "已驳回" in tg.sent[-1][1]
+        # 未授权用户不触发审批
+        before = len(biz.calls)
+        await host.handle_action(ChannelAction(
+            platform="telegram", token="", approved=True, chat_id="99",
+            user_id="666", kind="business_approval", value="bt_abc123:1"))
+        assert len(biz.calls) == before
+        await host.shutdown()
+
+        # Telegram 回调解析 bab:<task>:<0|1>
+        tg2 = _FakeTelegram({"enabled": True, "bot_token": TG_TOKEN})
+        actions = []
+        tg2._on_action = actions.append
+        tg2._dispatch({"update_id": 10, "callback_query": {
+            "id": "cb10", "data": "bab:bt_abc123:1", "from": {"id": 42},
+            "message": {"message_id": 1, "chat": {"id": 42, "type": "private"}},
+        }})
+        assert actions and actions[0].kind == "business_approval"
+        assert actions[0].value == "bt_abc123:1" and actions[0].chat_id == "42"
+        assert actions[0].user_id == "42"
+
+    asyncio.run(main())
