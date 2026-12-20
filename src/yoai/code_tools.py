@@ -1481,7 +1481,7 @@ def code_tool_specs(root: str | Path, *, on_change: OnChange | None = None) -> l
         """找一个该语言的源文件作 workspace/symbol 锚点（限量扫描，排除重目录）。"""
         budget = 20000
         for suf in sorted(suffixes):
-            for p in base.rglob(f"*{suf}"):
+            for p in sorted(base.rglob(f"*{suf}")):
                 budget -= 1
                 if budget <= 0:
                     return None

@@ -392,9 +392,10 @@ while True:
     if method == "textDocument/didOpen":
         anchor_uri = msg["params"]["textDocument"]["uri"]
     elif method == "workspace/symbol":
+        folder = anchor_uri.rsplit("/", 1)[0]
         send({"jsonrpc": "2.0", "id": mid, "result": [
-            {"name": "compute_total", "kind": 12, "location": {"uri": anchor_uri, "range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 17}}}},
-            {"name": "build_report", "kind": 12, "location": {"uri": anchor_uri.replace("pricing.py", "report.py"), "range": {"start": {"line": 3, "character": 4}, "end": {"line": 3, "character": 16}}}}]})
+            {"name": "compute_total", "kind": 12, "location": {"uri": folder + "/pricing.py", "range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 17}}}},
+            {"name": "build_report", "kind": 12, "location": {"uri": folder + "/report.py", "range": {"start": {"line": 3, "character": 4}, "end": {"line": 3, "character": 16}}}}]})
     elif method == "initialize":
         send({"jsonrpc": "2.0", "id": mid, "result": {"capabilities": {"hoverProvider": True, "definitionProvider": True}}})
     elif method == "textDocument/hover":
