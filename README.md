@@ -255,8 +255,9 @@ Core 源码不需要私有补丁。
 ## 开发与贡献
 
 - 改动前后都跑一遍 `python -m pytest -q`；动了前端再跑 `npm run typecheck && npm test && npm run build`。
-- 桌面 runtime 有多份副本（源码、Tauri 资源、构建产物），改了 `apps/desktop-tauri/runtime/` 后运行
-  `python tools/sync_runtime_copies.py`，`tests/test_runtime_copies.py` 会检查它们是否一致。
+- 桌面 runtime 只保留 `apps/desktop-tauri/runtime/` 一份源码；`tauri build` 前会通过
+  `npm run sync-runtime` 自动生成 `src-tauri/resources/runtime/`（已忽略不入库），
+  `tests/test_runtime_copies.py` 会检查生成副本是否与源码一致，不需要手动同步。
 - 文档与沟通用简体中文，含中文的文件一律 UTF-8 无 BOM。
 - 提交 PR 前请阅读 [`CONTRIBUTING.md`](CONTRIBUTING.md)，并在 PR 描述里同意 [`CLA.md`](CLA.md)。
 

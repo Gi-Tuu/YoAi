@@ -3,6 +3,8 @@ dist/
 # 内置私人工作台的额度 CLI 属于源码分发包，需要随仓库保存
 !**/workbench_bundle/tools/wb-quota/dist/
 src-tauri/target/
+# runtime 只保留 apps/desktop-tauri/runtime 一份源码；resources 副本由构建时生成
+src-tauri/resources/runtime/
 *.log
 .DS_Store
 

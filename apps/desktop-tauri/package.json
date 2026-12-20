@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "sync-runtime": "python ../../tools/sync_runtime_copies.py",
     "preview": "vite preview",
     "tauri": "tauri",
     "typecheck": "tsc -b --pretty false",

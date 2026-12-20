@@ -42,6 +42,9 @@ Tauri 会拉起 Python runtime 子进程，握手 `hello`/`ready` 后即可发�
    `src-tauri/resources/python/`（约 64 MB，不含 PySide6/PyInstaller/pytest）。
    `bundle.resources` 已注册 `resources/runtime` 与 `resources/python`，安装后
    Tauri 资源位于 `<安装目录>/resources/`，Rust 会自动兼容开发态与安装态两种布局。
+   `resources/runtime` 不再入库：`tauri build` 的 `beforeBuildCommand` 会先跑
+   `npm run sync-runtime`，把唯一源码 `apps/desktop-tauri/runtime/` 镜像过去；
+   如果单独改 runtime 想提前验证，可手动执行 `npm run sync-runtime`。
 4. **MSVC 环境（关键，否则 `link: extra operand`）**：Windows 上 Git Bash 自带 GNU
    `link.exe`（coreutils），会抢占 PATH 让 rustc 调错链接器。必须用 PowerShell 先注入
    VC 环境：
