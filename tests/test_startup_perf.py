@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
+import os
 import subprocess
 import sys
 import time
@@ -14,10 +16,17 @@ sys.path.insert(0, str(ROOT / "src"))
 
 
 def _run_py(code: str) -> str:
+    env = os.environ.copy()
+    # 子进程不会继承 conftest 注入的 sys.path，显式把 Core/src 传下去
+    spec = importlib.util.find_spec("yai_core")
+    if spec is not None and spec.origin:
+        core_src = str(Path(spec.origin).resolve().parent.parent)
+        env["PYTHONPATH"] = os.pathsep.join(
+            part for part in (core_src, env.get("PYTHONPATH", "")) if part)
     proc = subprocess.run(
         [sys.executable, "-c", code],
         cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8",
-        timeout=60,
+        timeout=60, env=env,
     )
     assert proc.returncode == 0, proc.stderr
     return proc.stdout.strip()

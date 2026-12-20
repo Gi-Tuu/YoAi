@@ -1171,9 +1171,6 @@ def computer_task(goal: str, max_steps: int = _DEFAULT_MAX_STEPS,
     realtime（常驻 4–10fps 本地低清采样，适合盯进度、拖拽、游戏等实时任务）。
     会移动真实鼠标键盘并操作前台窗口，每次调用都需要用户确认；步数上限 1-30，时长上限 10-600 秒。
     急停热键 Ctrl+Alt+Q。返回 JSON：ok/summary/steps/elapsed_s/perception/trace。"""
-    if not ct.IS_WINDOWS:
-        return json.dumps({"ok": False, "reason_code": "unsupported_platform",
-                           "error": "电脑操作工具目前仅支持 Windows"}, ensure_ascii=False)
     goal_text = str(goal or "").strip()
     if not goal_text:
         return json.dumps({"ok": False, "reason_code": "invalid_request",
@@ -1188,6 +1185,9 @@ def computer_task(goal: str, max_steps: int = _DEFAULT_MAX_STEPS,
     if mode not in ("auto", "ondemand", "realtime"):
         return json.dumps({"ok": False, "reason_code": "invalid_request",
                            "error": "perception 只能是 auto / ondemand / realtime"}, ensure_ascii=False)
+    if not ct.IS_WINDOWS:
+        return json.dumps({"ok": False, "reason_code": "unsupported_platform",
+                           "error": "电脑操作工具目前仅支持 Windows"}, ensure_ascii=False)
     try:
         result = _run_loop(goal_text, steps_n, limit_s, mode)
     except Exception as exc:  # noqa: BLE001

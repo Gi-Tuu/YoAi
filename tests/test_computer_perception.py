@@ -126,6 +126,7 @@ def test_screen_monitor_detects_change_and_stops():
 # ---------------- computer_tools：ref 引用 + wait_until ----------------
 
 def test_batch_click_by_ref_and_invalid_ref(monkeypatch):
+    monkeypatch.setattr(ct, "IS_WINDOWS", True)   # 纯逻辑测试：动作本身已替换为记录器
     calls: list[tuple] = []
 
     def fake_mouse(action, x=0, y=0, x2=0, y2=0, button="left", clicks=1, amount=0, coord="norm"):
@@ -151,6 +152,7 @@ def test_batch_click_by_ref_and_invalid_ref(monkeypatch):
 
 
 def test_wait_until_window_text_stable_and_degraded(monkeypatch):
+    monkeypatch.setattr(ct, "IS_WINDOWS", True)   # 窗口/UIA/采样均已替换为假实现
     # window：第一次就找到
     monkeypatch.setattr(ct, "_find_window", lambda handle=0, title_contains="": 123 if title_contains == "保存" else 0)
     ok = json.loads(ct.computer_batch(json.dumps([
