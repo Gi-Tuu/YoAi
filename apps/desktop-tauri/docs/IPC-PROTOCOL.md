@@ -355,3 +355,15 @@
 `search.local` 接受 `ticket`、`query` 和 `scope`（`all`、`messages` 或 `files`）。空查询取消上次任务。当前会话、项目、个人事实、目标和设置由前端从现有状态筛选。运行时只读查询其余已登记会话可见正文，并按当前工作区的相对路径查找文件。不会调用模型。
 
 `search.results` 通过相同的 `ticket` 返回 `hits`（sid、idx、role、text）、`files` 和 `partial`。每次最多返回 80 条跨会话摘要、60 个文件，目录和文件扫描上限 16,000 项，跳过常见依赖目录、符号链接和目录联接。结果只在搜索面板内使用。
+
+### 项目空间只读预览
+
+项目主页请求 fs.list / fs.read 时附带 project_id 与 ticket。后台只从已登记项目解析根目录，沿用目录越界检查和文本预览上限；找不到项目时返回错误，不回退到当前会话。响应为 project.file，原样带回 project_id、ticket，result 是 file.tree、file.content 或 error。未指定 project_id 的原文件工作台协议不变。浏览项目不切换会话、不改变工具权限。
+
+### 记忆来源与项目成长
+
+对话结束的 knowledge.changed 可附带 session_id、run_id、entry_ids。仅本次新收录的条目携带 ID，候选不计入。桌面端仅在当前会话匹配时向可见的对应项目播放反馈，来源索引仅在本机保留条目与会话 ID。
+
+### 记忆整理（第二期）
+
+knowledge.state 的条目带 stamp（含关联的版本校验）、paused、可选 origins、distinct。versions 仅供桌面管理页查看历史。knowledge.revise 接收同一范围的 ids、stamps、action 和刷新范围 scope。correct 需 reason/title/content，merge 需 title/content，keep 保留首条，pause 标记冲突，separate 需逐条 conditions，undo 需最新 version。成功返回 knowledge.ack 后刷新状态。修改和关联快照一起原子保存，旧版本不注入对话，永久删除同时清理关联历史。个人事实库独立，不反向改写。聊天纠正仅本地生成建议，确认才提交。

@@ -71,6 +71,7 @@ const fakeCtx = () => {
   const grad = { addColorStop: vi.fn() };
   return {
     setTransform: vi.fn(), clearRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(),
+    fillRect:vi.fn(),save:vi.fn(),restore:vi.fn(),rotate:vi.fn(),translate:vi.fn(),closePath:vi.fn(),quadraticCurveTo:vi.fn(),
     lineTo: vi.fn(), stroke: vi.fn(), arc: vi.fn(), fill: vi.fn(),
     createRadialGradient: vi.fn(() => grad), measureText: vi.fn((t: string) => ({ width: t.length * 7 })),
     strokeText: vi.fn(), fillText: vi.fn(),
@@ -321,7 +322,9 @@ describe("项目记忆 / 知识图谱页", () => {
     fireEvent.click(screen.getByRole("button", { name: "待确认候选 2 条" }));
     fireEvent.click(screen.getByRole("button", { name: `保留 ${c1.title}` }));
     expect(accept).toHaveBeenCalledWith("cand-1", "p1");
-    fireEvent.click(screen.getByRole("button", { name: "全部保留（2）" }));
+    expect((screen.getByRole("button", { name: "全部保留（2）" }) as HTMLButtonElement).disabled).toBe(true);
+    await feed(state([], {scope:"p1",candidates:[c2]}));
+    fireEvent.click(screen.getByRole("button", { name: "全部保留（1）" }));
     expect(acceptAll).toHaveBeenCalledWith("");
   });
 
@@ -374,4 +377,32 @@ describe("项目记忆 / 知识图谱页", () => {
     expect(screen.getByText("（这条记忆还没有正文）")).toBeTruthy();
     await waitFor(() => expect(screen.getByText("无正文")).toBeTruthy());
   });
+});
+it("记忆时间线按收录日期排序，跨视图保留选择并可回到来源会话",async()=>{
+  const jump=vi.fn();
+  localStorage.setItem("yoai-origin:k1","s1");
+  const {container}=render(<KnowledgePage dark sessions={[{id:"s1",name:"来源会话"}]} openSession={jump}/>);
+  await feed(state([entry(),entry({id:"k2",title:"新记录",created_at:"2026-12-24T01:00:00Z"})]));
+  fireEvent.click(screen.getByText("时间线"));
+  expect(container.querySelector(".kb-entry-row strong")?.textContent).toBe("新记录");
+  fireEvent.click(screen.getByText("发布约定"));
+  fireEvent.click(screen.getByText("列表"));
+  fireEvent.click(screen.getByText(/回到会话/));
+  expect(jump).toHaveBeenCalledWith("s1");
+  fireEvent.click(screen.getByText("图谱"));
+  expect(container.querySelector(".kb-detail")).toBeTruthy();
+  localStorage.removeItem("yoai-origin:k1");
+});
+
+it("待整理按归属比较，确认后才写入选中的记忆",async()=>{
+  const send=vi.spyOn(ipc,"send").mockResolvedValue();
+  render(<KnowledgePage motion={false}/>);
+  await feed(state([entry({stamp:"one"}),entry({id:"k2",stamp:"two"}),entry({id:"k3",scope:"p1"})]));
+  fireEvent.click(screen.getByText("待整理"));
+  fireEvent.click(screen.getByText(/发布约定 \/ 发布约定/));
+  expect(send.mock.calls.some(([m])=>m.type==="knowledge.revise")).toBe(false);
+  fireEvent.click(screen.getByText("确认合并"));
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({action:"merge",ids:["k1","k2"],stamps:{k1:"one",k2:"two"}}));
+  await feed({v:1,type:"knowledge.ack",command:"knowledge.revise",ok:true,id:"k1"});
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

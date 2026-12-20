@@ -190,6 +190,85 @@ def test_render_context_prioritizes_query_and_pinned(tmp_path):
     assert rel["id"] in [h["id"] for h in store.search("发布检查清单", "global")]
 
 
+def test_search_natural_language_synonyms_and_ranking(tmp_path):
+    store = make_store(tmp_path)
+    release = store.add("发布约定", "发布前必须同步 runtime 与 python 随包副本，再打安装包",
+                        tags="发布, 构建", importance=4)
+    pkg = store.add("包管理器规范", "统一用 pnpm 管理依赖", tags="约定")
+    noise = store.add("晚餐笔记", "今晚吃番茄炒蛋", tags="生活")
+
+    # 自然语言问句 + “发版→发布”同义词扩展
+    hits = store.search("发版前要做什么？", "global")
+    ids = [h["id"] for h in hits]
+    assert release["id"] in ids and noise["id"] not in ids
+    assert hits[0]["id"] == release["id"]
+    assert hits[0]["matched_terms"] and hits[0]["snippet"]
+
+    # 英文/技术词命中
+    pkg_hits = store.search("pnpm 依赖管理", "global")
+    assert pkg_hits and pkg_hits[0]["id"] == pkg["id"]
+    # 完全无关的提问不返回噪音
+    assert store.search("火星温度是多少", "global") == []
+    assert store.search("的了吗呢", "global") == []
+
+
+def test_render_context_drops_noise_and_falls_back_when_no_hit(tmp_path):
+    store = make_store(tmp_path)
+    store.add("发布检查清单", "提交、同步副本、打包三步", tags="发布", importance=5)
+    noise = store.add("随手笔记", "今天买水果", importance=3)
+    store.add("置顶约定", "必须保留快捷方式", pinned=True)
+    ctx = store.render_context("global", "发布前要做什么", max_chars=1400)
+    assert "发布检查清单" in ctx and "置顶约定" in ctx
+    assert noise["title"] not in ctx
+    # 无命中时只保留置顶/高重要性背景，不把普通条目全灌进去
+    ctx_miss = store.render_context("global", "火星温度是多少", max_chars=1400)
+    assert "置顶约定" in ctx_miss and "发布检查清单" in ctx_miss
+    assert noise["title"] not in ctx_miss
+
+
+def test_merge_or_add_dedupes_and_updates_conflict_with_history(tmp_path):
+    store = make_store(tmp_path)
+    first = store.merge_or_add("发布约定", "发布前必须同步随包副本", kind="convention",
+                               tags="发布", source="user")
+    assert first["action"] == "saved"
+    eid = first["entry"]["id"]
+
+    exact = store.merge_or_add("发布约定", "发布前必须同步随包副本", kind="convention",
+                               tags="发布, 桌面端", source="user")
+    assert exact["action"] == "merged" and exact["entry"]["id"] == eid
+    assert set(exact["entry"]["tags"]) >= {"发布", "桌面端"}
+    assert len(store.list_entries()) == 1
+
+    conflict = store.merge_or_add("发布约定", "先发公告，再观察一小时", kind="convention",
+                                  tags="发布", source="agent", importance=5)
+    assert conflict["action"] == "updated" and conflict["entry"]["id"] == eid
+    assert "先发公告" in store.get(eid)["content"]
+    assert store.get(eid)["importance"] == 5
+    assert "agent" in store.get(eid).get("merged_sources", [])
+    assert len(store.list_entries()) == 1
+    assert len(store.snapshot()["versions"]) >= 1
+
+
+def test_import_personal_facts_updates_changed_values_only(tmp_path):
+    store = make_store(tmp_path)
+    first = store.import_personal_facts({"name": "邓子轩", "city": "湛江"})
+    assert first["imported"] == 2 and first["updated"] == 0
+    second = store.import_personal_facts({"name": "邓子轩", "city": "湛江"})
+    assert second["imported"] == 0 and second["updated"] == 0 and second["skipped"] == 2
+
+    changed = store.import_personal_facts({"name": "邓子轩", "city": "东莞"})
+    assert changed["imported"] == 0 and changed["updated"] == 1 and changed["skipped"] == 1
+    entries = {e["title"]: e for e in store.list_entries()}
+    assert entries["city"]["content"] == "东莞"
+    assert entries["name"]["content"] == "邓子轩"
+
+    # 手动维护的同名条目不被回填覆盖
+    manual = store.add("school", "手动维护学校", scope="global", source="user")
+    skipped = store.import_personal_facts({"school": "广东海洋大学"})
+    assert skipped["updated"] == 0 and skipped["skipped"] == 1
+    assert store.get(manual["id"])["content"] == "手动维护学校"
+
+
 # ---------------- Agent 工具 ----------------
 
 def _call(spec, **kwargs):

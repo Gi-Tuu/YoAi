@@ -1,3 +1,4 @@
+import {PaperPreview,fileStatus,scatterPaper,sizeLabel} from "./AttachmentPaper";
 /** 内联附件编辑器：附件以胶囊形式嵌入正文，可放在句子中的任意位置。
  *  contentEditable 托管真实 DOM（含附件节点），外部通过 ref 插入文本/附件。 */
 import {
@@ -7,6 +8,7 @@ import {
   useImperativeHandle,
   useLayoutEffect,
   useRef,
+  useState,
 } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ClipboardEvent as ReactClipboardEvent, MouseEvent as ReactMouseEvent } from "react";
 import type { AttachmentInfo } from "../types/ipc";
@@ -29,6 +31,7 @@ interface ComposerEditorProps {
   /** 外部（例如覆盖层悬浮输入条）修改后的草稿文本；与 DOM 不一致时同步回来。 */
   text?: string;
   attachments?: AttachmentInfo[];
+  onFiles?: (files:File[])=>void;
   onChange: (text: string, activeAttachmentIds: string[]) => void;
   onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
 }
@@ -85,7 +88,8 @@ function createAttachmentChip(attachment: AttachmentInfo): HTMLSpanElement {
   chip.contentEditable = "false";
   chip.dataset.attachId = attachment.id;
   chip.dataset.attachName = attachment.name;
-  chip.title = attachment.path || attachment.name;
+  chip.title = [attachment.name,sizeLabel(attachment.size),fileStatus(attachment),"点击预览"].join(" · ");
+  chip.dataset.partial=String(attachment.truncated||!attachment.content.trim());
 
   const icon = document.createElement("span");
   icon.className = "inline-attachment-icon";
@@ -102,7 +106,15 @@ function createAttachmentChip(attachment: AttachmentInfo): HTMLSpanElement {
   remove.setAttribute("aria-label", `移除附件 ${attachment.name}`);
   remove.textContent = "×";
 
-  chip.append(icon, name, remove);
+  const view=document.createElement("button");
+  view.type="button";
+  view.className="paper-open";
+  view.setAttribute("aria-label","预览附件 "+attachment.name);
+  view.append(icon,name);
+  const info=document.createElement("small");
+  info.textContent=attachment.truncated?"部分":!attachment.content.trim()?"仅登记":sizeLabel(attachment.size);
+  view.append(info);
+  chip.append(view, remove);
   return chip;
 }
 
@@ -111,7 +123,8 @@ function rangeInside(editor: HTMLElement, range: Range): boolean {
 }
 
 export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>(
-  function ComposerEditor({ empty, placeholder, text, attachments, onChange, onKeyDown }, ref) {
+  function ComposerEditor({ empty, placeholder, text, attachments, onFiles, onChange, onKeyDown }, ref) {
+    const [view,inspect]=useState<AttachmentInfo|null>(null);
     const editorRef = useRef<HTMLDivElement | null>(null);
     const savedRangeRef = useRef<Range | null>(null);
     const composingRef = useRef(false);
@@ -224,6 +237,7 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
       afterSpace.setStartAfter(space);
       afterSpace.collapse(true);
       placeCaret(afterSpace);
+      scatterPaper(chip,true);
       notifyChange();
     }, [focusEditor, insertionRange, notifyChange, placeCaret]);
 
@@ -257,6 +271,13 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
 
     const onClick = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
       const target = event.target as HTMLElement | null;
+      const open=target?.closest(".paper-open");
+      if(open){
+        event.preventDefault();
+        const id=open.closest<HTMLElement>("[data-attach-id]")?.dataset.attachId;
+        inspect(attachments?.find(a=>a.id===id)??null);
+        return;
+      }
       const button = target?.closest<HTMLElement>("[data-attach-remove]");
       if (!button || !editorRef.current?.contains(button)) return;
       event.preventDefault();
@@ -264,21 +285,24 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
       const chip = button.closest<HTMLElement>("[data-attach-id]");
       if (!chip?.parentNode) return;
       const next = chip.nextSibling;
+      scatterPaper(chip,false);
       chip.parentNode.removeChild(chip);
       if (next?.nodeType === Node.TEXT_NODE && next.textContent?.startsWith(" ")) {
         next.textContent = next.textContent.slice(1);
       }
       focusEditor();
       notifyChange();
-    }, [focusEditor, notifyChange]);
+    }, [focusEditor, notifyChange, attachments]);
 
     const onPaste = useCallback((event: ReactClipboardEvent<HTMLDivElement>) => {
       event.preventDefault();
+      const files=Array.from(event.clipboardData?.files??[]);
+      if(files.length&&onFiles){onFiles(files);return}
       const text = event.clipboardData?.getData("text/plain") ?? "";
       if (text) insertText(text);
-    }, [insertText]);
+    }, [insertText,onFiles]);
 
-    return (
+    return <>
       <div
         id="composer-input"
         ref={editorRef}
@@ -298,12 +322,17 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
         }}
         onCompositionStart={() => { composingRef.current = true; }}
         onCompositionEnd={() => { composingRef.current = false; notifyChange(); }}
-        onKeyDown={(event) => { saveSelection(); onKeyDown(event); }}
+        onKeyDown={(event) => { if(event.target!==event.currentTarget)return;saveSelection(); onKeyDown(event); }}
         onKeyUp={saveSelection}
         onMouseUp={saveSelection}
         onClick={onClick}
         onPaste={onPaste}
       />
-    );
+      {view&&<PaperPreview file={view} close={()=>inspect(null)} remove={()=>{
+        inspect(null);
+        Array.from(editorRef.current?.querySelectorAll<HTMLButtonElement>("[data-attach-remove]")??[])
+          .find(button=>button.dataset.attachRemove===view.id)?.click();
+      }}/>}
+    </>;
   },
 );

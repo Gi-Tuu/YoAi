@@ -5,7 +5,7 @@ import {ipc} from "../lib/ipc";
 import {Markdown} from "./Markdown";
 import type {FileEntry} from "../types/ipc";
 
-function Preview({doc,close}:{doc:ReadView;close?:()=>void}){
+export function Preview({doc,close,standalone=true}:{doc:ReadView;close?:()=>void;standalone?:boolean}){
   const [raw,setRaw]=useState(false);
   const [size,scale]=useState(14);
   const [wrap,setWrap]=useState(true);
@@ -40,7 +40,7 @@ function Preview({doc,close}:{doc:ReadView;close?:()=>void}){
     <div className="tool-file-head">
       <span title={doc.path}>{doc.path}{doc.truncated?" · 部分内容":""}</span>
       {(md||lang)&&<button onClick={()=>setRaw(!raw)}>{raw?"预览":"原文"}</button>}
-      {close&&<><button title="独立预览" onClick={()=>showReader(doc)}>↗</button><button title="关闭预览" onClick={close}>×</button></>}
+      {close&&<>{standalone&&<button title="独立预览" onClick={()=>showReader(doc)}>↗</button>}<button title="关闭预览" onClick={close}>×</button></>}
     </div>
     <div className="file-progress" ref={progress}/>
     <div className="file-page" ref={page} data-wrap={wrap} style={{fontSize:size}}>{binary?"二进制文件暂不支持文本预览":!raw&&(md||lang)?

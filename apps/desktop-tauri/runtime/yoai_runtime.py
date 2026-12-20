@@ -2456,6 +2456,8 @@ class Runtime:
                 usage_provider = getattr(agent, "model", None)
                 usage_start = _usage_snapshot(usage_provider)
 
+                kb_before: set[str] | None = None
+
                 async def _consume_impl(text_in: str) -> tuple[int, str, dict[str, Any], int]:
                     """跑一轮对话，返回 (工具收据数, 最终文本, DONE 事件数据, DONE 的 seq)。"""
                     from yoai.security import audit_security
@@ -2463,6 +2465,7 @@ class Runtime:
                     text_out = ""
                     done_data: dict[str, Any] = {}
                     done_seq = self.seq.for_run(task_id, run_id)
+                    nonlocal kb_before
                     async for ev in agent.astream(text_in):
                         name = getattr(ev.type, "value", str(ev.type))
                         data = dict(getattr(ev, "data", {}) or {})
@@ -2470,6 +2473,11 @@ class Runtime:
                         if name == "tool_call":
                             tool_name = str(data.get("tool") or data.get("name")
                                             or data.get("tool_name") or "")
+                            if tool_name == "kb_remember" and kb_before is None:
+                                try:
+                                    kb_before = {e["id"] for e in self.knowledge.list_entries()}
+                                except Exception:
+                                    _log("knowledge baseline unavailable")
                             if tool_name:
                                 self._run_tools.setdefault(run_id, []).append(tool_name)
                                 tool_timing["starts"].setdefault(tool_name, []).append(time.monotonic())
@@ -2589,7 +2597,7 @@ class Runtime:
                                            self.seq.for_run(task_id, run_id),
                                            "done"))
                     await self._capture_knowledge_after_run(
-                        user_input, text, run_session_id, run_id)
+                        user_input, text, run_session_id, run_id, kb_before)
                     await self._push_snapshot()   # 刷新侧栏（记忆/事实/目标）
                     if self.checkpoints is not None:
                         self.checkpoints.remove(run_id)
@@ -3166,9 +3174,15 @@ class Runtime:
         elif typ in ("fs.list", "fs.read"):
             # 右侧「查看文件」面板：只读，路径限制在当前项目根 / 工作区内。
             from yoai.project import ProjectError, resolve_in_project
-            root, label = self._file_root()
             rel = str(cmd.get("path", ""))
             try:
+                if "project_id" in cmd:
+                    project = self.projects.get(str(cmd["project_id"])) if self.projects else None
+                    if project is None:
+                        raise ProjectError("项目不存在或已移除")
+                    root, label = Path(project.path).resolve(), project.name
+                else:
+                    root, label = self._file_root()
                 target = resolve_in_project(root, rel)
                 if typ == "fs.list":
                     if not target.is_dir():
@@ -3181,8 +3195,7 @@ class Runtime:
                          "is_dir": c.is_dir()}
                         for c in children[:500]
                     ]
-                    await self.send(file_tree(root=str(root), label=label,
-                                              path=rel, entries=entries))
+                    reply = file_tree(root=str(root), label=label, path=rel, entries=entries)
                 else:
                     if not target.is_file():
                         raise ProjectError(f"不是文件：{rel}")
@@ -3190,12 +3203,17 @@ class Runtime:
                     with target.open("rb") as handle:
                         raw = handle.read(limit + 1)
                     truncated = len(raw) > limit
-                    await self.send(file_content(
+                    reply = file_content(
                         root=str(root), path=rel,
                         content=raw[:limit].decode("utf-8", errors="replace"),
-                        size=target.stat().st_size, truncated=truncated))
+                        size=target.stat().st_size, truncated=truncated)
             except (ProjectError, OSError) as exc:
-                await self.send(error("file", str(exc)))
+                reply = error("file", str(exc))
+            if "project_id" in cmd:
+                # 独立的回包避免污染当前会话文件树和全局搜索。
+                reply = {"type": "project.file", "v": PROTOCOL_VERSION,
+                         "project_id": cmd["project_id"], "ticket": cmd.get("ticket"), "result": reply}
+            await self.send(reply)
         elif typ in ("attachment.prepare", "attachment.remove"):
             # 附件只登记到本地附件目录，不自动执行、不外传；文本类抽取进任务上下文。
             import shutil
@@ -3722,7 +3740,8 @@ class Runtime:
         await self.send(payload)
 
     async def _capture_knowledge_after_run(self, user_input: str, final_text: str,
-                                          session_id: str = "", run_id: str = "") -> None:
+                                          session_id: str = "", run_id: str = "",
+                                          kb_before: set[str] | None = None) -> None:
         """对话结束后的自动沉淀：明确"记住"直接入库，启发式候选进待确认收件箱。
 
         失败只记日志，不影响对话；定时任务会话与已调用 kb_remember 的轮次跳过。
@@ -3731,8 +3750,6 @@ class Runtime:
         if store is None:
             return
         try:
-            if run_id and "kb_remember" in (getattr(self, "_run_tools", {}) or {}).get(run_id, []):
-                return
             if self.scheduler is not None and self.scheduler.is_session(session_id):
                 return
             scope = "global"
@@ -3741,16 +3758,31 @@ class Runtime:
                 if (sess is not None and getattr(sess, "mode", "chat") == "project"
                         and getattr(sess, "project_id", "")):
                     scope = str(sess.project_id)
+            if run_id and "kb_remember" in (getattr(self, "_run_tools", {}) or {}).get(run_id, []):
+                if kb_before is not None:
+                    fresh = [e for e in store.list_entries(scope=scope)
+                             if e["id"] not in kb_before and e.get("source") == "agent"]
+                    if fresh:
+                        await self.send({"v": PROTOCOL_VERSION, "type": "knowledge.changed",
+                                         "scope": scope, "session_id": session_id, "run_id": run_id,
+                                         "entry_ids": [e["id"] for e in fresh],
+                                         "saved": [e["title"] for e in fresh], "pending": []})
+                return
+            entry_ids = []
             from yoai.knowledge_capture import extract_candidates
             candidates = extract_candidates(user_input, final_text, scope=scope)
             saved: list[str] = []
             pending: list[str] = []
             for cand in candidates[:3]:
                 result = store.capture(cand)
-                if result.get("action") == "saved":
+                action = result.get("action")
+                if action in ("saved", "updated", "merged"):
+                    entry_ids.append(result["entry"].get("id", ""))
                     saved.append(str(result["entry"].get("title", "")))
-                elif result.get("action") == "pending":
-                    pending.append(str(result["candidate"].get("title", "")))
+                elif action == "pending":
+                    update = result.get("candidate", {}).get("title", "")
+                    if update not in pending:
+                        pending.append(str(update))
             if not saved and not pending:
                 return
             parts: list[str] = []
@@ -3760,6 +3792,7 @@ class Runtime:
             if pending:
                 parts.append(f"有 {len(pending)} 条知识候选待确认")
             await self.send({"v": PROTOCOL_VERSION, "type": "knowledge.changed",
+                             "entry_ids": entry_ids, "session_id": session_id, "run_id": run_id,
                              "scope": scope, "saved": saved, "pending": pending,
                              "message": "；".join(parts)})
         except Exception as exc:  # noqa: BLE001
@@ -3779,18 +3812,32 @@ class Runtime:
             if typ == "knowledge.state":
                 await self._push_knowledge_state(scope)
                 return
-            if typ == "knowledge.add":
+            if typ == "knowledge.revise":
+                ack["id"] = store.revise(cmd)
+                ack["message"] = "记忆已更新"
+            elif typ == "knowledge.add":
                 links = cmd.get("links") or []
                 if isinstance(links, str):
                     links = [s.strip() for s in links.replace("，", ",").split(",") if s.strip()]
-                entry = store.add(
+                res = store.merge_or_add(
                     str(cmd.get("title", "")), str(cmd.get("content", "")),
                     kind=str(cmd.get("kind", "note") or "note"),
                     tags=cmd.get("tags", ""), scope=scope or "global",
                     source="user", importance=cmd.get("importance", 3),
-                    pinned=bool(cmd.get("pinned", False)), links=list(links))
+                    pinned=bool(cmd.get("pinned", False)), links=list(links),
+                    reason="手动合并")
+                entry = res["entry"]
                 ack["id"] = entry["id"]
-                ack["message"] = f"已保存「{entry['title']}」"
+                ack["created"] = res.get("action") == "saved"
+                ack["action"] = res.get("action")
+                if res.get("action") == "saved":
+                    ack["message"] = f"已保存「{entry['title']}」"
+                elif res.get("action") == "updated":
+                    ack["message"] = f"已更新已有条目「{entry['title']}」"
+                elif res.get("action") == "merged":
+                    ack["message"] = f"已合并到已有条目「{entry['title']}」"
+                else:
+                    ack["message"] = f"「{entry['title']}」已存在，无需重复保存"
             elif typ == "knowledge.update":
                 eid = str(cmd.get("id", ""))
                 entry = store.update(
@@ -3848,27 +3895,33 @@ class Runtime:
                         if para:
                             chunks.append((_first_line(para.split("\n"))[:60], para))
                 created: list[str] = []
-                existing = {(e.get("title", ""), e.get("content", ""))
-                            for e in store.list_entries(scope=target_scope)}
+                updated: list[str] = []
                 for title, body in [(t, b) for t, b in chunks if t.strip()][:200]:
                     try:
                         clean_title, clean_body = title.strip(), body.strip()
-                        if (clean_title, clean_body) in existing:
-                            continue
-                        entry = store.add(clean_title, clean_body, kind=kind, tags=tags,
-                                          scope=target_scope, source="import",
-                                          importance=cmd.get("importance", 3))
-                        created.append(entry["id"])
-                        existing.add((clean_title, clean_body))
+                        res = store.merge_or_add(
+                            clean_title, clean_body, kind=kind, tags=tags,
+                            scope=target_scope, source="import",
+                            importance=cmd.get("importance", 3), reason="导入合并")
+                        action = res.get("action")
+                        eid = res["entry"]["id"]
+                        if action == "saved":
+                            created.append(eid)
+                        elif action in ("updated", "merged"):
+                            updated.append(eid)
                     except KnowledgeError:
                         continue
-                if not created:
-                    if existing and chunks:
-                        raise KnowledgeError("这些内容已经导入过，没有新增条目")
+                if not created and not updated:
+                    if chunks:
+                        raise KnowledgeError("这些内容已经导入过，没有新增或更新条目")
                     raise KnowledgeError("没有可导入的内容")
                 ack["imported"] = len(created)
-                ack["ids"] = created
-                ack["message"] = f"已导入 {len(created)} 条知识"
+                ack["updated"] = len(updated)
+                ack["ids"] = created + updated
+                message = f"已导入 {len(created)} 条知识"
+                if updated:
+                    message += f"，更新 {len(updated)} 条已有知识"
+                ack["message"] = message
             elif typ == "knowledge.inbox_accept":
                 cid = str(cmd.get("id", ""))
                 res = store.accept_candidate(cid)
@@ -3877,8 +3930,10 @@ class Runtime:
                 entry = res["entry"]
                 ack["id"] = entry["id"]
                 ack["created"] = bool(res.get("created"))
+                ack["updated"] = bool(res.get("updated"))
                 ack["message"] = (f"已保留「{entry['title']}」到知识库" if res.get("created")
-                                  else f"「{entry['title']}」已存在，已合并处理")
+                                  else (f"已更新已有条目「{entry['title']}」" if res.get("updated")
+                                        else f"「{entry['title']}」已存在，已合并处理"))
             elif typ == "knowledge.inbox_dismiss":
                 cid = str(cmd.get("id", ""))
                 if not store.dismiss_candidate(cid):
@@ -3913,12 +3968,18 @@ class Runtime:
                 else:
                     result = store.import_personal_facts(facts, scope=scope or "global")
                     ack["imported"] = result["imported"]
+                    ack["updated"] = result.get("updated", 0)
                     ack["skipped"] = result["skipped"]
                     ack["ids"] = result["ids"]
-                    if result["imported"]:
-                        msg = f"已从个人事实回填 {result['imported']} 条"
+                    if result["imported"] or ack["updated"]:
+                        parts = []
+                        if result["imported"]:
+                            parts.append(f"回填 {result['imported']} 条")
+                        if ack["updated"]:
+                            parts.append(f"更新 {ack['updated']} 条已有事实")
+                        msg = "已从个人事实" + "，".join(parts)
                         if result["skipped"]:
-                            msg += f"（跳过 {result['skipped']} 条已存在/空值）"
+                            msg += f"（跳过 {result['skipped']} 条未变化/空值）"
                     else:
                         msg = f"个人事实已全部在知识库中（跳过 {result['skipped']} 条）"
                     ack["message"] = msg

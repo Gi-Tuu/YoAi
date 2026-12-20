@@ -1,3 +1,8 @@
+import {ChatReview} from "./components/MemoryReview";
+import {correctionIntent} from "./components/memoryMatching";
+import {createPortal as mountReview} from "react-dom";
+import { ProjectSpace } from "./components/ProjectSpace";
+import { PaperGate } from "./components/AttachmentPaper";
 import { ChatAtlas } from "./components/ChatAtlas";
 import { Approval } from "./components/Approval";
 import { Palette, focusMessage, type Action as SearchAction } from "./components/Palette";
@@ -44,6 +49,7 @@ import { InkSun } from "./components/InkSun";
 import { CommsPage } from "./components/CommsPage";
 import { GalaxyPage } from "./components/GalaxyPage";
 import { SchedulerPage } from "./components/SchedulerPage";
+import { useMemoryFlight } from "./components/memoryFlight";
 import { KnowledgePage } from "./components/KnowledgePage";
 import { InterruptedBanner } from "./components/InterruptedBanner";
 import { ModalConfirm, ModalInput } from "./components/Dialog";
@@ -188,7 +194,7 @@ function ChatRun({ assistantIndex,run, revealing, finish, follow, canRegenerate,
     : run.state === "queued" ? "排队中" : run.state;
 
   return (
-    <article className="chat-run" data-history={run.historyIndex==null?undefined:assistantIndex}>
+    <article data-memory-run={run.runId} className="chat-run" data-history={run.historyIndex==null?undefined:assistantIndex}>
       <header className="run-head">
         <span className="who">YoAi</span>
         <span className="state" data-state={hadError && run.state === "done" ? "failed" : run.state}>
@@ -301,6 +307,8 @@ export default function App() {
   const [revealId, setRevealId] = useState("");
   const [motion,setMotion] = useState(() => localStorage.getItem("yoai-chat-motion") !== "off");
   useEffect(()=>{document.documentElement.dataset.taskMotion=String(motion)},[motion]);
+  const [fixing,setFixing]=useState("");
+  const bypassFix=useRef("");
   const [input, setInput] = useState("");
   const [pending, setPending] = useState<QueuedMessage[]>(() => loadPendingQueue());
   const [queueSlot,setQueueSlot] = useState<HTMLDivElement|null>(null);
@@ -309,6 +317,26 @@ export default function App() {
   const [editingQueuedId, setEditingQueuedId] = useState<string | null>(null);
   const [editingQueuedText, setEditingQueuedText] = useState("");
   const [fileTransfers,transfer]=useState(0);
+  const [readingFile,reading]=useState("");
+  const [fileHover,hoverFile]=useState(false);
+  const attachmentTail=useRef(Promise.resolve());
+  const enqueueFiles=useCallback((files:{name:string;load:()=>Promise<void>}[])=>{
+    if(!files.length)return Promise.resolve();
+    transfer(n=>n+1);
+    const batch=attachmentTail.current.then(async()=>{
+      const failed:string[]=[];
+      for(const [i,file] of files.entries()){
+        reading("正在添加 "+(i+1)+"/"+files.length+" · "+file.name);
+        try{await file.load()}catch(e){failed.push(file.name+" · "+String(e))}
+      }
+      if(failed.length)setErr("添加失败："+failed.join("；"));
+    }).finally(()=>{reading("");transfer(n=>n-1)});
+    attachmentTail.current=batch;
+    return batch;
+  },[]);
+  const addFiles=useCallback((files:File[])=>enqueueFiles(files.map(file=>({
+    name:file.name,load:()=>ipc.dropAttachment(file)
+  }))),[enqueueFiles]);
   const attachmentsRef = useRef<AttachmentInfo[]>([]);
   const [composerDropActive, setComposerDropActive] = useState(false);
   const [ready, setReady] = useState(false);
@@ -323,6 +351,7 @@ export default function App() {
   const [floating, setFloating] = useState(false);
   const savedWindow = useRef<Awaited<ReturnType<typeof shrinkWindow>> | null>(null);
   const changingWindow = useRef(false);
+  const [space,setSpace]=useState("");
   const [page, setPage] = useState<PageId>("chat");
   const [panelCovered, setPanelCovered] = useState(false);   // 对话被放大的工作面板盖住
   const [archiveTarget,setArchiveTarget]=useState<string>();
@@ -335,6 +364,7 @@ export default function App() {
   },[]);
   useEffect(()=>{localStorage.setItem(pinKey,JSON.stringify(pins))},[pins]);
   const [snap, setSnap] = useState<SnapshotMsg | null>(null);
+  useEffect(()=>{setFixing("");bypassFix.current=""},[snap?.current_id]);
   const recovery = useRef<{id:string; resend?:string} | null>(null);
   const [link, setLink] = useState<"waiting"|"queued"|"joined"|"failed"|null>(null);
   useEffect(() => {
@@ -524,7 +554,7 @@ export default function App() {
       if (m.type === "error" && (m.stage === "startup" || (m.stage === "protocol" && !m.run_id))) setErr(m.message);
       if (m.type === "attachment.ready") {
         attachmentsRef.current = [...attachmentsRef.current, m.attachment];
-        if (miniActiveRef.current) {
+        if (miniActiveRef.current || !composerRef.current) {
           setInput((prev) => {
             const sep = prev && !/\s$/.test(prev) ? " " : "";
             return `${prev}${sep}[附件：${m.attachment.name}]`;
@@ -672,8 +702,16 @@ export default function App() {
   const send = useCallback(() => {
     const text = input.trim();
     if (!text || !ready || fileTransfers) return;
+    if(!floating&&page==="chat"&&!attachmentsRef.current.length&&correctionIntent(text)&&bypassFix.current!==text){
+      setFixing(text);return;
+    }
+    bypassFix.current="";
     // 斜杠指令走纯文本通道：不拼附件块，runtime 直接执行
     const slash = text.startsWith("/");
+    if(slash&&attachmentsRef.current.length){
+      setToast("指令不能携带附件，请改为普通任务或移除附件。");
+      return;
+    }
     const attachmentBlock = slash ? "" : attachmentsRef.current.map((a) =>
       `[附件：${a.name}]\n${a.content.trim() || "(二进制附件，已登记到本地，内容未抽取)"}`
     ).join("\n\n");
@@ -692,7 +730,7 @@ export default function App() {
     composerRef.current?.clear();
     attachmentsRef.current = [];
     setInput("");
-  }, [input, ready, working, busy, startTurn, pending.length, motion,fileTransfers]);
+  }, [input, ready, working, busy, startTurn, pending.length, motion,fileTransfers,floating,page]);
 
   const dispatchQueued = useCallback((item:QueuedMessage, interrupt=false) => {
     const row = document.querySelector<HTMLElement>(`[data-queue-id="${item.id}"]`);
@@ -755,9 +793,12 @@ export default function App() {
   }, []);
 
   const onComposerDragOver = useCallback((e: ReactDragEvent<HTMLDivElement>) => {
-    if (!hasDroppableText(e.dataTransfer)&&!Array.from(e.dataTransfer.types).includes(fileMime)) return;
+    const types=Array.from(e.dataTransfer.types);
+    const fileDrag=types.includes("Files")||types.includes(fileMime);
+    if(!fileDrag&&!hasDroppableText(e.dataTransfer))return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
+    hoverFile(fileDrag);
     setComposerDropActive(true);
   }, []);
 
@@ -767,23 +808,27 @@ export default function App() {
   }, []);
 
   const onComposerDrop = useCallback((e: ReactDragEvent<HTMLDivElement>) => {
-    if (!hasDroppableText(e.dataTransfer)&&!Array.from(e.dataTransfer.types).includes(fileMime)) return;
+    const types=Array.from(e.dataTransfer.types);
+    const fileDrag=types.includes("Files")||types.includes(fileMime);
+    if(!fileDrag&&!hasDroppableText(e.dataTransfer))return;
     e.preventDefault();
     setComposerDropActive(false);
+    const files=Array.from(e.dataTransfer.files??[]);
+    if(files.length){void addFiles(files);return}
     const token=e.dataTransfer.getData(fileMime);
     if(token){
       const file=takeWorkFile(token);
       if(file){
-        transfer(n=>n+1);
-        void ipc.prepareAttachment(file.path,file.root).catch(e=>setErr(String(e))).finally(()=>transfer(n=>n-1));
+        void enqueueFiles([{name:file.path,load:()=>ipc.prepareAttachment(file.path,file.root)}]);
       }
       else setErr("文件拖动已失效，请重新拖入。");
       return;
     }
+    if(fileDrag){setErr("未能读取文件，请拖入单个或多个文件。");return}
     const dropped = readDroppedText(e.dataTransfer);
     if (!dropped.trim()) return;
     insertComposerText(dropped);
-  }, [insertComposerText]);
+  }, [insertComposerText,addFiles,enqueueFiles]);
 
   const recover = useCallback((item: InterruptedTurn | CheckpointItem) => {
     if (!ready || recovery.current || item.session_id !== snap?.current_id) return;
@@ -880,11 +925,11 @@ export default function App() {
         filters: [{ name: "常用文件", extensions: ["txt", "md", "py", "js", "ts", "json", "csv", "html", "css", "yml", "yaml", "toml", "log", "pdf", "png", "jpg", "jpeg", "gif"] }],
       });
       const paths = Array.isArray(picked) ? picked : picked ? [picked] : [];
-      for (const path of paths) {
-        if (typeof path === "string") await ipc.prepareAttachment(path);
-      }
+      await enqueueFiles(paths.filter((path):path is string=>typeof path==="string").map(path=>({
+        name:path.split(/[\\/]/).pop()||path,load:()=>ipc.prepareAttachment(path)
+      })));
     } catch (e) { setErr(`添加附件失败：${String(e)}`); }
-  }, []);
+  }, [enqueueFiles]);
 
   const startEdit = useCallback((index: number, initial: string) => {
     setDialog({ kind: "edit", index, initial });
@@ -947,6 +992,11 @@ export default function App() {
   const lastUser = [...history].reverse().find(row => row.role === "user");
   const lastAssistantIdx = history.reduce((acc, row, i) => (row.role === "assistant" ? i : acc), -1);
   const sessions = snap?.sessions ?? [];
+  useMemoryFlight(snap?.current_id,theme==="dark",motion && page==="chat" && !floating && !settingsOpen);
+  const project=snap?.projects?.find(p=>p.id===space);
+  useEffect(()=>{
+    if(page==="project"&&snap?.projects&&!project)setPage("chat");
+  },[page,project,snap?.projects]);
   const projectName = (id?: string) => snap?.projects?.find(p => p.id === id)?.name;
 
   const navigate = (next: PageId, source?: HTMLElement) => {
@@ -1140,7 +1190,10 @@ export default function App() {
         <div className="rail-scroll">
           <div id="rail-list" className="rail-viewport" ref={railScrollRef}>
           <div className="toc-body">
-          <ProjectPanel onSearch={()=>find(true)} projects={snap?.projects??[]} sessions={sessions}
+          <ProjectPanel space={page==="project"?space:undefined} onSpace={(id,source)=>{
+            if(page==="project"&&id!==space)pulse("project",source);
+            setSpace(id);navigate("project",source);
+          }} onSearch={()=>find(true)} projects={snap?.projects??[]} sessions={sessions}
             currentSessionId={snap?.current_id??""} ready={ready} busy={busy}
             onError={setErr} onNew={(source,request)=>enterSession("new",source,request)}
             onPick={enterSession} sessionLabel={sessionLabel}
@@ -1282,6 +1335,13 @@ export default function App() {
                 </div>
               )}
               {toasts}
+              {fixing&&mountReview(<ChatReview text={fixing} project={sessions.find(s=>s.id===snap?.current_id)?.project_id}
+                dark={theme==="dark"} motion={motion} close={()=>{
+                  bypassFix.current=fixing;setFixing("");setToast("内容已保留，再次发送将作为普通对话。")
+                }} done={()=>{
+                  if(input.trim()===fixing){composerRef.current?.clear();setInput("")}
+                  setFixing("");setToast("已纠正记忆，未向模型发送。")
+                }}/>,document.body)}
               <div className={`composer${composerDropActive ? " drop-target" : ""}`}
                    onDragOver={onComposerDragOver}
                    onDragLeave={onComposerDragLeave}
@@ -1299,7 +1359,8 @@ export default function App() {
                   </div>
                   <div className="queue-slot" ref={setQueueSlot} />
                 </div>
-                {composerDropActive && (
+                <PaperGate drag={composerDropActive&&fileHover} reading={readingFile}/>
+                {composerDropActive && !fileHover && (
                   <div className="composer-drop-hint" role="status">松开放入输入框</div>
                 )}
                 <div className="composer-field">
@@ -1387,7 +1448,7 @@ export default function App() {
                       ))}
                     </div>
                   )}
-                  <ComposerEditor ref={composerRef} attachments={attachmentsRef.current}
+                  <ComposerEditor onFiles={addFiles} ref={composerRef} attachments={attachmentsRef.current}
                                   empty={!input}
                                   text={input}
                                   placeholder="输入任务或/指令"
@@ -1440,8 +1501,12 @@ export default function App() {
           </DeliveryContext.Provider>
         )}
 
+        {page==="project"&&project&&<ProjectSpace key={project.id} project={project} sessions={sessions}
+          dark={theme==="dark"} motion={motion} busy={busy||!ready} current={snap?.current_id}
+          enter={enterSession} create={source=>enterSession("new",source,()=>ipc.newSessionInProject(project.id))}
+          edit={(kind,s)=>setDialog(kind==="rename"?{kind,sessionId:s.id,initial:s.name}:{kind,sessionId:s.id,name:s.name})}/>}
         {page === "comms" && <CommsPage />}
-        {page === "knowledge" && <KnowledgePage />}
+        {page === "knowledge" && <KnowledgePage dark={theme==="dark"} motion={motion} sessions={sessions} openSession={sid=>enterSession(sid)} />}
         {page === "galaxy" && <GalaxyPage target={archiveTarget} onLocated={()=>setArchiveTarget(undefined)} dark={theme==="dark"} weak={navFlags.weak} />}
         {page === "schedule" && (
           <SchedulerPage onOpenSession={sid => enterSession(sid)} />

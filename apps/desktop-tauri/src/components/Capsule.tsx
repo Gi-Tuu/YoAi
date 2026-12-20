@@ -145,7 +145,7 @@ export function Capsule(p:Props){
         </div>
       </header>
       <div className="sat-compose" hidden={shape!=="panel"}>
-        <ComposerEditor ref={p.editor} text={p.input} attachments={p.attachments} empty={!p.input}
+        <ComposerEditor onFiles={files=>void drop(files)} ref={p.editor} text={p.input} attachments={p.attachments} empty={!p.input}
           placeholder="想让我做什么？" onChange={p.change}
           onKeyDown={e=>{
             if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();submit()}

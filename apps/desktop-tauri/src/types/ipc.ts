@@ -773,7 +773,11 @@ export interface ScheduleRunsMsg extends BaseMsg {
 // ---- 项目记忆 / 个人知识库 ----
 export type KnowledgeKind = "note" | "fact" | "decision" | "convention" | "goal" | "file" | "insight";
 
+export interface KnowledgeVersion {
+  id:string;reason:string;at:string;ids:string[];items:KnowledgeEntry[];
+}
 export interface KnowledgeEntry {
+  stamp?:string; paused?:boolean; origins?:string[]; distinct?:string[];
   id: string;
   title: string;
   content: string;
@@ -841,6 +845,7 @@ export interface KnowledgeStateMsg extends BaseMsg {
   scope: string;
   projects: { id: string; name: string }[];
   entries: KnowledgeEntry[];
+  versions?:KnowledgeVersion[];
   edges: KnowledgeEdge[];
   candidates?: KnowledgeCandidate[];
   graph: KnowledgeGraph;
@@ -851,6 +856,9 @@ export interface KnowledgeStateMsg extends BaseMsg {
 
 export interface KnowledgeChangedMsg extends BaseMsg {
   type: "knowledge.changed";
+  entry_ids?: string[];
+  session_id?: string;
+  run_id?: string;
   scope?: string;
   saved?: string[];
   pending?: string[];
@@ -1377,6 +1385,7 @@ export type RuntimeMsg =
   | SearchResults
   | ReadyMsg | StatusMsg | EventMsg | FinalMsg | EvidenceRecordedMsg | ApprovalRequestMsg | ErrorMsg
   | SnapshotMsg | ChatStateMsg | ChatMsgMsg | ChatMsgUpdatedMsg | ChatAckMsg | ArchiveStateMsg | PermissionStateMsg
+  | (BaseMsg & { type:"project.file";project_id:string;ticket:string;result:FileTreeMsg|FileContentMsg|ErrorMsg })
   | FileChangedMsg | BrowserOpenedMsg | FileTreeMsg | FileContentMsg
   | AttachmentReadyMsg | MessageUpdatedMsg | ShareExportedMsg | FeedbackRecordedMsg
   | BoundaryStateMsg | RsiTriggeredMsg | RsiValidatedMsg | RsiPromotedMsg
@@ -1437,6 +1446,7 @@ export type Command =
   | { v: 1; type: "session.new_in_project"; project_id: string; name?: string }
   | { v: 1; type: "browser.open"; url: string }
   | { v: 1; type: "file.revert"; session_id: string; change_id: string }
+  | { v:1; type:"fs.list"|"fs.read"; project_id:string; ticket:string; path:string }
   | { v: 1; type: "fs.list"; path: string }
   | { v: 1; type: "fs.read"; path: string }
   | { v: 1; type: "attachment.prepare"; name:string; payload:string; ticket:string }
@@ -1498,6 +1508,8 @@ export type Command =
   | { v: 1; type: "schedule.run_now"; job_id: string }
   | { v: 1; type: "schedule.cancel"; job_id: string }
   | { v: 1; type: "schedule.runs"; job_id?: string; limit?: number }
+  | {v:1;type:"knowledge.revise";scope:string;ids:string[];stamps:Record<string,string>;action:string;
+      reason?:string;version?:string;content?:string;title?:string;conditions?:Record<string,string>}
   | { v: 1; type: "knowledge.state"; scope?: string }
   | { v: 1; type: "knowledge.add"; title: string; content: string; kind?: string; tags?: string;
       scope?: string; importance?: number; pinned?: boolean; links?: string[] }

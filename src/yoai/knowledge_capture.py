@@ -38,6 +38,22 @@ _REFERENCE_RE = re.compile(
 )
 _QUOTES = " \t\r\n\"'“”‘’「」『』《》【】`"
 _LIST_PREFIX_RE = re.compile(r"^\s*(?:[-*•·]|\d+[.、)]|[（(]\d+[)）])\s*")
+_CHAT_FILLER_RE = re.compile(
+    r"^(?:(?:那|嗯|行|好|对)[，,。！!\s:：]+|"
+    r"(?:好的|好吧|行吧|嗯嗯|OK|ok|明白|明白了|收到)[，,。！!\s:：]+|"
+    r"(?:那|嗯|行|好)(?=[以从每我决禁]))")
+_QUESTION_NOISE_RE = re.compile(
+    r"[？?]|(?:吗|呢|么)\s*$|怎么|如何|为什么|为何|是否|能不能|可不可以|有没有|要不要|"
+    r"请问|哪个|哪些|多少", re.IGNORECASE)
+_TEMPORARY_NOISE_RE = re.compile(
+    r"今天|今晚|这次|本次|刚才|暂时|临时|先不|先这样|试试|随便|也许|可能|大概|"
+    r"比如|例如|如果|假如|假设|听说|据说", re.IGNORECASE)
+_REPORTED_NOISE_RE = re.compile(
+    r"^(?:你|他|她|别人|有人|网上)(?:刚才|之前)?(?:说|提到|认为|建议)|"
+    r"^(?:比如|例如|举个例子)")
+_EMPTY_COMMIT_RE = re.compile(
+    r"^(?:以后再说|以后再看|以后再聊|改天再说|之后再说|下次再说|以后别这样|"
+    r"不要再这样|算了|随便|都行)$")
 
 _STRONG_RULE_RE = re.compile(
     r"以后(?:都|统一|全部|一律|任何|所有)|之后都|今后都|从今天起|从今往后|"
@@ -246,9 +262,13 @@ def extract_candidates(user_text: str, assistant_text: str = "", *,
     candidates: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     for seg in _segments(text):
+        seg = _CHAT_FILLER_RE.sub("", seg).strip()
         if len(seg) < 6 or len(seg) > 320:
             continue
         if _EXPLICIT_RE.search(seg):
+            continue
+        if (_QUESTION_NOISE_RE.search(seg) or _TEMPORARY_NOISE_RE.search(seg)
+                or _REPORTED_NOISE_RE.search(seg) or _EMPTY_COMMIT_RE.match(seg)):
             continue
         marker: tuple[str, str, float] | None = None
         if _STRONG_RULE_RE.search(seg):

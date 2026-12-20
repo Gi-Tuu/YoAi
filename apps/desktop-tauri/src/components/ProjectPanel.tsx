@@ -32,6 +32,8 @@ function Icon({name}:{name:string}){
 interface Props {
   projects: ProjectInfo[]; sessions: SessionInfo[]; currentSessionId: string;
   ready:boolean;busy:boolean;onError:(message:string)=>void;
+  space?:string;
+  onSpace?:(id:string,source:HTMLElement)=>void;
   onSearch?:()=>void;
   onNew?:(source:HTMLElement,request:()=>Promise<void>)=>void;
   onPick?:(id:string,source:HTMLElement)=>void;
@@ -176,7 +178,7 @@ function readFavorites():string[]{
   }catch{return []}
 }
 
-export function ProjectPanel({projects,sessions,currentSessionId,ready,busy,onError,onSearch,onNew,onPick,onEdit,sessionLabel,children}:Props&{children?:ReactNode}){
+export function ProjectPanel({space,onSpace,projects,sessions,currentSessionId,ready,busy,onError,onSearch,onNew,onPick,onEdit,sessionLabel,children}:Props&{children?:ReactNode}){
   const [query,setQuery]=useState("");
   const [search,setSearch]=useState(false);
   const [favorites,setFavorites]=useState(readFavorites);
@@ -226,7 +228,7 @@ export function ProjectPanel({projects,sessions,currentSessionId,ready,busy,onEr
   }
   function row(s:SessionInfo,nested=false){
     const parent=known.get(s.project_id??"");
-    const activeRow=s.id===currentSessionId;
+    const activeRow=!space&&s.id===currentSessionId;
     return <li key={s.id} className="rail-row" {...drag("s:"+s.id,pinned.has("s:"+s.id)||(ready&&!busy))}>
       <button className="rail-pick" title={(parent?parent.name+" / ":"")+(sessionLabel?.(s)??s.name)}
         aria-current={activeRow?"true":undefined} disabled={busy&&!activeRow} onClick={e=>onPick?.(s.id,e.currentTarget)}>
@@ -264,9 +266,13 @@ export function ProjectPanel({projects,sessions,currentSessionId,ready,busy,onEr
     const opened=!!key||(expanded[p.id]??(active?.id===p.id));
     const folder=<section key={"p:"+p.id} aria-label={p.name} className="rail-folder">
       <div className="rail-row" {...drag("p:"+p.id,pinned.has("p:"+p.id))}>
+        {onSpace?<><button data-memory-project={p.id} className="space-folder" aria-label={(opened?"收起":"展开")+p.name+"会话"} aria-expanded={opened}
+          onClick={()=>setExpanded(old=>({...old,[p.id]:!opened}))}><Icon name={opened?"open":"folder"}/></button>
+          <button className="rail-pick space-name" aria-current={space===p.id?"page":undefined} title={p.path}
+            onClick={e=>onSpace(p.id,e.currentTarget)}><span>{p.name}</span></button></>:
         <button className="rail-pick" title={p.path} aria-expanded={opened} onClick={()=>setExpanded(old=>({...old,[p.id]:!opened}))}>
           <Icon name={opened?"open":"folder"}/><span>{p.name}</span>
-        </button>
+        </button>}
         <Menu label={"项目操作 "+p.name}>
           <button disabled={!ready||busy} onClick={e=>create(e.currentTarget,()=>ipc.newSessionInProject(p.id))}>新建项目会话</button>
           {pin("p:"+p.id)}

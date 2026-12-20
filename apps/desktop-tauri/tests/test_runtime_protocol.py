@@ -265,3 +265,92 @@ async def test_approval_matching_and_receipts(tmp_path, monkeypatch):
     assert await asyncio.wait_for(second, 1) is False
     assert (await message())["data"]["allow"] is False
     assert not rt.pending_approvals
+
+
+@pytest.mark.asyncio
+async def test_space_file_scope_isolated(tmp_path):
+    from yoai_runtime import Runtime
+    a, b = tmp_path / "first", tmp_path / "other"
+    a.mkdir()
+    b.mkdir()
+    (a / "memo.txt").write_text("A", encoding="utf-8")
+    (b / "memo.txt").write_text("B", encoding="utf-8")
+    replies = []
+
+    async def send(msg):
+        replies.append(msg)
+
+    host = SimpleNamespace(projects={"a": SimpleNamespace(path=str(a), name="A")},
+                           _file_root=lambda: (b, "B"), send=send)
+    cmd = dict(type="fs.read", ticket="one", project_id="a", path="memo.txt")
+    await Runtime.handle(host, cmd)
+    assert replies[-1]["type"] == "project.file" and replies[-1]["ticket"] == "one"
+    assert replies[-1]["result"]["content"] == "A"
+    await Runtime.handle(host, dict(cmd, type="fs.list", path=""))
+    assert replies[-1]["result"]["entries"][0]["name"] == "memo.txt"
+    for invalid in (dict(cmd, path="../other/memo.txt"), dict(cmd, project_id="missing")):
+        await Runtime.handle(host, invalid)
+        assert replies[-1]["result"]["type"] == "error"
+    await Runtime.handle(host, dict(type="fs.read", path="memo.txt"))
+    assert replies[-1]["type"] == "file.content" and replies[-1]["content"] == "B"
+
+
+@pytest.mark.asyncio
+async def test_memory_receipt_only_new_project_entries(tmp_path):
+    from yoai_runtime import Runtime
+    from yoai.knowledge import KnowledgeStore
+    store = KnowledgeStore(tmp_path / "knowledge")
+    replies = []
+
+    async def send(msg):
+        replies.append(msg)
+
+    host = SimpleNamespace(knowledge=store, scheduler=None, send=send,
+                           sessions={"s": SimpleNamespace(mode="project", project_id="p1")},
+                           _run_tools={})
+    capture = Runtime._capture_knowledge_after_run
+    for _ in range(2):
+        await capture(host, "记住：项目采用本地存储。", "", "s", "auto")
+    assert len(replies) == 1
+    assert replies[0]["session_id"] == "s" and replies[0]["run_id"] == "auto"
+    assert store.get(replies[0]["entry_ids"][0])["scope"] == "p1"
+    before = {e["id"] for e in store.list_entries()}
+    host._run_tools["tool"] = ["kb_remember"]
+    store.add("其他项目", "其他项目的决定", source="agent", scope="p2")
+    store.add("个人", "个人设置", source="agent", scope="global")
+    await capture(host, "", "", "s", "tool", before)
+    assert len(replies) == 1
+    item = store.add("发布", "只发稳定版", source="agent", scope="p1")
+    await capture(host, "", "", "s", "tool", before)
+    assert replies[-1]["entry_ids"] == [item["id"]]
+    assert replies[-1]["scope"] == "p1"
+
+
+@pytest.mark.asyncio
+async def test_memory_tool_receipt_in_stream(tmp_path, monkeypatch):
+    import asyncio
+    import yoai_runtime as yr
+    from yoai.knowledge import KnowledgeStore
+    monkeypatch.setenv("YOAI_DATA_DIR", str(tmp_path))
+    rt = yr.Runtime()
+    rt.knowledge = KnowledgeStore(tmp_path / "knowledge")
+    messages = []
+
+    async def send(msg):
+        messages.append(msg)
+
+    class Agent:
+        async def astream(self, task):
+            yield SimpleNamespace(type="tool_call", data={"tool": "kb_remember"})
+            rt.knowledge.add("项目约定", "使用测试数据", source="agent")
+            yield SimpleNamespace(type="tool_result", data={"tool": "kb_remember", "ok": True})
+            yield SimpleNamespace(type="done", data={"final_text": "ok"})
+
+    rt.agent = Agent()
+    rt.send = send
+    rt._ensure_agent = lambda: None
+    await rt.start_task("task", "run", "记录项目约定")
+    await asyncio.wait_for(asyncio.gather(*rt.tasks.values()), 3)
+    assert not [m for m in messages if m["type"] == "error"]
+    changed = [m for m in messages if m["type"] == "knowledge.changed"]
+    assert len(changed) == 1 and changed[0]["saved"] == ["项目约定"]

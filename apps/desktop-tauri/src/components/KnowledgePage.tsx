@@ -1,4 +1,6 @@
-/** 项目记忆 / 个人知识库：深色关系图谱 + 条目检视/编辑/导入。 */
+import {MemoryReview,type Review} from "./MemoryReview";
+import {createPortal} from "react-dom";
+import {originOf} from "./memoryFlight";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ipc } from "../lib/ipc";
 import type {
@@ -196,7 +198,16 @@ function ImportModal({
   );
 }
 
-export function KnowledgePage() {
+const modes=["图谱","列表","时间线"];
+export function KnowledgePage({dark=false,motion=true,sessions=[],openSession}:{
+  dark?:boolean;motion?:boolean;sessions?:{id:string;name:string}[];openSession?:(id:string)=>void
+}={}) {
+  const [review,reviewing]=useState<Review|null>(null);
+  const [mode,changeMode]=useState(()=>{
+    try{return modes.find(v=>v===localStorage.getItem("yoai-kb-view"))??modes[0]}catch{return modes[0]}
+  });
+  const [leaving,setLeaving]=useState<Record<string,string>>({});
+  const graphMode=mode==="图谱";
   const [scope, setScope] = useState("");
   const [data, setData] = useState<KnowledgeStateMsg | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -214,20 +225,31 @@ export function KnowledgePage() {
   const [focusRequest, setFocusRequest] = useState<{ id: string; nonce: number } | null>(null);
   const [linkTarget, setLinkTarget] = useState("");
   const [linkRelation, setLinkRelation] = useState("related");
+  const refreshScope=useRef(false);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
 
   useEffect(() => {
     const off = ipc.onMessage((msg) => {
       if (msg.type === "error" && msg.stage === "knowledge") {
+        setLeaving({});
         setNotice({ ok: false, text: msg.message });
       } else if (msg.type === "knowledge.state") {
+        if(msg.scope!==scopeRef.current&&!msg.error){
+          if(refreshScope.current)void ipc.getKnowledgeState(scopeRef.current);
+          refreshScope.current=false;
+          return;
+        }
+        refreshScope.current=false;
+        setLeaving({});
         setData(msg);
         if (msg.error) setNotice({ ok: false, text: msg.error });
         else if (typeof msg.imported === "number" && msg.imported > 0) {
           setNotice({ ok: true, text: `已导入 ${msg.imported} 条知识` });
         }
       } else if (msg.type === "knowledge.ack") {
+        refreshScope.current=msg.ok;
+        if(!msg.ok)setLeaving({});
         if (msg.message) setNotice({ ok: msg.ok, text: msg.message });
         if (msg.ok && msg.command === "knowledge.add" && msg.id) {
           setSelectedId(msg.id);
@@ -274,11 +296,22 @@ export function KnowledgePage() {
   }, [projects]);
 
   async function acceptCandidate(c: KnowledgeCandidate) {
-    await ipc.acceptKnowledgeCandidate(c.id, scopeRef.current);
+    await depart(c,true);
   }
 
   async function dismissCandidate(c: KnowledgeCandidate) {
-    await ipc.dismissKnowledgeCandidate(c.id, scopeRef.current);
+    await depart(c,false);
+  }
+
+  async function depart(c:KnowledgeCandidate,keep:boolean){
+    const target=scopeRef.current;
+    setLeaving(prev=>({...prev,[c.id]:keep?"keep":"discard"}));
+    if(motion&&window.matchMedia&&!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)
+      await new Promise(resolve=>setTimeout(resolve,340));
+    try{
+      if(keep)await ipc.acceptKnowledgeCandidate(c.id,target);
+      else await ipc.dismissKnowledgeCandidate(c.id,target);
+    }catch(error){setLeaving({});setNotice({ok:false,text:String(error)})}
   }
 
   const allTags = useMemo(() => {
@@ -304,6 +337,11 @@ export function KnowledgePage() {
   }, [filtered, q, kindFilter, tagFilter]);
 
   const selectedEntry = selectedId ? entries.find((e) => e.id === selectedId) ?? null : null;
+  const origin=selectedEntry?originOf(selectedEntry.id):null;
+  const session=sessions.find(s=>s.id===origin);
+  const byTime=mode==="时间线";
+  const ordered=byTime?[...filtered].sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at)):filtered;
+  const day=(e:KnowledgeEntry)=>e.created_at?new Date(e.created_at).toLocaleDateString("zh-CN",{year:"numeric",month:"long",day:"numeric"}):"日期未知";
   const selectedNode = selectedId ? graph.nodes.find((n) => n.id === selectedId) ?? null : null;
   const selectedTag = selectedNode?.kind === "tag" ? selectedNode.tags[0] ?? null : null;
   const selectedTagEntries = selectedTag
@@ -316,6 +354,7 @@ export function KnowledgePage() {
 
   function switchScope(next: string) {
     if (next === scope) return;
+    scopeRef.current=next;
     setScope(next);
     setSelectedId(null);
     setTagFilter("");
@@ -361,12 +400,12 @@ export function KnowledgePage() {
   ];
 
   return (
-    <div className="kb-page">
+    <div className="kb-page" data-night={dark} data-motion={motion} data-view={mode}>
       <header className="kb-head">
         <div className="kb-title">
-          <span className="kb-eyebrow">KNOWLEDGE GRAPH</span>
+          <span className="kb-eyebrow">{dark?"记忆星海":"水墨古树"}</span>
           <h2>项目记忆</h2>
-          <p>沉淀决策、约定与资料；模型每次对话按需检索，关系随标签与提及自动生长。</p>
+
         </div>
         <div className="kb-head-actions">
           <div className="kb-search">
@@ -382,6 +421,7 @@ export function KnowledgePage() {
             <button type="button" className="kb-ghost" title="把个人档案里的事实回填为知识条目（可重复执行，按标题去重）"
               onClick={() => { void ipc.backfillPersonalFacts("global"); }}>回填个人事实</button>
           )}
+          <button type="button" className="kb-ghost" disabled={!data} onClick={()=>reviewing({kind:"待整理",items:[]})}>待整理</button>
           {candidates.length > 0 && (
             <button type="button" className="kb-inbox-pill" aria-label={`待确认候选 ${candidates.length} 条`}
               onClick={() => setModal({ kind: "inbox" })}>
@@ -403,17 +443,25 @@ export function KnowledgePage() {
           ))}
         </div>
         <div className="kb-stats" aria-label="知识库统计">
-          <span><b>{stats.entries}</b> 条目</span>
+          <span><b>{scope?entries.length:stats.entries}</b> 条目</span>
           <span><b>{stats.edges}</b> 关系</span>
           <span><b>{stats.tags}</b> 标签</span>
           {candidates.length > 0 && <span><b>{candidates.length}</b> 待确认</span>}
         </div>
       </div>
 
-      <div className="kb-body">
+      <div className="kb-view-tabs" role="group" aria-label="记忆视图">
+        {modes.map(v=><button key={v} type="button" aria-pressed={mode===v} onClick={()=>{
+          changeMode(v);if(selectedTag)setSelectedId(null);
+          try{localStorage.setItem("yoai-kb-view",v)}catch{/* use in-memory choice */}
+        }}>{v}</button>)}
+        {entries.length>=400&&<small>仅显示置顶及最近更新的 400 条</small>}
+      </div>
+      <div className="kb-body" data-detail={!!selectedEntry}>
+        {graphMode&&<>
         <section className="kb-graph-panel" aria-label="关系图谱">
           <div className="kb-graph-aura" aria-hidden="true" />
-          <KnowledgeGraphCanvas
+          <KnowledgeGraphCanvas dark={dark} motion={motion}
             graph={graph}
             selectedId={selectedId}
             highlightIds={highlightIds}
@@ -423,8 +471,8 @@ export function KnowledgePage() {
           {graph.truncated && (
             <div className="kb-graph-note">节点较多，仅展示最近 {graph.nodes.filter((n) => n.kind === "entry").length} 个条目</div>
           )}
-          <div className="kb-graph-hint">拖拽节点重排 · 滚轮缩放 · 点击空白取消选择</div>
-        </section>
+          <div className="kb-graph-hint">拖动探索 · 滚轮缩放 · 双击复位</div>
+        </section></>}
 
         <aside className="kb-side" aria-label="知识详情">
           {selectedTag ? (
@@ -472,9 +520,18 @@ export function KnowledgePage() {
                 </div>
               )}
               <div className="kb-meta-line">
-                更新于 {fmtDate(selectedEntry.updated_at)} · 来源 {selectedEntry.source || "manual"}
+                收录于 {fmtDate(selectedEntry.created_at)} · 更新于 {fmtDate(selectedEntry.updated_at)}<br/>
+                来源 · {({manual:"手动录入",agent:"智能体保存",auto:"对话收录",import:"导入资料"} as Record<string,string>)[selectedEntry.source]||selectedEntry.source||"未记录"}
+                {session&&openSession?<button className="kb-origin" onClick={()=>openSession(session.id)}>回到会话 · {session.name} ↗</button>:<span> · 无可用会话链接</span>}
               </div>
+              {selectedEntry.paused&&<p className="kb-muted">存在冲突 · 已暂停用于回答</p>}
+              {selectedEntry.origins?.map(id=>{
+                const source=sessions.find(s=>s.id===originOf(id));
+                return id!==selectedEntry.id&&source&&openSession?<button key={id} className="kb-origin" onClick={()=>openSession(source.id)}>合并来源 · {source.name} ↗</button>:null;
+              })}
               <div className="kb-detail-actions">
+                <button type="button" onClick={()=>reviewing({kind:"纠正",items:[selectedEntry]})}>纠正</button>
+                <button type="button" onClick={()=>reviewing({kind:"历史",items:[selectedEntry]})}>历史</button>
                 <button type="button" onClick={() => setModal({ kind: "entry", entry: selectedEntry })}>编辑</button>
                 <button type="button" onClick={() => {
                   void ipc.updateKnowledge({ id: selectedEntry.id, pinned: !selectedEntry.pinned });
@@ -519,7 +576,8 @@ export function KnowledgePage() {
                 </div>
               </section>
             </div>
-          ) : (
+          ) : null}
+          {(!graphMode||(!selectedEntry&&!selectedTag))&&(
             <div className="kb-browse">
               <div className="kb-browse-head">
                 <h3>知识条目 <small>{filtered.length}{filtered.length !== entries.length ? ` / ${entries.length}` : ""}</small></h3>
@@ -565,13 +623,14 @@ export function KnowledgePage() {
                 </div>
               ) : (
                 <ul className="kb-entry-list">
-                  {filtered.map((e) => (
+                  {ordered.map((e,i) => (
                     <li key={e.id}>
+                      {byTime&&(!i||day(e)!==day(ordered[i-1]!))&&<h4>{day(e)}</h4>}
                       <button type="button" className={selectedId === e.id ? "active" : ""}
                         onClick={() => selectEntry(e.id, true)}>
                         <span className="kb-entry-row">
                           <span className={`kb-kind-dot k-${e.kind}`} />
-                          <strong>{e.title}</strong>
+                          <strong>{e.title}</strong>{e.paused&&<small>已暂停</small>}
                           {e.pinned && <span className="kb-mini-pin" title="置顶">◆</span>}
                         </span>
                         {e.content && <span className="kb-entry-snippet">{e.content.replace(/\s+/g, " ").slice(0, 74)}</span>}
@@ -579,7 +638,7 @@ export function KnowledgePage() {
                           <span>{KIND_LABEL[e.kind]}</span>
                           {scope === "" && <span>{scopeName.get(e.scope) ?? "项目"}</span>}
                           {e.tags.slice(0, 3).map((t) => <span key={t} className="kb-mini-tag">#{t}</span>)}
-                          <em>{fmtDate(e.updated_at)}</em>
+                          <em>{fmtDate(byTime?e.created_at:e.updated_at)}</em>
                         </span>
                       </button>
                     </li>
@@ -591,10 +650,14 @@ export function KnowledgePage() {
         </aside>
       </div>
 
-      <footer className="kb-foot">
-        <span className="kb-foot-dot" /> 智能档下读取类工具（kb_search / kb_get）自动放行；明确的“记住”会自动入库，启发式候选先进入待确认。
-      </footer>
 
+
+      {review&&data&&createPortal(<MemoryReview data={data} initial={review} dark={dark} motion={motion}
+        close={()=>reviewing(null)} openSession={sid=>{
+          if(sessions.some(s=>s.id===sid))openSession?.(sid);else setNotice({ok:false,text:"来源会话已不存在"})
+        }}
+        inbox={()=>{reviewing(null);setModal({kind:"inbox"})}}
+        done={id=>{reviewing(null);selectEntry(id,true)}}/>,document.body)}
       {notice && (
         <div className={`kb-notice ${notice.ok ? "ok" : "err"}`} role="status">{notice.text}</div>
       )}
@@ -621,11 +684,11 @@ export function KnowledgePage() {
             </header>
             <div className="kb-modal-body">
               <p className="kb-import-hint">
-                对话里检测到的约定 / 决策会先放在这里；点保留后才会进入知识图谱并注入后续对话上下文。
+                这里汇集所有项目和个人候选。保留后才会写入对应范围，全部保留将处理下方所有候选。
               </p>
               <ul className="kb-inbox-list">
                 {candidates.map((c) => (
-                  <li key={c.id} className="kb-inbox-item">
+                  <li key={c.id} className="kb-inbox-item" data-exit={leaving[c.id]}>
                     <div className="kb-inbox-head">
                       <span className={`kb-kind k-${c.kind}`}>{KIND_LABEL[c.kind] ?? c.kind}</span>
                       <strong>{c.title}</strong>
@@ -638,9 +701,9 @@ export function KnowledgePage() {
                       {c.source && <span>{c.source}</span>}
                     </div>
                     <div className="kb-inbox-actions">
-                      <button type="button" className="kb-ghost" aria-label={`丢弃 ${c.title}`}
+                      <button type="button" className="kb-ghost" disabled={Object.keys(leaving).length>0} aria-label={`丢弃 ${c.title}`}
                         onClick={() => { void dismissCandidate(c); }}>丢弃</button>
-                      <button type="button" className="kb-primary" aria-label={`保留 ${c.title}`}
+                      <button type="button" className="kb-primary" disabled={Object.keys(leaving).length>0} aria-label={`保留 ${c.title}`}
                         onClick={() => { void acceptCandidate(c); }}>保留</button>
                     </div>
                   </li>
@@ -649,7 +712,7 @@ export function KnowledgePage() {
             </div>
             <footer className="kb-modal-foot">
               <button type="button" onClick={() => setModal(null)}>关闭</button>
-              <button type="button" className="kb-primary" disabled={candidates.length === 0}
+              <button type="button" className="kb-primary" disabled={candidates.length === 0||Object.keys(leaving).length>0}
                 onClick={() => { void ipc.acceptAllKnowledgeCandidates(""); }}>
                 全部保留（{candidates.length}）
               </button>
@@ -668,7 +731,7 @@ export function KnowledgePage() {
               <button type="button" className="kb-icon-btn" aria-label="关闭" onClick={() => setModal(null)}>×</button>
             </header>
             <div className="kb-modal-body">
-              <p className="kb-delete-text">「{modal.entry.title}」及其所有关系会被永久删除，无法恢复。</p>
+              <p className="kb-delete-text">「{modal.entry.title}」及其关联和相关版本历史会被永久删除，无法恢复。</p>
             </div>
             <footer className="kb-modal-foot">
               <button type="button" onClick={() => setModal(null)}>取消</button>

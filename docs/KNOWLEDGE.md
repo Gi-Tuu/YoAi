@@ -10,7 +10,7 @@
 
 - **项目记忆**：每个项目（`ProjectStore` 的 project id）一份独立作用域；**个人知识库**：`global` 作用域。
 - **可沉淀**：用户可在「记忆」页手动新建 / 编辑 / 导入 Markdown；模型通过 `kb_*` 工具保存决策、约定、事实、资料。
-- **可检索**：标题 / 内容 / 标签加权检索 + 自动相关上下文注入 + 项目会话自动带上全局知识。
+- **可检索**：自然语言查询清洗（停用词/口语）+ 中文二元/三元组与英文词 + 轻量领域同义词扩展 + 文档频次（IDF）加权 + 标题/标签/正文/精确短语加权排序；返回 `score`、`matched_terms`、`snippet`。自动注入优先用检索命中，只补充置顶/高重要度背景并做近重复折叠，减少无关条目稀释。`knowledge_context=False` 或 `YOAI_KNOWLEDGE=0` 关闭。
 - **可关联**：显式关系（`kb_link` / UI 添加）、正文标题互相提及自动 `mentions`、标签在图谱投影为 `#tag` 枢纽节点。
 - **零外部依赖 / 不绑定其他项目**：独立 JSON 存储，不复用 Graphiti 等外部项目代码，不引入图数据库或额外服务。
 - **与 Core Memory 解耦**：`PersonalContext` / `TemporalMemory` 继续负责个人事实与时间事件；知识库是独立的长期条目层，避免污染既有记忆门控语义。
@@ -48,7 +48,7 @@
 }
 ```
 
-- 候选收件箱（`candidates`）最多保留 100 条，按 `created_at` 保留最新；旧版 `graph.json` 缺少该字段时自动按空列表加载。
+- 候选收件箱（`candidates`）最多保留 100 条；超限时按 `(confidence, created_at)` 保留更高置信度/更新的候选。同主题/近似候选会原地更新并累计 `duplicate_count`，不重复打扰；旧版 `graph.json` 缺少该字段时自动按空列表加载。
 
 - 原子写（临时文件 + `fsync` + `os.replace`），线程锁保护；损坏文件备份为 `graph.json.corrupt` 后从空库恢复。
 - 条目上限 2000；超出返回可读错误。每对节点只保留一条边；显式 `link` 会更新关系类型，自动提及不会覆盖显式关系。
@@ -67,7 +67,7 @@
 | `kb_link(source_id, target_id, relation)` | 写入 | 建立/更新显式关系 |
 | `kb_delete(entry_id)` | 写入 | 删除条目及其关系 |
 
-- **自动注入**：`YoAiAgent.astream(task)` 调 `KnowledgeStore.context_block(scope, task, max_chars)`，把检索命中 + 置顶/高重要度条目拼成前缀（默认 1400 字，`YOAI_KNOWLEDGE_CONTEXT_CHARS` 可调），再附 `【当前请求】`。`knowledge_context=False` 或 `YOAI_KNOWLEDGE=0` 关闭。
+- **自动注入**：`YoAiAgent.astream(task)` 调 `KnowledgeStore.context_block(scope, task, max_chars)`，把检索命中（最多 5 条）+ 置顶/高重要度补充条目（查询命中时最多 6 条，无查询时最多 7 条）拼成前缀（默认 1400 字，`YOAI_KNOWLEDGE_CONTEXT_CHARS` 可调），再附 `【当前请求】`。
 - **会话作用域**：聊天/IM/定时会话为 `global`；项目会话由 `kwargs_for_session` 传 `knowledge_scope=proj.id`，自动检索时带全局知识。
 - **子代理**：`SUBAGENT_EXCLUDED_TOOLS` 排除 `kb_remember/kb_update/kb_link/kb_delete`，保留 `kb_search/kb_get` 只读知识，避免子代理写入归属不清。
 - **权限**：
@@ -80,13 +80,15 @@
 - 提取器 `src/yoai/knowledge_capture.py` 为确定性启发式（零模型调用、可测试）：
   - **明确“记住”**（`记住：…` / `帮我记一下…` / `remember …`）→ 高置信度（0.95），`auto=True`，直接写入当前会话作用域（项目会话为 project id，其余 `global`）。
   - **指代上一轮**（“记住刚才的结论 / 记住这个”）→ 从本轮助手最终回复截取摘要，`auto=False` 进待确认（`source=assistant-summary`，0.62）。
-  - **规则启发式**（`以后都用 / 以后统一 / 统一用 / 约定： / 决定 / 改为 / 采用 / 我习惯…`）→ 进待确认（`source=rule-heuristic`，0.64–0.78）；问句、闲聊、slash 命令、普通任务不产生候选。
+  - **规则启发式**（`以后都用 / 以后统一 / 统一用 / 约定： / 决定 / 改为 / 采用 / 我习惯…`）→ 进待确认（`source=rule-heuristic`，0.64–0.78）；问句、条件/举例、转述（“你刚才说… / 听说…”）、临时决定、口语填充词、闲聊、slash 命令、普通任务不产生候选。
 - 写入统一走 `KnowledgeStore.capture(candidate)`：
-  - 与已有条目重复 → `duplicate`；与待确认候选重复 → `duplicate_candidate`；
+  - 与已有条目精确/近似重复（归一化相等或相似度阈值）→ `duplicate`，显式记住可补充已有条目（`updated`）；同标题但内容明显不同的显式记住 → 直接更新已有条目并记录历史版本；
+  - 与待确认候选同主题/近似 → 原地更新候选（`pending` + `updated=True`）或 `duplicate_candidate`；低置信度（< 0.55）启发式候选直接 `ignored`；
+  - 启发式检测到与已有条目冲突 → 进入收件箱并在 `reason` / `conflict_with` 标明；
   - `auto=True` → `saved` 直接入条目（decision/convention 默认重要度 4，其余 3）；
-  - `auto=False` → `pending` 进入收件箱。
-- 待确认处理：`accept_candidate(id)`（接受时再次查重，已存在则合并 `created=False`）、`dismiss_candidate(id)`、`accept_all_candidates(scope=None)`；接受后的条目保留候选原 `source` 便于审计。
-- **个人事实回填**：`import_personal_facts(facts, scope="global")` 把 `PersonalContext` 键值事实转为 `kind=fact`、`source=personal-facts`、标签 `个人事实` 的条目，按同范围归一化标题幂等跳过；空值/空键计入 `skipped`，非字符串值 JSON 序列化。
+  - 手动新增/模型 `kb_remember`/导入统一走 `merge_or_add`：重复合并标签/重要度/来源，同标题冲突按新内容更新并保留历史。
+- 待确认处理：`accept_candidate(id)`（接受时再次查重：重复则合并标签，同标题冲突则更新并留历史；`created=False`）、`dismiss_candidate(id)`、`accept_all_candidates(scope=None)`；接受后的条目保留候选原 `source` 便于审计。
+- **个人事实回填**：`import_personal_facts(facts, scope="global")` 把 `PersonalContext` 键值事实转为 `kind=fact`、`source=personal-facts`、标签 `个人事实` 的条目；同范围归一化标题幂等跳过未变化值，值变化时更新由本模块管理的条目（`updated`），手动维护的同名条目不被覆盖；空值/空键计入 `skipped`，非字符串值 JSON 序列化。
 - **runtime 接线**：正常对话结束发送 `status done` 后调用 `_capture_knowledge_after_run()`；跳过定时任务会话、跳过本轮已调用 `kb_remember` 的回合；有自动写入或新候选时推送 `knowledge.changed {scope, saved, pending, message}`。失败只记日志，不影响对话。
 - `snapshot(scope)` 增加 `candidates`（全部待确认，按时间倒序）与 `stats.candidates`。
 
@@ -95,16 +97,16 @@
 | 命令 | 行为 |
 |---|---|
 | `knowledge.state {scope?}` | 推 `knowledge.state`：`scope/projects/entries/edges/graph/stats` |
-| `knowledge.add {title, content, kind?, tags?, scope?, importance?, pinned?, links?}` | 新增 → `knowledge.ack` + 推送最新 state |
+| `knowledge.add {title, content, kind?, tags?, scope?, importance?, pinned?, links?}` | 新增/去重合并/同标题冲突更新 → `knowledge.ack`（含 `created/action`）+ 推送最新 state |
 | `knowledge.update {id, …}` | 修改任意字段（含 `pinned`）→ ack + state |
 | `knowledge.delete {id}` | 删除条目及关系 → ack + state |
 | `knowledge.link {source, target, relation?}` | 显式关联 → ack + state |
 | `knowledge.unlink {edge_id? | source+target}` | 删除关系 → ack + state |
-| `knowledge.import {text, scope?, tags?, kind?}` | Markdown `#` 标题拆条，否则按空行分段，最多 200 条 → ack(`imported`) + state |
-| `knowledge.inbox_accept {id, scope?}` | 保留候选为条目（重复则合并）→ ack(`created`) + state |
+| `knowledge.import {text, scope?, tags?, kind?}` | Markdown `#` 标题拆条，否则按空行分段，最多 200 条；重复跳过、同标题变更合并更新 → ack(`imported/updated`) + state |
+| `knowledge.inbox_accept {id, scope?}` | 保留候选为条目（重复则合并/冲突更新）→ ack(`created/updated`) + state |
 | `knowledge.inbox_dismiss {id, scope?}` | 丢弃候选 → ack + state |
 | `knowledge.inbox_accept_all {scope?}` | 批量保留（`scope=""` 全部）→ ack(`accepted/created/merged`) + state |
-| `knowledge.backfill_facts {scope?}` | 读取 `PersonalContext` 回填个人事实到知识库 → ack(`imported/skipped`) + state |
+| `knowledge.backfill_facts {scope?}` | 读取 `PersonalContext` 回填个人事实到知识库 → ack(`imported/updated/skipped`) + state |
 | `knowledge.changed {scope, saved[], pending[], message}` | 后端主动推送（对话自动沉淀后），前端提示并刷新当前范围 |
 
 - 错误通过统一 `error` 消息返回（`source="knowledge"`），页面用 toast 展示；非法 scope/标签/标题由 `KnowledgeError` 拦截。

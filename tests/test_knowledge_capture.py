@@ -84,6 +84,70 @@ def test_split_title_content_variants():
     assert title2 == "以后都用 pnpm" and body2 == "以后都用 pnpm"
 
 
+def test_candidate_noise_controls_and_pending_merge(tmp_path):
+    # 口语问句、条件句、转述、临时决定不进入待确认收件箱
+    assert extract_candidates("如果以后都用 pnpm 就好了") == []
+    assert extract_candidates("听说以后统一用 pnpm") == []
+    assert extract_candidates("你刚才说以后都用 pnpm") == []
+    assert extract_candidates("以后都用 pnpm 吗") == []
+    assert extract_candidates("今天先临时用 npm") == []
+    # 口语填充前缀可剥离，正常约定仍可识别
+    filled = extract_candidates("那以后统一用 pnpm 吧")
+    assert len(filled) == 1 and filled[0]["content"].startswith("以后统一用 pnpm")
+
+    store = make_store(tmp_path)
+    r1 = store.capture({
+        "title": "包管理器约定", "content": "以后都用 pnpm", "kind": "convention",
+        "tags": ["约定"], "scope": "global", "source": "rule-heuristic",
+        "reason": "检测到约定", "confidence": 0.78, "auto": False,
+    })
+    assert r1["action"] == "pending"
+    cid = r1["candidate"]["id"]
+    # 同主题候选更新原候选而不是再堆一条
+    r2 = store.capture({
+        "title": "包管理器约定", "content": "以后都用 pnpm 管理依赖", "kind": "convention",
+        "tags": ["约定", "前端"], "scope": "global", "source": "rule-heuristic",
+        "reason": "检测到约定", "confidence": 0.8, "auto": False,
+    })
+    assert r2["action"] == "pending" and r2["updated"] is True
+    assert r2["candidate"]["id"] == cid and "管理依赖" in r2["candidate"]["content"]
+    assert len(store.list_candidates()) == 1
+    dup = store.capture({
+        "title": "包管理器约定", "content": "以后都用 pnpm 管理依赖", "kind": "convention",
+        "tags": ["约定"], "scope": "global", "source": "rule-heuristic",
+        "reason": "检测到约定", "confidence": 0.78, "auto": False,
+    })
+    assert dup["action"] == "duplicate_candidate" and len(store.list_candidates()) == 1
+    low = store.capture({
+        "title": "噪声候选", "content": "也许以后用 npm", "kind": "convention",
+        "scope": "global", "source": "rule-heuristic", "reason": "低置信度",
+        "confidence": 0.3, "auto": False,
+    })
+    assert low["action"] == "ignored" and len(store.list_candidates()) == 1
+
+    # 同标题不同内容且与已有条目冲突 → 待确认候选带上冲突标记
+    existing = store.add("发布约定", "发布前必须同步随包副本", kind="convention")
+    conflict = store.capture({
+        "title": "发布约定", "content": "先发公告，再观察一小时", "kind": "convention",
+        "scope": "global", "source": "rule-heuristic", "reason": "检测到约定",
+        "confidence": 0.78, "auto": False,
+    })
+    assert conflict["action"] == "pending" and conflict.get("conflict") is True
+    assert conflict["candidate"]["conflict_with"] == existing["id"]
+    assert "冲突" in conflict["candidate"]["reason"]
+
+    # 显式记住同标题冲突内容 → 直接更新已有条目并保留历史
+    updated = store.capture({
+        "title": "发布约定", "content": "先发公告，再观察一小时", "kind": "convention",
+        "scope": "global", "source": "auto-explicit", "reason": "用户明确要求记住",
+        "confidence": 0.95, "auto": True,
+    })
+    assert updated["action"] == "updated"
+    assert store.get(existing["id"])["content"] == "先发公告，再观察一小时"
+    assert len([e for e in store.list_entries() if e["title"] == "发布约定"]) == 1
+    assert store.snapshot()["versions"]
+
+
 # ---------------- 收件箱存储 ----------------
 
 def make_store(tmp_path: Path) -> KnowledgeStore:

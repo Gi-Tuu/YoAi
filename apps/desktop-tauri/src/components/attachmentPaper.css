@@ -1,0 +1,66 @@
+/* 卡片随正文排版，拖入图层不拦截指针。 */
+.composer-editor .inline-attachment {
+  border-radius:4px 11px 5px 5px;max-width:min(94%,315px);padding:2px 4px 2px 2px;
+  margin:3px 3px;gap:3px;background:var(--bg);box-shadow:0 3px 7px #22251812,0 1px 1px #2225180d;
+  transition:box-shadow .22s,border-color .22s;
+}
+.composer-editor .inline-attachment:is(:hover,:focus-within){
+  border-color:var(--accent);box-shadow:0 4px 11px #22120720;
+}
+.composer-editor .paper-open {
+  display:inline-flex;flex:1;gap:6px;align-items:center;min-width:0;
+  padding:3px 4px;border:0;border-radius:4px;background:none;color:var(--ink);font:inherit;cursor:pointer;
+}
+.composer-editor .paper-open small {font:11px/1.4 var(--mono);color:var(--dim);flex:none}
+.composer-editor [data-partial=true] .paper-open small {color:var(--accent)}
+.composer-editor .inline-attachment-remove {width:21px;height:21px}
+.composer-editor .inline-attachment-icon {color:#3b655c}
+[data-theme=dark] .composer-editor .inline-attachment {border-radius:9px;background:linear-gradient(120deg,#e9975816,transparent),var(--bg);box-shadow:0 3px 10px #0004}
+[data-theme=dark] .inline-attachment-icon {color:#ffc78a;filter:drop-shadow(0 0 3px #ffaa6555)}
+.paper-gate {
+  position:absolute;z-index:6;pointer-events:none;display:flex;justify-content:center;align-items:center;
+  gap:10px;inset:3px;border-radius:inherit;color:var(--ink);font-size:var(--fs-note);
+  background:color-mix(in srgb,var(--surface) 94%,transparent);
+}
+.paper-gate[data-drag=false] {inset:auto 12px 3px auto;max-width:85%;padding:2px 9px;border:1px solid var(--rule);font-size:var(--fs-cap);box-shadow:0 3px 12px #0001}
+.paper-gate span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.paper-gate>div {position:relative;width:36px;height:30px;flex:none}
+.paper-gate i,.paper-flake {
+  position:absolute;width:15px;height:20px;border:1px solid #739084;border-radius:2px;
+  background:linear-gradient(#94aaa1,#94aaa1) 50% 37%/65% 1px no-repeat,
+    linear-gradient(#94aaa1,#94aaa1) 50% 60%/55% 1px no-repeat,#faf8ee;
+  box-shadow:0 2px 3px #14292522;
+}
+.paper-gate i {top:5px;left:10px}
+.paper-gate i:first-child {translate:-7px 2px;rotate:-20deg;animation-delay:-.48s}
+.paper-gate i:nth-child(2) {translate:7px 1px;rotate:20deg;animation-delay:-.23s}
+.paper-gate i:nth-child(n+4){display:none}
+.paper-flake {position:fixed;z-index:2147483601;pointer-events:none;width:10px;height:14px}
+[data-theme=dark] :is(.paper-gate i,.paper-flake) {
+  display:block;width:8px;height:10px;background:linear-gradient(45deg,#b6734d,#ffe4af);
+  border:0;box-shadow:0 0 8px #ffd59b88;clip-path:polygon(0 0,100% 20%,68% 100%,0 80%);
+}
+[data-theme=dark] .paper-gate i:nth-child(3){translate:0 12px;rotate:32deg}
+[data-theme=dark] .paper-gate i:nth-child(n+4){width:3px;height:3px;translate:14px 16px}
+[data-theme=dark] .paper-gate i:nth-child(5){translate:-8px 16px;animation-delay:-.55s}
+[data-theme=dark] .paper-gate i:nth-child(6){translate:16px -2px;animation-delay:-.35s}
+[data-theme=dark] .paper-gate i:nth-child(7){translate:0 -3px;animation-delay:-.7s}
+.paper-preview {padding:0;width:min(570px,93vw);max-height:92vh;color:var(--ink);background:var(--surface);
+  border:1px solid var(--rule);border-radius:18px;box-shadow:0 15px 62px #0003;overflow:auto}
+.paper-preview::backdrop {background:#100e094c;backdrop-filter:blur(3px)}
+.paper-preview section {padding:clamp(10px,3vh,22px);display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+.paper-preview .paper-meta,.paper-preview .paper-buttons {display:flex;align-items:center;justify-content:space-between;gap:10px}
+.paper-meta strong,.paper-preview p {overflow-wrap:anywhere;user-select:text}
+.paper-preview small {display:block;font-size:var(--fs-cap);color:var(--weak)}
+.paper-preview pre {margin:0;padding:16px;border:1px solid var(--rule);border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;
+  max-height:52vh;overflow:auto;background:var(--bg);user-select:text;font:13px/1.7 var(--mono)}
+.paper-preview button {border-radius:9px}
+.paper-buttons button:last-child {background:var(--ink);color:var(--bg)}
+@media(prefers-reduced-motion:no-preference){
+  :root:not([data-task-motion=false]) .paper-gate i {animation-name:paper-lift;animation-duration:1.3s;animation-timing-function:ease-in-out;animation-iteration-count:infinite;animation-direction:alternate}
+  :root:not([data-task-motion=false]) .paper-preview[open] {animation:paper-unfold .3s ease-out}
+  :root[data-theme=dark]:not([data-task-motion=false]) .paper-gate i {animation-name:paper-drift}
+}
+@keyframes paper-lift {to{transform:translateY(-4px) rotate(7deg)}}
+@keyframes paper-drift {from{opacity:.5}to{opacity:1;transform:translate(3px,-4px) rotate(75deg)}}
+@keyframes paper-unfold {from{opacity:0;transform:perspective(650px) translateY(18px) rotateX(-13deg) scale(.95)}}

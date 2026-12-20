@@ -1,6 +1,6 @@
 import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { render } from "@testing-library/react";
+import { render,fireEvent,screen } from "@testing-library/react";
 import { ComposerEditor, type ComposerEditorHandle } from "../src/components/ComposerEditor";
 import type { AttachmentInfo } from "../src/types/ipc";
 
@@ -66,4 +66,25 @@ describe("ComposerEditor 内联附件", () => {
       ["a2"],
     );
   });
+});
+it("预览只展示提取结果，移除后保留草稿",()=>{
+  const file={...att("one","note.txt"),content:"<b>正文</b>",truncated:true};
+  const change=vi.fn();
+  render(<ComposerEditor empty={false} placeholder="输入任务" text="请阅读[附件：note.txt]"
+    attachments={[file]} onChange={change} onKeyDown={()=>{}}/>);
+  fireEvent.click(screen.getByLabelText("预览附件 note.txt"));
+  expect(screen.getByText("<b>正文</b>").tagName).toBe("PRE");
+  expect(screen.getByText(/文件较长/)).toBeTruthy();
+  fireEvent.click(screen.getByText("移除附件"));
+  expect(change).toHaveBeenLastCalledWith("请阅读",[]);
+  expect(screen.queryByLabelText("附件预览")).toBeNull();
+});
+
+it("粘贴文件只触发附件读取，不把文件路径混入正文",()=>{
+  const files=vi.fn(),change=vi.fn();
+  render(<ComposerEditor empty placeholder="输入任务" onFiles={files} onChange={change} onKeyDown={()=>{}}/>);
+  const file=new File(["demo"],"test.txt");
+  fireEvent.paste(screen.getByRole("textbox"),{clipboardData:{files:[file],getData:()=>"test.txt"}});
+  expect(files).toHaveBeenCalledWith([file]);
+  expect(change).not.toHaveBeenCalled();
 });
