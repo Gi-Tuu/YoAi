@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yoai"
-version = "0.2.16"
+version = "0.2.17"
 description = "YoAi - Personal Agent built on YAI Agent Core"
 requires-python = ">=3.11"
 # YAI Agent Core 内核不随本包分发（见 README）；Pillow 用于电脑操作的屏幕截取。
