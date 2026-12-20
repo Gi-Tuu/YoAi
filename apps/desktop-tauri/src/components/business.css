@@ -378,6 +378,17 @@
 .biz-check small { color: var(--weak); font-size: 11px; }
 .biz-form-error { padding: 8px 10px; border-left: 3px solid var(--bad); background: color-mix(in srgb, var(--bad) 8%, var(--bg)); color: var(--bad); font-size: var(--fs-note); }
 
+/* 触发方式配置 */
+.biz-trigger { border: 1px solid var(--rule); background: var(--surface); padding: var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-2); }
+.biz-trigger-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--sp-3); }
+.biz-trigger-row > label:first-child { flex: 1 1 220px; }
+.biz-trigger-enabled { padding-bottom: 8px; }
+.biz-trigger-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: var(--sp-2) var(--sp-3); }
+.biz-week { display: flex; flex-wrap: wrap; gap: 6px; }
+.biz-week button { min-width: 32px; padding: 5px 8px; border: 1px solid var(--rule); background: transparent; color: var(--dim); font-size: var(--fs-note); cursor: pointer; }
+.biz-week button.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--ink); }
+.biz-trigger-note { padding: 7px 10px; border-left: 3px solid var(--warn, var(--accent)); background: color-mix(in srgb, var(--accent) 7%, var(--bg)); font-size: var(--fs-note); color: var(--dim); }
+
 /* 响应式 */
 @media (max-width: 1600px) {
   .biz-layout { display: block; overflow-y: auto; }

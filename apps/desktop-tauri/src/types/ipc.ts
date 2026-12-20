@@ -786,6 +786,38 @@ export interface ScheduleRunsMsg extends BaseMsg {
 }
 
 // ---- 业务任务中心 ----
+export type BusinessTriggerKind = "manual" | "schedule" | "event";
+export type BusinessTriggerEvent =
+  | "app_started" | "goal_created" | "goal_status_changed" | "goal_stale"
+  | "business_task_completed" | "business_task_failed"
+  | "business_task_waiting_approval" | "im_message";
+
+export interface BusinessTrigger {
+  kind: BusinessTriggerKind;
+  enabled?: boolean;
+  schedule?: {
+    kind: Exclude<ScheduleTriggerKind, "event">;
+    at?: string;
+    every_s?: number;
+    time?: string;
+    weekdays?: number[];
+    expr?: string;
+    tz?: string;
+  };
+  misfire?: "run_once" | "skip";
+  schedule_text?: string;
+  event?: BusinessTriggerEvent;
+  event_text?: string;
+  params?: Record<string, string | number | boolean>;
+  next_fire_at?: string;
+  last_fired_at?: string;
+  last_result?: string;
+  last_error?: string;
+  last_skip_at?: string;
+  last_skip_reason?: string;
+  last_source?: string;
+}
+
 export type BusinessTaskStatus =
   | "draft" | "queued" | "running" | "waiting_approval" | "completed" | "failed" | "cancelled";
 export type BusinessStepStatus =
@@ -871,7 +903,8 @@ export interface BusinessTaskSummary {
   artifact_count: number;
   notify_targets: string[];
   notify_on: BusinessNotifyOn[];
-  trigger: { kind: string; [key: string]: unknown };
+  trigger: BusinessTrigger;
+  trigger_text?: string;
   created_at: string;
   updated_at: string;
   started_at: string;
@@ -921,7 +954,7 @@ export interface BusinessTaskDraft {
   notify_targets?: string[];
   notify_on?: BusinessNotifyOn[];
   notify_files?: boolean;
-  trigger?: { kind: string; [key: string]: unknown };
+  trigger?: BusinessTrigger;
 }
 
 export interface BusinessStateMsg extends BaseMsg {
@@ -1712,6 +1745,7 @@ export type Command =
   | { v: 1; type: "business.approve"; task_id: string; step_id?: string; approved: boolean; note?: string }
   | { v: 1; type: "business.push"; task_id: string; targets?: string[] }
   | { v: 1; type: "business.open_artifact"; task_id: string; path: string }
+  | { v: 1; type: "business.trigger_toggle"; task_id: string; enabled: boolean }
   | {v:1;type:"knowledge.revise";scope:string;ids:string[];stamps:Record<string,string>;action:string;
       facts?:Record<string,string>;reason?:string;version?:string;content?:string;title?:string;conditions?:Record<string,string>}
   | { v: 1; type: "knowledge.state"; scope?: string }

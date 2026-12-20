@@ -287,11 +287,8 @@ class BusinessTask:
             raise BusinessError(f"未知推送时机：{bad[0]}")
         self.notify_on = [m for m in NOTIFY_ON_VALUES if m in modes]
         self.notify_files = bool(self.notify_files)
-        trigger = self.trigger if isinstance(self.trigger, dict) else {"kind": "manual"}
-        kind = str(trigger.get("kind") or "manual")
-        if kind not in TRIGGER_KINDS:
-            raise BusinessError(f"未知触发方式：{kind}")
-        self.trigger = {**trigger, "kind": kind}
+        from yoai.business.triggers import clean_trigger
+        self.trigger = clean_trigger(self.trigger)
         self.last_error = str(self.last_error or "")[:500]
         self.reason_code = str(self.reason_code or "")[:80]
         self.knowledge_id = str(self.knowledge_id or "")[:64]
@@ -336,6 +333,13 @@ class BusinessTask:
     def touch(self) -> None:
         self.updated_at = now_iso()
 
+    def trigger_text(self) -> str:
+        try:
+            from yoai.business.triggers import describe_trigger
+            return describe_trigger(self.trigger)
+        except Exception:  # noqa: BLE001
+            return "手动 / 智能体调用"
+
     def summary_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
@@ -355,6 +359,7 @@ class BusinessTask:
             "notify_targets": list(self.notify_targets),
             "notify_on": list(self.notify_on),
             "trigger": dict(self.trigger),
+            "trigger_text": self.trigger_text(),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "started_at": self.started_at,
@@ -404,6 +409,7 @@ def summary_from_dict(raw: dict[str, Any]) -> dict[str, Any]:
         "notify_targets": list(raw.get("notify_targets") or []),
         "notify_on": list(raw.get("notify_on") or []),
         "trigger": raw.get("trigger") if isinstance(raw.get("trigger"), dict) else {"kind": "manual"},
+        "trigger_text": str(raw.get("trigger_text") or ""),
         "created_at": str(raw.get("created_at") or ""),
         "updated_at": str(raw.get("updated_at") or ""),
         "started_at": str(raw.get("started_at") or ""),

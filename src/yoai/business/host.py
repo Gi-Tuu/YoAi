@@ -21,6 +21,7 @@ import sys
 import uuid
 from collections import deque
 from contextlib import suppress
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -41,6 +42,12 @@ from yoai.business.models import (
     summary_from_dict,
 )
 from yoai.business.store import BusinessStore
+from yoai.business.triggers import (
+    _RUNTIME_KEYS,
+    event_matches,
+    next_after_fire,
+    prepare_schedule_trigger,
+)
 from yoai.business.templates import (
     build_task_from_template, get_template, template_list, validate_template_inputs,
 )
@@ -165,6 +172,8 @@ class BusinessHost:
         file_change_store: Callable[[], Any] | Any | None = None,
         log: Callable[[str], None] | None = None,
         fresh_context: bool = True,
+        tick_s: float = 30.0,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.root = Path(data_dir) / "business"
         self.store = BusinessStore(self.root)
@@ -182,17 +191,22 @@ class BusinessHost:
         self._file_change_store = file_change_store
         self._log = log or logging.getLogger("yoai.business").info
         self.fresh_context = bool(fresh_context)
+        self.tick_s = max(0.0, float(tick_s))
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
         self.channel = channel_factory(self._request_host)
         self._gate: UnattendedGate | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._active_run: dict[str, Any] | None = None
         self._push_tasks: set[asyncio.Task[Any]] = set()
-        self._queue: deque[tuple[str, bool, str]] = deque()
+        self._queue: deque[tuple[str, bool, str, int]] = deque()
+        self._active_chain_depth = 0
         self._worker_task: asyncio.Task[Any] | None = None
         self._current_job: asyncio.Task[Any] | None = None
         self._current_task_id = ""
         self._cancel_ids: set[str] = set()
         self._shutting_down = False
+        self._trigger_task: asyncio.Task[Any] | None = None
+        self._remove_goal_listener: Callable[[], None] | None = None
         self.started = False
         self.session_id = self._ensure_session()
 
@@ -353,10 +367,47 @@ class BusinessHost:
                 self.store.save(task)
             except Exception as exc:  # noqa: BLE001
                 self._log(f"business recovery failed: {exc}")
+        # 定时 trigger 首次启动补算下次时间；已有 next_fire_at 的保留，交给 tick 按冻结/补跑策略处理
+        now = self._now()
+        for task in self.store.list():
+            trig = task.trigger
+            if not isinstance(trig, dict) or trig.get("kind") != "schedule":
+                continue
+            if not trig.get("next_fire_at") and not trig.get("last_fired_at"):
+                try:
+                    task.trigger = prepare_schedule_trigger(trig, now=now)
+                    self.store.save(task)
+                except Exception as exc:  # noqa: BLE001
+                    task.trigger = {**trig, "next_fire_at": "", "last_result": "error",
+                                    "last_error": str(exc)[:200]}
+                    self.store.save(task)
+        self._remove_goal_listener = None
+        try:
+            from yoai.goals import add_goal_listener
+            self._remove_goal_listener = add_goal_listener(self._on_goal_event)
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"business goal listener unavailable: {exc}")
         await self.push_state()
+        if self.tick_s > 0:
+            self._trigger_task = asyncio.create_task(self._trigger_loop(), name="yoai-business-triggers")
+        try:
+            await self.emit_event("app_started")
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"business app_started event failed: {exc}")
 
     async def shutdown(self) -> None:
         self._shutting_down = True
+        if self._remove_goal_listener is not None:
+            try:
+                self._remove_goal_listener()
+            except Exception:  # noqa: BLE001
+                pass
+            self._remove_goal_listener = None
+        if self._trigger_task is not None and not self._trigger_task.done():
+            self._trigger_task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await self._trigger_task
+        self._trigger_task = None
         for job in list(self._push_tasks):
             if not job.done():
                 job.cancel()
@@ -369,6 +420,201 @@ class BusinessHost:
             with suppress(asyncio.CancelledError, Exception):
                 await self._worker_task
         self._worker_task = None
+
+    # ================= 触发调度（定时 / 事件） =================
+    def _now(self) -> datetime:
+        now = self._clock()
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        return now
+
+    async def _trigger_loop(self) -> None:
+        while not self._shutting_down:
+            try:
+                await self.tick_triggers()
+            except Exception as exc:  # noqa: BLE001
+                self._log(f"business trigger tick failed: {exc}")
+            await asyncio.sleep(self.tick_s)
+
+    async def tick_triggers(self, now: datetime | None = None) -> list[str]:
+        """检查所有启用的定时任务；返回本次入队的任务 id。"""
+        now = now or self._now()
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        from yoai.scheduler.models import Trigger, from_iso
+
+        launched: list[str] = []
+        for task in self.store.list():
+            trig = task.trigger if isinstance(task.trigger, dict) else {}
+            if trig.get("kind") != "schedule" or not trig.get("enabled", True):
+                continue
+            try:
+                parsed = Trigger.from_dict(trig.get("schedule") or {})
+                if parsed.kind == "once" and trig.get("last_fired_at"):
+                    continue  # 一次性任务已经触发过
+                nxt = from_iso(str(trig.get("next_fire_at") or ""))
+                if nxt is None:
+                    updated = prepare_schedule_trigger(trig, now=now)
+                    task.trigger = updated
+                    task.touch()
+                    self.store.save(task)
+                    self._schedule_state_push(task)
+                    continue
+                if nxt > now:
+                    continue
+                # 到点但上一轮还在跑/等确认：跳过本次并推进下一次，避免把所有排期堆起来
+                if task.status in ACTIVE_STATUSES:
+                    reason = "上一轮尚未结束"
+                    if task.status == "waiting_approval":
+                        reason = "上一轮正在等待人工确认"
+                    updated = {
+                        **trig,
+                        "next_fire_at": next_after_fire(trig, now),
+                        "last_skip_at": now_iso(),
+                        "last_skip_reason": reason,
+                        "last_result": "skipped",
+                    }
+                    task.trigger = updated
+                    task.touch()
+                    self.store.save(task)
+                    self._schedule_state_push(task)
+                    continue
+                grace_s = 300
+                if now - nxt > timedelta(seconds=grace_s) and trig.get("misfire", "run_once") == "skip":
+                    updated = {
+                        **trig,
+                        "next_fire_at": next_after_fire(trig, now),
+                        "last_skip_at": now_iso(),
+                        "last_skip_reason": "错过执行窗口，已跳过",
+                        "last_result": "skipped",
+                    }
+                    task.trigger = updated
+                    task.touch()
+                    self.store.save(task)
+                    self._schedule_state_push(task)
+                    continue
+                updated = {
+                    **trig,
+                    "next_fire_at": next_after_fire(trig, now),
+                    "last_fired_at": now_iso(),
+                    "last_result": "queued",
+                    "last_error": "",
+                    "last_skip_at": "",
+                    "last_skip_reason": "",
+                    "last_source": "schedule",
+                }
+                task.trigger = updated
+                task.touch()
+                self.store.save(task)
+                try:
+                    self.enqueue(task.id, trigger="schedule")
+                    launched.append(task.id)
+                except BusinessError as exc:
+                    updated = {**updated, "last_result": "skipped",
+                               "last_skip_at": now_iso(), "last_skip_reason": str(exc)[:200]}
+                    task.trigger = updated
+                    self.store.save(task)
+                    self._schedule_state_push(task)
+            except Exception as exc:  # noqa: BLE001
+                task.trigger = {**trig, "next_fire_at": "", "last_result": "error",
+                                "last_error": f"{type(exc).__name__}: {exc}"[:200]}
+                task.touch()
+                try:
+                    self.store.save(task)
+                    self._schedule_state_push(task)
+                except Exception:  # noqa: BLE001
+                    pass
+        return launched
+
+    async def emit_event(self, event: str, **payload: Any) -> list[str]:
+        """事件入口：匹配业务任务的事件 trigger 并自动入队。"""
+        launched: list[str] = []
+        source_task_id = str(payload.get("source_task_id") or "")
+        try:
+            chain_depth = max(0, int(payload.get("_depth", 0) or 0))
+        except (TypeError, ValueError):
+            chain_depth = 0
+        if chain_depth >= 5:
+            self._log(f"business event chain stopped at depth 5: {event}")
+            return launched
+        for task in self.store.list():
+            trig = task.trigger if isinstance(task.trigger, dict) else {}
+            if trig.get("kind") != "event" or not trig.get("enabled", True):
+                continue
+            if str(trig.get("event") or "") != event:
+                continue
+            if source_task_id and source_task_id == task.id:
+                continue  # 业务任务自己触发的事件不再触发自己，防自循环
+            if not event_matches(trig, payload):
+                continue
+            if task.status in ACTIVE_STATUSES:
+                reason = "上一轮正在等待人工确认" if task.status == "waiting_approval" else "上一轮尚未结束"
+                task.trigger = {**trig, "last_skip_at": now_iso(),
+                                "last_skip_reason": reason, "last_result": "skipped"}
+                task.touch()
+                self.store.save(task)
+                self._schedule_state_push(task)
+                continue
+            source = f"event:{event}"
+            if payload.get("platform"):
+                source += f":{payload.get('platform')}"
+            task.trigger = {
+                **trig, "last_fired_at": now_iso(), "last_result": "queued",
+                "last_error": "", "last_skip_at": "", "last_skip_reason": "",
+                "last_source": source[:160],
+            }
+            task.touch()
+            self.store.save(task)
+            try:
+                self.enqueue(task.id, trigger=f"event:{event}", depth=chain_depth + 1)
+                launched.append(task.id)
+            except BusinessError as exc:
+                task.trigger = {**task.trigger, "last_result": "skipped",
+                                "last_skip_at": now_iso(), "last_skip_reason": str(exc)[:200]}
+                self.store.save(task)
+                self._schedule_state_push(task)
+        return launched
+
+    def _on_goal_event(self, event: str, goal: dict[str, Any], manager: Any, **extra: Any) -> None:
+        """目标事件回调：可能在任意线程触发，投递回业务事件循环。"""
+        loop = self._loop
+        if loop is None or loop.is_closed() or self._shutting_down:
+            return
+        agents = getattr(self.sessions, "_agents", {}) or {}
+        own = agents.get(self.session_id)
+        if own is not None and getattr(own, "goals", None) is manager and self.busy():
+            return   # 业务任务自己改的目标不再触发业务事件，防止自己触发自己
+        payload = {
+            "goal_id": str(goal.get("id", "")),
+            "goal_title": str(goal.get("title", "")),
+            "status": str(goal.get("status", "")),
+            "old_status": str(extra.get("old_status", "")),
+        }
+
+        def _schedule() -> None:
+            asyncio.ensure_future(self._emit_goal_event(event, payload))
+        try:
+            loop.call_soon_threadsafe(_schedule)
+        except RuntimeError:
+            pass
+
+    async def _emit_goal_event(self, event: str, payload: dict[str, Any]) -> None:
+        try:
+            await self.emit_event(event, **payload)
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"business goal event failed: {exc}")
+
+    async def _emit_task_event(self, task: BusinessTask, event: str) -> None:
+        if self._shutting_down:
+            return
+        try:
+            await self.emit_event(
+                event, task_id=task.id, template_id=task.template_id,
+                title=task.title, status=task.status, source_task_id=task.id,
+                _depth=self._active_chain_depth,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"business task event failed ({event}): {exc}")
 
     # ================= 任务生命周期操作 =================
     async def handle(self, typ: str, cmd: dict[str, Any]) -> None:
@@ -439,6 +685,21 @@ class BusinessHost:
                     msg = f"已推送到 {len(sent)} 个目标" + (f"，{len(failed)} 个失败" if failed else "")
                 await self._ack(typ, True, msg, task_id)
                 return
+            if typ == "business.trigger_toggle":
+                task = self.store.get(task_id)
+                if task is None:
+                    raise BusinessError(f"找不到业务任务 {task_id}")
+                if task.trigger.get("kind") == "manual":
+                    raise BusinessError("手动任务不需要暂停或启用自动触发")
+                enabled = bool(cmd.get("enabled", not task.trigger.get("enabled", True)))
+                task.trigger = {**task.trigger, "enabled": enabled}
+                self._prepare_trigger_for_save(task, task.trigger if not enabled else None)
+                task.touch()
+                self.store.save(task)
+                await self._ack(typ, True, "已启用自动触发" if enabled else "已暂停自动触发", task_id)
+                await self.push_task(task)
+                await self.push_state()
+                return
             if typ == "business.open_artifact":
                 task = self.store.get(task_id)
                 if task is None:
@@ -472,6 +733,23 @@ class BusinessHost:
         except Exception as exc:  # noqa: BLE001
             await self._ack(typ, False, f"{type(exc).__name__}: {exc}", task_id)
 
+    def _prepare_trigger_for_save(self, task: BusinessTask,
+                                  previous: dict[str, Any] | None = None) -> None:
+        if task.trigger.get("kind") == "schedule":
+            task.trigger = prepare_schedule_trigger(task.trigger, now=self._now(), previous=previous)
+
+    def _merge_trigger_runtime(self, raw_trigger: Any,
+                               previous: dict[str, Any] | None) -> Any:
+        if not isinstance(raw_trigger, dict) or not isinstance(previous, dict):
+            return raw_trigger
+        if str(raw_trigger.get("kind") or "manual") != str(previous.get("kind") or "manual"):
+            return raw_trigger
+        merged = dict(raw_trigger)
+        for key in _RUNTIME_KEYS:
+            if not merged.get(key) and previous.get(key):
+                merged[key] = previous[key]
+        return merged
+
     def _task_from_command(self, cmd: dict[str, Any]) -> BusinessTask:
         raw = cmd.get("task")
         if not isinstance(raw, dict):
@@ -486,10 +764,12 @@ class BusinessHost:
             tmpl = get_template(existing.template_id)
             if tmpl is None:
                 raise BusinessError("模板不存在，无法编辑")
+            previous_trigger = dict(existing.trigger)
             data = existing.to_dict()
             for key in _EDITABLE_FIELDS:
                 if key in raw:
                     data[key] = raw[key]
+            data["trigger"] = self._merge_trigger_runtime(data.get("trigger"), previous_trigger)
             data["template_name"] = tmpl["name"]
             data["inputs"] = validate_template_inputs(existing.template_id, data.get("inputs"))
             if existing.template_id == "custom" and "acceptance" not in raw:
@@ -511,11 +791,15 @@ class BusinessHost:
                     task_id=existing.id,
                 )
                 rebuilt.created_at = existing.created_at
+                rebuilt.trigger = data.get("trigger") if isinstance(data.get("trigger"), dict) else previous_trigger
+                rebuilt.validate()
+                self._prepare_trigger_for_save(rebuilt, previous_trigger)
                 return rebuilt
             task = BusinessTask.from_dict(data)
             task.id = existing.id
             task.knowledge_id = existing.knowledge_id
             task.validate()
+            self._prepare_trigger_for_save(task, previous_trigger)
             return task
         template_id = str(raw.get("template_id") or "custom").strip()
         notify_on = raw.get("notify_on") if "notify_on" in raw else None
@@ -534,6 +818,7 @@ class BusinessHost:
         if "trigger" in raw and isinstance(raw.get("trigger"), dict):
             task.trigger = dict(raw["trigger"])
         task.validate()
+        self._prepare_trigger_for_save(task)
         return task
 
     def _ensure_worker(self) -> None:
@@ -545,7 +830,8 @@ class BusinessHost:
             except RuntimeError:
                 self._worker_task = None
 
-    def enqueue(self, task_id: str, *, resume: bool = False, trigger: str = "manual") -> str:
+    def enqueue(self, task_id: str, *, resume: bool = False, trigger: str = "manual",
+                depth: int = 0) -> str:
         task = self.store.get(task_id)
         if task is None:
             raise BusinessError(f"找不到业务任务 {task_id}")
@@ -559,7 +845,7 @@ class BusinessHost:
         task.current_step_id = ""
         task.finished_at = ""
         self.store.save(task)
-        self._queue.append((task.id, bool(resume), str(trigger or "manual")))
+        self._queue.append((task.id, bool(resume), str(trigger or "manual"), max(0, int(depth))))
         self._schedule_state_push(task)
         self._ensure_worker()
         return "已加入执行队列" if len(self._queue) > 1 else "已开始执行"
@@ -635,7 +921,7 @@ class BusinessHost:
             task.last_error = ""
             task.finished_at = ""
             self.store.save(task)
-            self._queue.append((task.id, True, "approval"))
+            self._queue.append((task.id, True, "approval", 0))
             self._ensure_worker()
             self._schedule_state_push(task)
             return "已确认，继续执行下一步"
@@ -651,18 +937,19 @@ class BusinessHost:
         self._finish_run(task, task.last_run_id, "failed", "approval_rejected")
         self.store.save(task)
         self._schedule_state_push(task, notify_state="failed")
+        self._spawn(self._emit_task_event(task, "business_task_failed"))
         return "已驳回，任务停止；修改后可重试"
 
     # ================= 执行 =================
     async def _worker_loop(self) -> None:
         try:
             while self._queue and not self._shutting_down:
-                task_id, resume, trigger = self._queue.popleft()
+                task_id, resume, trigger, depth = self._queue.popleft()
                 task = self.store.get(task_id)
                 if task is None or task.status != "queued":
                     continue
                 self._current_task_id = task_id
-                job = asyncio.create_task(self._execute_task(task_id, resume, trigger))
+                job = asyncio.create_task(self._execute_task(task_id, resume, trigger, depth))
                 self._current_job = job
                 try:
                     await job
@@ -678,15 +965,17 @@ class BusinessHost:
                 finally:
                     self._current_job = None
                     self._current_task_id = ""
+                    self._active_chain_depth = 0
         finally:
             self._worker_task = None
             if self._queue and not self._shutting_down:
                 self._ensure_worker()
 
-    async def _execute_task(self, task_id: str, resume: bool, trigger: str) -> None:
+    async def _execute_task(self, task_id: str, resume: bool, trigger: str, depth: int = 0) -> None:
         task = self.store.get(task_id)
         if task is None or task.status != "queued":
             return
+        self._active_chain_depth = max(0, int(depth))
         if not resume:
             for step in task.steps:
                 step.reset()
@@ -741,6 +1030,7 @@ class BusinessHost:
                     await self.push_task(task)
                     await self.push_state()
                     self._spawn_notify(task.id, "failed")
+                    await self._emit_task_event(task, "business_task_failed")
                 return
             # 全部步骤完成
             task.status = "completed"
@@ -767,6 +1057,7 @@ class BusinessHost:
                 await self.push_state()
                 await self._call_history()
                 self._spawn_notify(task.id, "completed")
+                await self._emit_task_event(task, "business_task_completed")
         except asyncio.CancelledError:
             fresh = self.store.get(task_id) or task
             by_user = task_id in self._cancel_ids
@@ -815,6 +1106,7 @@ class BusinessHost:
                 await self.push_task(fresh)
                 await self.push_state()
                 self._spawn_notify(fresh.id, "failed")
+                await self._emit_task_event(fresh, "business_task_failed")
             self._log(f"business task failed: {fresh.last_error}")
         finally:
             if self._active_run is not None and self._active_run.get("run_id") == run_id:
@@ -1165,6 +1457,7 @@ class BusinessHost:
                 await self.push_task(task)
                 await self.push_state()
                 self._spawn_notify(task.id, "failed")
+                await self._emit_task_event(task, "business_task_failed")
             return "failed"
 
         step.output = text[:30000]
@@ -1190,6 +1483,7 @@ class BusinessHost:
                 await self.push_task(task)
                 await self.push_state()
                 self._spawn_notify(task.id, "waiting_approval")
+                await self._emit_task_event(task, "business_task_waiting_approval")
             return "waiting_approval"
 
         step.status = "completed"

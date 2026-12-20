@@ -4,9 +4,11 @@ import { Markdown } from "./Markdown";
 import { EmptyState } from "./EmptyState";
 import type {
   BusinessNotifyOn, BusinessStateMsg, BusinessStep, BusinessTask,
-  BusinessTaskDraft, BusinessTaskSummary, BusinessTemplate, ProjectInfo, RuntimeMsg,
+  BusinessTaskDraft, BusinessTaskSummary, BusinessTemplate, BusinessTrigger,
+  BusinessTriggerEvent, BusinessTriggerKind, ProjectInfo, RuntimeMsg,
   ScheduleNotifyTarget,
 } from "../types/ipc";
+import { isoToLocalInput, localInputToIso } from "./SchedulerPage";
 import "./business.css";
 
 type Notice = { ok: boolean; text: string } | null;
@@ -31,6 +33,33 @@ const COLUMNS: Array<{ key: string; label: string; statuses: string[] }> = [
   { key: "done", label: "已完成", statuses: ["completed"] },
   { key: "failed", label: "失败 / 取消", statuses: ["failed", "cancelled"] },
 ];
+const TRIGGER_KIND_LABEL: Record<BusinessTriggerKind, string> = {
+  manual: "手动 / 智能体调用", schedule: "定时触发", event: "事件触发",
+};
+const BUSINESS_EVENT_LABEL: Record<BusinessTriggerEvent, string> = {
+  app_started: "应用启动时", goal_created: "新建目标时", goal_status_changed: "目标状态变化时",
+  goal_stale: "目标停滞时", business_task_completed: "业务任务完成时",
+  business_task_failed: "业务任务失败时", business_task_waiting_approval: "业务任务待确认时",
+  im_message: "收到 IM 消息时",
+};
+const SCHEDULE_KIND_LABEL: Record<string, string> = {
+  once: "一次", interval: "固定间隔", daily: "每天", weekly: "每周", cron: "cron 表达式",
+};
+const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
+const TRIGGER_RESULT_LABEL: Record<string, string> = {
+  queued: "已排队", skipped: "已跳过", error: "出错", completed: "已完成", failed: "失败",
+};
+
+function triggerSummary(trigger?: BusinessTrigger, triggerText?: string): string {
+  if (triggerText) return triggerText;
+  if (!trigger || trigger.kind === "manual") return "手动 / 智能体调用";
+  if (trigger.kind === "schedule") return `定时 · ${trigger.schedule_text || trigger.schedule?.kind || "已配置"}`;
+  if (trigger.kind === "event") {
+    return `事件 · ${trigger.event_text || BUSINESS_EVENT_LABEL[trigger.event as BusinessTriggerEvent] || trigger.event || "已配置"}`;
+  }
+  return String(trigger.kind);
+}
+
 const NOTIFY_ON_OPTIONS: Array<{ value: BusinessNotifyOn; label: string }> = [
   { value: "completed", label: "完成时" },
   { value: "waiting_approval", label: "待确认时" },
@@ -109,6 +138,26 @@ function TaskEditor({ initial, templates, notifyTargets, projects, saving, onSav
   const [notifyOn, setNotifyOn] = useState<BusinessNotifyOn[]>(
     editing?.notify_on ?? ["completed", "waiting_approval", "failed"]);
   const [notifyFiles, setNotifyFiles] = useState(editing?.notify_files ?? true);
+  const initTrigger = editing?.trigger;
+  const initSched = initTrigger?.kind === "schedule" ? initTrigger.schedule : undefined;
+  const initEventParams = (initTrigger?.kind === "event" ? initTrigger.params : {}) ?? {};
+  const [triggerKind, setTriggerKind] = useState<BusinessTriggerKind>(initTrigger?.kind ?? "manual");
+  const [triggerEnabled, setTriggerEnabled] = useState(initTrigger?.enabled ?? true);
+  const [schedKind, setSchedKind] = useState<string>(initSched?.kind ?? "weekly");
+  const [onceAt, setOnceAt] = useState(isoToLocalInput(initSched?.at));
+  const [everyMinutes, setEveryMinutes] = useState(String(Math.round((initSched?.every_s ?? 1800) / 60)));
+  const [fireTime, setFireTime] = useState(initSched?.time || "09:00");
+  const [weekdays, setWeekdays] = useState<number[]>(initSched?.weekdays ?? [4]);
+  const [cronExpr, setCronExpr] = useState(initSched?.expr ?? "");
+  const [triggerTz, setTriggerTz] = useState(initSched?.tz ?? "");
+  const [misfire, setMisfire] = useState<"run_once" | "skip">(initTrigger?.misfire ?? "run_once");
+  const [eventName, setEventName] = useState<BusinessTriggerEvent>(
+    (initTrigger?.event as BusinessTriggerEvent | undefined) ?? "business_task_completed");
+  const [evPlatform, setEvPlatform] = useState(String(initEventParams.platform ?? ""));
+  const [evChatType, setEvChatType] = useState(String(initEventParams.chat_type ?? ""));
+  const [evChatId, setEvChatId] = useState(String(initEventParams.chat_id ?? ""));
+  const [evContains, setEvContains] = useState(String(initEventParams.contains ?? ""));
+  const [evDays, setEvDays] = useState(String(initEventParams.days ?? "3"));
   const [error, setError] = useState("");
   const dialogRef = useRef<HTMLDivElement>(null);
 
@@ -160,6 +209,46 @@ function TaskEditor({ initial, templates, notifyTargets, projects, saving, onSav
       }
       if (value) clean[field.key] = value;
     }
+    let trigger: BusinessTrigger;
+    if (triggerKind === "schedule") {
+      let schedule: NonNullable<BusinessTrigger["schedule"]>;
+      if (schedKind === "once") {
+        const at = localInputToIso(onceAt);
+        if (!at) return setError("请选择一次性定时触发的时间");
+        schedule = { kind: "once", at };
+      } else if (schedKind === "interval") {
+        const minutes = Number(everyMinutes);
+        if (!Number.isFinite(minutes) || minutes < 5) return setError("固定间隔至少 5 分钟");
+        schedule = { kind: "interval", every_s: Math.round(minutes * 60) };
+      } else if (schedKind === "daily") {
+        if (!fireTime) return setError("请选择每天触发时刻");
+        schedule = { kind: "daily", time: fireTime };
+      } else if (schedKind === "weekly") {
+        if (weekdays.length === 0) return setError("每周触发至少选择一天");
+        if (!fireTime) return setError("请选择每周触发时刻");
+        schedule = { kind: "weekly", weekdays: [...weekdays].sort((a, b) => a - b), time: fireTime };
+      } else {
+        if (!cronExpr.trim()) return setError("请填写 cron 表达式");
+        schedule = { kind: "cron", expr: cronExpr.trim() };
+      }
+      if (triggerTz.trim()) schedule.tz = triggerTz.trim();
+      trigger = { kind: "schedule", enabled: triggerEnabled, misfire, schedule };
+    } else if (triggerKind === "event") {
+      const params: Record<string, string | number | boolean> = {};
+      if (eventName === "im_message") {
+        if (evPlatform.trim()) params.platform = evPlatform.trim();
+        if (evChatType) params.chat_type = evChatType;
+        if (evChatId.trim()) params.chat_id = evChatId.trim();
+        if (evContains.trim()) params.contains = evContains.trim();
+      } else if (eventName === "goal_stale") {
+        const days = Number(evDays);
+        if (!Number.isFinite(days) || days < 1) return setError("目标停滞天数至少为 1");
+        params.days = days;
+      }
+      trigger = { kind: "event", enabled: triggerEnabled, event: eventName, params };
+    } else {
+      trigger = { kind: "manual" };
+    }
     const draft: BusinessTaskDraft = {
       ...(editing ? { id: editing.id } : {}),
       template_id: templateId,
@@ -170,6 +259,7 @@ function TaskEditor({ initial, templates, notifyTargets, projects, saving, onSav
       notify_targets: [...targets],
       notify_on: [...notifyOn],
       notify_files: notifyFiles,
+      trigger,
     };
     onSave(draft);
   }
@@ -231,6 +321,128 @@ function TaskEditor({ initial, templates, notifyTargets, projects, saving, onSav
                   </select>
                 </label>
               )}
+
+              <section className="biz-trigger" aria-label="触发方式">
+                <div className="biz-notify-head">
+                  <b>触发方式</b>
+                  <small>定时触发按本机时区计算；事件触发只在匹配到事件时自动排队执行。</small>
+                </div>
+                <div className="biz-trigger-row">
+                  <label>何时启动
+                    <select aria-label="业务触发方式" value={triggerKind}
+                            onChange={(e) => setTriggerKind(e.target.value as BusinessTriggerKind)}>
+                      {(Object.keys(TRIGGER_KIND_LABEL) as BusinessTriggerKind[]).map((k) => (
+                        <option key={k} value={k}>{TRIGGER_KIND_LABEL[k]}</option>
+                      ))}
+                    </select>
+                  </label>
+                  {triggerKind !== "manual" && (
+                    <label className="biz-check biz-trigger-enabled">
+                      <input type="checkbox" checked={triggerEnabled}
+                             onChange={(e) => setTriggerEnabled(e.target.checked)} />
+                      <span>启用自动触发</span>
+                    </label>
+                  )}
+                </div>
+                {triggerKind === "schedule" && (
+                  <div className="biz-trigger-grid">
+                    <label>频率
+                      <select aria-label="定时频率" value={schedKind} onChange={(e) => setSchedKind(e.target.value)}>
+                        {Object.entries(SCHEDULE_KIND_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                      </select>
+                    </label>
+                    {schedKind === "once" && (
+                      <label>执行时间
+                        <input aria-label="一次性执行时间" type="datetime-local" value={onceAt}
+                               onChange={(e) => setOnceAt(e.target.value)} />
+                      </label>
+                    )}
+                    {schedKind === "interval" && (
+                      <label>每隔（分钟，至少 5）
+                        <input aria-label="间隔分钟" type="number" min={5} value={everyMinutes}
+                               onChange={(e) => setEveryMinutes(e.target.value)} />
+                      </label>
+                    )}
+                    {(schedKind === "daily" || schedKind === "weekly") && (
+                      <label>时刻
+                        <input aria-label="触发时刻" type="time" value={fireTime}
+                               onChange={(e) => setFireTime(e.target.value)} />
+                      </label>
+                    )}
+                    {schedKind === "cron" && (
+                      <label>cron 表达式
+                        <input aria-label="cron 表达式" value={cronExpr} placeholder="0 9 * * 5"
+                               onChange={(e) => setCronExpr(e.target.value)} />
+                      </label>
+                    )}
+                    <label>时区（可选）
+                      <input aria-label="触发时区" value={triggerTz} placeholder="Asia/Shanghai"
+                             onChange={(e) => setTriggerTz(e.target.value)} />
+                    </label>
+                    <label>错过窗口
+                      <select aria-label="错过执行窗口策略" value={misfire}
+                              onChange={(e) => setMisfire(e.target.value as "run_once" | "skip")}>
+                        <option value="run_once">补跑一次</option>
+                        <option value="skip">超过 5 分钟就跳过</option>
+                      </select>
+                    </label>
+                  </div>
+                )}
+                {triggerKind === "schedule" && schedKind === "weekly" && (
+                  <div className="biz-week" role="group" aria-label="每周触发日">
+                    {WEEKDAYS.map((label, index) => (
+                      <button key={label} type="button" aria-pressed={weekdays.includes(index)}
+                              className={weekdays.includes(index) ? "on" : ""}
+                              onClick={() => setWeekdays((prev) =>
+                                prev.includes(index) ? prev.filter((x) => x !== index) : [...prev, index])}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {triggerKind === "event" && (
+                  <div className="biz-trigger-grid">
+                    <label>触发事件
+                      <select aria-label="业务触发事件" value={eventName}
+                              onChange={(e) => setEventName(e.target.value as BusinessTriggerEvent)}>
+                        {(Object.keys(BUSINESS_EVENT_LABEL) as BusinessTriggerEvent[]).map((k) => (
+                          <option key={k} value={k}>{BUSINESS_EVENT_LABEL[k]}</option>
+                        ))}
+                      </select>
+                    </label>
+                    {eventName === "im_message" && (
+                      <>
+                        <label>平台（可选）
+                          <input aria-label="IM 平台" value={evPlatform} placeholder="telegram / wecom / dingtalk / feishu"
+                                 onChange={(e) => setEvPlatform(e.target.value)} />
+                        </label>
+                        <label>会话类型（可选）
+                          <select aria-label="IM 会话类型" value={evChatType}
+                                  onChange={(e) => setEvChatType(e.target.value)}>
+                            <option value="">不限</option>
+                            <option value="private">单聊</option>
+                            <option value="group">群聊</option>
+                          </select>
+                        </label>
+                        <label>会话 ID（可选）
+                          <input aria-label="IM 会话 ID" value={evChatId} placeholder="留空表示任意会话"
+                                 onChange={(e) => setEvChatId(e.target.value)} />
+                        </label>
+                        <label>包含关键词（可选）
+                          <input aria-label="IM 关键词" value={evContains} placeholder="如：会议纪要"
+                                 onChange={(e) => setEvContains(e.target.value)} />
+                        </label>
+                      </>
+                    )}
+                    {eventName === "goal_stale" && (
+                      <label>停滞天数
+                        <input aria-label="目标停滞天数" type="number" min={1} value={evDays}
+                               onChange={(e) => setEvDays(e.target.value)} />
+                      </label>
+                    )}
+                  </div>
+                )}
+              </section>
 
               <section className="biz-notify" aria-label="结果推送到 IM">
                 <div className="biz-notify-head">
@@ -323,7 +535,7 @@ function StepCard({ step, index, stepTitles, open, onToggle }: {
   );
 }
 
-function TaskDetail({ task, notifyTargets, onOpenSession, sessionId, actionBusy, onBack, onEdit, onDelete, onRun, onRetry, onCancel, onApprove, onPush, onOpenArtifact }: {
+function TaskDetail({ task, notifyTargets, onOpenSession, sessionId, actionBusy, onBack, onEdit, onDelete, onRun, onRetry, onCancel, onApprove, onPush, onOpenArtifact, onToggleTrigger }: {
   task: BusinessTask;
   notifyTargets: ScheduleNotifyTarget[];
   sessionId: string;
@@ -338,6 +550,7 @@ function TaskDetail({ task, notifyTargets, onOpenSession, sessionId, actionBusy,
   onApprove: (approved: boolean, note: string) => void;
   onPush: () => void;
   onOpenArtifact: (path: string) => void;
+  onToggleTrigger: (enabled: boolean) => void;
 }) {
   const [note, setNote] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -355,6 +568,12 @@ function TaskDetail({ task, notifyTargets, onOpenSession, sessionId, actionBusy,
     notifyTargets.find((t) => t.id === id)?.label ?? id);
   const notifySummary = targetLabels.length > 0 ? targetLabels.join("、") : "未配置";
   const hasContent = task.artifacts.length > 0 || task.steps.some((s) => s.output);
+  const trigger = task.trigger;
+  const triggerKind = trigger?.kind ?? "manual";
+  const triggerEnabled = trigger?.enabled !== false;
+  const triggerLabel = triggerSummary(trigger, task.trigger_text);
+  const lastResult = trigger?.last_result ? (TRIGGER_RESULT_LABEL[trigger.last_result] ?? trigger.last_result) : "";
+  const triggerNote = trigger?.last_skip_reason || trigger?.last_error || "";
 
   return (
     <div className="biz-detail-inner">
@@ -418,6 +637,11 @@ function TaskDetail({ task, notifyTargets, onOpenSession, sessionId, actionBusy,
         {task.notify_targets.length > 0 && hasContent && !running && (
           <button type="button" disabled={actionBusy} onClick={onPush}>推送到 IM</button>
         )}
+        {triggerKind !== "manual" && (
+          <button type="button" disabled={actionBusy} onClick={() => onToggleTrigger(!triggerEnabled)}>
+            {triggerEnabled ? "暂停自动触发" : "启用自动触发"}
+          </button>
+        )}
         {canEdit && <button type="button" disabled={actionBusy} onClick={onEdit}>编辑</button>}
         {task.knowledge_id && <span className="biz-archived">已归档到知识库</span>}
         {canDelete && (confirmDelete ? (
@@ -432,11 +656,22 @@ function TaskDetail({ task, notifyTargets, onOpenSession, sessionId, actionBusy,
       )}
 
       <div className="biz-facts">
-        <div><span>触发方式</span><b>{task.trigger?.kind === "manual" ? "手动 / 智能体调用" : String(task.trigger?.kind || "手动")}</b></div>
+        <div><span>触发方式</span><b title={triggerLabel}>{triggerLabel}{triggerKind !== "manual" && !triggerEnabled ? "（已暂停）" : ""}</b></div>
+        {triggerKind === "schedule" && (
+          <div><span>下次触发</span><b>{triggerEnabled ? fmtTime(trigger?.next_fire_at) : "—"}</b></div>
+        )}
+        {triggerKind !== "manual" && (
+          <div><span>最近触发</span><b>{trigger?.last_fired_at ? `${fmtTime(trigger.last_fired_at)}${lastResult ? ` · ${lastResult}` : ""}` : "尚未触发"}</b></div>
+        )}
         <div><span>IM 推送</span><b title={notifySummary}>{notifySummary}</b></div>
         <div><span>进度</span><b>{task.steps.filter((s) => s.status === "completed" || s.status === "waiting_approval").length} / {task.steps.length} 步</b></div>
         <div><span>最近运行</span><b>{task.last_run_id || "—"}</b></div>
       </div>
+      {triggerKind !== "manual" && triggerNote && (
+        <div className="biz-trigger-note" role="status">
+          {trigger?.last_skip_reason ? `上次跳过：${trigger.last_skip_reason}` : `触发出错：${trigger?.last_error}`}
+        </div>
+      )}
 
       <h4 className="biz-section-title">执行步骤</h4>
       <ol className="biz-steps">
@@ -663,6 +898,11 @@ export function BusinessPage({ projects = [], onOpenSession }: {
     },
     push: () => { void ipc.pushBusinessTask(detailTask.id).catch((e) => showNotice(false, String(e))); },
     openArtifact: (path: string) => { void ipc.openBusinessArtifact(detailTask.id, path).catch((e) => showNotice(false, String(e))); },
+    toggleTrigger: (enabled: boolean) => {
+      setBusy(true);
+      void ipc.toggleBusinessTrigger(detailTask.id, enabled)
+        .catch((e) => showNotice(false, String(e))).finally(() => setBusy(false));
+    },
   } : null;
 
   return (
@@ -793,7 +1033,8 @@ export function BusinessPage({ projects = [], onOpenSession }: {
                         onBack={() => { setSelectedId(""); setDetail(null); }}
                         onEdit={actions.edit} onDelete={actions.remove}
                         onRun={actions.run} onRetry={actions.retry} onCancel={actions.cancel}
-                        onApprove={actions.approve} onPush={actions.push} onOpenArtifact={actions.openArtifact} />
+                        onApprove={actions.approve} onPush={actions.push} onOpenArtifact={actions.openArtifact}
+                        onToggleTrigger={actions.toggleTrigger} />
           ) : selectedId ? (
             <div className="biz-detail-empty"><p>正在载入任务详情…</p></div>
           ) : (

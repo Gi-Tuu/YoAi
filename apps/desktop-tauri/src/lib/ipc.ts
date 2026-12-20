@@ -539,6 +539,10 @@ export class IpcClient {
     await this.send({ v: PROTOCOL_VERSION, type: "business.open_artifact", task_id: taskId, path });
   }
 
+  async toggleBusinessTrigger(taskId: string, enabled: boolean): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "business.trigger_toggle", task_id: taskId, enabled });
+  }
+
   // ---- 项目记忆 / 个人知识库 ----
   async getKnowledgeState(scope = ""): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "knowledge.state", scope });

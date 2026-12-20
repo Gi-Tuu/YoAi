@@ -50,6 +50,7 @@ HELP_TEXT = (
     "/jobs 查看定时任务\n"
     "/job run|off|on|delete <id>  运行 / 暂停 / 恢复 / 删除定时任务\n"
     "/retry <id>  立即重试一次定时任务\n"
+    "/biz 查看业务任务；/biz run|approve|reject|retry|cancel <id> 管理业务任务\n"
     "/new 开启新会话\n"
     "/stop 停止当前任务并清空排队\n"
     "/status 查看当前会话与运行状态\n"
@@ -95,6 +96,8 @@ class ChannelHost:
         clarify_timeout_s: float = CLARIFY_TIMEOUT_S,
         clean_text: Callable[[str], str] | None = None,
         scheduler: Any = None,
+        business: Any = None,
+        on_inbound: Callable[[InboundMessage, str], Any] | None = None,
     ) -> None:
         self.data_dir = Path(data_dir)
         self.store = ChannelStore(self.data_dir)
@@ -106,6 +109,8 @@ class ChannelHost:
         self._log = log or (lambda _msg: None)
         self._clean_text = clean_text
         self.scheduler = scheduler
+        self.business = business
+        self._on_inbound = on_inbound
         self.approval_timeout_s = float(approval_timeout_s)
         self.clarify_timeout_s = float(clarify_timeout_s)
 
@@ -641,6 +646,7 @@ class ChannelHost:
             if await self._handle_command(key, ch, msg, text):
                 return
 
+        await self._emit_inbound_event(msg, text)
         await self._enqueue(key, ch, msg, text)
 
     async def _reply_unauthorized(self, ch: BaseChannel, platform: str, msg: InboundMessage) -> None:
@@ -675,6 +681,8 @@ class ChannelHost:
             handled = await self._handle_scheduler_command(cmd, ch, msg, text)
             if handled:
                 return True
+        if cmd == "/biz":
+            return await self._handle_business_command(ch, msg, text)
         if cmd == "/whoami":
             await self._send_plain(
                 ch, msg.chat_id,
@@ -741,6 +749,115 @@ class ChannelHost:
             await self._send_plain(ch, msg.chat_id, "\n".join(lines))
             return True
         await self._send_plain(ch, msg.chat_id, f"未知指令 {cmd}。发送 /help 查看可用指令。")
+        return True
+
+    async def _emit_inbound_event(self, msg: InboundMessage, text: str) -> None:
+        if self._on_inbound is None:
+            return
+        try:
+            res = self._on_inbound(msg, text)
+            if inspect.isawaitable(res):
+                await res
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"inbound event callback failed: {exc}")
+
+    def _find_business_task(self, query: str) -> tuple[Any, str]:
+        business = self.business
+        if business is None:
+            return None, "业务任务中心未开启（YOAI_BUSINESS=0 或初始化失败）。"
+        q = query.strip()
+        if not q:
+            return None, "请带上业务任务 id。"
+        tasks = business.store.list()
+        exact = next((t for t in tasks if t.id == q), None)
+        if exact is not None:
+            return exact, ""
+        matches = [t for t in tasks if t.id.startswith(q) or q.lower() in t.title.lower()]
+        if len(matches) == 1:
+            return matches[0], ""
+        if not matches:
+            return None, f"找不到业务任务 {q}，发送 /biz 查看列表。"
+        ids = "、".join(t.id for t in matches[:5])
+        return None, f"匹配到多个业务任务：{ids}，请写完整 id。"
+
+    async def _handle_business_command(self, ch: BaseChannel,
+                                       msg: InboundMessage, text: str) -> bool:
+        business = self.business
+        if business is None:
+            await self._send_plain(ch, msg.chat_id, "业务任务中心未开启（YOAI_BUSINESS=0 或初始化失败）。")
+            return True
+        parts = text.split(None, 2)
+        sub = parts[1].lower() if len(parts) > 1 else "list"
+        arg = parts[2].strip() if len(parts) > 2 else ""
+        if sub in ("list", "ls", "列表"):
+            tasks = business.store.list()
+            if not tasks:
+                await self._send_plain(ch, msg.chat_id, "还没有业务任务，请在 YoAi 业务任务页新建。")
+                return True
+            lines = [f"业务任务（{len(tasks)}）："]
+            for task in tasks[:20]:
+                status = {"draft": "草稿", "queued": "排队", "running": "运行中",
+                          "waiting_approval": "待确认", "completed": "已完成",
+                          "failed": "失败", "cancelled": "已取消"}.get(task.status, task.status)
+                lines.append(f"· {task.id}｜{task.title}｜{status}｜{task.trigger_text()}")
+            if len(tasks) > 20:
+                lines.append(f"…还有 {len(tasks) - 20} 个，请在 YoAi 业务任务页查看。")
+            await self._send_plain(ch, msg.chat_id, "\n".join(lines))
+            return True
+        if sub in ("run", "执行"):
+            task, err = self._find_business_task(arg)
+            if task is None:
+                await self._send_plain(ch, msg.chat_id, err or "找不到业务任务。")
+                return True
+            try:
+                note = business.enqueue(task.id, trigger="im")
+            except Exception as exc:  # noqa: BLE001
+                await self._send_plain(ch, msg.chat_id, f"无法启动：{exc}")
+                return True
+            await self._send_plain(ch, msg.chat_id, f"▶️ 「{task.title}」{note}；完成后按任务配置的 IM 目标推送。")
+            return True
+        if sub in ("approve", "ok", "批准", "允许", "reject", "驳回", "拒绝"):
+            task, err = self._find_business_task(arg)
+            if task is None:
+                await self._send_plain(ch, msg.chat_id, err or "找不到业务任务。")
+                return True
+            approved = sub in ("approve", "ok", "批准", "允许")
+            try:
+                note = business.approve(
+                    task.id, "", approved, note="IM 指令",
+                    by=msg.user_name or msg.user_id or "IM 用户")
+            except Exception as exc:  # noqa: BLE001
+                await self._send_plain(ch, msg.chat_id, f"无法处理：{exc}")
+                return True
+            await self._send_plain(ch, msg.chat_id, f"{'✅' if approved else '❌'} 「{task.title}」：{note}")
+            return True
+        if sub in ("retry", "重试"):
+            task, err = self._find_business_task(arg)
+            if task is None:
+                await self._send_plain(ch, msg.chat_id, err or "找不到业务任务。")
+                return True
+            try:
+                note = business.enqueue(task.id, resume=True, trigger="im")
+            except Exception as exc:  # noqa: BLE001
+                await self._send_plain(ch, msg.chat_id, f"无法重试：{exc}")
+                return True
+            await self._send_plain(ch, msg.chat_id, f"🔁 「{task.title}」：{note}")
+            return True
+        if sub in ("cancel", "取消"):
+            task, err = self._find_business_task(arg)
+            if task is None:
+                await self._send_plain(ch, msg.chat_id, err or "找不到业务任务。")
+                return True
+            try:
+                note = await business.cancel_task(task.id)
+            except Exception as exc:  # noqa: BLE001
+                await self._send_plain(ch, msg.chat_id, f"无法取消：{exc}")
+                return True
+            await self._send_plain(ch, msg.chat_id, f"⏹ 「{task.title}」：{note}")
+            return True
+        await self._send_plain(
+            ch, msg.chat_id,
+            "用法：/biz [list]｜/biz run <id>｜/biz approve|reject <id>｜/biz retry <id>｜/biz cancel <id>")
         return True
 
     async def _handle_scheduler_command(self, cmd: str, ch: BaseChannel,

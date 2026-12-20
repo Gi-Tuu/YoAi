@@ -579,6 +579,24 @@ class Runtime:
                 except Exception:  # noqa: BLE001
                     return text
 
+            async def _on_channel_inbound(msg: Any, text: str) -> None:
+                biz = getattr(self, "business", None)
+                if biz is None:
+                    return
+                try:
+                    await biz.emit_event(
+                        "im_message",
+                        platform=str(getattr(msg, "platform", "") or ""),
+                        chat_id=str(getattr(msg, "chat_id", "") or ""),
+                        chat_type=str(getattr(msg, "chat_type", "private") or "private"),
+                        user_id=str(getattr(msg, "user_id", "") or ""),
+                        user_name=str(getattr(msg, "user_name", "") or ""),
+                        chat_title=str(getattr(msg, "chat_title", "") or ""),
+                        text=str(text or "")[:2000],
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"business inbound event failed: {exc}")
+
             self.channel_host = ChannelHost(
                 data_dir, self.sessions, self.send,
                 on_history_changed=self._push_snapshot,
@@ -586,6 +604,8 @@ class Runtime:
                 log=_log,
                 clean_text=_clean_channel_text,
                 scheduler=self.scheduler,
+                business=getattr(self, "business", None),
+                on_inbound=_on_channel_inbound,
             )
         except Exception as exc:  # noqa: BLE001
             _log(f"channel host init failed: {exc}")

@@ -1041,3 +1041,79 @@ def test_runtime_channel_command_dispatch_and_shutdown():
     # 通道会话的权限固定 smart，不跟随桌面档位
     channel_agent = SimpleNamespace(_is_channel_agent=True)
     assert rt._sync_permission_for_session(channel_agent) == "smart"
+def test_host_inbound_event_callback_and_biz_commands(tmp_path):
+    _config_file(tmp_path)
+
+    class _BizTask:
+        def __init__(self, tid, title, status="draft"):
+            self.id = tid
+            self.title = title
+            self.status = status
+
+        def trigger_text(self):
+            return "定时 · 每天 09:00"
+
+    class _Biz:
+        def __init__(self):
+            self.tasks = [_BizTask("bt_abc123", "会议跟进"), _BizTask("bt_def456", "周报整理")]
+            self.calls = []
+
+            holder = self
+
+            class _Store:
+                def list(self_inner):
+                    return list(holder.tasks)
+
+            self.store = _Store()
+
+        def enqueue(self, task_id, **kw):
+            self.calls.append(("enqueue", task_id, kw))
+            return "已排队"
+
+        def approve(self, task_id, step_id, approved, **kw):
+            self.calls.append(("approve", task_id, approved, kw))
+            return "已确认"
+
+        async def cancel_task(self, task_id):
+            self.calls.append(("cancel", task_id))
+            return "已取消"
+
+    async def main():
+        host, _sessions, _events, _h = _make_host(tmp_path)
+        biz = _Biz()
+        inbound = []
+
+        async def on_inbound(msg, text):
+            inbound.append((msg.platform, msg.chat_id, msg.user_id, text))
+
+        host.business = biz
+        host._on_inbound = on_inbound
+        await host.start()
+        ch = host._channels["telegram"]
+
+        await host.handle_inbound(_msg("帮我总结一下", chat_type="private"))
+        await _wait(lambda: len(inbound) == 1)
+        assert inbound[0][0] == "telegram" and inbound[0][3] == "帮我总结一下"
+        assert not any(c[0] in ("enqueue", "approve", "cancel") for c in biz.calls)
+
+        before = len(inbound)
+        await host.handle_inbound(_msg("/biz"))
+        assert any("会议跟进" in s[1] and "bt_abc123" in s[1] for s in ch.sent)
+        await host.handle_inbound(_msg("/biz run bt_abc"))
+        assert biz.calls[-1] == ("enqueue", "bt_abc123", {"trigger": "im"})
+        await host.handle_inbound(_msg("/biz approve bt_def"))
+        assert biz.calls[-1][0] == "approve" and biz.calls[-1][1] == "bt_def456"
+        assert biz.calls[-1][2] is True
+        await host.handle_inbound(_msg("/biz reject bt_abc123"))
+        assert biz.calls[-1][0] == "approve" and biz.calls[-1][2] is False
+        await host.handle_inbound(_msg("/biz cancel bt_abc123"))
+        assert biz.calls[-1] == ("cancel", "bt_abc123")
+        await host.handle_inbound(_msg("/biz run nope"))
+        assert any("找不到" in s[1] for s in ch.sent)
+        await host.handle_inbound(_msg("/biz unknown"))
+        assert any("用法" in s[1] for s in ch.sent)
+        assert len(inbound) == before  # 斜杠指令不触发 IM 事件
+        await host.shutdown()
+
+    asyncio.run(main())
+

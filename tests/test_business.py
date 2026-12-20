@@ -544,3 +544,239 @@ def test_runtime_dispatches_business_commands_and_shutdown():
     from types import SimpleNamespace
     business_agent = SimpleNamespace(_is_business_agent=True)
     assert rt._sync_permission_for_session(business_agent) == "smart"
+
+
+# ---------------- 定时 / 事件触发 ----------------
+
+def _custom_task(host, title, trigger=None):
+    task = build_task_from_template("custom", title=title, inputs={
+        "goal": f"{title}的目标", "acceptance": f"{title}的验收标准",
+    })
+    if trigger is not None:
+        task.trigger = trigger
+    task.validate()
+    host.store.save(task)
+    return task
+
+
+def test_business_trigger_validation_and_text():
+    from yoai.business.triggers import clean_trigger, describe_trigger, event_matches
+    from yoai.scheduler.models import SchedulerError
+
+    assert clean_trigger(None) == {"kind": "manual"}
+    sched = clean_trigger({
+        "kind": "schedule", "enabled": True,
+        "schedule": {"kind": "weekly", "weekdays": [4], "time": "09:00"},
+    })
+    assert sched["kind"] == "schedule" and sched["enabled"] is True
+    assert "每周" in sched["schedule_text"] and "09:00" in sched["schedule_text"]
+    assert "暂停" not in describe_trigger({**sched, "enabled": True})
+    assert "暂停" in describe_trigger({**sched, "enabled": False})
+
+    ev = clean_trigger({"kind": "event", "event": "im_message",
+                        "params": {"platform": "telegram", "chat_type": "group",
+                                   "contains": "会议纪要"}})
+    assert ev["params"]["contains"] == "会议纪要"
+    assert "会议纪要" in describe_trigger(ev)
+    assert event_matches(ev, {"platform": "telegram", "chat_type": "group",
+                              "text": "请整理这份会议纪要"})
+    assert not event_matches(ev, {"platform": "telegram", "chat_type": "group", "text": "无关"})
+    assert not event_matches(ev, {"platform": "feishu", "chat_type": "group", "text": "会议纪要"})
+    assert event_matches({"event": "goal_stale", "params": {"days": 3}},
+                         {"goal_id": "g1", "days": 3})
+
+    for raw, needle in [
+        ({"kind": "weird"}, "未知触发方式"),
+        ({"kind": "schedule", "schedule": {"kind": "event", "event": "app_started"}}, "event"),
+        ({"kind": "event", "event": "im_message", "params": {"contains": ""}}, "关键词"),
+        ({"kind": "event", "event": "im_message", "params": {"chat_id": "x", "user": "y"}}, "不认识"),
+        ({"kind": "event", "event": "goal_stale", "params": {"days": 0}}, "至少"),
+    ]:
+        try:
+            clean_trigger(raw)
+        except BusinessError as exc:
+            assert needle in str(exc), (raw, str(exc))
+        else:
+            raise AssertionError(f"应拒绝非法触发配置：{raw}")
+    # 兼容调度器错误类型存在
+    assert issubclass(BusinessError, Exception) and SchedulerError is not None
+
+
+def test_schedule_trigger_fires_and_reschedules(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    async def run():
+        now = datetime(2026, 12, 20, 8, 0, tzinfo=timezone.utc)  # 上海 16:00
+        host, sessions, sent, _calls = make_host(tmp_path, tick_s=0, clock=lambda: now)
+        await host.start()
+        task = _custom_task(host, "每周五跟进", {
+            "kind": "schedule", "enabled": True, "misfire": "run_once",
+            "schedule": {"kind": "daily", "time": "09:00", "tz": "Asia/Shanghai"},
+        })
+        # 通过保存命令补齐 next_fire_at
+        saved = host._task_from_command({"task": {"id": task.id, "title": task.title,
+                                                   "trigger": task.trigger, "inputs": task.inputs}})
+        host.store.save(saved)
+        await host.handle("business.save", {"task": {
+            "id": task.id, "title": task.title, "inputs": task.inputs, "trigger": task.trigger,
+        }})
+        stored = host.store.get(task.id)
+        assert stored.trigger["next_fire_at"].startswith("2026-12-21T09:00:00")
+        assert (await host.tick_triggers(now=now)) == []
+
+        fire_at = datetime.fromisoformat(stored.trigger["next_fire_at"]) + timedelta(seconds=1)
+        launched = await host.tick_triggers(now=fire_at)
+        assert launched == [task.id]
+        fired = host.store.get(task.id)
+        assert fired.trigger["last_result"] == "queued"
+        assert fired.trigger["last_source"] == "schedule"
+        assert fired.trigger["next_fire_at"].startswith("2026-12-22T09:00:00")
+        await wait_until(lambda: host.store.get(task.id).status == "completed")
+        done = host.store.get(task.id)
+        assert done.run_count == 1 and done.runs[-1]["trigger"] == "schedule"
+        # 未到下一次不重复触发
+        assert await host.tick_triggers(now=fire_at + timedelta(seconds=10)) == []
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_schedule_trigger_pause_once_missed_and_busy(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from yoai.business.triggers import prepare_schedule_trigger
+
+    async def run():
+        now = datetime(2026, 12, 20, 8, 0, tzinfo=timezone.utc)
+        host, _sessions, _sent, _calls = make_host(tmp_path, tick_s=0, clock=lambda: now)
+        await host.start()
+        # 一次性任务暂停 / 启用 / 触发一次
+        once = _custom_task(host, "一次任务", {
+            "kind": "schedule", "enabled": True,
+            "schedule": {"kind": "once", "at": (now + timedelta(minutes=10)).isoformat()},
+        })
+        await host.handle("business.save", {"task": {
+            "id": once.id, "title": once.title, "inputs": once.inputs, "trigger": once.trigger,
+        }})
+        stored = host.store.get(once.id)
+        assert stored.trigger["next_fire_at"]
+        await host.handle("business.trigger_toggle", {"task_id": once.id, "enabled": False})
+        paused = host.store.get(once.id)
+        assert paused.trigger["enabled"] is False and paused.trigger.get("next_fire_at", "") == ""
+        fire_at = now + timedelta(minutes=11)
+        assert await host.tick_triggers(now=fire_at) == []
+        await host.handle("business.trigger_toggle", {"task_id": once.id, "enabled": True})
+        resumed = host.store.get(once.id)
+        assert resumed.trigger["next_fire_at"]
+        assert await host.tick_triggers(now=fire_at) == [once.id]
+        await wait_until(lambda: host.store.get(once.id).status == "completed")
+        # 新建一个即将到期的一次性任务并触发
+        soon = _custom_task(host, "马上执行", {
+            "kind": "schedule", "enabled": True,
+            "schedule": {"kind": "once", "at": (now + timedelta(seconds=30)).isoformat()},
+        })
+        host.store.save(host._task_from_command({"task": {
+            "id": soon.id, "title": soon.title, "inputs": soon.inputs, "trigger": soon.trigger,
+        }}))
+        saved_soon = host.store.get(soon.id)
+        launched = await host.tick_triggers(now=now + timedelta(seconds=31))
+        assert launched == [soon.id]
+        after = host.store.get(soon.id)
+        assert after.trigger.get("next_fire_at", "") == ""
+        await wait_until(lambda: host.store.get(soon.id).status == "completed")
+        assert await host.tick_triggers(now=now + timedelta(seconds=60)) == []  # 一次性不再触发
+
+        # 错过窗口 >5 分钟且策略为 skip
+        skipped = _custom_task(host, "跳过窗口", {
+            "kind": "schedule", "enabled": True, "misfire": "skip",
+            "schedule": {"kind": "daily", "time": "09:00", "tz": "Asia/Shanghai"},
+        })
+        host.store.save(host._task_from_command({"task": {
+            "id": skipped.id, "title": skipped.title, "inputs": skipped.inputs, "trigger": skipped.trigger,
+        }}))
+        s = host.store.get(skipped.id)
+        late = datetime.fromisoformat(s.trigger["next_fire_at"]) + timedelta(minutes=10)
+        assert await host.tick_triggers(now=late) == []
+        sk = host.store.get(skipped.id)
+        assert sk.trigger["last_result"] == "skipped" and "错过" in sk.trigger["last_skip_reason"]
+
+        # 上一轮运行中时跳过本次并推进下一次
+        busy = _custom_task(host, "运行中跳过", {
+            "kind": "schedule", "enabled": True,
+            "schedule": {"kind": "interval", "every_s": 600},
+        })
+        host.store.save(host._task_from_command({"task": {
+            "id": busy.id, "title": busy.title, "inputs": busy.inputs, "trigger": busy.trigger,
+        }}))
+        b = host.store.get(busy.id)
+        b.status = "running"
+        host.store.save(b)
+        due = datetime.fromisoformat(b.trigger["next_fire_at"]) + timedelta(seconds=1)
+        assert await host.tick_triggers(now=due) == []
+        bb = host.store.get(busy.id)
+        assert bb.trigger["last_result"] == "skipped" and "尚未结束" in bb.trigger["last_skip_reason"]
+
+        # 一次性过去时间在保存前拒绝
+        try:
+            prepare_schedule_trigger({"kind": "schedule", "enabled": True,
+                                      "schedule": {"kind": "once", "at": (now - timedelta(minutes=1)).isoformat()}},
+                                     now=now)
+        except BusinessError as exc:
+            assert "晚于" in str(exc)
+        else:
+            raise AssertionError("一次性过去时间应被拒绝")
+        await host.shutdown()
+
+    asyncio.run(run())
+
+
+def test_event_trigger_chain_self_guard_and_im_filter(tmp_path):
+    async def run():
+        host, _sessions, _sent, _calls = make_host(tmp_path, tick_s=0)
+        await host.start()
+        source = _custom_task(host, "源任务")
+        follower = _custom_task(host, "下游任务", {
+            "kind": "event", "enabled": True, "event": "business_task_completed", "params": {},
+        })
+        im_task = _custom_task(host, "IM 会议任务", {
+            "kind": "event", "enabled": True, "event": "im_message",
+            "params": {"platform": "telegram", "chat_type": "group", "contains": "会议纪要"},
+        })
+        # 自己完成不触发自己
+        assert await host.emit_event("business_task_completed", source_task_id=follower.id,
+                                     _depth=0) == []
+        # IM 事件按平台 / 会话类型 / 关键词过滤
+        assert await host.emit_event("im_message", platform="telegram", chat_type="private",
+                                     text="会议纪要") == []
+        assert await host.emit_event("im_message", platform="telegram", chat_type="group",
+                                     text="无关内容") == []
+        launched = await host.emit_event("im_message", platform="telegram", chat_type="group",
+                                         chat_id="-100", text="请整理会议纪要发我")
+        assert launched == [im_task.id]
+        await wait_until(lambda: host.store.get(im_task.id).status == "completed")
+        assert host.store.get(im_task.id).runs[-1]["trigger"] == "event:im_message"
+
+        # 源任务完成自动触发下游；深度递增
+        host.enqueue(source.id, trigger="manual")
+        await wait_until(lambda: host.store.get(follower.id).status == "completed")
+        done_f = host.store.get(follower.id)
+        assert done_f.run_count == 1 and done_f.runs[-1]["trigger"] == "event:business_task_completed"
+
+        # 目标事件通过回调投递
+        goal_task = _custom_task(host, "目标变化任务", {
+            "kind": "event", "enabled": True, "event": "goal_status_changed", "params": {},
+        })
+        host._on_goal_event("goal_status_changed",
+                            {"id": "g1", "title": "目标一", "status": "active"},
+                            object(), old_status="paused")
+        await wait_until(lambda: host.store.get(goal_task.id).status in ("queued", "running", "completed"))
+        assert host.store.get(goal_task.id).trigger["last_source"] == "event:goal_status_changed"
+
+        # 事件链深度 >= 5 不再继续派发
+        deep = _custom_task(host, "深链", {
+            "kind": "event", "enabled": True, "event": "business_task_completed", "params": {},
+        })
+        assert await host.emit_event("business_task_completed", source_task_id="x", _depth=5) == []
+        await host.shutdown()
+
+    asyncio.run(run())
+

@@ -189,3 +189,51 @@ describe("业务任务中心页", () => {
     await waitFor(() => expect(del).toHaveBeenCalledWith("bt9"));
   });
 });
+describe("业务任务触发器配置", () => {
+  it("新建任务可配置每周定时触发并随草稿提交", async () => {
+    vi.spyOn(ipc, "getBusinessState").mockResolvedValue();
+    const save = vi.spyOn(ipc, "saveBusinessTask").mockResolvedValue();
+    render(<BusinessPage />);
+    await feed(state([]));
+    fireEvent.click(screen.getAllByRole("button", { name: /新建业务任务/ })[0]!);
+    fireEvent.click(screen.getByRole("button", { name: /自定义业务任务/ }));
+    fireEvent.change(screen.getByLabelText(/任务目标/), { target: { value: "每周整理跟进表" } });
+    fireEvent.change(screen.getByLabelText("业务触发方式"), { target: { value: "schedule" } });
+    expect(screen.getByLabelText("定时频率")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("定时频率"), { target: { value: "weekly" } });
+    fireEvent.change(screen.getByLabelText("触发时刻"), { target: { value: "08:30" } });
+    fireEvent.click(screen.getByRole("button", { name: "一" }));
+    fireEvent.change(screen.getByLabelText("错过执行窗口策略"), { target: { value: "skip" } });
+    fireEvent.click(screen.getByRole("button", { name: /创建任务/ }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({
+      trigger: {
+        kind: "schedule", enabled: true, misfire: "skip",
+        schedule: { kind: "weekly", weekdays: [0, 4], time: "08:30" },
+      },
+    })));
+  });
+
+  it("详情展示定时状态并可暂停/启用自动触发", async () => {
+    vi.spyOn(ipc, "getBusinessState").mockResolvedValue();
+    vi.spyOn(ipc, "getBusinessTask").mockResolvedValue();
+    const toggle = vi.spyOn(ipc, "toggleBusinessTrigger").mockResolvedValue();
+    const { container } = render(<BusinessPage />);
+    const scheduled = summary({
+      id: "bt7", title: "每周跟进表", status: "completed",
+      trigger: {
+        kind: "schedule", enabled: true, schedule_text: "每周五 09:00",
+        next_fire_at: "2026-12-25T09:00:00+08:00",
+        last_fired_at: "2026-12-18T09:00:00+08:00", last_result: "queued",
+      },
+      trigger_text: "定时 · 每周五 09:00",
+    });
+    await feed(state([scheduled]));
+    fireEvent.click(container.querySelector('[data-task-id="bt7"]') as HTMLElement);
+    await feed({ v: 1, type: "business.task", task: detail({ ...scheduled }) });
+    expect(screen.getByText("定时 · 每周五 09:00")).toBeTruthy();
+    expect(screen.getByText("下次触发")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "暂停自动触发" }));
+    await waitFor(() => expect(toggle).toHaveBeenCalledWith("bt7", false));
+  });
+});
+
