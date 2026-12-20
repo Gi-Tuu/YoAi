@@ -500,6 +500,22 @@ def test_host_unauthorized_is_replied_with_user_id_and_no_session(tmp_path):
     asyncio.run(main())
 
 
+def test_host_unauthorized_reply_works_when_monotonic_is_small(tmp_path, monkeypatch):
+    """刚开机的机器 monotonic 可能小于 60 秒，不能把默认 0.0 当成刚回复过。"""
+    _config_file(tmp_path)
+    monkeypatch.setattr("yoai.channels.host.time.monotonic", lambda: 5.0)
+
+    async def main():
+        host, sessions, _events, _h = _make_host(tmp_path)
+        await host.start()
+        ch = host._channels["telegram"]
+        await host.handle_inbound(_msg("你好", user_id="666"))
+        assert len(ch.sent) == 1 and "未授权" in ch.sent[0][1] and "666" in ch.sent[0][1]
+        assert len(sessions.created) == 1
+        await host.shutdown()
+    asyncio.run(main())
+
+
 def test_host_authorized_message_runs_in_dedicated_session(tmp_path):
     _config_file(tmp_path)
 

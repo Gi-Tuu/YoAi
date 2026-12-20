@@ -680,7 +680,9 @@ class ChannelHost:
     async def _reply_unauthorized(self, ch: BaseChannel, platform: str, msg: InboundMessage) -> None:
         seen_key = f"{platform}:{msg.user_id}"
         now = time.monotonic()
-        if now - self._unauth_seen.get(seen_key, 0.0) < 60.0:
+        last = self._unauth_seen.get(seen_key)
+        # 不能拿 0.0 当"从未回复"：新开机机器 monotonic 可能小于 60 秒
+        if last is not None and now - last < 60.0:
             return
         self._unauth_seen[seen_key] = now
         reply = UNAUTH_REPLY.format(
