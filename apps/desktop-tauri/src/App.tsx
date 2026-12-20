@@ -15,7 +15,6 @@ import { prepareFlight } from "./lib/letterFlight";
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { flushSync } from "react-dom";
 import { ipc } from "./lib/ipc";
 import { useTaskStream } from "./hooks/useTaskStream";
 import { MiniComposer } from "./components/MiniComposer";
@@ -38,6 +37,7 @@ import { ChatLayout } from "./app/ChatLayout";
 import { HORIZON_STARS } from "./app/chrome";
 import { useTheme } from "./app/useTheme";
 import { useComposerAttachments } from "./hooks/useComposerAttachments";
+import { useSettingsOverlay } from "./hooks/useSettingsOverlay";
 import { AppPages } from "./app/AppPages";
 import { loadPendingQueue, savePendingQueue, type QueuedMessage } from "./app/pendingQueue";
 const newId = (p: string) => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -80,8 +80,6 @@ export default function App() {
   const [page, setPage] = useState<PageId>("chat");
   const [panelCovered, setPanelCovered] = useState(false);   // 对话被放大的工作面板盖住
   const [archiveTarget,setArchiveTarget]=useState<string>();
-  const [settingsTarget,setSettingsTarget]=useState<Destination|null>(null);
-  const settingsOpen=settingsTarget!==null;
   const { begin: pulse, layer: pulseLayer } = usePagePulse();
   const [pins,setPins]=useState(savedPins);
   const togglePin=useCallback((id:Destination)=>{
@@ -113,58 +111,8 @@ export default function App() {
     | null
   >(null);
   const [theme, applyTheme] = useTheme();
-  const themeTransitioningRef = useRef(false);
-  const settingsTurn=useRef(0);
-  function openSettings(target:Destination|null,after?:()=>void){
-    const id=++settingsTurn.current;
-    const commit=()=>{
-      if(id!==settingsTurn.current)return;
-      setSettingsTarget(target);
-      after?.();
-    };
-    const doc=document as Document & {startViewTransition?:(fn:()=>void)=>{finished:Promise<void>}};
-    if(!motion||!doc.startViewTransition||window.matchMedia?.("(prefers-reduced-motion: reduce)").matches){
-      commit();
-      return;
-    }
-    const root=doc.documentElement;
-    const launcher=document.querySelector(".settings-gear")?.getBoundingClientRect();
-    root.style.setProperty("--launcher-x",(launcher?launcher.left+launcher.width/2:80)+"px");
-    root.style.setProperty("--launcher-y",(launcher?launcher.top+launcher.height/2:innerHeight-80)+"px");
-    root.dataset.settingsTurn=target?"open":"close";
-    const cleanup=()=>{if(settingsTurn.current===id)delete root.dataset.settingsTurn};
-    try{
-      const transition=doc.startViewTransition(()=>flushSync(commit));
-      void transition.finished.then(cleanup,cleanup);
-    }catch{cleanup();commit()}
-  }
-  const toggleThemeFromSun = useCallback((origin: { x: number; y: number }) => {
-    if (themeTransitioningRef.current) return;
-    const next = theme === "light" ? "dark" : "light";
-    const root = document.documentElement;
-    root.style.setProperty("--theme-origin-x", `${origin.x}px`);
-    root.style.setProperty("--theme-origin-y", `${origin.y}px`);
-    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-    const switchNow = () => {
-      flushSync(() => applyTheme(next));
-    };
-    type ViewTransitionDoc = Document & {
-      startViewTransition?: (callback: () => void) => { finished: Promise<void> };
-    };
-    const doc = document as ViewTransitionDoc;
-    if (reduce || typeof doc.startViewTransition !== "function") {
-      switchNow();
-      return;
-    }
-    try {
-      themeTransitioningRef.current = true;
-      const transition = doc.startViewTransition(switchNow);
-      void transition.finished.finally(() => { themeTransitioningRef.current = false; });
-    } catch {
-      themeTransitioningRef.current = false;
-      switchNow();
-    }
-  }, [theme, applyTheme]);
+  const { settingsTarget, setSettingsTarget, settingsOpen, openSettings, toggleThemeFromSun } =
+    useSettingsOverlay(motion, theme, applyTheme);
   const { runs, activeRunId, beginRun, resetRuns } = useTaskStream(msgs);
   const runList = useMemo(() => [...runs.values()], [runs]);
   const runningRun = runList.find((run) => run.state === "running");
@@ -1029,7 +977,7 @@ export default function App() {
                      onCancel={() => setDialog(null)}
                      onOk={() => { void ipc.deleteSession(dialog.sessionId); setDialog(null); }} />
       )}
-      {settingsOpen && (
+      {settingsTarget !== null && (
         <SettingsPage key={settingsKey} horizon={horizon} windowControls={windowControls}
           onLocate={id=>openSettings(null,()=>{setArchiveTarget(id);setPage("galaxy")})}
           initialTarget={settingsTarget} pins={pins} onTogglePin={togglePin}
