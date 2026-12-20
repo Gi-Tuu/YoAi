@@ -32,3 +32,12 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+
+[target.'cfg(windows)'.dependencies]
+# 子进程 Job Object 守卫（child_guard.rs）：主进程退出时确保 Python 子进程一并终止。
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }

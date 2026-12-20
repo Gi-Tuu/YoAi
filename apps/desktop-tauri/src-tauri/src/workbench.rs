@@ -7,30 +7,49 @@ use std::sync::Mutex;
 
 use tauri::{AppHandle, Manager, State};
 
+use crate::child_guard::ChildGuard;
+
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+struct WorkbenchChild {
+    child: Child,
+    url: String,
+    guard: ChildGuard,
+}
+
 pub struct WorkbenchState {
-    inner: Mutex<Option<(Child, String)>>,
+    inner: Mutex<Option<WorkbenchChild>>,
 }
 
 impl WorkbenchState {
     pub fn new() -> Self {
         Self { inner: Mutex::new(None) }
     }
+
+    pub fn shutdown(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(mut entry) = guard.take() {
+                let _ = entry.child.kill();
+                let _ = entry.child.wait();
+                entry.guard.terminate();
+            }
+        }
+    }
 }
 
 impl Drop for WorkbenchState {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.inner.lock() {
-            if let Some((mut child, _)) = guard.take() {
-                let _ = child.kill();
-            }
-        }
+        self.shutdown();
     }
+}
+
+/// 自动更新安装前结束私人工作台子进程，释放随包 Python 文件句柄。
+pub fn shutdown(state: &WorkbenchState) {
+    state.shutdown();
 }
 
 fn find_script(app: &AppHandle) -> Option<PathBuf> {
@@ -56,9 +75,9 @@ fn find_python(app: &AppHandle) -> String {
 
 fn ensure_bridge(app: &AppHandle, state: &WorkbenchState) -> Result<String, String> {
     let mut guard = state.inner.lock().map_err(|_| "工作台状态锁失败".to_string())?;
-    if let Some((child, url)) = guard.as_mut() {
-        if matches!(child.try_wait(), Ok(None)) {
-            return Ok(url.clone());
+    if let Some(entry) = guard.as_mut() {
+        if matches!(entry.child.try_wait(), Ok(None)) {
+            return Ok(entry.url.clone());
         }
     }
     let script = find_script(app).ok_or_else(|| "找不到 workbench_bridge.py".to_string())?;
@@ -72,6 +91,7 @@ fn ensure_bridge(app: &AppHandle, state: &WorkbenchState) -> Result<String, Stri
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     let mut child = cmd.spawn().map_err(|e| format!("启动私人工作台失败（{python}）：{e}"))?;
+    let job_guard = ChildGuard::attach(&child);
     let stdout = child.stdout.take().ok_or_else(|| "无法读取私人工作台输出".to_string())?;
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
@@ -79,9 +99,15 @@ fn ensure_bridge(app: &AppHandle, state: &WorkbenchState) -> Result<String, Stri
     let url = line.trim().to_string();
     if !url.starts_with("http://127.0.0.1:") {
         let _ = child.kill();
+        let _ = child.wait();
+        job_guard.terminate();
         return Err("私人工作台未返回本地地址（请确认工作台目录存在）".into());
     }
-    *guard = Some((child, url.clone()));
+    *guard = Some(WorkbenchChild {
+        child,
+        url: url.clone(),
+        guard: job_guard,
+    });
     Ok(url)
 }
 

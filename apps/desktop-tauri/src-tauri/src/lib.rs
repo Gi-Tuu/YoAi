@@ -1,6 +1,7 @@
 //! YoAi Desktop Tauri 桥：管理 Python runtime 子进程，转发命令与事件。
 //! 不碰 Agent Core 语义——只是 JSONL 管道 + 生命周期管理。
 
+mod child_guard;
 mod panels;
 mod update_guard;
 mod updater_net;
@@ -25,11 +26,16 @@ use tauri::{Emitter, Manager, State};
 pub struct RuntimeState {
     child: Mutex<Option<Child>>,
     stdin: Mutex<Option<ChildStdin>>,
+    guard: Mutex<Option<child_guard::ChildGuard>>,
 }
 
 impl RuntimeState {
     fn new() -> Self {
-        Self { child: Mutex::new(None), stdin: Mutex::new(None) }
+        Self {
+            child: Mutex::new(None),
+            stdin: Mutex::new(None),
+            guard: Mutex::new(None),
+        }
     }
 }
 
@@ -241,12 +247,14 @@ fn spawn_runtime(app: &tauri::AppHandle, state: &RuntimeState) -> Result<(), Str
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("启动 Python runtime 失败（{}）：{}", python.display(), e))?;
+    let job_guard = child_guard::ChildGuard::attach(&child);
 
     let stdin = child.stdin.take().ok_or("无法取得 runtime stdin")?;
     let stdout = child.stdout.take().ok_or("无法取得 runtime stdout")?;
     let stderr = child.stderr.take();
 
     *state.stdin.lock().unwrap() = Some(stdin);
+    *state.guard.lock().unwrap() = Some(job_guard);
     *state.child.lock().unwrap() = Some(child);
 
     // stderr 读线程：追加到 <data>/logs/runtime.log（>2MB 轮转一份 .1），
@@ -427,7 +435,7 @@ fn save_prefs(app: &tauri::AppHandle, prefs: &DesktopPrefs) -> Result<(), String
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
 /// 优雅停止 Python runtime：先 shutdown 让其收尾，再兜底 kill，避免残留进程。
-fn shutdown_runtime(state: &RuntimeState) {
+pub(crate) fn shutdown_runtime(state: &RuntimeState) {
     if let Some(mut stdin) = state.stdin.lock().unwrap().take() {
         let _ = writeln!(stdin, "{}", r#"{"v":1,"type":"shutdown"}"#);
         let _ = stdin.flush();
@@ -436,6 +444,22 @@ fn shutdown_runtime(state: &RuntimeState) {
         let _ = child.kill();
         let _ = child.wait();
     }
+    if let Some(guard) = state.guard.lock().unwrap().take() {
+        guard.terminate();
+    }
+}
+
+/// 自动更新安装前释放所有会占用安装目录的子进程（runtime 与私人工作台）。
+/// 除了正常退出事件外，安装器会直接结束当前进程，所以这里必须在 install 前显式清理。
+pub(crate) fn shutdown_children_for_update(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<RuntimeState>() {
+        shutdown_runtime(&state);
+    }
+    if let Some(state) = app.try_state::<workbench::WorkbenchState>() {
+        workbench::shutdown(&state);
+    }
+    // 给 Windows 一点时间彻底释放子进程持有的文件句柄，避免安装器立刻覆盖失败。
+    std::thread::sleep(std::time::Duration::from_millis(180));
 }
 
 #[tauri::command]
@@ -978,6 +1002,9 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app.try_state::<RuntimeState>() {
                     shutdown_runtime(&state);
+                }
+                if let Some(state) = app.try_state::<workbench::WorkbenchState>() {
+                    workbench::shutdown(&state);
                 }
             }
         });

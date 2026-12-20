@@ -177,8 +177,8 @@ async fn download_and_install_with(
     let mut received: u64 = 0;
     let progress_app = app.clone();
 
-    let result = candidate
-        .download_and_install(
+    let bytes = candidate
+        .download(
             move |chunk_len, content_length| {
                 if !started {
                     started = true;
@@ -202,13 +202,20 @@ async fn download_and_install_with(
                     total,
                 );
             },
-            || {
-                emit_progress(app, "installing", Some(100), None, None);
-            },
+            || {},
         )
-        .await;
+        .await
+        .map_err(|err| format!("下载或验签失败：{err}"))?;
 
-    result.map_err(|err| err.to_string())
+    emit_progress(app, "installing", Some(100), None, None);
+
+    // 安装器会覆盖安装目录下的随包 Python。先停掉 runtime / 私人工作台并关闭
+    // Job Object，确保没有子进程还锁着资源文件，再交给插件安装并退出当前进程。
+    crate::shutdown_children_for_update(app);
+
+    candidate
+        .install(bytes)
+        .map_err(|err| format!("启动安装器失败：{err}"))
 }
 
 /// 下载并安装最近一次 check 命中的更新；若当前链路下载失败，自动重新检查并换链路重试。
