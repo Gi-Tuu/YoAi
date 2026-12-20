@@ -353,6 +353,23 @@ def mcp_ack(*, message: str) -> dict[str, Any]:
     return {"v": PROTOCOL_VERSION, "type": "mcp.ack", "message": message}
 
 
+def search_config(*, config: dict[str, Any]) -> dict[str, Any]:
+    """联网搜索配置（API Key 已脱敏）。"""
+    return {"v": PROTOCOL_VERSION, "type": "search.config", "config": config}
+
+
+def search_config_ack(*, message: str, config: dict[str, Any] | None = None,
+                      test: dict[str, Any] | None = None) -> dict[str, Any]:
+    """搜索配置保存/测试完成；config 为脱敏视图，test 为测试结果摘要。"""
+    out: dict[str, Any] = {"v": PROTOCOL_VERSION, "type": "search.config_ack",
+                           "message": message}
+    if config is not None:
+        out["config"] = config
+    if test is not None:
+        out["test"] = test
+    return out
+
+
 def model_config(*, config: dict[str, Any]) -> dict[str, Any]:
     """模型网关配置（api_key 已脱敏，只含后 4 位）。"""
     return {"v": PROTOCOL_VERSION, "type": "model.config", "config": config}

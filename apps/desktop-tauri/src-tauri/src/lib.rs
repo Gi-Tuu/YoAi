@@ -860,6 +860,32 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
+// Only the native save picker supplies a destination. Never accept a path from the webview.
+#[tauri::command]
+async fn save_folio(app: tauri::AppHandle, request: tauri::ipc::Request<'_>) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let ext = match request.headers().get("x-folio-format").and_then(|v| v.to_str().ok()) {
+        Some("png") => "png",
+        Some("pdf") => "pdf",
+        Some("html") => "html",
+        Some("md") => "md",
+        _ => return Err("不支持的导出格式".into()),
+    };
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("未收到文件内容".into());
+    };
+    let Some(file) = app.dialog().file()
+        .add_filter(ext.to_uppercase(), &[ext])
+        .set_file_name(format!("YoAi-conversation.{ext}"))
+        .blocking_save_file() else { return Ok(None) };
+    let path = file.into_path().map_err(|e| e.to_string())?;
+    if !path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case(ext)) {
+        return Err(format!("请使用 .{ext} 文件名"));
+    }
+    std::fs::write(&path, data).map_err(|e| e.to_string())?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -969,6 +995,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            save_folio,
             panels::panel_open,
             panels::panel_move,
             panels::panel_return,

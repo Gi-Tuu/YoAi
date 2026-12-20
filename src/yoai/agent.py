@@ -106,6 +106,7 @@ class YoAiAgent:
         保守默认关闭，验证通过后再决定是否设默认。
         workspace_root: builtin_tools 的文件根目录，缺省 项目内 workspace/ 目录。"""
         data_dir = Path(data_dir) if data_dir else DEFAULT_DATA_DIR
+        self._data_dir = data_dir
         self.context = PersonalContext(data_dir / "context.json")
         self.goals = GoalManager(data_dir / "goals.json")
         # 时间记忆层（YoAi 内覆盖层）：默认启用，传 False 可关闭以兼容旧行为。
@@ -365,7 +366,8 @@ class YoAiAgent:
         # 默认关闭，验证后再决定是否设默认。
         if builtin_tools:
             from yoai.tools_builtin import builtin_tool_specs, readonly_tool_specs
-            specs = specs + builtin_tool_specs(workspace_root)
+            specs = specs + builtin_tool_specs(workspace_root,
+                                             data_dir=getattr(self, "_data_dir", None))
             # 只读挂载扩展目录（如宿主项目源码，供 AI 调试宿主自己）：
             # 仅 file_ro_list / file_ro_read，路径必须落在白名单根内，无写类操作。
             if readonly_roots:

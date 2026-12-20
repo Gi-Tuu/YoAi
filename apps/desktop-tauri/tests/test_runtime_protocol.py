@@ -404,3 +404,43 @@ def test_planning_requires_explicit_adoption(tmp_path):
         assert goals.get_goal(gid)["routes"][0]["steps"] == ["第一站"]
         rt._push_snapshot.assert_awaited_once()
     asyncio.run(plan())
+
+
+@pytest.mark.asyncio
+async def test_runtime_search_config_roundtrip_and_test(monkeypatch, tmp_path):
+    """搜索设置 IPC：读取脱敏、保存生效、草稿测试（mock 搜索）。"""
+    from unittest.mock import AsyncMock
+    import yoai_runtime as yr
+    from yoai import web_search as ws
+
+    monkeypatch.setattr(yr, "_data_dir", lambda: tmp_path)
+    rt = SimpleNamespace(send=AsyncMock())
+    await yr.Runtime._handle_search_config(rt, "search.config_get", {})
+    msg = rt.send.await_args.args[0]
+    assert msg["type"] == "search.config"
+    assert msg["config"]["tavily_enabled"] is True
+    assert msg["config"]["tavily_api_key"] == ""
+
+    rt.send.reset_mock()
+    await yr.Runtime._handle_search_config(rt, "search.config_set", {
+        "patch": {"serper_api_key": "serper-secret-123", "searxng_url": "http://127.0.0.1:8888/"},
+    })
+    saved = ws.SearchConfig(tmp_path).load()
+    assert saved["serper_api_key"] == "serper-secret-123"
+    assert saved["searxng_url"] == "http://127.0.0.1:8888"
+    ack = rt.send.await_args.args[0]
+    assert ack["type"] == "search.config_ack"
+    assert "*" in ack["config"]["serper_api_key"]
+    assert "serper-secret-123" not in str(ack)
+
+    rt.send.reset_mock()
+    monkeypatch.setattr(ws, "run_search", lambda *a, **k: {
+        "ok": True, "query": "Python", "queries_tried": ["Python"], "count": 2,
+        "providers": {"succeeded": ["tavily"], "failed": []}, "results": [],
+    })
+    await yr.Runtime._handle_search_config(rt, "search.config_test", {
+        "patch": {"tavily_enabled": True}, "query": "Python",
+    })
+    ack = rt.send.await_args.args[0]
+    assert ack["type"] == "search.config_ack" and ack["test"]["ok"] is True
+    assert "tavily" in ack["message"]

@@ -1,3 +1,4 @@
+import { Blueprint, Stages, route } from "./Workshop";
 import { useMemo, useRef, useState } from "react";
 import type {
   BusinessTemplate, BusinessTemplateInput, BusinessTemplateStep,
@@ -66,7 +67,7 @@ export function TemplateManager({ templates, saving, onNew, onCopy, onEdit, onDe
                     <span className={`biz-badge ${t.builtin ? "" : "solid"}`}>{t.builtin ? "内置" : "自定义"}</span>
                   </div>
                   <p>{t.summary || t.description || "未填写说明"}</p>
-                  <div className="biz-tpl-card-meta">
+                  <Stages nodes={t.steps}/><div className="biz-tpl-card-meta">
                     {t.steps_count} 步{t.approval_steps ? ` · ${t.approval_steps} 个人工确认` : ""} · {t.inputs.length} 个输入字段
                   </div>
                 </div>
@@ -213,6 +214,7 @@ export function TemplateEditor({ initial, editingExisting, saving, onSave, onCan
         allowed_tools: (s.allowed_tools ?? []).map((x) => x.trim()).filter(Boolean),
       });
     }
+    if (!route(steps)) return setError("步骤依赖形成循环或缺少步骤");
     onSave({
       ...(templateId ? { id: templateId } : {}),
       name: name.trim(),
@@ -230,7 +232,7 @@ export function TemplateEditor({ initial, editingExisting, saving, onSave, onCan
         <div className="biz-modal-head">
           <div>
             <div className="modal-title">{title}</div>
-            <p>步骤按列表顺序创建；依赖决定实际执行先后，人工确认步骤会先暂停等待批准。</p>
+            <p>定义输入材料和交付步骤，保存前可在流程图纸上预演。</p>
           </div>
           <button type="button" className="biz-icon-btn" aria-label="关闭" disabled={saving} onClick={onCancel}>×</button>
         </div>
@@ -290,9 +292,14 @@ export function TemplateEditor({ initial, editingExisting, saving, onSave, onCan
 
             <section className="biz-tpl-section" aria-label="执行步骤">
               <div className="biz-tpl-section-head">
-                <div><b>执行步骤</b><small>每一步只完成当前职责；可用 business_write_artifact 保存交付物</small></div>
+                <div><b>执行步骤</b><small>先执行依赖已满足的第一步，人工确认后继续。</small></div>
                 <button type="button" onClick={addStep}>＋ 添加步骤</button>
               </div>
+              <Blueprint nodes={steps} move={(i,j)=>moveStep(i,j-i)} select={i=>{
+                const card=dialogRef.current?.querySelectorAll<HTMLElement>(".biz-tpl-step-card")[i];
+                card?.scrollIntoView?.({block:"center"});
+                card?.querySelector("input")?.focus({preventScroll:true});
+              }}/>
               <div className="biz-tpl-steps">
                 {steps.map((step, index) => (
                   <article className="biz-tpl-step-card" key={step.id}>

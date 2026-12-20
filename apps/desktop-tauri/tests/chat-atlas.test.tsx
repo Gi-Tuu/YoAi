@@ -33,3 +33,23 @@ it("按会话保存回答书签，目录支持过滤、关闭和移除",()=>{
   fireEvent.click(screen.getByLabelText("移除书签"));
   expect(screen.getAllByLabelText("添加书签")).toHaveLength(2);
 });
+
+it("刻度随提问生成，悬停只预览单条，点击跳转",()=>{
+  const viewport=createRef<HTMLDivElement>();
+  const history=[{role:"user",idx:1,text:"提问一"},{role:"assistant",idx:2,text:"回答一"},{role:"user",idx:3,text:"提问二"}];
+  const view=render(<ChatAtlas session="ruler" history={history} viewport={viewport}
+    enabled dark motion={false} onError={vi.fn()}>
+    <div ref={viewport}><div className="user-turn" data-history="1"/><article className="chat-run" data-history="2"/><div className="user-turn" data-history="3"/></div>
+  </ChatAtlas>);
+  const scroll=vi.fn();
+  viewport.current!.scrollTo=scroll;
+  const ticks=view.container.querySelectorAll(".atlas-tick");
+  expect(ticks).toHaveLength(2);
+  fireEvent.pointerEnter(ticks[0]!);
+  expect(screen.getByText("提问一")).toBeTruthy();
+  expect(screen.queryByText("提问二")).toBeNull();
+  fireEvent.click(ticks[0]!);
+  expect(scroll).toHaveBeenCalledOnce();
+  expect(view.container.querySelector(".chat-atlas-preview")).toBeNull();
+  view.unmount();
+});

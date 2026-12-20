@@ -2,8 +2,8 @@ import { orbitMotion } from "../components/OrbitScroll";
 import "../styles/orbitRails.css";
 
 // Retain native scrolling, selection, wheel chaining and scrollbar gutters.
-// The three existing vertical rails have their own placement and refs.
-const owned = "#chat-log,#rail-list,#settings-list";
+// Dedicated vertical rails have their own placement and refs.
+const owned = "#chat-log,#rail-list,#settings-list,.atlas-ruler";
 const scrollable = /^(auto|scroll|overlay)$/;
 function scrollSelectors(){
   const selectors=new Set(["textarea","[style*=overflow]"]);

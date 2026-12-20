@@ -3,7 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { BusinessTaskDraft, BusinessTemplate, BusinessTrigger, ChannelConfigPatch, ChatAgentPayload, ChatTaskCreatePayload, Command, RuntimeMsg, ScheduleJobDraft } from "../types/ipc";
+import type { BusinessTaskDraft, BusinessTemplate, BusinessTrigger, ChannelConfigPatch, ChatAgentPayload, ChatTaskCreatePayload, Command, RuntimeMsg, ScheduleJobDraft, SearchConfigPatch } from "../types/ipc";
 import { PROTOCOL_VERSION } from "../types/ipc";
 
 type Listener = (msg: RuntimeMsg) => void;
@@ -374,6 +374,15 @@ export class IpcClient {
   }
   async getModelConfig(): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "model.config_get" });
+  }
+  async getSearchConfig(): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "search.config_get" });
+  }
+  async setSearchConfig(patch: SearchConfigPatch): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "search.config_set", patch });
+  }
+  async testSearchConfig(patch: SearchConfigPatch, query?: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "search.config_test", patch, query });
   }
   async setModelConfig(cfg: { backend: string; base_url: string; api_key: string;
       model: string; headers: Record<string, string>; context_window?: number | string;

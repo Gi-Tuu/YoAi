@@ -2,6 +2,7 @@ import { Notice } from "./Notice";
 import { AboutMark } from "./AboutMark";
 import { EvolutionJournal, JournalArt } from "./EvolutionJournal";
 import { ChannelSettings } from "./ChannelSettings";
+import { SearchSettings } from "./SearchSettings";
 import { OrbitScroll } from "./OrbitScroll";
 import { useEffect, useId, useRef, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -459,6 +460,12 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
           keywords: "skill 技能 插件",
           control: <LinkButton onClick={() => setDetail("skill")}>打开技能 →</LinkButton>,
         },
+        {
+          title: "联网搜索",
+          desc: "默认 Tavily Keyless；支持自建 SearXNG 与 Serper / Brave / Exa 多源聚合、去重重排，以及 Jina Reader 正文补抓。",
+          keywords: "search web 搜索 web_search web_fetch tavily searxng serper brave exa jina 搜索源",
+          control: <span className="settings-value">在下方配置</span>,
+        },
       ],
     },
     {
@@ -724,7 +731,7 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
                 <ArchiveDesk rows={category.rows} count={archiveReady?backups.length:null} size={archiveReady?fmtBytes(backups.reduce((n,b)=>n+(b.bytes??0),0)):"未读取"} latest={fmtWhen(backups[0]?.created_at??0)} busy={dataBusy} motion={motion}/>:
               !q&&category.id==="experiments"?
                 <EvolutionJournal onLocate={onLocate} open={setDetail}/>:
-              <div className="settings-card">
+              (<><div className="settings-card">
                 {category.rows.filter(row=>q||category.id!=="about"||row.title!=="YoAi Desktop").map((row) => (
                   row.title==="当前模型" ? <div key={row.title} className="settings-row current-model">
                     <div className="settings-row-title">{row.title}</div>
@@ -738,7 +745,7 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
                     <div className="settings-row-control">{row.control}</div>
                   </div>
                 ))}
-              </div>}
+              </div>{!q&&category.id==="extensions"&&<SearchSettings tauri={tauri}/>}</>)}
             </section>
           ))}
           {showing.length === 0 && (

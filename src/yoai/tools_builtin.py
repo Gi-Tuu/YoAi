@@ -13,9 +13,6 @@
 from __future__ import annotations
 
 import json
-import urllib.error
-import urllib.parse
-import urllib.request
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -23,7 +20,6 @@ from typing import Any
 from yai_core import build_spec
 from yai_core.batteries.filesystem import filesystem_capabilities, filesystem_gate
 from yai_core.governance import ToolGovernance
-from yoai.security import wrap_untrusted
 
 DEFAULT_WORKSPACE = Path(__file__).resolve().parents[1] / "workspace"
 
@@ -32,58 +28,55 @@ WRITE_PREFIXES: tuple[str, ...] = ()
 
 
 def web_search(q: str, size: int = 5) -> str:
-    """搜索公开网页（Global 索引），返回标题/链接/摘要的 JSON。无需 API Key。
+    """联网搜索（可配置多源聚合），返回带来源元信息的标题/链接/摘要 JSON。
 
-    q 是查询词；size 是结果条数（1-20）。适合查资料、找链接、核实事实。
+    q 是查询词；size 是结果条数（1-20）。默认使用 Tavily Keyless，可在设置里配置
+    SearXNG / Serper / Brave / Exa 等来源；结果会做 URL 去重、RRF 融合与轻量重排，
+    相关度过低时自动改写查询重试一次。适合查资料、找链接、核实事实。
     """
-    size = max(1, min(20, int(size)))
-    url = "https://freeserp.ai/api.php?" + urllib.parse.urlencode(
-        {"index": "web", "q": q, "size": size}
-    )
-    try:
-        with urllib.request.urlopen(url, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
-    except Exception as exc:  # noqa: BLE001 - 联网失败必须如实返回，不能静默
-        return json.dumps({"error": f"搜索失败：{type(exc).__name__}: {exc}"},
-                          ensure_ascii=False)
-    results = data.get("results") or data.get("data") or []
-    # 只保留小字段，避免把一大坨元数据塞进模型上下文
-    slim = []
-    for item in results[:size]:
-        if isinstance(item, dict):
-            slim.append({k: item.get(k) for k in ("title", "url", "snippet", "description")
-                         if item.get(k)})
-    return wrap_untrusted(
-        json.dumps({"ok": bool(data.get("ok", True)), "count": len(slim),
-                    "results": slim}, ensure_ascii=False),
-        source="web_search",
-    )
+    from yoai.web_search import search_tool_text
+    return search_tool_text(q, size)
 
 
 def web_fetch(url: str, max_chars: int = 12000) -> str:
-    """抓取一个网页的正文（纯文本），用于阅读具体页面。仅支持 https。
+    """抓取公开网页正文，返回 title/url/content/extractor 等字段的 JSON。仅支持 https。
 
-    url 必须是完整的 https 地址；max_chars 限制返回长度（上限 30000）。
+    url 必须是完整的公开 https 地址（会拦截 localhost 与内网地址）；
+    max_chars 限制返回长度（上限 30000）。本地提取为主，可选 Jina Reader 补抓。
     """
-    if not url.lower().startswith("https://"):
-        return "仅支持 https 地址（防止访问本地/内网资源）"
-    max_chars = max(500, min(30000, int(max_chars)))
-    req = urllib.request.Request(url, headers={"User-Agent": "YoAi/1.0 (web_fetch)"})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            raw = resp.read(300_000).decode("utf-8", errors="replace")
-    except Exception as exc:  # noqa: BLE001
-        return f"抓取失败：{type(exc).__name__}: {exc}"
-    # 极简 HTML 去标签（够用；不引入 bs4 依赖）
-    import re
-    text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", raw)
-    text = re.sub(r"(?s)<[^>]+>", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return wrap_untrusted(text[:max_chars], source="web_fetch")
+    from yoai.web_search import fetch_tool_text
+    return fetch_tool_text(url, max_chars)
 
 
-def builtin_tool_specs(root: str | Path | None = None) -> list[Any]:
-    """构建文件+联网工具 specs。root 是文件根目录，缺省 DEFAULT_WORKSPACE。"""
+def _web_search_for(data_dir: Any):
+    def web_search(q: str, size: int = 5) -> str:
+        """联网搜索（多源聚合），返回带来源元信息的标题/链接/摘要 JSON。
+
+        q 是查询词；size 是结果条数（1-20）。默认使用 Tavily Keyless，可在设置里配置
+        SearXNG / Serper / Brave / Exa 等来源；结果会做 URL 去重、RRF 融合与轻量重排，
+        相关度过低时自动改写查询重试一次。适合查资料、找链接、核实事实。
+        """
+        from yoai.web_search import search_tool_text
+        return search_tool_text(q, size, data_dir=data_dir)
+    return web_search
+
+
+def _web_fetch_for(data_dir: Any):
+    def web_fetch(url: str, max_chars: int = 12000) -> str:
+        """抓取公开网页正文，返回 title/url/content/extractor 等字段的 JSON。仅支持 https。
+
+        url 必须是完整的公开 https 地址（会拦截 localhost 与内网地址）；
+        max_chars 限制返回长度（上限 30000）。本地提取为主，可选 Jina Reader 补抓。
+        """
+        from yoai.web_search import fetch_tool_text
+        return fetch_tool_text(url, max_chars, data_dir=data_dir)
+    return web_fetch
+
+
+def builtin_tool_specs(root: str | Path | None = None,
+                       data_dir: str | Path | None = None) -> list[Any]:
+    """构建文件+联网工具 specs。root 是文件根目录，缺省 DEFAULT_WORKSPACE；
+    data_dir 用于读取用户的搜索配置（缺省时按环境/默认数据目录）。"""
     root = Path(root or DEFAULT_WORKSPACE).resolve()
     root.mkdir(parents=True, exist_ok=True)
 
@@ -117,9 +110,9 @@ def builtin_tool_specs(root: str | Path | None = None) -> list[Any]:
                              "整文件重写仅用于大面积改动。")
         specs.append(spec)
 
-    # 联网工具：两个纯函数，用 build_spec 自动出 schema。
-    specs.append(build_spec(web_search))
-    specs.append(build_spec(web_fetch))
+    # 联网工具：绑定 data_dir 的闭包（每次调用实时读取 search_config.json）
+    specs.append(build_spec(_web_search_for(data_dir)))
+    specs.append(build_spec(_web_fetch_for(data_dir)))
     # 基础能力（2026-11-24）：受限终端 + 系统浏览器。
     # shell_run 不进 auto 白名单（每次弹窗确认）；open_url 只读打开 http/https。
     from yoai.tools_shell import browser_tool_specs, shell_tool_specs

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ipc } from "../lib/ipc";
 import { Markdown } from "./Markdown";
-import { EmptyState } from "./EmptyState";
+import { Blueprint, Workshop, Stages } from "./Workshop";
 import type {
   BusinessNotifyOn, BusinessStateMsg, BusinessStep, BusinessTask,
   BusinessTaskDraft, BusinessTaskSummary, BusinessTemplate, BusinessTrigger,
@@ -28,9 +28,9 @@ const ACTION_LABEL: Record<string, string> = {
   artifact: "工具产物", step_output: "步骤结果", create: "新建", patch: "修改",
 };
 const COLUMNS: Array<{ key: string; label: string; statuses: string[] }> = [
+  { key: "approval", label: "待确认", statuses: ["waiting_approval"] },
   { key: "backlog", label: "待启动 / 排队", statuses: ["draft", "queued"] },
   { key: "running", label: "执行中", statuses: ["running"] },
-  { key: "approval", label: "待确认", statuses: ["waiting_approval"] },
   { key: "done", label: "已完成", statuses: ["completed"] },
   { key: "failed", label: "失败 / 取消", statuses: ["failed", "cancelled"] },
 ];
@@ -313,7 +313,7 @@ function TaskEditor({ initial, templates, notifyTargets, projects, saving, trigg
                         aria-pressed={t.id === templateId} onClick={() => pickTemplate(t.id)}>
                   <span className="biz-template-name">{t.name}</span>
                   <span className="biz-template-summary">{t.summary}</span>
-                  <span className="biz-template-meta">{t.steps_count} 步{t.approval_steps ? ` · ${t.approval_steps} 个人工确认` : ""}</span>
+                  <Stages nodes={t.steps}/><span className="biz-template-meta">{t.steps_count} 步{t.approval_steps ? ` · ${t.approval_steps} 个人工确认` : ""}</span>
                 </button>
               ))}
             </section>
@@ -624,6 +624,7 @@ function TaskDetail({ task, notifyTargets, onOpenSession, sessionId, actionBusy,
 }) {
   const [note, setNote] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const routeRef = useRef<HTMLOListElement>(null);
   const [openSteps, setOpenSteps] = useState<Record<string, boolean>>({});
   useEffect(() => {
     setNote("");
@@ -652,6 +653,7 @@ function TaskDetail({ task, notifyTargets, onOpenSession, sessionId, actionBusy,
       {onBack && (
         <button type="button" className="biz-back" onClick={onBack}>← 返回任务列表</button>
       )}
+      <Workshop status={task.status} done={task.steps.filter(s=>s.status==="completed").length} total={task.steps.length}/>
       <div className="biz-detail-top">
         <div className="biz-detail-title">
           <span className="biz-tpl">{templateLabel(task)}</span>
@@ -754,8 +756,12 @@ function TaskDetail({ task, notifyTargets, onOpenSession, sessionId, actionBusy,
         </div>
       )}
 
+      <Blueprint nodes={task.steps} select={i=>{
+        setOpenSteps(prev=>({...prev,[task.steps[i]!.id]:true}));
+        routeRef.current?.children[i]?.scrollIntoView?.({block:"nearest"});
+      }}/>
       <h4 className="biz-section-title">执行步骤</h4>
-      <ol className="biz-steps">
+      <ol ref={routeRef} className="biz-steps">
         {task.steps.map((step, index) => (
           <StepCard key={step.id} step={step} index={index}
                     stepTitles={Object.fromEntries(task.steps.map((s) => [s.id, s.title]))}
@@ -1048,7 +1054,7 @@ export function BusinessPage({ projects = [], onOpenSession }: {
       <header className="boundary-head biz-head">
         <div>
           <h2>业务任务</h2>
-          <p>从输入材料到可验收交付物：步骤依赖、人工确认、产物归档与 IM 推送都在一个任务里完成</p>
+          <p className="yard-label"><span className="mill">百工坊</span><span className="dock">星港</span>　{counts.waiting_approval ? `有 ${counts.waiting_approval} 项等你确认` : "从任务图纸到成果交付"}</p>
         </div>
         <div className="biz-head-actions">
           {sessionId && onOpenSession && (
@@ -1100,7 +1106,7 @@ export function BusinessPage({ projects = [], onOpenSession }: {
         <section className="biz-list-pane" aria-label="业务任务列表">
           {tasks.length === 0 ? (
             <div className="biz-empty">
-              <EmptyState kind="file" text="还没有业务任务" hint="从一个可验收的业务流程开始：选模板、填材料、人工确认后自动交付。" />
+              <Workshop status="draft"/><h3>还没有业务任务</h3><p>选一份模板，填入材料，开始第一次交付。</p>
               <button type="button" className="biz-primary" onClick={openNewEditor}>＋ 新建业务任务</button>
             </div>
           ) : filtered.length === 0 ? (
@@ -1109,15 +1115,16 @@ export function BusinessPage({ projects = [], onOpenSession }: {
             <div className="biz-board">
               {COLUMNS.map((col) => {
                 const items = filtered.filter((t) => col.statuses.includes(t.status));
+                if (!items.length) return null;
                 return (
                   <div key={col.key} className="biz-column" data-column={col.key}>
                     <div className="biz-column-head"><span>{col.label}</span><b>{items.length}</b></div>
                     <div className="biz-column-body">
-                      {items.length === 0 && <div className="biz-column-empty">暂无</div>}
                       {items.map((task) => (
                         <button key={task.id} type="button" data-task-id={task.id}
                                 className={`biz-card ${selectedId === task.id ? "sel" : ""} ${task.status === "waiting_approval" ? "needs" : ""}`}
                                 aria-pressed={selectedId === task.id} onClick={() => selectTask(task.id)}>
+                          <Workshop status={task.status} done={task.steps_done} total={task.steps_total}/>
                           <div className="biz-card-top">
                             <span className="biz-tpl">{templateLabel(task)}</span>
                             <StatusPill status={task.status} />
@@ -1167,7 +1174,7 @@ export function BusinessPage({ projects = [], onOpenSession }: {
 
         <aside className="biz-detail" aria-label="任务详情">
           {detailTask && actions ? (
-            <TaskDetail task={detailTask} notifyTargets={notifyTargets} sessionId={sessionId}
+            <TaskDetail key={detailTask.id} task={detailTask} notifyTargets={notifyTargets} sessionId={sessionId}
                         onOpenSession={onOpenSession} actionBusy={busy}
                         onBack={() => { setSelectedId(""); setDetail(null); }}
                         onEdit={actions.edit} onDelete={actions.remove}
@@ -1178,7 +1185,7 @@ export function BusinessPage({ projects = [], onOpenSession }: {
             <div className="biz-detail-empty"><p>正在载入任务详情…</p></div>
           ) : (
             <div className="biz-detail-empty">
-              <div className="biz-empty-mark">▤</div>
+              <Workshop status="draft"/>
               <h3>选择或新建一个业务任务</h3>
               <p>任务详情会展示每一步的状态、工具日志、人工确认、产物文件和运行记录。</p>
               <button type="button" className="biz-primary" onClick={openNewEditor}>＋ 新建业务任务</button>

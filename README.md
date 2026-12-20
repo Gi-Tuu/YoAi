@@ -168,7 +168,7 @@ Core 源码不需要私有补丁。
 
 **哪些数据会离开你的电脑：**
 - 对话内容 → 你配置的模型网关；
-- `web_search` 的查询词 → 公开搜索接口 freeserp.ai；`web_fetch` → 你让它抓取的网址；
+- `web_search` 的查询词 → 当前启用的搜索来源（默认 Tavily Keyless，可配置 SearXNG / Serper / Brave / Exa / freeserp）；`web_fetch` → 你让它抓取的网址（启用 Jina Reader 时公开链接会发给 Jina）；
 - MCP / 技能 / 外部智能体 → 你自己接入的那些服务。
 
 记忆、目标、会话历史、执行证据都只存在本地数据目录里。
@@ -245,6 +245,7 @@ Core 源码不需要私有补丁。
 | 桌面端协议与构建 | [`IPC-PROTOCOL.md`](apps/desktop-tauri/docs/IPC-PROTOCOL.md) · [`WINDOWS-BUILD.md`](apps/desktop-tauri/docs/WINDOWS-BUILD.md) |
 | 权限与会话隔离 | [`PERMISSION-SESSION-ISOLATION.md`](docs/PERMISSION-SESSION-ISOLATION.md) |
 | 终端与浏览器工具 | [`TERMINAL-AND-BROWSER.md`](docs/TERMINAL-AND-BROWSER.md) |
+| 联网搜索增强 | [`WEB_SEARCH.md`](docs/WEB_SEARCH.md) |
 | 记忆评测与根因复盘 | [`FINAL-SUMMARY.md`](docs/FINAL-SUMMARY.md) · [`ASSISTANT-ROOT-CAUSE-BREAKTHROUGH.md`](docs/ASSISTANT-ROOT-CAUSE-BREAKTHROUGH.md) |
 | 多智能体通讯与外部接入 | [`COMMUNICATION-PLAN.md`](docs/COMMUNICATION-PLAN.md) · [`AGENT-PROBE.md`](docs/AGENT-PROBE.md) · [`BRIDGE-MAILBOX.md`](docs/BRIDGE-MAILBOX.md) |
 

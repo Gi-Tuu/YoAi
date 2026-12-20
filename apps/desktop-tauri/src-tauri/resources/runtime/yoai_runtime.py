@@ -69,6 +69,7 @@ from protocol import (  # noqa: E402  (自举后导入)
     encode, error, event, evidence_recorded, file_changed, file_content, file_tree, final,
     evolution_report, feedback_recorded, mcp_ack, mcp_config, mcp_state,
     message_updated, model_config, model_config_ack, model_fingerprint_event,
+    search_config, search_config_ack,
     permission_state, ready, rsi_meta_ack, rsi_meta_state,
     rsi_promoted, rsi_rolled_back, rsi_triggered, rsi_validated, share_exported,
     skill_ack, skill_config, skill_ct_result, skill_market_state, skill_state,
@@ -962,6 +963,48 @@ class Runtime:
         await self._push_snapshot()
         await self._push_permission_state()
         return True
+
+    async def _handle_search_config(self, typ: str, cmd: dict[str, Any]) -> None:
+        """联网搜索配置：读取（脱敏）/ 保存即生效 / 草稿测试。"""
+        from yoai.web_search import SearchConfig, test_provider
+        cfg = SearchConfig(_data_dir())
+        try:
+            if typ == "search.config_get":
+                await self.send(search_config(config=cfg.view()))
+                return
+
+            patch: dict[str, Any] = {}
+            if isinstance(cmd.get("patch"), dict):
+                patch.update(cmd["patch"])
+            for key in ("tavily_enabled", "tavily_api_key", "searxng_url",
+                        "serper_api_key", "brave_api_key", "exa_api_key",
+                        "jina_mode", "jina_api_key", "language"):
+                if key in cmd:
+                    patch[key] = cmd[key]
+
+            if typ == "search.config_set":
+                cfg.save(patch)
+                await self.send(search_config_ack(
+                    message="搜索配置已保存并生效",
+                    config=cfg.view(),
+                ))
+                return
+
+            # search.config_test：用已保存配置 + 本次草稿合并后的配置测试，不落盘
+            draft = cfg.merge(patch)
+            query = str(cmd.get("query") or "Python 官方文档").strip() or "Python 官方文档"
+            result = await asyncio.to_thread(
+                test_provider, query, 3, config=draft)
+            if result.get("ok"):
+                names = ",".join(result.get("providers", {}).get("succeeded", [])) or "-"
+                msg = (f"搜索测试成功：{result.get('count', 0)} 条结果，"
+                       f"来源 {names}，用时 {result.get('elapsed_ms', 0)}ms")
+            else:
+                msg = f"搜索测试失败：{result.get('error') or '没有返回结果'}"
+            await self.send(search_config_ack(
+                message=msg, config=cfg.view(), test=result))
+        except (ValueError, OSError) as exc:
+            await self.send(error("search", f"搜索配置操作失败：{exc}"))
 
     async def _handle_model_config(self, typ: str, cmd: dict[str, Any]) -> None:
         """模型网关配置：读取（脱敏）/ 保存并生效 / 测试连接 / 多供应商切换与删除。"""
@@ -3746,6 +3789,8 @@ class Runtime:
                      "model.routing_set", "model.drill_failover",
                      "model.fingerprint_run", "model.fingerprint_baseline"):
             await self._handle_model_config(typ, cmd)
+        elif typ in ("search.config_get", "search.config_set", "search.config_test"):
+            await self._handle_search_config(typ, cmd)
         elif typ == "rsi.meta_status":
             if self.meta_evolution is None:
                 await self.send(error("message", "元策略尚未初始化"))

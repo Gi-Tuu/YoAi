@@ -1,0 +1,40 @@
+import {it,expect,vi,afterEach} from "vitest";
+import {cleanup,render,fireEvent,screen,waitFor} from "@testing-library/react";
+import {invoke} from "@tauri-apps/api/core";
+import {ShareStudio} from "../src/components/ShareStudio";
+import {mask} from "../src/lib/folio";
+vi.mock("@tauri-apps/api/core",()=>({invoke:vi.fn()}));
+afterEach(()=>{cleanup();vi.restoreAllMocks();vi.clearAllMocks()});
+it("遮盖常见邮箱、手机号和密钥",()=>{
+  expect(mask("sample@example.org 13800000000 sk-abcdefghijkl password: abc")).toBe("[邮箱] [手机号] [密钥] password: [已隐藏]");
+});
+it("单条预选、增选、清空、只选回答、保存取消与脱敏",async()=>{
+  Object.assign(HTMLDialogElement.prototype,{showModal(){},close(){}});
+  vi.spyOn(HTMLCanvasElement.prototype,"getContext").mockReturnValue(null);
+  const close=vi.fn();
+  const {container}=render(<ShareStudio dark only={1} close={close} messages={[
+    {role:"user",text:"未分享的私信"},{role:"assistant",text:"联系 sample@example.org",at:"10:25"}]}/>);
+  fireEvent.click(screen.getByText("Markdown"));
+  const preview=()=>container.querySelector("pre")?.textContent;
+  expect(preview()).not.toContain("私信");
+  expect(preview()).toContain("10:25");
+  fireEvent.click(screen.getByText("全选"));
+  expect(preview()).toContain("私信");
+  fireEvent.click(screen.getByText("清空"));
+  expect(screen.getByText("导出 MD").hasAttribute("disabled")).toBe(true);
+  fireEvent.click(screen.getByText("只选回答"));
+  fireEvent.click(screen.getByLabelText("遮盖常见敏感信息"));
+  fireEvent.click(screen.getByLabelText("显示消息时间"));
+  expect(preview()).not.toContain("10:25");
+  expect(preview()).toContain("[邮箱]");
+  vi.mocked(invoke).mockResolvedValueOnce(null).mockResolvedValueOnce("example.md");
+  fireEvent.click(screen.getByText("导出 MD"));
+  await waitFor(()=>expect(screen.getByText("导出 MD")).toBeTruthy());
+  expect(close).not.toHaveBeenCalled();
+  const args=vi.mocked(invoke).mock.calls[0]!;
+  expect(args[0]).toBe("save_folio");
+  expect(new TextDecoder().decode(args[1] as Uint8Array)).toBe(preview());
+  expect(preview()).not.toContain("私信");
+  fireEvent.click(screen.getByText("导出 MD"));
+  await waitFor(()=>expect(close).toHaveBeenCalledWith("example.md"));
+});

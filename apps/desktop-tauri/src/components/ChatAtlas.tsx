@@ -40,24 +40,6 @@ export function Bookmark({idx}:{idx?:number}){
   </button>
 }
 
-function Vista({dark}:{dark:boolean}){
-  return <svg className="chat-atlas-art" viewBox="0 0 290 70" preserveAspectRatio="none" aria-hidden="true">
-    {dark?<g>
-      <path d="M92 60Q160 50 207 21T294 29M132 66L186 39L224 48L261 14L284 30" fill="none" stroke="currentColor" opacity=".46"/>
-      {[[125,43],[151,18],[186,39],[207,21],[224,48],[261,14],[284,30],[247,55],[113,9],[272,50]].map(([x,y],i)=>
-        <circle key={i} cx={x} cy={y} r={i%3===0?1:2} style={{animationDelay:-i*.67+"s"}}/>)}
-      <circle cx="251" cy="38" r="13" fill="var(--surface)" stroke="currentColor"/>
-      <ellipse cx="251" cy="38" rx="22" ry="4" transform="rotate(-24 251 38)" fill="none" stroke="currentColor"/>
-    </g>:<g>
-      <circle cx="224" cy="23" r="12" fill="#b03923"/>
-      <path opacity=".14" d="M0 64L81 51L126 32L153 43L184 16L196 29L205 24L246 49L290 20V70H0Z"/>
-      <path opacity=".24" d="M36 70L106 50L130 54L172 34L190 45L203 40L226 53L269 26L290 40V70Z"/>
-      <path opacity=".53" d="M84 70Q141 49 178 56L199 49L225 58L256 43L265 46L290 29V70Z"/>
-      <path fill="none" stroke="currentColor" d="M138 19l6 2 5-4m7-5 5 2 4-3"/>
-    </g>}
-  </svg>
-}
-
 function locate(stops:Stop[],el:HTMLElement){
   if(el.scrollTop+el.clientHeight>=el.scrollHeight-2)return stops.at(-1);
   let lo=0,hi=stops.length;
@@ -112,24 +94,14 @@ function AtlasRail({viewport,book,dark,motion,enabled}:Pick<Props,"viewport"|"da
   const [current,select]=useState("");
   const [preview,peek]=useState<{row:Stop;y:number}|null>(null);
   const drag=useRef<Stop[]|null>(null);
-  const timer=useRef(0);
-  const pinned=useRef(false);
+  const rail=useRef<HTMLDivElement>(null);
   const drawer=useRef<HTMLElement>(null);
   const trigger=useRef<HTMLButtonElement>(null);
   function close(){
-    clearTimeout(timer.current);pinned.current=false;show(false);
+    show(false);peek(null);
   }
-  function reveal(pin:boolean){
-    clearTimeout(timer.current);
-    if(!enabled||drag.current||!viewport.current)return;
-    pinned.current=pin;
-    show(true);
-  }
-  function near(inside:boolean){
-    clearTimeout(timer.current);
-    if(pinned.current||drag.current)return;
-    if(inside&&!open)timer.current=window.setTimeout(()=>reveal(false),350);
-    if(!inside)timer.current=window.setTimeout(close,280);
+  function reveal(){
+    if(enabled&&!drag.current&&viewport.current)show(true);
   }
   useEffect(()=>{
     if(!enabled){close();drag.current=null;peek(null)}
@@ -138,11 +110,11 @@ function AtlasRail({viewport,book,dark,motion,enabled}:Pick<Props,"viewport"|"da
       if((e.ctrlKey||e.metaKey)&&e.shiftKey&&e.code==="KeyB"){
         e.preventDefault();
         if(open)close();else {
-          reveal(true);
-          requestAnimationFrame(()=>drawer.current?.querySelector<HTMLButtonElement>(".chat-atlas-tabs button")?.focus());
+          reveal();
+          requestAnimationFrame(()=>drawer.current?.querySelector<HTMLButtonElement>("button")?.focus());
         }
       }
-      if(e.key==="Escape"&&open){close();trigger.current?.focus({preventScroll:true})}
+      if(e.key==="Escape"&&(open||rail.current?.contains(document.activeElement))){close();trigger.current?.focus({preventScroll:true})}
     }
     function outside(e:PointerEvent){
       if(!drawer.current?.contains(e.target as Node)&&!trigger.current?.contains(e.target as Node))close();
@@ -151,10 +123,10 @@ function AtlasRail({viewport,book,dark,motion,enabled}:Pick<Props,"viewport"|"da
     window.addEventListener("pointerdown",outside,true);
     return ()=>{window.removeEventListener("keydown",keys);window.removeEventListener("pointerdown",outside,true)};
   },[open,enabled]);
-  useEffect(()=>()=>clearTimeout(timer.current),[]);
+
   useEffect(()=>{
     const el=viewport.current;
-    if(!open||!el)return;
+    if(!enabled||!el)return;
     let frame=0;
     function refresh(){
       const list=measure(el!,book.rows);
@@ -165,16 +137,17 @@ function AtlasRail({viewport,book,dark,motion,enabled}:Pick<Props,"viewport"|"da
     const resizer=typeof ResizeObserver==="undefined"?null:new ResizeObserver(()=>{
       cancelAnimationFrame(frame);frame=requestAnimationFrame(refresh);
     });
+    resizer?.observe(el);
     if(el.firstElementChild)resizer?.observe(el.firstElementChild);
     return ()=>{resizer?.disconnect();cancelAnimationFrame(frame)};
-  },[open,book.rows,viewport]);
+  },[enabled,book.rows,viewport]);
   useEffect(()=>{
     const el=viewport.current;
-    if(!open||!el)return;
+    if(!enabled||!el)return;
     const sync=()=>select(locate(stops,el)?.key??"");
     el.addEventListener("scroll",sync);
     return ()=>el.removeEventListener("scroll",sync);
-  },[open,stops,viewport]);
+  },[enabled,stops,viewport]);
   function onDrag(y:number|null){
     const el=viewport.current;
     if(y==null||!el){drag.current=null;peek(null);return}
@@ -183,13 +156,32 @@ function AtlasRail({viewport,book,dark,motion,enabled}:Pick<Props,"viewport"|"da
     if(row)peek({row,y:Math.max(0,Math.min(el.clientHeight-98,y-el.getBoundingClientRect().top-48))});
   }
   const marked=(r:Stop)=>book.saved.has(r.key);
-  const list=stops.filter(r=>marked(r)||(!only&&r.user));
-  const active=stops.slice(0,stops.findIndex(r=>r.key===current)+1).reverse().find(r=>marked(r)||(!only&&r.user));
+  const list=useMemo(()=>stops.filter(r=>book.saved.has(r.key)||(!only&&r.user)),[stops,book.saved,only]);
+  useEffect(()=>{if(only&&!open&&!list.length)filter(false)},[only,open,list.length]);
+  const currentIndex=stops.findIndex(r=>r.key===current);
+  let active:Stop|undefined;
+  for(let i=currentIndex;i>=0;i--){
+    const row=stops[i]!;
+    if(marked(row)||(!only&&row.user)){active=row;break}
+  }
   useEffect(()=>{
-    if(!open)return;
-    const el=drawer.current?.querySelector<HTMLElement>('[aria-current="true"]');
-    if(el&&el.parentElement)el.parentElement.scrollTop=el.offsetTop-el.parentElement.clientHeight*.42;
-  },[open,active?.key,only]);
+    const track=rail.current;
+    const el=track?.querySelector<HTMLElement>('[aria-current="true"]');
+    if(!track||!el)return;
+    const top=el.offsetTop-track.scrollTop;
+    if(top<26||top>track.clientHeight-40)track.scrollTop=el.offsetTop-track.clientHeight*.5;
+  },[active?.key,only,list.length]);
+  function hint(row:Stop,node:HTMLElement){
+    const el=viewport.current;
+    if(!el||drag.current)return;
+    const top=node.getBoundingClientRect().top-el.getBoundingClientRect().top;
+    peek({row,y:Math.max(0,Math.min(el.clientHeight-98,top-37))});
+  }
+  function choose(savedOnly:boolean){
+    filter(savedOnly);
+    const first=stops.find(r=>savedOnly?marked(r):r.user);
+    peek(first?{row:first,y:38}:null);
+  }
   function jump(row:Stop){
     const el=viewport.current;
     if(!el||!el.contains(row.node))return;
@@ -199,9 +191,32 @@ function AtlasRail({viewport,book,dark,motion,enabled}:Pick<Props,"viewport"|"da
     if(animate)row.node.animate?.([{backgroundColor:"transparent"},{backgroundColor:"color-mix(in srgb,var(--accent) 13%,transparent)",offset:.6},{backgroundColor:"transparent"}],{duration:1400});
   }
   return <>
-    <OrbitScroll viewport={viewport} onNear={near} onDrag={onDrag}/>
-    {enabled&&book.rows.size>0&&<button className="chat-atlas-trigger" ref={trigger} aria-label="对话导航" aria-expanded={open}
-      title="对话导航 · Ctrl + Shift + B" onClick={()=>open?close():reveal(true)}>
+    <OrbitScroll viewport={viewport} onDrag={onDrag}/>
+    {enabled&&list.length>0&&<div className="atlas-ruler" ref={rail} role="navigation" aria-label="对话刻度"
+      data-motion={motion} data-dark={dark} onPointerLeave={()=>peek(null)}
+      onScroll={e=>{
+        const tick=e.currentTarget.querySelector<HTMLButtonElement>(".atlas-tick:hover")??
+          e.currentTarget.querySelector<HTMLButtonElement>(".atlas-tick:focus-visible");
+        const row=tick&&list[Number(tick.dataset.index)];
+        if(tick&&row)hint(row,tick);else peek(null);
+      }}
+      onKeyDown={e=>{
+        const keys=["ArrowUp","ArrowDown","Home","End"];
+        if(!keys.includes(e.key))return;
+        e.preventDefault();
+        const nodes=rail.current!.querySelectorAll<HTMLButtonElement>("button");
+        const i=Array.prototype.indexOf.call(nodes,e.target);
+        const next=e.key==="Home"?0:e.key==="End"?nodes.length-1:i+(e.key==="ArrowUp"?-1:1);
+        nodes[next]?.focus();
+      }}>
+      {list.map((r,i)=><button key={r.key} type="button" data-index={i} className="atlas-tick"
+        aria-label={[(marked(r)?"书签":""),r.user?"提问":"回答",i+1,r.text].join(" ").trim()}
+        tabIndex={r===(active??list[0])?0:-1} aria-current={r===active?"true":undefined} data-marked={marked(r)}
+        onPointerEnter={e=>hint(r,e.currentTarget)} onFocus={e=>hint(r,e.currentTarget)}
+        onBlur={()=>peek(null)} onClick={()=>jump(r)}/>)}
+    </div>}
+    {enabled&&(book.rows.size>0||stops.length>0)&&<button className="chat-atlas-trigger" ref={trigger} aria-label="对话导航" aria-expanded={open} data-only={only}
+      title="对话导航 · Ctrl + Shift + B" onClick={()=>open?close():reveal()}>
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
         <path d="M3 3v10M6 3h7M6 8h5M6 13h7"/><circle cx="3" cy="3" r="1"/><circle cx="3" cy="8" r="1"/><circle cx="3" cy="13" r="1"/>
       </svg>
@@ -210,23 +225,10 @@ function AtlasRail({viewport,book,dark,motion,enabled}:Pick<Props,"viewport"|"da
       <small>{marked(preview.row)?"◆ ":""}{preview.row.user?"提问":"回答"}　{preview.row.time}</small>
       <span>{preview.row.text}</span>
     </aside>}
-    {open&&<aside className="chat-atlas" ref={drawer} aria-label="对话导航" data-motion={motion}
-      onPointerEnter={()=>near(true)} onPointerLeave={()=>near(false)} onFocus={()=>{pinned.current=true}}>
-      <header><Vista dark={dark}/><strong>{dark?"星际航线":"山水长卷"}</strong>
-        <button aria-label="关闭导航" onClick={close}>×</button>
-      </header>
-      <div className="chat-atlas-tabs">
-        <button aria-pressed={!only} onClick={()=>filter(false)}>全部提问</button>
-        <button aria-pressed={only} onClick={()=>filter(true)}>书签 · {stops.filter(marked).length}</button>
-      </div>
-      <div className="chat-atlas-list">
-        {list.map(row=><button key={row.key} aria-current={row===active} data-marked={marked(row)}
-          onClick={()=>jump(row)} title={row.text}>
-          <small>{row.user?"提问":"回答"}　{row.time}</small>
-          <span>{row.text}</span>
-        </button>)}
-        {!list.length&&<p>{only?"点击消息旁的书签图标，把重要内容留在这里。":"还没有提问"}</p>}
-      </div>
+    {open&&<aside className="chat-atlas-tabs" ref={drawer} aria-label="筛选对话刻度">
+      <button aria-pressed={!only} onClick={()=>choose(false)}>全部提问</button>
+      <button aria-pressed={only} onClick={()=>choose(true)}>书签 · {stops.filter(marked).length}</button>
+      {only&&!list.length&&<small>暂无书签</small>}
     </aside>}
   </>
 }

@@ -60,7 +60,9 @@ import { ModalConfirm, ModalInput } from "./components/Dialog";
 import { MessageActions } from "./components/MessageActions";
 import { SendStopControls } from "./components/SendStopControls";
 import { matchSlashCommands } from "./lib/commands";
-import { open as openFile, save as saveFile } from "@tauri-apps/plugin-dialog";
+import { ShareStudio } from "./components/ShareStudio";
+import type { Entry } from "./lib/folio";
+import { open as openFile } from "@tauri-apps/plugin-dialog";
 import type { AttachmentInfo, CheckpointItem, InterruptedTurn, ModelFingerprintEventMsg, RuntimeMsg, SnapshotMsg, ThinkingRecord, PermissionLevel } from "./types/ipc";
 
 const newId = (p: string) => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -899,30 +901,7 @@ export default function App() {
     } catch (e) { setErr(`复制失败：${String(e)}`); }
   }, []);
 
-  const exportText = useCallback(async (text: string, count: number, defaultName: string) => {
-    try {
-      const picked = await saveFile({
-        defaultPath: defaultName,
-        filters: [{ name: "Markdown", extensions: ["md"] }, { name: "HTML", extensions: ["html"] }],
-      });
-      if (!picked) return;
-      const path = String(picked);
-      const payload = path.toLowerCase().endsWith(".html")
-        ? `<!doctype html><meta charset="utf-8"><title>YoAi 分享</title><pre>${text
-            .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</pre>`
-        : text;
-      await ipc.shareExport(path, payload, count);
-    } catch (e) { setErr(`导出失败：${String(e)}`); }
-  }, []);
-
-  const shareSingle = useCallback((text: string) => {
-    void exportText(`# YoAi 消息\n\n${text}`, 1, "yoai-message.md");
-  }, [exportText]);
-  const shareConversation = useCallback(() => {
-    const lines = (snap?.history ?? []).map((h) =>
-      `**${h.role === "user" ? "我" : "YoAi"}**：\n\n${h.text}`);
-    void exportText(lines.join("\n\n---\n\n"), lines.length, "yoai-conversation.md");
-  }, [snap, exportText]);
+  const [sharing, setSharing] = useState<{rows:Entry[];only?:number} | null>(null);
 
   const pickAttachment = useCallback(async () => {
     try {
@@ -987,6 +966,17 @@ export default function App() {
       return !represented;
     });
   }, [runList, snap]);
+  const liveOffset=(i:number)=>history.length+runList.slice(0,i).reduce((n,r)=>n+(r.finalText&&r.state==="done"?2:1),0);
+  const shareConversation = (only?:number) => {
+    const rows:Entry[]=history.filter(h=>h.role==="user"||h.role==="assistant");
+    for(const run of runList){
+      rows.push({role:"user",text:run.input,at:new Date(run.startedAt).toLocaleString()});
+      if(run.finalText&&run.state==="done")rows.push({role:"assistant",text:run.finalText,
+        at:run.endedAt?new Date(run.endedAt).toLocaleString():undefined});
+    }
+    if(!rows.length)return setToast("还没有可分享的消息");
+    setSharing({rows,only});
+  };
   const assistantByUser=useMemo(()=>{
     const indices=new Map<number,number>();
     let user:number|undefined;
@@ -1191,6 +1181,10 @@ export default function App() {
     <div className="app-shell" data-launch-ready={ready || !!err}
          data-panel-covered={panelCovered ? "true" : undefined}>
       {finder}
+      {sharing&&<ShareStudio messages={sharing.rows} only={sharing.only} dark={theme==="dark"} close={path=>{
+        setSharing(null);
+        if(path)setToast("已导出到 "+path);
+      }}/> }
       {(updating?(settingsOpen||page!=="chat"):!!arrival)&&<div className="us-floating">
         <UpdateScene state={updating?updater.state:{phase:"latest",arrival}} motion={motion} dark={theme==="dark"}/>
       </div>}
@@ -1270,14 +1264,14 @@ export default function App() {
                 {history.map((h, i, arr) => {
                   const latest = !runList.length && h === lastUser && h.idx !== undefined;
                   if (h.role === "user") return <UserMessage key={`h${i}`} text={h.text} at={h.at}
-                    idx={h.idx} onCopy={copyText} onShare={shareSingle}
+                    idx={h.idx} onCopy={copyText} onShare={()=>shareConversation(i)}
                     onEdit={latest ? startEdit : undefined} onRetract={latest ? retract : undefined} onFeedback={recordFeedback} />;
                   // 对齐 thinking：找最近一条用户提问匹配该记录的 input
                   const prevUser = [...arr.slice(0, i)].reverse().find((m) => m.role === "user");
                   const think = findThinkingRecord(snap?.thinking_log, prevUser?.text, h.at);
                   return <HistoryRun key={`h${i}`} text={h.text} thinking={think} durationMs={think?.duration_ms} at={h.at}
                     idx={h.idx} canRegenerate={!runList.length && i === lastAssistantIdx}
-                    onCopy={copyText} onShare={shareSingle} onRegenerate={regenerate}
+                    onCopy={copyText} onShare={()=>shareConversation(i)} onRegenerate={regenerate}
                     onFeedback={recordFeedback} />;
                 })}
                 <Welcome key={snap?.current_id} active={!runList.length && !snap?.history?.length}
@@ -1310,14 +1304,14 @@ export default function App() {
                 {runList.map((run, ri) => (
                   <div key={run.runId} data-turn={run.runId}>
                     <UserMessage text={run.input} at={run.startedAt} idx={run.historyIndex}
-                      onCopy={copyText} onShare={shareSingle}
+                      onCopy={copyText} onShare={()=>shareConversation(liveOffset(ri))}
                       onEdit={run === runList[runList.length - 1] && !working && run.historyIndex !== undefined ? startEdit : undefined}
                       onRetract={run === runList[runList.length - 1] && !working ? retract : undefined}
                       onFeedback={recordFeedback} />
                     <ChatRun assistantIndex={run.historyIndex==null?undefined:assistantByUser.get(run.historyIndex)} run={run} revealing={motion && run.runId === revealId}
                              finish={finishReveal} follow={scrollToBottom}
                              canRegenerate={ri === runList.length - 1}
-                             onCopy={copyText} onShare={shareSingle} onRegenerate={regenerate}
+                             onCopy={copyText} onShare={text=>run.state==="done"?shareConversation(liveOffset(ri)+1):setSharing({rows:[{role:"assistant",text}]})} onRegenerate={regenerate}
                              onFeedback={recordFeedback}
                              onApproval={answerApproval} />
                     {snap&&ri===runList.length-1&&!working&&run.state==="done"&&run.finalText&&
@@ -1370,7 +1364,7 @@ export default function App() {
                     <button type="button" className="composer-tab" title="添加附件"
                             onClick={() => void pickAttachment()} aria-label="＋ 附件"><Glyph name="attachment"/><span>＋ 附件</span></button>
                     <button type="button" className="composer-tab" title="导出当前会话"
-                            onClick={shareConversation} aria-label="分享会话"><Glyph name="share"/><span>分享会话</span></button>
+                            onClick={()=>shareConversation()} aria-label="分享会话"><Glyph name="share"/><span>分享会话</span></button>
                     <button type="button" className={`composer-tab${commandTabPulling ? " is-pulling" : ""}`}
                             title="斜杠指令（也可直接在输入框打 /）"
                             aria-expanded={commandMatches.length>0} onClick={openCommandPalette} aria-label="指令 /"><Glyph name="command"/><span>指令 /</span></button>
