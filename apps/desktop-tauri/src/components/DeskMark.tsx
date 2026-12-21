@@ -1,12 +1,29 @@
 const paths:Record<string,string>={
+  facts:"M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2q0-4 8-4t8 4v2",
+  goals:"M3 20l7-13 4 7 2-4 5 10zM10 7V2h6l-2 2 2 2h-6",
+  memory:"M12 3Q13 11 21 12Q13 13 12 21Q11 13 3 12Q11 11 12 3ZM19 3v4M17 5h4",
+  tools:"M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 17h6M17 14v6",
+  layout:"M3 4h18v16H3zM13 4v16M13 12h8",
+  hide:"M3 3l18 18M10 5q6-1 12 7l-3 4M5 7l-3 5q6 9 14 6M9 9a4 4 0 0 0 6 6",
+  show:"M2 12q10-15 20 0-10 15-20 0ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
+  reset:"M4 10a8 8 0 1 1 1 7M4 4v6h6",
+  pop:"M5 19 19 5M8 5h11v11",
+  dock:"M19 5 5 19M16 19H5V8",
+  split:"M3 4h18v16H3zM14 4v16M6 12h5m-3-3 3 3-3 3",
+  unsplit:"M3 4h18v16H3zM14 4v16M6 12h5M9 9l-3 3 3 3",
+  maximize:"M4 4h16v16H4z",
+  restore:"M4 8h12v12H4zM8 5V4h12v12h-1",
+  close:"M5 5l14 14M19 5 5 19",
+  minimize:"M4 12h16",
+  pin:"M8 4h8M9 4v6l-4 5h14l-4-5V4M12 15v6",
   browser:"M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18Z",
   terminal:"M3 5h18v14H3zM7 9l3 3-3 3m6 0h4",
   files:"M2 7V5h8l2 2h10v12H2zM2 10h20",
   reader:"M3 5q5-2 9 1 4-3 9-1v14q-5-2-9 1-4-3-9-1zM12 6v14",
 };
-export function DeskMark({id}:{id:string}){
+export function DeskMark({id,compact}:{id:string;compact?:boolean}){
   if(!paths[id])return null;
-  return <svg className="desk-mark" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor"
+  return <svg className={compact?"ws-glyph":"desk-mark"} viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor"
     strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[id]}/></svg>
 }
 

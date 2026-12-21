@@ -1,3 +1,4 @@
+import { PageRefresh } from "./PageRefresh";
 import { AbilityAtlas, verdicts } from "./AbilityAtlas";
 /** RSI R1 看板 + R2.1 shadow 触发：候选不进路由、不自动生效。
  *  2026-12-09 拆解：主表收敛为 5 列，返工率 / token / 正向 / Wilson 区间 / 生成候选收进点击展开的详情行。 */
@@ -116,9 +117,9 @@ export function BoundaryPage() {
       <header className="boundary-head">
         <div>
           <h2>能力边界看板</h2>
-          <p>近 {report?.window_days ?? 30} 天 · 真实执行证据 + 用户反馈 · 候选只进 shadow，不自动生效</p>
+          <p>近 {report?.window_days ?? 30} 天的执行记录与反馈 · 候选不会自动生效</p>
         </div>
-        <button type="button" onClick={refresh}>{loading ? "载入中…" : "↻ 刷新"}</button>
+        <PageRefresh source="boundary" />
       </header>
 
       {notice && <Notice onClose={() => setNotice("")}>{notice}</Notice>}

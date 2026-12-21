@@ -1,0 +1,22 @@
+.display-switch{align-self:center;display:flex;position:relative;isolation:isolate;gap:0;margin:10px auto 5px;padding:3px;border-radius:20px;background:color-mix(in srgb,var(--ink) 5%,transparent);max-width:94%}
+.display-switch::before{content:"";position:absolute;inset:3px auto 3px 3px;width:calc(50% - 3px);border-radius:18px;background:var(--bg);box-shadow:0 1px 5px #0002;z-index:-1;transition:transform .24s var(--ease)}
+.display-switch:has(button:last-child[aria-pressed=true])::before{transform:translateX(100%)}
+.toc .display-switch button{font:500 13px/26px var(--font);letter-spacing:.08em;padding:0 15px;cursor:pointer;background:none;border:none;color:var(--dim);border-radius:18px}
+.toc .display-switch button:is([aria-pressed=true],:hover){color:var(--ink)}
+[data-calm=true] .toc .toc-body .rail-more .rail-pop button:first-child{margin:0;color:var(--ink)}
+[data-calm=true] .chat-layout:not(:has(.ws-panel[data-split=true]))>.chat-col{flex-basis:920px}
+[data-calm=true] .chat-layout:not(:has(.ws-panel[data-split=true]))>.right-rail{min-width:56px;flex-basis:56px}
+[data-calm=true] .chat-layout:not(:has(.ws-panel[data-split=true]))::before{flex-basis:56px}
+[data-calm=true] .chat-scroll{padding-top:38px}
+[data-calm=true] .chat-run .run-head :is(.state[data-state=done],.evidence-mark),[data-calm=true] .empty-recent{display:none}
+[data-calm=true] .run-head .run-time{margin-left:auto}
+[data-calm=true] .workspace .ws-dock{transition:opacity .18s,transform .26s var(--ease),visibility .26s}
+[data-calm=true] .workspace .ws-dock[data-visible=false]:not(:focus-within){opacity:0;transform:translate(18px,-50%);pointer-events:none;visibility:hidden}
+.workspace .edge-grip,.workspace .edge-activity{position:absolute;pointer-events:auto;cursor:pointer;top:50%;transform:translateY(-50%);border:0;z-index:18}
+.workspace .edge-grip{right:0;width:22px;height:min(68%,560px);background:transparent;padding:0}
+.edge-grip::before{content:"";display:block;margin:auto;width:4px;height:38px;border-radius:9px;background:color-mix(in srgb,var(--dim) 40%,transparent)}
+.workspace .edge-activity{right:19px;writing-mode:vertical-rl;letter-spacing:.12em;border:1px solid var(--rule);border-radius:18px;padding:12px 6px;color:var(--accent);background:var(--surface);box-shadow:0 3px 12px #0001;font-size:13px}
+.edge-activity:has(~.ws-dock[data-visible=true]){right:66px}
+@media(hover:hover){
+}
+@media(prefers-reduced-motion:reduce){.display-switch::before,[data-calm=true] .workspace .ws-dock{transition:none}}

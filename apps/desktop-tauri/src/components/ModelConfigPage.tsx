@@ -1,3 +1,6 @@
+import {GuardSettings} from "../lib/settingsIndex";
+import {useContext} from "react";
+import {Calm} from "../app/DisplayMode";
 /** 模型网关配置页：像 OpenCode 一样保存多个供应商档案，并一键切换当前生效的供应商。
  *  key 只显示脱敏视图（后 4 位），不回传完整 key。 */
 
@@ -128,6 +131,9 @@ function healthDetail(h?: ModelHealthInfo): string {
 }
 
 export function ModelConfigPage() {
+  const calm=useContext(Calm);
+  const guard=useContext(GuardSettings);
+  const [advanced,expandAdvanced]=useState(false);
   const {begin,finish,phase}=useDeskAction();
   const [cfg, setCfg] = useState<ModelConfigInfo>(EMPTY);
   const [section,setSection]=useState<"models"|"routing"|"health">("models");
@@ -400,6 +406,11 @@ export function ModelConfigPage() {
   const fallbackRows = [...orderedFallback, ...fallbackCandidates];
   const fpSnap = fingerprintResult?.snapshot ?? null;
 
+  const baseline=selectedId===NEW_ID?EMPTY_DRAFT:selectedProvider?draftFromProvider(selectedProvider):draftFromConfig(cfg);
+  const changed=JSON.stringify(draft)!==JSON.stringify(baseline);
+  const routingChanged=JSON.stringify(roles)!==JSON.stringify(rolesFromConfig(cfg))||JSON.stringify(fallbackIds)!==JSON.stringify(cfg.fallback_ids??[]);
+  const savedInterval=intervalParts(fpSchedule.interval_minutes);
+  const scheduleChanged=fpEnabled!==fpSchedule.enabled||savedInterval.value!==fpIntervalValue||savedInterval.unit!==fpIntervalUnit;
   const editor=(
         <section className="model-config-editor">
           <div className="model-config-editor-head">
@@ -477,22 +488,26 @@ export function ModelConfigPage() {
         </section>
   );
   return (
-    <div className="model-config-page">
+    <div className="model-config-page" data-settings-dirty={changed||routingChanged||scheduleChanged}>
       <header className="boundary-head">
         <div>
           <h2>模型配置</h2>
           <p>配置保存在本机，已保存的密钥不会回显。</p>
         </div>
-        <button type="button" onClick={()=>{begin("refresh");refresh()}} disabled={busy||phase==="refresh:wait"}><DeskAction name="refresh" phase={phase}/>刷新</button>
+        <button type="button" onClick={()=>guard(()=>{begin("refresh");refresh()})} disabled={busy||phase==="refresh:wait"}><DeskAction name="refresh" phase={phase}/>刷新</button>
       </header>
       {notice && (
         <Notice role="status" label="配置提示" onClose={() => setNotice("")}>{notice}</Notice>
       )}
 
-      <div className="work-tabs" role="group" aria-label="模型管理">
+      {calm&&<button className="advanced-toggle" aria-expanded={advanced} onClick={()=>{
+        if(advanced)setSection("models");
+        expandAdvanced(!advanced);
+      }}>{advanced?"收起高级配置":"高级配置 · 调度与监测"}</button>}
+      {(!calm||advanced)&&<div className="work-tabs" role="group" aria-label="模型管理">
         {([["models","我的模型"],["routing","智能调度"],["health","健康监测"]] as const).map(([id,label])=>
           <button key={id} aria-current={section===id?"page":undefined} onClick={()=>setSection(id)}>{label}</button>)}
-      </div>
+      </div>}
       {section==="models"&&<>
       {activeConfigured && (
         <div className="model-config-state" role="status">
@@ -506,7 +521,7 @@ export function ModelConfigPage() {
         <aside className="provider-sidebar" aria-label="供应商列表">
           <div className="provider-sidebar-head">
             <span>供应商</span>
-            <button type="button" className="provider-add" onClick={startNew} disabled={busy}>
+            <button type="button" className="provider-add" onClick={()=>changed?guard(startNew):startNew()} disabled={busy}>
               + 新增
             </button>
           </div>
@@ -520,7 +535,7 @@ export function ModelConfigPage() {
                    className={`provider-item${expanded && selectedId === p.id ? " is-selected" : ""}${p.active ? " is-active" : ""}`}>
                 <button type="button" className="provider-main" aria-expanded={expanded&&selectedId===p.id} disabled={busy} onClick={()=>{
                   if(selectedId===p.id)setExpanded(!expanded);
-                  else {selectProvider(p);setExpanded(true)}
+                  else {const pick=()=>{selectProvider(p);setExpanded(true)};if(changed)guard(pick);else pick()}
                 }}>
                   <span className="provider-name">
                     {p.name}
@@ -538,13 +553,13 @@ export function ModelConfigPage() {
                 </button>
                 <div className="provider-item-actions">
                   {!p.active && (
-                    <button type="button" onClick={() => switchProvider(p.id)}
+                    <button type="button" onClick={() => guard(()=>switchProvider(p.id))}
                             disabled={busy || !p.configured}
                             title={p.configured ? "切换为当前供应商" : "请先补全 Base URL、API Key 和模型名"}>
                       切换
                     </button>
                   )}
-                  <button type="button" className="danger" onClick={() => removeProvider(p)} disabled={busy}>
+                  <button type="button" className="danger" onClick={() => guard(()=>removeProvider(p))} disabled={busy}>
                     删除
                   </button>
                 </div>
@@ -777,7 +792,7 @@ export function ModelConfigPage() {
             <h3>模型编排</h3>
             <p>按角色分配供应商；主对话失败时按回退链自动切换，上下文不中断。</p>
           </div>
-          <button type="button" className="orchestration-refresh" onClick={()=>{begin("refresh");refresh()}} disabled={busy||phase==="refresh:wait"}>
+          <button type="button" className="orchestration-refresh" onClick={()=>guard(()=>{begin("refresh");refresh()})} disabled={busy||phase==="refresh:wait"}>
             <DeskAction name="refresh" phase={phase}/>刷新状态
           </button>
         </div>

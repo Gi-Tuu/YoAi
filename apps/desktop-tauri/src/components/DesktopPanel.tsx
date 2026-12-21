@@ -81,11 +81,11 @@ export function DesktopPanel({card,onFilesOpen,notice}:{
         onDoubleClick={e=>{if(!(e.target as Element).closest("button")) void win.toggleMaximize().catch(report);}}>
         <strong><DeskMark id={card.id}/>{over?"松开吸附到工作台":card.title} {card.count??""}</strong>
         <div className="ws-buttons">
-          <button title="吸附回工作台" onClick={dock}>↙</button>
-          <button title="置顶" aria-pressed={top} onClick={()=>void win.setAlwaysOnTop(!top).then(()=>setTop(!top)).catch(report)}>◇</button>
-          <button title="最小化" onClick={()=>void win.minimize().catch(report)}>−</button>
-          <button title="最大化或还原" onClick={()=>void win.toggleMaximize().catch(report)}>□</button>
-          <button title="关闭并收回" onClick={()=>void win.close().catch(report)}>×</button>
+          <button title="吸附回工作台" onClick={dock}><DeskMark compact id="dock"/></button>
+          <button title="置顶" aria-pressed={top} onClick={()=>void win.setAlwaysOnTop(!top).then(()=>setTop(!top)).catch(report)}><DeskMark compact id="pin"/></button>
+          <button title="最小化" onClick={()=>void win.minimize().catch(report)}><DeskMark compact id="minimize"/></button>
+          <button title="最大化或还原" onClick={()=>void win.toggleMaximize().catch(report)}><DeskMark compact id="maximize"/></button>
+          <button title="关闭并收回" onClick={()=>void win.close().catch(report)}><DeskMark compact id="close"/></button>
         </div>
       </header>
       {(error || notice) && <div className="tool-notice">{error||notice}</div>}

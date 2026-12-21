@@ -815,7 +815,8 @@ function TaskDetail({ task, notifyTargets, onOpenSession, sessionId, actionBusy,
 
 // ---------------- 页面 ----------------
 
-export function BusinessPage({ projects = [], onOpenSession }: {
+export function BusinessPage({ projects = [], onOpenSession, initialTask }: {
+  initialTask?: string;
   projects?: ProjectInfo[];
   onOpenSession?: (sid: string) => void;
 }) {
@@ -824,7 +825,7 @@ export function BusinessPage({ projects = [], onOpenSession }: {
   const [templates, setTemplates] = useState<BusinessTemplate[]>([]);
   const [notifyTargets, setNotifyTargets] = useState<ScheduleNotifyTarget[]>([]);
   const [sessionId, setSessionId] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialTask??null);
   const [detail, setDetail] = useState<BusinessTask | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
   const [view, setView] = useState<"board" | "list">("board");
@@ -931,6 +932,9 @@ export function BusinessPage({ projects = [], onOpenSession }: {
 
   useEffect(() => {
     const off = ipc.onMessage(handleMsg);
+    if(initialTask)void ipc.getBusinessTask(initialTask).catch(e=>{
+      setSelectedId(null);showNotice(false,String(e));
+    });
     void ipc.getBusinessState().catch((e) => showNotice(false, String(e)));
     return () => {
       off();

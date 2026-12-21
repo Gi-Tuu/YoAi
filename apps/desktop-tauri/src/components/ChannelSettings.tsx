@@ -183,7 +183,7 @@ export function ChannelSettings({motion=true}:{motion?:boolean}) {
   }
 
   return (
-    <div className="channel-settings" data-motion={motion}>
+    <div className="channel-settings" data-settings-dirty={dirty.length>0} data-motion={motion}>
       <header className="channel-head">
         <div className="channel-summary">
           <strong>{st?ORDER.filter(n=>cfg.enabled&&cfg.platforms[n]?.enabled&&cfg.platforms[n]?.configured&&st.platforms[n]?.ok).length:"—"} / {ORDER.length} 可用</strong>

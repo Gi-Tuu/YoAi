@@ -1,3 +1,4 @@
+import { sceneFrames } from "../lib/sceneFrames";
 import { useId, useLayoutEffect, useRef } from "react";
 import "./SendMark.css";
 
@@ -62,7 +63,8 @@ export function SendStopControls({dark,busy,motion,canSend,queueBurst,onSend,onS
     const root=svg.current!, s=state.current;
     const reduced=!motion || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     const goal=busy?1:0;
-    let last=performance.now(), frame=0;
+    const frames=sceneFrames(root);
+    let last=performance.now();
     if(s.goal!==goal){s.elapsed=0;s.from=s.p;s.goal=goal;}
     if(s.burst!==queueBurst){s.burst=queueBurst;s.until=last+980;}
     const duration=busy?610:dark?1160:720;
@@ -111,10 +113,10 @@ export function SendStopControls({dark,busy,motion,canSend,queueBurst,onSend,onS
       }
       root.style.setProperty("--spin",s.angle+"deg");
       root.style.setProperty("--surge",String(1+.12*surge));
-      if(!reduced && (busy || t<1))frame=requestAnimationFrame(tick);
+      if(!reduced && (busy || t<1))frames.request(tick);
     }
     tick();
-    return ()=>cancelAnimationFrame(frame);
+    return frames.stop;
   },[busy,queueBurst,theme,dark,motion]);
   const stop=busy && !canSend;
   const label=stop?"停止":busy?"加入待发送队列":"发送";

@@ -1,3 +1,5 @@
+import { ModalConfirm } from "./Dialog";
+import { Calm, EdgeTools } from "../app/DisplayMode";
 import { DeskMark } from "./DeskMark";
 import type { DeliveryCommand } from "./FileChanges";
 import { createPortal } from "react-dom";
@@ -24,7 +26,6 @@ const OpenCardContext = createContext<(id: string) => void>(() => {});
 export const useOpenCard = () => useContext(OpenCardContext);
 const key = "yoai.workspace.v1";
 const clamp = (n: number, max: number, min = 0) => Math.min(max, Math.max(min, n));
-const symbols: Record<string,string> = { facts: "◇", goals: "⚑", memory: "✧" };
 const gap = 10;
 const minHeight = 150;
 const weight = (p: Panel) => p.weight ?? 1;
@@ -81,32 +82,50 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
   const canSplit = W >= 684;
   const detached = useDetached();
   const [presets,store]=useState(layouts);
+  const calm=useContext(Calm);
+  const [locked,lock]=useState(false);
+  const [near,approach]=useState(false);
+  const leaveTimer=useRef<number>();
+  useEffect(()=>{
+    lock(false);approach(false);
+    return ()=>window.clearTimeout(leaveTimer.current);
+  },[calm]);
+  useEffect(()=>{
+    if(!locked)return;
+    const outside=(e:Event)=>{
+      if(e.target instanceof Element&&!e.target.closest(".ws-dock,.edge-grip,.layout-menu"))lock(false);
+    };
+    document.addEventListener("pointerdown",outside);
+    return ()=>document.removeEventListener("pointerdown",outside);
+  },[locked]);
   const [menu,showMenu]=useState(false);
+  const [removing,remove]=useState<Layout|null>(null);
   const [name,rename]=useState("");
   const [switching,transition]=useState(false);
   const menuBox=useRef<HTMLDivElement>(null);
   useEffect(()=>{
-    if(!menu)return;
+    if(!menu||removing)return;
     function outside(e:Event){
       if(!menuBox.current?.contains(e.target as Node)&&!(e.target as Element).closest?.(".layout-toggle"))showMenu(false);
     }
     window.addEventListener("pointerdown",outside,true);
     return ()=>window.removeEventListener("pointerdown",outside,true);
-  },[menu]);
+  },[menu,removing]);
   useEffect(()=>{
     if(!switching)return;
     const t=setTimeout(()=>transition(false),380);
     return ()=>clearTimeout(t);
   },[switching]);
   function remember(next:Layout[]){
-    try{localStorage.setItem(layoutStore,JSON.stringify(next));store(next);rename("")}
-    catch{setFailure("布局保存失败")}
+    try{localStorage.setItem(layoutStore,JSON.stringify(next));store(next);setFailure("")}
+    catch{setFailure("无法保存布局，请检查本地存储");return false}
+    return true;
   }
   function saveLayout(){
     const title=name.trim();
     if(!title||presets.some(l=>l.name===title))return;
     const keep=(id:string)=>!["queue","reader","delivery"].includes(id);
-    remember([...presets,{name:title,windows:panels.filter(p=>keep(p.id)),external:detached.filter(keep)}]);
+    if(remember([...presets,{name:title,windows:panels.filter(p=>keep(p.id)),external:detached.filter(keep)}]))rename("");
   }
   function arrange(windows:Panel[],external:string[]=[]){
     clear();setPreview("");setHidden(false);showMenu(false);transition(true);
@@ -114,7 +133,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     setPanels(old=>[...old.filter(p=>detached.includes(p.id)&&!known.some(w=>w.id===p.id)),...known]);
     for(const id of external){
       const p=known.find(w=>w.id===id);
-      if(p&&!detached.includes(id))void popOut(id,{width:p.width,height:p.height},true).catch(e=>setFailure(String(e)));
+      if(p&&!detached.includes(id))void popOut(id,{width:p.width,height:p.height},true).catch(e=>setFailure("无法打开独立窗口 · "+String(e)));
     }
   }
   function preset(ids:string[],desktop=false){
@@ -135,7 +154,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
   function detach(p:Panel) {
     clear(); setPreview(""); setHint(undefined); setFailure("");
     if(!detached.includes(p.id)) pin(p);
-    void popOut(p.id,{width:p.width,height:p.height}).catch(e=>setFailure(String(e)));
+    void popOut(p.id,{width:p.width,height:p.height}).catch(e=>setFailure("无法打开独立窗口 · "+String(e)));
   }
   function outside(e:PointerEvent) {
     return nativePanels && (e.clientX<0 || e.clientY<0 || e.clientX>=window.innerWidth || e.clientY>=window.innerHeight);
@@ -365,8 +384,41 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     window.addEventListener("yoai:open-tool",open);
     return ()=>window.removeEventListener("yoai:open-tool",open);
   });
+  const opened=cards.filter(c=>detached.includes(c.id)||local.some(p=>p.id===c.id));
+  function placement(id:string){
+    if(detached.includes(id))return "独立窗口";
+    if(hidden)return "已隐藏";
+    if(rows.some(row=>row.id===id))return "右侧分屏";
+    return local.find(p=>p.id===id)?.max?"已放大":"浮窗";
+  }
+  function selectTool(c:Card,quickSplit=false){
+    showMenu(false);
+    if(detached.includes(c.id)){detach(initial(c));return;}
+    const p=local.find(item=>item.id===c.id)??initial(c);
+    if(!quickSplit){pin(p);return;}
+    const others=local.filter(item=>item.id!==c.id&&item.split&&!item.max);
+    const exit=!!p.split&&!p.max&&(hidden||rows.some(row=>row.id===c.id));
+    if(!exit&&others.length>=capacity){
+      clear();setPreview("");
+      setHint({title:capacity?"分屏已满":"窗口太窄，暂不可分屏",y:H/2});
+      timer.current=setTimeout(()=>setHint(undefined),1800);
+      return;
+    }
+    pin({...p,max:false,split:exit?undefined:others[0]?.split??.46,slot:exit?undefined:p.slot});
+  }
+  const dockVisible=!calm||locked||near||!!moving||!!preview||menu||adjusting;
   return <OpenCardContext.Provider value={openCard}>
   <aside ref={root} className="workspace" aria-label="会话资料与工具"
+    onPointerOver={e=>{
+      if(!calm||!(e.target instanceof Element)||!e.target.closest(".edge-grip,.ws-dock"))return;
+      window.clearTimeout(leaveTimer.current);approach(true);
+    }}
+    onPointerOut={e=>{
+      if(!calm||!(e.target instanceof Element)||!e.target.closest(".edge-grip,.ws-dock"))return;
+      window.clearTimeout(leaveTimer.current);
+      leaveTimer.current=window.setTimeout(()=>approach(false),420);
+    }}
+    onKeyDown={e=>{if(e.key==="Escape"&&calm){lock(false);approach(false);if((e.target as Element).closest(".ws-dock"))root.current?.querySelector<HTMLButtonElement>(".edge-grip")?.focus()}}}
     data-switching={switching} data-drag={!!moving || adjusting} onPointerMove={move} onPointerUp={e=>end(e)}
     onPointerCancel={e=>end(e,true)} onLostPointerCapture={e=>end(e,true)}
     onPointerDownCapture={()=>{skipClick.current=false;}}
@@ -375,37 +427,69 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
       !visible.some(p=>p.id==="queue") && createPortal(
         <QueueList grab={e=>start(e,initial(queueCard),"",true)}
           open={()=>openCard("queue")} pop={()=>detach(initial(queueCard))}/>,queue.slot)}
-    <div className="ws-dock" data-drop={target==="return"}>
+    {calm&&<EdgeTools show={dockVisible} toggle={()=>{lock(!locked);approach(false)}} open={id=>{
+      const c=cards.find(c=>c.id===id);
+      if(c&&detached.includes(id))detach(initial(c));else openCard(id);
+    }}/>}
+    <div className="ws-dock" role="group" aria-label="窗口工具"
+      onKeyDown={e=>{
+        if(!["ArrowUp","ArrowDown","Home","End"].includes(e.key))return;
+        const buttons=Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
+        const i=buttons.indexOf(e.target as HTMLButtonElement);
+        if(i<0)return;
+        e.preventDefault();e.stopPropagation();
+        const index=e.key==="Home"?0:e.key==="End"?buttons.length-1:(i+(e.key==="ArrowUp"?-1:1)+buttons.length)%buttons.length;
+        buttons[index]?.focus();
+      }} data-visible={dockVisible} data-drop={target==="return"}>
       {cards.filter(c => !c.dockHidden).map(c => {
         const external = detached.includes(c.id);
         const active = visible.find(p=>p.id===c.id);
-        return <button key={c.id} data-tile={c.id} data-external={external} aria-expanded={external || !!active || preview===c.id}
-          title={external?c.title+" · 显示独立窗口":c.title+" · 拖出应用可独立使用"} aria-label={c.title}
+        const present=external||local.some(p=>p.id===c.id);
+        const caption=c.title+(present?" · "+placement(c.id):"");
+        const describe=(button:HTMLElement)=>{
+          const rect=button.getBoundingClientRect();
+          setHint({title:caption,y:rect.top-root.current!.getBoundingClientRect().top+rect.height/2});
+        };
+        return <button key={c.id} data-docked={rows.some(row=>row.id===c.id)} data-tile={c.id} data-external={external} aria-expanded={external || !!active || preview===c.id}
+          title={external?c.title+" · 显示独立窗口":c.title+" · Shift + 单击切换分屏 · 拖出应用可独立使用"} aria-label={c.title}
+          onFocus={e=>{if(e.currentTarget.matches(":focus-visible"))describe(e.currentTarget)}}
+          onBlur={()=>setHint(undefined)}
           onPointerEnter={e=>{
             if(e.pointerType==="touch" || drag.current) return;
-            const rect=e.currentTarget.getBoundingClientRect();
-            setHint({title:c.title,y:rect.top-root.current!.getBoundingClientRect().top+rect.height/2});
+            if(menu)return;
+            describe(e.currentTarget);
             if(!active && !external) hover(c.id);
+            else {clear();setPreview("");}
           }}
           onPointerLeave={()=>{setHint(undefined);hover("");}}
           onPointerDown={e=>{if(!external)start(e,active??initial(c),"",true);}}
-          onClick={()=>external ? detach(initial(c)) : pin(active??panels.find(p=>p.id===c.id)??initial(c))}>
-          <span aria-hidden="true">{c.icon??symbols[c.id]}</span><span>{c.title}</span>
+          onClick={e=>selectTool(c,e.shiftKey)}>
+          <span aria-hidden="true"><DeskMark compact id={c.id}/></span><span>{c.title}</span>
           {!!c.count && <small>{c.count}</small>}
         </button>;
       })}
-      <button className="layout-toggle" aria-label="工作区布局" aria-expanded={menu} title="工作区布局" onClick={()=>showMenu(!menu)}>⊞</button>
-      <button title="隐藏或恢复全部 · Ctrl+Shift+空格" aria-label={hidden?"恢复窗口":"隐藏窗口"} onClick={toggle}>{hidden?"◉":"◌"}</button>
-      <button title="重置布局" aria-label="重置布局" onClick={()=>{clear();setPanels(panels.filter(p=>detached.includes(p.id)));setPreview("");setHidden(false);}}>↺</button>
+      <button className="layout-toggle" aria-label="工作区布局" aria-expanded={menu} title="工作区布局" onClick={()=>{clear();setPreview("");setHint(undefined);showMenu(!menu)}}><DeskMark compact id="layout"/></button>
+      <button title="隐藏或恢复全部 · Ctrl+Shift+空格" aria-label={hidden?"恢复窗口":"隐藏窗口"} onClick={toggle} disabled={!local.length&&!hidden}><DeskMark compact id={hidden?"show":"hide"}/></button>
+      <button title="重置布局，收起工作区内的窗口" disabled={!local.length} aria-label="重置布局" onClick={()=>{clear();setPanels(panels.filter(p=>detached.includes(p.id)));setPreview("");setHidden(false);}}><DeskMark compact id="reset"/></button>
     </div>
+    {removing&&createPortal(<ModalConfirm title="移除布局" text={"移除已保存的「"+removing.name+"」？当前窗口和排列保持不变。"}
+      okLabel="确认移除" onCancel={()=>remove(null)}
+      onOk={()=>{remember(presets.filter(item=>item!==removing));remove(null)}}/>,document.body)}
     {menu&&<div ref={menuBox} className="layout-menu" role="group" aria-label="选择工作区布局">
+      {opened.length>0&&<section className="ws-switcher" aria-label="已打开的窗口">
+        <strong>已打开 · {opened.length}</strong>
+        {opened.map(c=><button key={c.id} onClick={()=>selectTool(c)}>
+          <span>{c.title}</span><small>{placement(c.id)}</small>
+        </button>)}
+      </section>}
       <strong>工作区布局</strong>
+      <small className="ws-shortcut">Shift + 单击工具可切换分屏</small>
       <button onClick={()=>preset(["files","terminal"])}>开发 <small>文件 / 终端</small></button>
       <button onClick={()=>preset(["browser"])}>调研 <small>浏览器</small></button>
       <button onClick={()=>preset(["files"])}>写作 <small>文件与预览</small></button>
       {nativePanels&&<button onClick={()=>preset(["browser","terminal"],true)}>自由 <small>桌面独立窗口</small></button>}
       {presets.map(l=><div key={l.name}><button onClick={()=>arrange(l.windows,l.external)}>{l.name}</button>
-        <button aria-label={"移除布局 "+l.name} onClick={()=>remember(presets.filter(item=>item!==l))}>×</button></div>)}
+        <button aria-label={"移除布局 "+l.name} title="移除已保存的布局" onClick={()=>remove(l)}>×</button></div>)}
       <form onSubmit={e=>{e.preventDefault();saveLayout()}}>
         <input aria-label="布局名称" placeholder="当前布局命名" value={name} maxLength={24} onChange={e=>rename(e.target.value)}/>
         <button disabled={!name.trim()||presets.some(l=>l.name===name.trim())}>保存</button>
@@ -413,7 +497,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
       <small>{presets.some(l=>l.name===name.trim())?"名称已使用":"切换保留独立窗口，临时文件组和队列不保存"}</small>
     </div>}
     {hint && !preview && !moving && <span className="ws-hint" style={{top:hint.y}}>{hint.title}</span>}
-    {failure && <button className="ws-failure" onClick={()=>setFailure("")}>无法打开独立窗口 · {failure} ×</button>}
+    {failure && <button className="ws-failure" onClick={()=>setFailure("")}><span role="alert">{failure}</span> ×</button>}
     {target && <div className="ws-target" style={ghost ? {width:reserved||share(.46),top:ghost.top+8,height:ghost.height,bottom:"auto"} : {width:144}}>
       {target==="desktop"?"松开独立到桌面":target==="split"?"松开右侧分屏":"松开收纳"}</div>}
     {rows.slice(0,-1).map((row,index)=>
@@ -440,8 +524,11 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
       const concealed=hidden && p.id!==preview && p.id!==moving?.id;
       const docked=!!p.split && rows.some(r=>r.id===p.id);
       const maximize=()=>pin({...p,max:!p.max});
+      // 前台分屏也能盖住浮窗，保留 DOM 顺序避免重载浏览器。
+      const layer=layers.get(p.id)!;
+      const zIndex=moving?.id===p.id?18:layer===layers.size?17:docked?Math.min(layer,7):Math.min(layer+8,16);
       return <section key={p.id} hidden={concealed} aria-label={c.panelTitle??c.title} className="ws-panel"
-        data-split={docked} data-pinned={pinned} data-max={p.max ? "true" : undefined} style={{...box,zIndex:moving?.id===p.id?18:layers.get(p.id)!+(docked?0:9)}}
+        data-split={docked} data-pinned={pinned} data-max={p.max ? "true" : undefined} style={{...box,zIndex}}
         onPointerEnter={clear} onPointerLeave={()=>{if(!pinned) hover("");}}
         onClick={()=>pin(p)} onPointerDown={()=>{if(!drag.current) pin(p);}}
         onFocus={()=>{clear(); if(!pinned) pin(p);}}>
@@ -450,10 +537,10 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
             onDoubleClick={e=>{if(!(e.target as Element).closest("button")) maximize();}}>
             <strong><DeskMark id={c.id}/>{c.panelTitle??c.title} {c.count ?? ""}</strong>
             <div onClick={e=>e.stopPropagation()} className="ws-buttons">
-              {nativePanels && <button title="独立到桌面" onClick={()=>detach(p)}>↗</button>}
-              {(docked || stack.length<capacity) && <button title={docked?"退出分屏":"右侧分屏"} onClick={()=>pin({...p,max:false,slot:docked?undefined:p.slot,split:docked?undefined:split?.split??.46})}>◫</button>}
-              <button title={p.max?"还原":"放大"} onClick={maximize}>{p.max?"❐":"□"}</button>
-              <button aria-label={"收起"+c.title} onClick={()=>close(p.id)}>×</button>
+              {nativePanels && <button title="独立到桌面" onClick={()=>detach(p)}><DeskMark compact id="pop"/></button>}
+              {(docked || stack.length<capacity) && <button title={docked?"退出分屏":"右侧分屏"} onClick={()=>pin({...p,max:false,slot:docked?undefined:p.slot,split:docked?undefined:split?.split??.46})}><DeskMark compact id={docked?"unsplit":"split"}/></button>}
+              <button title={p.max?"还原":"放大"} onClick={maximize}><DeskMark compact id={p.max?"restore":"maximize"}/></button>
+              <button aria-label={"收起"+c.title} title="收起" onClick={()=>close(p.id)}><DeskMark compact id="close"/></button>
             </div>
           </header>
           {c.icon ? <>{toolNotice && <div className="tool-notice">{toolNotice}</div>}{c.body}</> :

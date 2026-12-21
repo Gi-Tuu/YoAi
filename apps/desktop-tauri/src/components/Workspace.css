@@ -20,7 +20,7 @@
   min-height:25px; font:16px/1 var(--font);
 }
 .ws-dock [data-tile] { min-height:clamp(30px,6vh,44px); touch-action:none; cursor:grab; font-size:19px; }
-.ws-dock [data-tile=browser] { border-top:1px solid var(--rule); border-top-left-radius:0; border-top-right-radius:0; }
+.ws-dock [data-tile=tools] { margin-top:5px; }
 .ws-dock [data-tile] span:nth-child(2) { position:absolute; clip-path:inset(100%); }
 .ws-dock small { position:absolute; right:0; top:0; color:var(--accent); font:10px var(--mono); }
 .ws-dock button:hover,.ws-buttons button:hover,.ws-dock [aria-expanded=true] { color:var(--accent); background:var(--accent-soft); }
@@ -98,4 +98,35 @@
 .desktop-panel .ws-buttons [aria-pressed=true] { background:var(--accent-soft); color:var(--accent); }
 .desktop-panel .tool-notice { max-height:20%; overflow:auto; }
 .ws-dock button[data-external=true]::after { content:"↗"; position:absolute; bottom:1px; right:1px; font-size:11px; }
-.ws-failure { position:absolute; right:68px; top:20px; pointer-events:auto; z-index:22; background:var(--surface); color:var(--bad); }
+.ws-failure { position:absolute; right:68px; top:20px; pointer-events:auto; z-index:26; max-width:calc(100% - 82px); overflow-wrap:anywhere; background:var(--surface); color:var(--bad); }
+
+.ws-glyph { display:block; pointer-events:none; }
+.ws-dock [data-tile] .ws-glyph { width:19px; height:19px; }
+.ws-dock .layout-toggle { margin-top:5px; }
+.ws-dock .layout-toggle::after, .ws-dock [data-tile=tools]:not([data-external=true])::after {
+  content:""; position:absolute; inset:-4px 6px auto; height:1px; background:var(--rule);
+}
+.ws-dock [data-docked=true]::before {
+  width:3px; height:13px; border:0; border-radius:3px; background:currentColor;
+}
+.ws-dock button:disabled { opacity:.36; cursor:default; background:transparent; color:var(--dim); }
+.ws-panel .ws-buttons { flex:none; gap:1px; }
+.ws-panel .ws-buttons .ws-glyph { width:15px; height:15px; }
+:is(.ws-dock,.ws-buttons,.layout-menu) button:focus-visible {
+  outline:2px solid var(--accent); outline-offset:-2px;
+}
+.ws-hint { pointer-events:none; white-space:nowrap; }
+.layout-menu .ws-switcher {
+  display:grid; gap:2px; padding-bottom:8px; border-bottom:1px solid var(--rule);
+}
+.layout-menu .ws-switcher button {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+}
+.ws-switcher button small { flex:none; }
+.layout-menu .ws-shortcut { margin:-5px 8px 3px; }
+@media (prefers-reduced-motion:no-preference) {
+  :is(.ws-dock,.ws-buttons) button { transition:color .15s,background-color .15s,scale .12s; }
+  :is(.ws-dock,.ws-buttons) button:enabled:active { scale:.93; }
+  .ws-hint { animation:ws-hint-in .15s var(--ease); }
+}
+@keyframes ws-hint-in { from {opacity:0; translate:5px 0;} }

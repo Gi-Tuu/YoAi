@@ -1,3 +1,5 @@
+import { useConfigDraft } from "../hooks/useConfigDraft";
+import { PageRefresh } from "./PageRefresh";
 import "./extensions.css";
 import { useCallback, useEffect, useState } from "react";
 import { open as openDir } from "@tauri-apps/plugin-dialog";
@@ -33,7 +35,7 @@ function Cover({name,installed,fresh}:{name:string;installed:boolean;fresh:boole
 export function SkillPage() {
   const [status, setStatus] = useState<SkillStateMsg["status"] | null>(null);
   const [market, setMarket] = useState<SkillMarketStateMsg["status"] | null>(null);
-  const [text, setText] = useState("{\n  \"skills\": []\n}");
+  const config = useConfigDraft("skill", "{\n  \"skills\": []\n}");
   const [notice, setNotice] = useState("");
   const [remoteUrl, setRemoteUrl] = useState("");
   const [ctResult, setCtResult] = useState<SkillCtResultMsg["result"] | null>(null);
@@ -61,7 +63,6 @@ export function SkillPage() {
     const off = ipc.onMessage((m) => {
       if (m.type === "skill.state") setStatus(m.status);
       if (m.type === "skill.market.state") setMarket(m.status);
-      if (m.type === "skill.config") setText(m.text);
       if (m.type === "skill.ack") {
         setNotice(m.message);
         const installed=m.message.match(/^已安装技能：(.*)（lock=/);
@@ -91,9 +92,9 @@ export function SkillPage() {
       <header className="boundary-head">
         <div>
           <h2>技能包</h2>
-          <p>按需加载提示词与建议工具 · 配置保存在本地 · 不自动授权</p>
+          <p>按需加载技能，沿用当前工具权限</p>
         </div>
-        <button type="button" onClick={refresh}>↻ 刷新</button>
+        <PageRefresh source="skill" />
       </header>
       {notice && <Notice onClose={() => setNotice("")}>{notice}</Notice>}
       {ctResult && (
@@ -191,14 +192,15 @@ export function SkillPage() {
 
       <Collapse title="高级：skills.json（保存后立即重载）">
         <section className="mcp-card mcp-config">
-          <textarea value={text} onChange={(e) => setText(e.target.value)}
+          <textarea value={config.text} onChange={(e) => config.edit(e.target.value)}
                     aria-label="技能配置" spellCheck={false} />
           <div className="mcp-actions">
-            <button type="button" onClick={() => void ipc.setSkillConfig(text)}>保存并重载</button>
+            <button type="button" disabled={config.saving} onClick={config.save}>{config.saving ? "保存中…" : "保存并重载"}</button>
             <button type="button" onClick={() => void ipc.reloadSkills()}>仅重载</button>
+            {!config.saving && config.status && <span className="config-dirty" role="status">{config.status}</span>}
           </div>
           <p className="boundary-note">
-            技能第一阶段只提供提示词与建议工具；工具调用仍走当前权限档位。
+            技能只提供提示词和工具建议，调用工具仍需遵守当前权限。
           </p>
         </section>
       </Collapse>

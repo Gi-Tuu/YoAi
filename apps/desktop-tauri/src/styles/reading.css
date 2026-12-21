@@ -1,0 +1,103 @@
+.chat-content .run-head {
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 10px;
+}
+.chat-content .run-time {
+  font: 400 12px/1.55 var(--font);
+  font-variant-numeric: tabular-nums;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.chat-content .run-head .run-time { margin-left: auto; }
+.chat-content .run-head :is(.state, .evidence-mark) {
+  font: 500 12px/1.55 var(--font);
+}
+.chat-content .run-head .state[data-state=running] { display: none; }
+.chat-content .run-head .state:is([data-state=failed],[data-state=cancelled]) { color: var(--bad); }
+
+.chat-content .process-head { align-items: center; gap: 2px 14px; }
+.chat-content :is(.process-duration, .process-toggle, .history-think .think-link) {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 26px;
+  max-width: 100%;
+  padding: 0;
+  color: var(--dim);
+  font: 400 13px/1.55 var(--font);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.chat-content .process-toggle[aria-expanded]::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border: solid currentColor;
+  border-width: 1.4px 1.4px 0 0;
+  transform: rotate(45deg);
+  margin-right: 3px;
+}
+.chat-content .process-toggle[aria-expanded=true]::after { transform: rotate(135deg); }
+.chat-content button.process-toggle:is(:hover, :focus-visible, [aria-expanded=true]) { color: var(--accent); }
+.chat-content :is(.message-actions button, button.process-toggle):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Reserve the same hit area before and after hover so the message stays still. */
+.chat-content :is(.chat-run,.user-turn) .message-actions {
+  animation: none;
+  gap: 2px;
+  margin-top: 5px;
+  flex-wrap: wrap;
+  max-width: 100%;
+  opacity: 1;
+}
+.chat-content .message-actions button {
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  width: 30px;
+  min-width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--dim);
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.chat-content .message-actions button:is(:hover,:focus-visible):enabled {
+  background: var(--surface);
+  color: var(--accent);
+}
+.chat-content .message-actions button[title="撤回这条提问及其回答"]:hover { color: var(--bad); }
+.chat-content .message-actions[data-copied=true] button:first-child { color: var(--ok); }
+.chat-content .message-actions .action-caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+}
+@media (hover:hover) and (pointer:fine) {
+  .chat-content :is(.chat-run,.user-turn):not(:hover,:focus-within)
+    .message-actions:not([data-copied=true]):not(:has([aria-pressed=true])) { opacity: .64; }
+  [data-calm=true] .chat-content :is(.chat-run,.user-turn):not(:hover,:focus-within)
+    .message-actions:not([data-copied=true]):not(:has([aria-pressed=true])) { opacity: 0; }
+}
+@media (pointer:coarse) {
+  .chat-content .message-actions button { width: 40px; height: 40px; }
+  .chat-content button.process-toggle { min-height: 38px; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .chat-content .process-toggle::after { transition: transform .17s var(--ease); }
+  .chat-content .message-actions button:enabled:active { scale: .92; }
+  .chat-content .message-actions button { transition: color .15s, background-color .15s, scale .12s; }
+  .chat-content .message-actions[data-copied=true] button:first-child path {
+    stroke-dasharray: 24;
+    animation: read-check .24s ease-out;
+  }
+}
+@keyframes read-check { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }

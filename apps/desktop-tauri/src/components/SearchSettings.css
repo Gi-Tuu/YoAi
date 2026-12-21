@@ -1,4 +1,5 @@
 .search-settings {
+  container-type: inline-size;
   margin-top: 16px;
   padding: 20px 22px;
   border: 1px solid var(--rule);
@@ -26,17 +27,7 @@
   max-width: 620px;
   font-size: 12.5px;
   line-height: 1.65;
-  color: var(--muted);
-}
-
-.search-settings-badge {
-  flex: none;
-  padding: 3px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--rule);
-  font-size: 11px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  color: var(--muted);
+  color: var(--dim);
 }
 
 .search-settings-grid {
@@ -67,7 +58,7 @@
 .search-field > span em {
   font-style: normal;
   font-size: 11px;
-  color: var(--muted);
+  color: var(--dim);
 }
 
 .search-field input,
@@ -103,7 +94,7 @@
   margin: 12px 0 0;
   font-size: 12px;
   line-height: 1.6;
-  color: var(--muted);
+  color: var(--dim);
 }
 
 .search-settings-providers {
@@ -118,7 +109,7 @@
   border-radius: 999px;
   border: 1px solid var(--rule);
   font-size: 11.5px;
-  color: var(--muted);
+  color: var(--dim);
 }
 
 .search-provider.is-on {
@@ -186,7 +177,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px 14px;
-  color: var(--muted);
+  color: var(--dim);
 }
 
 .search-result-meta b {
@@ -219,7 +210,7 @@
 .search-settings-result small {
   display: block;
   margin-top: 2px;
-  color: var(--muted);
+  color: var(--dim);
   word-break: break-all;
 }
 
@@ -227,11 +218,15 @@
 .search-settings-empty {
   padding: 18px 0;
   font-size: 12.5px;
-  color: var(--muted);
+  color: var(--dim);
 }
 
 @media (max-width: 760px) {
   .search-settings-grid {
     grid-template-columns: 1fr;
   }
+}
+@container (max-width: 510px) {
+  .search-settings-grid {grid-template-columns:minmax(0,1fr)}
+  .search-field {min-width:0;overflow-wrap:anywhere}
 }

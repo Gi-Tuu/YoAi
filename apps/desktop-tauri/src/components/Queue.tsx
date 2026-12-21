@@ -32,6 +32,7 @@ export function QueueList({grab,pop,open}:{grab?:(e:PointerEvent)=>void;pop?:()=
   const [expanded,expand]=useState(false);
   const [sticky,pin]=useState(false);
   const [target,mark]=useState("");
+  const label=useRef<HTMLButtonElement>(null);
   const editor=useRef<HTMLTextAreaElement>(null);
   const list=useRef<HTMLDivElement>(null);
   const timer=useRef<number>();
@@ -41,12 +42,30 @@ export function QueueList({grab,pop,open}:{grab?:(e:PointerEvent)=>void;pop?:()=
   useEffect(()=>{
     if(panelId==="queue" && q && !n) void getCurrentWindow().close();
   },[!!q,n]);
+  useEffect(()=>{
+    if(!n){
+      clearTimeout(timer.current);
+      expand(false);pin(false);mark("");sorting.current="";
+    }
+  },[n]);
   if(!q || !n) return null;
   const {act,items,editing,draft,paused}=q;
   const full=!grab||expanded||sticky||!!editing;
+  const status=paused?"队列已暂停":editing?"编辑中 · 暂停发送":full?"待发送":"下一条";
+  const preview=items[0]!.text.replace(/\s+/g," ").trim();
+  function toggle() {
+    clearTimeout(timer.current);
+    pin(!sticky);expand(false);
+  }
   function hover(on:boolean) {
     clearTimeout(timer.current);
-    timer.current=window.setTimeout(()=>expand(on),on?125:260);
+    timer.current=window.setTimeout(()=>{
+      if(on || !list.current?.contains(document.activeElement)) expand(on);
+    },on?125:260);
+  }
+  function prioritize(id:string) {
+    act({kind:"move",id,to:0});
+    if(list.current) list.current.scrollTop=0;
   }
   function sort(e:PointerEvent,end=false) {
     if(!sorting.current || !list.current || !items.some(item=>item.id===sorting.current)) return;
@@ -56,21 +75,31 @@ export function QueueList({grab,pop,open}:{grab?:(e:PointerEvent)=>void;pop?:()=
     if(y<rect.top+18) list.current.scrollTop-=12;
     if(y>rect.bottom-18) list.current.scrollTop+=12;
     if(!rows.length)return;
-    const closest=rows.reduce((best,r)=>Math.abs(r.getBoundingClientRect().top+18-y)<Math.abs(best.getBoundingClientRect().top+18-y)?r:best);
+    const distance=(row:HTMLElement)=>{
+      const bounds=row.getBoundingClientRect();
+      return Math.max(0,bounds.top-y,y-bounds.bottom);
+    };
+    const closest=rows.reduce((best,r)=>distance(r)<distance(best)?r:best);
     mark(end?"":closest.dataset.queueId!);
     if(end) {
       act({kind:"move",id:sorting.current,to:rows.indexOf(closest)});
       sorting.current="";
     }
   }
-  return <div className={grab?"paper-stack":"paper-window"} data-full={full} data-motion={q.motion}
+  return <div className={grab?"paper-stack":"paper-window"} data-full={full} data-motion={q.motion} data-paused={paused || !!editing}
+    onBlur={e=>{if(grab&&!e.currentTarget.contains(e.relatedTarget))hover(false);}}
     onPointerEnter={()=>grab&&hover(true)} onPointerLeave={()=>{if(grab&&!sorting.current) hover(false);}}
-    onKeyDown={e=>{if(e.key==="Escape"){pin(false);expand(false);}}}>
+    onKeyDown={e=>{if(e.key==="Escape"&&grab&&!editing&&!e.nativeEvent.isComposing){
+      e.stopPropagation();clearTimeout(timer.current);pin(false);expand(false);label.current?.focus();
+    }}}>
     <div className="paper-head">
       {grab && <button className="paper-handle" title="拖动整组 · 右侧分屏 · 拖出窗口独立" onPointerDown={grab}
-        onClick={()=>{pin(!sticky);expand(false);}} aria-expanded={full}><Glyph name="grip"/></button>}
-      <button className="paper-label" aria-label={paused?"队列已暂停":full?"待发送":"下一条 "+items[0]!.text} onPointerDown={grab} onClick={()=>{pin(!sticky);expand(false);}} disabled={!grab}>
-        <b>{n}</b><span data-text={paused?"队列已暂停":full?"待发送":items[0]!.text}/>
+        onClick={toggle} aria-expanded={full} aria-pressed={sticky}><Glyph name="grip"/></button>}
+      <button ref={label} className="paper-label" aria-label={status+"，"+n+" 条，"+preview}
+        aria-expanded={grab?full:undefined} title={grab?(sticky?"收起队列":"固定展开 · 可整组拖动"):undefined}
+        onPointerDown={grab} onClick={toggle} disabled={!grab}>
+        <b>{n}</b><strong aria-live="polite">{status}</strong>
+        {!full && !paused && <span data-text={preview}/>}
       </button>
       <button title={paused?"继续发送":"暂停队列"} onClick={()=>act({kind:"pause",value:!paused})}>
         <Glyph name={paused?"resume":"pause"}/></button>
@@ -79,29 +108,35 @@ export function QueueList({grab,pop,open}:{grab?:(e:PointerEvent)=>void;pop?:()=
     </div>
     <div className="queue-tabs" ref={list} role="list" aria-label="待发送队列">
       {items.map(({id,text},i)=><div key={id} className="queue-tab" data-queue-id={id} data-target={target===id}
-        role="listitem" style={{animationDelay:Math.min(6,i)*27+"ms"}}>
+        role="listitem" data-next={i===0} aria-current={i===0?"step":undefined} style={{animationDelay:Math.min(6,i)*27+"ms"}}>
         {editing===id ? <>
           <textarea autoFocus aria-label="编辑待发送消息" ref={editor} defaultValue={draft}
             onChange={e=>act({kind:"draft",id,text:e.target.value})}
-            onKeyDown={e=>{if(e.nativeEvent.isComposing)return;
-              if(e.key==="Escape")act({kind:"cancel",id});
+            onKeyDown={e=>{if(e.nativeEvent.isComposing){e.stopPropagation();return;}
+              if(e.key==="Escape"){e.stopPropagation();act({kind:"cancel",id});}
               if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();act({kind:"save",id,text:editor.current?.value??draft});}}}/>
           <button disabled={!draft.trim()} onClick={()=>act({kind:"save",id,text:editor.current?.value??draft})}>保存</button>
           <button onClick={()=>act({kind:"cancel",id})}>取消</button>
         </> : <>
-          <button className="paper-sort" title="拖动排序 · 方向键调整" onPointerDown={e=>{
+          <button className="paper-sort" aria-label={i===0?"下一条，拖动排序":"第 "+(i+1)+" 条，拖动排序"} title="拖动排序 · 方向键调整" onPointerDown={e=>{
             e.stopPropagation();sorting.current=id;e.currentTarget.setPointerCapture(e.pointerId);
           }} onPointerMove={e=>sort(e)} onPointerUp={e=>sort(e,true)}
           onLostPointerCapture={()=>{sorting.current="";mark("");}}
           onKeyDown={e=>{if(["ArrowDown","ArrowUp"].includes(e.key)){
-            e.preventDefault();act({kind:"move",id,to:i+((grab?e.key==="ArrowUp":e.key==="ArrowDown")?1:-1)});}}}>
+            e.preventDefault();e.stopPropagation();
+            const to=i+(e.key==="ArrowDown"?1:-1);
+            if(to>=0&&to<n){
+              const button=e.currentTarget;
+              act({kind:"move",id,to});
+              requestAnimationFrame(()=>button.scrollIntoView?.({block:"nearest"}));
+            }}}}>
             <Glyph name="sort"/><b>{i+1}</b>
           </button>
           <span className="queue-tab-text" title={text} onDoubleClick={()=>{if(!editing)act({kind:"edit",id});}}>{text}</span>
-          {i>0&&<button title="移到下一条，不中断当前任务" onClick={()=>act({kind:"move",id,to:0})}><Glyph name="first"/></button>}
+          {i>0&&<button title="移到下一条，不中断当前任务" onClick={()=>prioritize(id)}><Glyph name="first"/></button>}
           <button disabled={!!editing} title="编辑" onClick={()=>act({kind:"edit",id})}><Glyph name="edit"/><span className="q-sr">编辑</span></button>
-          <button title="删除" onClick={()=>act({kind:"remove",id})}><Glyph name="remove"/><span className="q-sr">删除</span></button>
-          <button title="立马发送（会中断当前任务）" onClick={()=>act({kind:"now",id})}><Glyph name="now"/><span className="q-sr">立马发送</span></button>
+          <button className="queue-remove" title="删除" onClick={()=>act({kind:"remove",id})}><Glyph name="remove"/><span className="q-sr">删除</span></button>
+          <button className="queue-now" aria-label="立马发送，会中断当前任务" title="立马发送（会中断当前任务）" onClick={()=>act({kind:"now",id})}><Glyph name="now"/><span className="q-sr">立马发送</span></button>
         </>}
       </div>)}
     </div>

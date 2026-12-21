@@ -11,6 +11,7 @@ import { ProjectSpace } from "../components/ProjectSpace";
 import { SchedulerPage } from "../components/SchedulerPage";
 
 type Props = {
+  businessTarget?:string;
   page: PageId;
   snap: SnapshotMsg | null;
   project: ProjectInfo | undefined;
@@ -33,7 +34,7 @@ type Props = {
 };
 
 export function AppPages({
-  page, snap, project, sessions, theme, motion, busy, ready,
+  businessTarget, page, snap, project, sessions, theme, motion, busy, ready,
   goalTarget, archiveTarget, jobTarget, navFlags, pulseLayer,
   enterSession, setSpace, navigate, focusJob, setArchiveTarget, editSession,
 }: Props) {
@@ -66,7 +67,7 @@ export function AppPages({
         <SchedulerPage initialJob={jobTarget} onOpenSession={sid => enterSession(sid)} />
       )}
       {page === "business" && (
-        <BusinessPage projects={snap?.projects ?? []} onOpenSession={sid => enterSession(sid)} />
+        <BusinessPage initialTask={businessTarget} projects={snap?.projects ?? []} onOpenSession={sid => enterSession(sid)} />
       )}
       {pulseLayer}
     </>

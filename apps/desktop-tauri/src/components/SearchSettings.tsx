@@ -87,13 +87,12 @@ export function SearchSettings({ tauri = true }: { tauri?: boolean }) {
   }
 
   return (
-    <section className="search-settings" aria-label="联网搜索配置">
+    <section data-settings-dirty={!!cfg&&!!draft&&JSON.stringify(draft)!==JSON.stringify(draftFrom(cfg))} className="search-settings" aria-label="联网搜索配置">
       <header className="search-settings-head">
         <div>
           <h2>联网搜索来源</h2>
-          <p>默认使用 Tavily Keyless。填了 key 的通道会与 SearXNG 一起参与多源聚合、去重和 RRF 融合；留空即不启用。</p>
+          <p>默认使用 Tavily Keyless。填入密钥即可启用对应来源，多个来源的结果会自动合并、去重和排序。</p>
         </div>
-        <span className="search-settings-badge">web_search</span>
       </header>
 
       {!draft ? (

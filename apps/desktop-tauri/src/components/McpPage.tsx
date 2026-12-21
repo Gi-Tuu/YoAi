@@ -1,3 +1,5 @@
+import { useConfigDraft } from "../hooks/useConfigDraft";
+import { PageRefresh } from "./PageRefresh";
 import "./extensions.css";
 import { useCallback, useEffect, useState } from "react";
 import { ipc } from "../lib/ipc";
@@ -10,7 +12,7 @@ const prefix=(name:string)=>"mcp__"+(name.replace(/[^A-Za-z0-9_-]/gu,"_").replac
 
 export function McpPage() {
   const [status, setStatus] = useState<McpStateMsg["status"] | null>(null);
-  const [text, setText] = useState("{\n  \"servers\": []\n}");
+  const config = useConfigDraft("mcp", "{\n  \"servers\": []\n}");
   const [notice, setNotice] = useState("");
 
   const [selected,select]=useState("");
@@ -33,7 +35,6 @@ export function McpPage() {
         setCall({tool:String(m.data.tool),seq:m.seq});
       }
       if (m.type === "mcp.state") setStatus(m.status);
-      if (m.type === "mcp.config") setText(m.text);
       if (m.type === "mcp.ack") setNotice(m.message);
       if (m.type === "error" && m.stage === "mcp") setNotice(m.message);
     });
@@ -60,9 +61,9 @@ export function McpPage() {
       <header className="boundary-head">
         <div>
           <h2>MCP 扩展</h2>
-          <p>标准协议接入外部工具 · 配置保存在本地 · 写入后立即重载</p>
+          <p>连接外部工具，配置仅保存在本机</p>
         </div>
-        <button type="button" onClick={refresh}>↻ 刷新</button>
+        <PageRefresh source="mcp" />
       </header>
       {notice && <Notice onClose={() => setNotice("")}>{notice}</Notice>}
 
@@ -134,11 +135,12 @@ export function McpPage() {
 
       <Collapse title="高级：servers.json（保存后立即重载）">
         <section className="mcp-card mcp-config">
-          <textarea value={text} onChange={(e) => setText(e.target.value)}
+          <textarea value={config.text} onChange={(e) => config.edit(e.target.value)}
                     aria-label="MCP 配置" spellCheck={false} />
           <div className="mcp-actions">
-            <button type="button" onClick={() => void ipc.setMcpConfig(text)}>保存并重载</button>
+            <button type="button" disabled={config.saving} onClick={config.save}>{config.saving ? "保存中…" : "保存并重载"}</button>
             <button type="button" onClick={() => void ipc.reloadMcp()}>仅重载</button>
+            {!config.saving && config.status && <span className="config-dirty" role="status">{config.status}</span>}
           </div>
           <p className="boundary-note">
             配置不会上传。headers 里可放本地 token，但日志不会回显配置内容。

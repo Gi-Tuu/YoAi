@@ -1,6 +1,8 @@
+import { useContext } from "react";
+import { Calm } from "../app/DisplayMode";
 /** 可独立展开执行记录和思考内容的过程面板。 */
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { ProcEvent } from "../hooks/useTaskStream";
 
@@ -225,24 +227,40 @@ function ProgressFeed({ events, live, awaiting }: { events: ProcEvent[]; live: b
 }
 
 export function ProcessPanel({ events, thinking, awaiting, live = false, elapsed }: Props) {
-  const [folded, setFolded] = useState(false);
+  const calm=useContext(Calm);
+  const [folded, setFolded] = useState<boolean>();
   const [review, setReview] = useState(false);
   const [thinkOpen, setThinkOpen] = useState(false);
-  const expanded = live ? !folded : review;
+  const [details, setDetails] = useState(false);
+  useEffect(() => {
+    if (!live) { setThinkOpen(false); setDetails(false); }
+  }, [live]);
+  const expanded = live ? !(folded ?? calm) : review;
   const tools = useMemo(() => events.filter((event) => event.name === "tool_call").length, [events]);
   const summary = `执行过程 · ${events.length} 条记录${tools ? ` · ${tools} 步` : ""}`;
-  const [details, setDetails] = useState(false);
+  const duration = elapsed == null ? "" : "用时 " + formatDuration(elapsed);
+  const label = live && calm && !expanded
+    ? (awaiting ? "等待授权" : tools ? "执行中 · " + tools + " 步" : "处理中")
+    : duration ? duration + (tools ? " · " + tools + " 步" : "") : summary;
+  const hasRecords = live || events.length > 0;
+  if (!hasRecords && !thinking.trim() && !duration) return null;
   return (
     <section className="process-panel" aria-label="Agent 过程">
       <div className="process-head">
-        <button type="button" className="process-toggle" aria-expanded={expanded} title={summary}
-                onClick={() => live ? setFolded(v => !v) : setReview(v => !v)}>
-          {elapsed == null ? summary : "用时 " + formatDuration(elapsed)} {expanded ? "⌄" : "›"}
-        </button>
-        {thinking.trim() && (
-          <button type="button" className="process-toggle think-link" aria-expanded={thinkOpen}
+        {hasRecords ? (
+          <button type="button" className="process-toggle" aria-expanded={expanded} title={summary}
+                  onClick={() => {
+                    if (expanded) { setThinkOpen(false); setDetails(false); }
+                    if (live) setFolded(expanded);
+                    else setReview(v => !v);
+                  }}>
+            {label}
+          </button>
+        ) : duration && <span className="process-duration">{duration}</span>}
+        {(!hasRecords || expanded || thinkOpen || (!calm && elapsed == null)) && thinking.trim() && (
+          <button type="button" className="process-toggle think-link" aria-expanded={thinkOpen} title={thinking.length + " 字"}
                   onClick={() => setThinkOpen((v) => !v)}>
-            {thinkOpen ? "▾ 收起思考过程" : `▸ 查看思考过程（${thinking.length} 字）`}
+            {thinkOpen ? "收起思考过程" : "查看思考过程"}
           </button>
         )}
       </div>
@@ -251,7 +269,7 @@ export function ProcessPanel({ events, thinking, awaiting, live = false, elapsed
         <ProgressFeed awaiting={awaiting} events={events} live={live} />
         {!!events.length && <div className="progress-details">
           <button type="button" className="process-toggle" aria-expanded={details}
-                  onClick={() => setDetails(v => !v)}>技术明细 {details ? "⌄" : "›"}</button>
+                  onClick={() => setDetails(v => !v)}>技术明细</button>
           {details && <RecordList events={events} />}
         </div>}
       </> : <RecordList events={events} />)}

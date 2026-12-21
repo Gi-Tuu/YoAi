@@ -4,7 +4,7 @@
   color:var(--ink); font:13px/1.45 var(--font);
 }
 .paper-stack {
-  position:absolute; right:0; bottom:3px; width:min(245px,100%); pointer-events:auto;
+  position:absolute; right:0; bottom:3px; width:min(310px,100%); pointer-events:auto;
   border-radius:10px; box-shadow:0 4px 12px #0001; isolation:isolate;
 }
 .paper-stack::before,.paper-stack::after {
@@ -21,13 +21,13 @@
 
 .paper-stack[data-full=true] .paper-head { box-shadow:0 3px 16px #0002; }
 .paper-stack .queue-tabs {
-  position:absolute; bottom:100%; right:0; width:min(388px,100cqw); padding:8px 0; max-height:min(44vh,345px);
-  display:flex; flex-direction:column-reverse; gap:6px; overflow:auto;
+  position:absolute; bottom:100%; right:0; width:min(418px,100cqw); padding:8px 0; max-height:min(44vh,345px);
+  display:flex; flex-direction:column; gap:6px; overflow:auto;
   filter:drop-shadow(0 3px 5px #0002);
 }
 .paper-stack[data-full=false] .queue-tabs { display:none; }
 .paper-window { flex:1; min-height:0; display:flex; flex-direction:column; padding:7px; gap:6px; }
-.paper-window .queue-tabs { display:grid; gap:6px; overflow:auto; min-height:0; }
+.paper-window .queue-tabs { display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:6px; overflow:auto; min-height:0; }
 .paper-window .paper-head { background:none; border:0; }
 .paper-head button,.queue-tab button {
   background:none; color:var(--dim); display:inline-flex; align-items:center;
@@ -35,6 +35,9 @@
 }
 .paper-head button:hover,.queue-tab button:hover { color:var(--accent); background:var(--accent-soft); }
 .paper-head .paper-label { flex:1; min-width:0; gap:6px; justify-content:flex-start; color:var(--ink); }
+.paper-head .paper-label:disabled { opacity:1; cursor:default; background:none; }
+.paper-label strong { overflow:hidden; text-overflow:ellipsis; font:500 12px/1.4 var(--font); color:var(--dim); white-space:nowrap; }
+[data-paused=true] .paper-label strong { color:var(--accent); }
 .paper-label span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .paper-label span::before { content:attr(data-text); }
 .paper-head b,.paper-sort b {
@@ -44,7 +47,24 @@
 [data-theme=dark] :is(.paper-head,.paper-sort) b { border-radius:50%; box-shadow:0 0 9px var(--accent-soft); }
 .paper-handle,.paper-sort,.paper-stack .paper-label { cursor:grab; touch-action:none; }
 .paper-sort svg { width:13px; }
-.queue-tab { flex:none; min-height:40px; }
+.queue-tab { flex:none; min-height:42px; min-width:0; }
+.queue-tab[data-next=true] {
+  background:color-mix(in srgb,var(--accent) 5%,var(--paper));
+  box-shadow:inset 3px 0 var(--accent);
+}
+.queue-tab:not([data-next=true]) .paper-sort b { background:none; color:var(--dim); box-shadow:none; }
+.queue-tab .queue-now { border-inline-start:1px solid var(--rule); border-radius:0 5px 5px 0; padding-left:6px; }
+.queue-tab :is(.queue-remove,.queue-now):hover { color:var(--bad); }
+:is(.paper-head,.queue-tab) :is(button,textarea):focus-visible { outline:2px solid var(--accent); outline-offset:0; }
+.paper-head .paper-handle[aria-pressed=true] { background:var(--accent-soft); color:var(--accent); }
+@media (hover:hover) and (pointer:fine) {
+  .queue-tab:not(:hover,:focus-within) > button:not(.paper-sort) { opacity:.58; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  [data-motion=true] .queue-tab { transition:background .2s,box-shadow .2s; }
+  [data-motion=true] .queue-tab button { transition:opacity .16s,color .16s,background .16s; }
+  [data-motion=true] .queue-tab button:enabled:active { scale:.93; }
+}
 .queue-tab-text { flex:1; min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; max-height:5.8em; overflow:auto; }
 .queue-tab textarea { flex:1; min-width:0; resize:vertical; color:var(--ink); background:var(--bg); border:1px solid var(--rule); }
 .queue-tab[data-target=true] { border-color:var(--accent); }
@@ -59,15 +79,19 @@
 @container (width < 310px) {
   .paper-stack .paper-head { gap:0; padding-inline:2px; }
   .paper-stack button[title="独立到桌面"] { display:none; }
-  .paper-stack .paper-label span { display:none; }
+  .paper-stack .paper-label :is(span,strong) { display:none; }
 }
 
 .paper-head .paper-handle { order:1; color:var(--weak); }
 .paper-head .paper-handle:hover { color:var(--accent); }
+@container (max-width:390px) {
+  .paper-stack:not([data-paused=true]) .paper-label strong { display:none; }
+  .paper-stack[data-paused=true] .paper-label b { outline:1px solid currentColor; }
+}
 @container (max-width:350px) {
   .paper-stack button[title="独立到桌面"] { display:none; }
 }
-@container (max-width:225px) {
+@container (max-width:240px) {
   .composer-top-row .paper-stack { width:110px; bottom:36px; }
 }
 @media(prefers-reduced-motion:reduce) { .composer-tab span { transition:none; } }

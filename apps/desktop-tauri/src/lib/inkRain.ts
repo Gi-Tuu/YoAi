@@ -1,3 +1,4 @@
+import { sceneFrames, inkBudget } from "./sceneFrames";
 // Coordinates are CSS pixels above the lower edge. Time is in seconds.
 const random=(a:number,b:number)=>a+Math.random()*(b-a);
 const clamp=(x:number)=>Math.min(1,Math.max(0,x));
@@ -76,7 +77,8 @@ export function startGrove(canvas:HTMLCanvasElement,isEnding:()=>boolean){
   if(!context)return;
   const ctx=context;
   let plants:ReturnType<typeof plant>[]=[];
-  let width=0,height=0,frame=0,previous=0,now=0,endTime=Infinity,gust=3;
+  const frames=sceneFrames(canvas),budget=inkBudget();
+  let width=0,height=0,previous=0,now=0,endTime=Infinity,gust=3;
   function resize(){
     width=canvas.clientWidth;height=canvas.clientHeight;
     const scale=Math.min(2,devicePixelRatio);
@@ -90,8 +92,9 @@ export function startGrove(canvas:HTMLCanvasElement,isEnding:()=>boolean){
   resize();
   const paths=Array.from({length:5},()=>new Path2D());
   function draw(stamp:number){
-    frame=requestAnimationFrame(draw);
+    frames.request(draw);
     if(stamp-previous<22)return;
+    const light=budget(stamp-previous);
     if(previous)now+=Math.min(.08,(stamp-previous)/1000);
     previous=stamp;
     if(!width||!height)return;
@@ -137,7 +140,10 @@ export function startGrove(canvas:HTMLCanvasElement,isEnding:()=>boolean){
         if(pool)path.ellipse(x,cy,radius*(1+pool*2),radius*.72,0,0,Math.PI*2);
         else path.arc(x,cy,radius,0,Math.PI*2);
       }
-      for(const g of p.grains)dab(g,g.x,g.y,time);
+      for(let i=0;i<p.grains.length;i+=(light&&time>0?2:1)){
+        const g=p.grains[i]!;
+        dab(g,g.x,g.y,time);
+      }
       const l=p.leaf;
       for(const g of l.grains){
         // Freeze the release point on the turning blade before gravity takes over.
@@ -166,6 +172,6 @@ export function startGrove(canvas:HTMLCanvasElement,isEnding:()=>boolean){
     });
     ctx.globalAlpha=1;
   }
-  frame=requestAnimationFrame(draw);
-  return ()=>{cancelAnimationFrame(frame);observer.disconnect()};
+  frames.request(draw);
+  return ()=>{frames.stop();observer.disconnect()};
 }

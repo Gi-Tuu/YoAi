@@ -1,3 +1,4 @@
+import { sceneFrames } from "../lib/sceneFrames";
 import {MemoryDynamics} from "./memoryDynamics";
 import {arrange,paint,type Leaf} from "./MemoryScene";
 import { useEffect, useRef, useState } from "react";
@@ -116,22 +117,22 @@ export function KnowledgeGraphCanvas({
   useEffect(()=>{
     const scene=physics.current;
     if(!moving||empty||!scene)return;
-    let frame=0,last=performance.now();
+    if(!canvasRef.current)return;
+    const frames=sceneFrames(canvasRef.current);
+    let last=performance.now();
     const tick=(now:number)=>{
-      frame=requestAnimationFrame(tick);
+      frames.request(tick);
       const elapsed=now-last;
-      if(document.hidden){last=now;return}
       const active=scene.held||now<scene.activeUntil;
       if(!active&&elapsed<(graph.nodes.length>100?62:40))return;
       last=now;
-      if(!canvasRef.current?.getClientRects().length)return;
       const dt=Math.min(.08,elapsed/1000);
       clock.current+=dt;
       scene.advance(dt,clock.current,!!selectedRef.current||!!document.querySelector(".rev-shade,.kb-modal"));
       drawNow();
     };
-    frame=requestAnimationFrame(tick);
-    return ()=>cancelAnimationFrame(frame);
+    frames.request(tick);
+    return frames.stop;
   },[moving,empty,graph,dark]);
 
   // 聚焦请求：选中并把节点移到视野中心

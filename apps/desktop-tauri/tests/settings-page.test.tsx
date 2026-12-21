@@ -16,9 +16,34 @@ function setup(extra: Partial<Parameters<typeof SettingsPage>[0]> = {}) {
   return { onClose, onTogglePin, onPermissionChange, onPermissionDefaultChange };
 }
 
-afterEach(() => cleanup());
+afterEach(() => {cleanup();localStorage.clear()});
 
 describe("设置中心", () => {
+  it("本地建议可定位动效，无需修改当前设置",()=>{
+    const onMotion=vi.fn();
+    setup({onMotion});
+    fireEvent.click(screen.getByRole("button",{name:"与阿序商量"}));
+    fireEvent.click(screen.getByText("让界面流畅一点"));
+    fireEvent.click(screen.getByRole("button",{name:/对话动效/}));
+    expect(document.querySelector(".setting-located")?.textContent).toContain("对话动效");
+    expect(onMotion).not.toHaveBeenCalled();
+  });
+  it("五个主分类，搜索自然语言后定位并可恢复动效",()=>{
+    const onMotion=vi.fn();
+    setup({motion:false,onMotion});
+    expect(document.querySelectorAll(".settings-nav-item")).toHaveLength(5);
+    fireEvent.change(screen.getByLabelText("搜索设置"),{target:{value:"有点卡"}});
+    fireEvent.click(screen.getByText("对话动效"));
+    expect(document.querySelector(".setting-located")?.textContent).toContain("对话动效");
+    fireEvent.click(screen.getByRole("button",{name:"恢复默认：对话动效"}));
+    expect(onMotion).toHaveBeenCalledWith(true);
+    expect(document.querySelector(".settings-recent")?.textContent).toContain("外观与动效");
+  });
+  it.each([["太亮了","主题"],["花了多少钱","用量与成本"],["换个脑子","供应商与模型配置"],["别让它乱动电脑","当前会话权限档位"]])("搜索 %s", (value,title)=>{
+    setup();
+    fireEvent.change(screen.getByLabelText("搜索设置"),{target:{value}});
+    expect(screen.getByText(title)).toBeTruthy();
+  });
   it("默认显示通用，并能切换到模型页", () => {
     setup();
     expect(screen.getByText("开机自启（托盘后台）")).toBeTruthy();
@@ -64,7 +89,7 @@ describe("设置中心", () => {
 
   it("预览完全访问时保持当前档位，不发权限变更请求",()=>{
     const {onPermissionChange,onPermissionDefaultChange}=setup();
-    fireEvent.click(screen.getByRole("button",{name:"权限与安全"}));
+    fireEvent.click(screen.getByRole("button",{name:"隐私与安全"}));
     fireEvent.click(screen.getByRole("button",{name:"完全访问"}));
     expect(screen.getByText(/当前仍为智能确认/)).toBeTruthy();
     expect((screen.getByLabelText("当前会话权限档位") as HTMLSelectElement).value).toBe("smart");
@@ -74,13 +99,14 @@ describe("设置中心", () => {
 
   it("专用会话显示实际规则，新会话仍可单独设置",()=>{
     setup({permissionDesc:"定时任务会话：固定为无人值守白名单"});
-    fireEvent.click(screen.getByRole("button",{name:"权限与安全"}));
+    fireEvent.click(screen.getByRole("button",{name:"隐私与安全"}));
     expect((screen.getByLabelText("当前会话权限档位") as HTMLSelectElement).disabled).toBe(true);
     expect((screen.getByLabelText("新会话默认权限档位") as HTMLSelectElement).disabled).toBe(false);
   });
 
   it("尚未读取快照时不声称没有备份",()=>{
     setup();
+    fireEvent.click(screen.getByRole("button",{name:"隐私与安全"}));
     fireEvent.click(screen.getByRole("button",{name:"数据与隐私"}));
     expect(screen.getByText("尚未读取本机备份列表。")).toBeTruthy();
     expect(screen.getByText(/相关请求会发送给对应服务/)).toBeTruthy();
@@ -88,7 +114,7 @@ describe("设置中心", () => {
 
   it("权限与安全：切换当前会话权限档位", () => {
     const { onPermissionChange } = setup();
-    fireEvent.click(screen.getByRole("button",{name:"权限与安全"}));
+    fireEvent.click(screen.getByRole("button",{name:"隐私与安全"}));
     const select = screen.getByLabelText("当前会话权限档位") as HTMLSelectElement;
     fireEvent.change(select, { target: { value: "manual" } });
     expect(onPermissionChange).toHaveBeenCalledWith("manual");
@@ -96,7 +122,7 @@ describe("设置中心", () => {
 
   it("权限与安全：切换新会话默认档位", () => {
     const { onPermissionDefaultChange } = setup();
-    fireEvent.click(screen.getByRole("button",{name:"权限与安全"}));
+    fireEvent.click(screen.getByRole("button",{name:"隐私与安全"}));
     const select = screen.getByLabelText("新会话默认权限档位") as HTMLSelectElement;
     fireEvent.change(select, { target: { value: "readonly" } });
     expect(onPermissionDefaultChange).toHaveBeenCalledWith("readonly");
@@ -149,4 +175,12 @@ describe("设置中心", () => {
     fireEvent.click(screen.getByText("重新检查"));
     expect(onCheckUpdate).toHaveBeenCalledTimes(1);
   });
+});
+
+it("搜索源仍能用供应商名定位，详情页不重复列出入口",()=>{
+  setup();
+  fireEvent.change(screen.getByLabelText("搜索设置"),{target:{value:"SearXNG"}});
+  fireEvent.click(screen.getByText("联网搜索"));
+  expect(screen.getByText("搜索设置仅在桌面端可用。")).toBeTruthy();
+  expect(screen.queryByText("在下方配置")).toBeNull();
 });

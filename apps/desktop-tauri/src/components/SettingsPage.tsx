@@ -1,3 +1,7 @@
+import { SettingsGuide } from "./SettingsGuide";
+import { useContext } from "react";
+import { Calm } from "../app/DisplayMode";
+import { GuardSettings, sections, parent, recentKey, recentSections, matchesSetting } from "../lib/settingsIndex";
 import { Notice } from "./Notice";
 import { AboutMark } from "./AboutMark";
 import { EvolutionJournal, JournalArt } from "./EvolutionJournal";
@@ -13,9 +17,12 @@ import type { UpdateState } from "../lib/updater";
 import { freezePage, PreviousPage } from "./PagePulse";
 import "./SettingsPage.css";
 import "./SettingsWorkbench.css";
+import "./settingsQuiet.css";
 import { ArchiveDesk, PermissionDesk } from "./SafetyDesk";
 
 type SettingsPageProps = {
+  askInChat?:(question:string)=>void;
+  hasDraft?:boolean;
   horizon?:ReactNode; windowControls?:ReactNode;
   onClose: () => void;
   onLocate?:(id:string)=>void;
@@ -150,10 +157,19 @@ function NightOrbit({motion}:{motion:boolean}){
   </g>;
 }
 
-export function SettingsPage({ onLocate, horizon, windowControls, initialTarget="general", onClose, pins, onTogglePin, theme, onTheme, motion, onMotion, onSession, modelLabel, modelCount, offlineDemo, schedulerOff,
+export function SettingsPage({ askInChat,hasDraft=false,onLocate, horizon, windowControls, initialTarget="general", onClose, pins, onTogglePin, theme, onTheme, motion, onMotion, onSession, modelLabel, modelCount, offlineDemo, schedulerOff,
   permissionLevel, permissionDesc, permissionDefault, onPermissionChange, onPermissionDefaultChange,
   updateState = { phase: "idle" }, onCheckUpdate = () => {}, onInstallUpdate = () => {},
   autoCheckUpdate = true, onToggleAutoCheckUpdate = () => {} }: SettingsPageProps) {
+  const [guide,showGuide]=useState(false);
+  const calm=useContext(Calm);
+  const [recent,remember]=useState(recentSections);
+  const [focusRow,locate]=useState("");
+  const [leave,setLeave]=useState<null|{run:()=>void}>(null);
+  function protect(run:()=>void){
+    if(stage.current?.querySelector('[data-settings-dirty="true"]'))setLeave({run});
+    else run();
+  }
   const stage=useRef<HTMLDivElement>(null);
   const [sweep,setSweep]=useState<{y:number;frozen:ReturnType<typeof freezePage>}|null>(null);
   function turn(source:HTMLElement){
@@ -195,13 +211,14 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
       if(event.key!=="Escape"||event.isComposing||event.defaultPrevented)return;
       if(document.querySelector(".finder-veil,.fc-panel,.modal-overlay,.heat-tip")||document.activeElement?.matches('.ring-list [aria-pressed="true"]'))return;
       event.stopImmediatePropagation();
+      if(guide){event.preventDefault();showGuide(false);return;}
+      if(leave){event.preventDefault();setLeave(null);return;}
       if(confirmRestore){setConfirmRestore("");return;}
-      if(detail)setDetail(null);
-      else onClose();
+      protect(()=>{if(detail)setDetail(null);else if(query)setQuery("");else onClose()});
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [detail,onClose,confirmRestore]);
+  }, [detail,onClose,confirmRestore,leave,query,guide]);
 
   useEffect(() => {
     if (!tauri) return;
@@ -326,8 +343,13 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
       id: "general", label: "通用", title: "通用", subtitle: "侧边栏、启动与窗口行为",
       rows: [
         {
+          title: "快捷键", desc:"查找和发送消息",
+          keywords:"快捷指令 全局搜索 键盘 换行 快捷键",
+          control:<div className="settings-keys"><span>全局搜索 <kbd>Ctrl + K</kbd></span><span>发送 <kbd>Enter</kbd></span><span>换行 <kbd>Shift + Enter</kbd></span></div>,
+        },
+        {
           title: "侧边栏固定入口",
-          desc: "点选入口即可固定或取消。在侧栏拖动可调整顺序。",
+          desc: "仅影响当前模式。拖动侧边栏入口可排序。",
           keywords: "侧栏 导航 快捷方式 固定 取消 模型 用量 MCP 技能 元策略 边界",
           control: <div className="settings-pins">
             {destinations.map(item=>{
@@ -365,7 +387,7 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
       id: "appearance", label: "外观与动效", title: "外观与动效", subtitle: "主题、对话与窗口动画",
       rows: [
         {
-          title: "主题", desc: "也可以点击主窗口左下角的太阳或星球切换。",
+          title: "主题", desc: "也可点击左下角的太阳或星球切换。",
           keywords: "深色 暗色 浅色 亮色 水墨 星夜",
           control: <div className="settings-themes">
             <button aria-pressed={theme==="light"} onClick={()=>onTheme("light")}>水墨</button>
@@ -379,7 +401,7 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
         },
         {
           title: "开屏与关闭动画",
-          desc: "启动时让太阳或星球落入左下角，关闭时收回界面。按 Esc 或点击可跳过开屏。",
+          desc: "点击或按 Esc 可跳过开屏动画。",
           keywords: "启动 动效 开屏 动画 motion",
           control: <Switch checked={windowMotion} label="开屏与关闭动画" onChange={next=>{
             localStorage.setItem("yoai-window-motion",next?"on":"off");
@@ -395,7 +417,7 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
           title: "当前模型",
           desc: offlineDemo
             ? "还没有配置真实模型，当前使用离线演示模型；回答会比较简单。"
-            : "点击输入框左侧的上下文进度条即可切换模型。",
+            : "点击输入框左侧的进度条切换模型。",
           keywords: "model 默认 模型 供应商",
           control: <span className="settings-value">
             {offlineDemo && <i className="settings-dot warn" aria-hidden="true" />}
@@ -433,7 +455,7 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
         },
         {
           title: "新会话默认档位",
-          desc: "新开会话的初始权限档位；已有会话保持各自保存的档位，不受影响。",
+          desc: "仅用于新会话，已有会话的权限不变。",
           keywords: "default permission policy 默认 权限 新会话 初始",
           control: <select className="settings-select" aria-label="新会话默认权限档位"
               value={permissionDefault} onChange={e => onPermissionDefaultChange(e.target.value as PermissionLevel)}>
@@ -450,30 +472,30 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
       rows: [
         {
           title: "MCP 扩展",
-          desc: "管理 stdio / Streamable HTTP / SSE 外部工具；当前暂不支持 OAuth。",
-          keywords: "mcp tools 工具 扩展",
-          control: <LinkButton onClick={() => setDetail("mcp")}>打开 MCP →</LinkButton>,
+          desc: "连接外部工具，暂不支持 OAuth。",
+          keywords: "mcp tools 工具 扩展 stdio streamable http sse",
+          control: <LinkButton onClick={() => protect(()=>setDetail("mcp"))}>打开 MCP →</LinkButton>,
         },
         {
           title: "技能包",
           desc: "安装和管理本地或远程技能包，按需启用脚本和资源。",
           keywords: "skill 技能 插件",
-          control: <LinkButton onClick={() => setDetail("skill")}>打开技能 →</LinkButton>,
+          control: <LinkButton onClick={() => protect(()=>setDetail("skill"))}>打开技能 →</LinkButton>,
         },
         {
           title: "联网搜索",
-          desc: "默认 Tavily Keyless；支持自建 SearXNG 与 Serper / Brave / Exa 多源聚合、去重重排，以及 Jina Reader 正文补抓。",
-          keywords: "search web 搜索 web_search web_fetch tavily searxng serper brave exa jina 搜索源",
-          control: <span className="settings-value">在下方配置</span>,
+          desc: "配置搜索来源、结果排序和网页正文读取。",
+          keywords: "search web 搜索 web_search web_fetch tavily keyless searxng serper brave exa jina reader 搜索源 聚合 去重 重排 补抓",
+          control: null,
         },
       ],
     },
     {
-      id: "channels", label: "消息通道", title: "消息通道", subtitle: "在聊天工具里给 YoAi 派任务、收通知、点审批",
+      id: "channels", label: "连接与通讯", title: "连接与通讯", subtitle: "在聊天工具里给 YoAi 派任务、收通知、点审批",
       rows: [
         {
           title: "消息通道",
-          desc: "Telegram 双向对话（内联按钮审批）+ 飞书 / 钉钉 / 企业微信 / Discord 群机器人推送桌面任务通知。",
+          desc: "在 Telegram 对话和审批，或将任务通知推送到群聊。",
           keywords: "channel telegram tg bot feishu 飞书 dingtalk 钉钉 wecom 企业微信 企微 discord 微信 qq im 通道 机器人 推送 webhook 审批",
           control: <span className="settings-value">在消息通道页设置</span>,
         },
@@ -630,48 +652,79 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
   const groups = useMemo(() => categories.map(category => ({
     ...category,
     rows: q
-      ? category.rows.filter(row => [row.title, row.desc, row.keywords ?? ""].join(" ").toLowerCase().includes(q))
+      ? category.rows.filter(row => matchesSetting(row,category.label,q))
       : category.rows,
   })).filter(category => category.rows.length > 0), [categories, q]);
 
   const activeCategory: SettingCategory = categories.find(category => category.id === active) ?? categories[0]!;
-  const navCategories: SettingCategory[] = q ? groups : categories;
+  const navCategories = sections.map(id=>categories.find(c=>c.id===id)!);
+  const sub=parent(active)==="general"?["general","appearance"]:parent(active)==="permissions"?["permissions","data"]:[];
+  const defaults:Record<string,()=>void>={};
+  if(theme!=="light")defaults["主题"]=()=>onTheme("light");
+  if(!motion)defaults["对话动效"]=()=>onMotion(true);
+  if(!windowMotion)defaults["开屏与关闭动画"]=()=>{localStorage.setItem("yoai-window-motion","on");setWindowMotion(true)};
+  function visit(id:string,source:HTMLElement,title=""){
+    if(!detail&&!q&&active===id&&!title)return;
+    protect(()=>{
+      if(detail||q||active!==id)turn(source);
+      setQuery("");setActive(id);setDetail(null);locate(title);
+      const next=[id,...recent.filter(x=>x!==id)].slice(0,3);
+      remember(next);localStorage.setItem(recentKey,JSON.stringify(next));
+    });
+  }
+  useEffect(()=>{
+    if(!focusRow||detail||query)return;
+    const area=stage.current;
+    const selector:Record<string,string>={"当前会话权限档位":".authority-hero","新会话默认档位":".safe-default","备份与恢复":".archive-hero","联网搜索":".search-settings","消息通道":".channel-settings","YoAi Desktop":".settings-section"};
+    const el=Array.from(area?.querySelectorAll<HTMLElement>("[data-setting]")??[]).find(e=>e.dataset.setting===focusRow)
+      ??Array.from(area?.querySelectorAll<HTMLElement>("h3,.settings-row-title,summary")??[]).find(e=>e.textContent===focusRow)
+      ??area?.querySelector<HTMLElement>(selector[focusRow]??".settings-section");
+    el?.scrollIntoView?.({block:"center",behavior:motion?"smooth":"auto"});
+    el?.classList.add("setting-located");
+    const timer=setTimeout(()=>locate(""),1800);
+    return ()=>{clearTimeout(timer);el?.classList.remove("setting-located")};
+  },[focusRow,detail,query,motion]);
   const showing: SettingCategory[] = q ? groups : [activeCategory];
 
   return (
-    <div className="settings-page" role="dialog" aria-modal="true" aria-label="设置">
+    <div className="settings-page" data-quiet={calm} data-motion={motion} role="dialog" aria-modal="true" aria-label="设置">
       {windowControls}
       <div className="window-drag-strip" data-tauri-drag-region aria-hidden="true" />
       <aside className="settings-nav">
         <div className="rail-scroll">
         <div className="rail-viewport" id="settings-list" ref={scrollRef}>
         <div className="settings-list-inner">
-        <button type="button" className="settings-back" onClick={onClose}>← 返回应用</button>
+        <button type="button" className="settings-back" onClick={()=>protect(onClose)}>← 返回应用</button>
         <label className="settings-search">
           <span className="settings-search-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5" /></svg>
           </span>
-          <input value={query} onChange={e => { setDetail(null); setQuery(e.target.value); }} placeholder="搜索设置" aria-label="搜索设置" />
+          <input value={query} onChange={e => { const value=e.target.value;protect(()=>{setDetail(null);locate("");setQuery(value)}) }} placeholder="搜索设置" aria-label="搜索设置" />
         </label>
+        <button type="button" className="ask-entry" onClick={()=>showGuide(true)}><span aria-hidden="true">✧</span>与阿序商量</button>
         <nav aria-label="设置分类">
           {navCategories.map(category => (
             <button key={category.id} type="button"
-                    className={`settings-nav-item${!q && category.id === activeCategory.id ? " is-active" : ""}`}
-                    aria-current={!q && category.id === activeCategory.id ? "page" : undefined}
-                    onClick={e => {
-                      if(detail||q||active!==category.id)turn(e.currentTarget);
-                      setDetail(null); setQuery(""); setActive(category.id);
-                    }}>
+                    className={`settings-nav-item${!q && category.id === parent(activeCategory.id) ? " is-active" : ""}`}
+                    aria-current={!q && category.id === parent(activeCategory.id) ? "page" : undefined}
+                    onClick={e=>visit(category.id,e.currentTarget)}>
               <span className="settings-nav-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
                   {ICONS[category.id]}
                 </svg>
               </span>
-              <span>{category.label}</span>
-              {q && <span className="settings-nav-count">{category.rows.length}</span>}
+              <span>{category.id==="permissions"?"隐私与安全":category.label}</span>
+              {q && <span className="settings-nav-count">{groups.filter(g=>parent(g.id)===category.id).reduce((n,g)=>n+g.rows.length,0)}</span>}
             </button>
           ))}
         </nav>
+        <div className="settings-footlinks">
+          <button aria-current={active==="about"?"page":undefined} onClick={e=>visit("about",e.currentTarget)}>关于</button>
+          <button onClick={e=>visit("about",e.currentTarget,"自动更新")}>版本更新</button>
+        </div>
+        {recent.length>0&&<div className="settings-recent"><small>最近访问</small>
+          {recent.map(id=><button key={id} onClick={e=>visit(id,e.currentTarget)}>↗　{categories.find(c=>c.id===id)?.label}</button>)}
+        </div>}
         </div>
         </div>
         <OrbitScroll viewport={scrollRef} controls="settings-list" label="设置侧栏滚动条"/>
@@ -679,10 +732,11 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
         {horizon}
       </aside>
 
+      <GuardSettings.Provider value={protect}>
       <div className="settings-stage" ref={stage}>
       {detail?<main className="settings-detail" data-pane={detail}>
         <div className="settings-detail-bar">
-          <button onClick={()=>setDetail(null)}>← {q?"搜索结果":activeCategory.label}</button>
+          <button onClick={()=>protect(()=>setDetail(null))}>← {q?"搜索结果":activeCategory.label}</button>
           {(detail==="usage"||detail==="model")&&<div className="settings-pair">
             <button aria-current={detail==="model"?"page":undefined} onClick={()=>{setPaired(true);setDetail("model")}}>模型</button>
             <button aria-current={detail==="usage"?"page":undefined} onClick={()=>{setPaired(true);setDetail("usage")}}>用量</button>
@@ -696,6 +750,7 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
           : <ManagementPage id={detail} onSession={onSession}/>}
       </main>:<main className="settings-content" key={activeCategory.id}>
         <div className="settings-content-inner">
+          {!q&&sub.length>0&&<div className="settings-subnav">{sub.map(id=><button key={id} aria-current={active===id?"page":undefined} onClick={e=>visit(id,e.currentTarget)}>{id==="general"?"使用习惯":categories.find(c=>c.id===id)?.label}</button>)}</div>}
           {error && <Notice kind="error" onClose={()=>setError("")}>{error}</Notice>}
           {q && showing.length > 0 && (
             <header className="settings-head settings-search-head">
@@ -723,7 +778,15 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
                   <p>{category.subtitle}</p>
                 </header>
               )}
-              {!q&&category.id==="channels"?
+              {q?<div className="setting-hits">{category.rows.map(row=>
+                <button key={row.title} onClick={e=>{
+                  const direct:Record<string,Shortcut>={"用量与成本":"usage","供应商与模型配置":"model","MCP 扩展":"mcp","技能包":"skill","能力边界":"boundary","元策略与自我进化":"meta"};
+                  const shortcut=direct[row.title];
+                  visit(category.id,e.currentTarget,shortcut?"":row.title);
+                  if(shortcut)setDetail(shortcut);
+                }}>
+                  <span>{row.title}</span><small>{row.desc}</small><i aria-hidden="true">›</i>
+                </button>)}</div>:category.id==="channels"?
                 <ChannelSettings motion={motion}/>:
               !q&&category.id==="permissions"?
                 <PermissionDesk key={permissionLevel} level={permissionLevel} initial={permissionDefault} description={permissionDesc} rows={category.rows} dark={theme==="dark"} motion={motion} fixed={fixedPermission}/>:
@@ -732,14 +795,16 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
               !q&&category.id==="experiments"?
                 <EvolutionJournal onLocate={onLocate} open={setDetail}/>:
               (<><div className="settings-card">
-                {category.rows.filter(row=>q||category.id!=="about"||row.title!=="YoAi Desktop").map((row) => (
-                  row.title==="当前模型" ? <div key={row.title} className="settings-row current-model">
+                {category.rows.filter(row=>!(category.id==="about"&&row.title==="YoAi Desktop")&&!(category.id==="extensions"&&row.title==="联网搜索")).map((row) => (
+                  row.title==="当前模型" ? <div key={row.title} data-setting={row.title} className="settings-row current-model">
                     <div className="settings-row-title">{row.title}</div>
                     <div className="settings-row-control">{row.control}</div>
                     <div className="settings-row-desc">{row.desc}</div>
-                  </div> : <div key={row.title} className="settings-row">
+                  </div> : <div key={row.title} data-setting={row.title} className="settings-row">
                     <div className="settings-row-copy">
-                      <div className="settings-row-title">{row.title}</div>
+                      <div className="settings-row-title">{row.title}
+                        {defaults[row.title]&&<button className="setting-reset" title="与默认值不同" aria-label={"恢复默认："+row.title} onClick={defaults[row.title]}>● 恢复默认</button>}
+                      </div>
                       <div className="settings-row-desc">{row.desc}</div>
                     </div>
                     <div className="settings-row-control">{row.control}</div>
@@ -757,6 +822,18 @@ export function SettingsPage({ onLocate, horizon, windowControls, initialTarget=
         </div>
       </main>}
       </div>
+      </GuardSettings.Provider>
+      {guide&&<SettingsGuide initial={query} draft={hasDraft}
+        state={{level:permissionLevel,fixed:fixedPermission,motion,windowMotion,dark:theme==="dark",model:modelLabel}}
+        close={()=>showGuide(false)}
+        visit={(id,source,title)=>{showGuide(false);visit(id,source,title)}}
+        ask={askInChat?text=>{showGuide(false);protect(()=>askInChat(text))}:undefined}/>}
+      {leave&&<dialog className="settings-leave" ref={el=>{if(el&&!el.open)el.showModal?.()}} open={typeof HTMLDialogElement.prototype.showModal!=="function"?true:undefined}
+        onCancel={e=>{e.preventDefault();setLeave(null)}} aria-label="未保存的修改">
+        <h3>还有修改未保存</h3><p>离开后，这些修改将丢失。</p>
+        <button onClick={()=>setLeave(null)}>继续编辑</button>
+        <button onClick={()=>{setLeave(null);leave.run()}}>放弃修改并离开</button>
+      </dialog>}
       {sweep&&<div key={active} className="page-pulse settings-sweep" aria-hidden="true"
         style={{"--wave-y":sweep.y+"px"} as CSSProperties}
         onAnimationEnd={e=>{if(e.target===e.currentTarget)setSweep(null)}}>

@@ -1,3 +1,5 @@
+import { useMemo } from "react";
+import { matchHistory } from "../lib/historyMatch";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { createPortal } from "react-dom";
 import { ChatAtlas } from "../components/ChatAtlas";
@@ -6,6 +8,7 @@ import { GoalHint } from "../components/JourneyLog";
 import { InterruptedBanner } from "../components/InterruptedBanner";
 import { ChatReview } from "../components/MemoryReview";
 import type { PageId } from "../components/PagePulse";
+import { DockActivity } from "./DisplayMode";
 import { ToolDock } from "../components/ToolDock";
 import { UpdateBanner } from "../components/UpdateBanner";
 import { Welcome } from "../components/Welcome";
@@ -15,7 +18,7 @@ import { ipc } from "../lib/ipc";
 import type { Entry } from "../lib/folio";
 import type { useUpdater } from "../lib/useUpdater";
 import type { CheckpointItem, FileChangeRecord, InterruptedTurn, SnapshotMsg } from "../types/ipc";
-import { ChatRun, HistoryRun, UserMessage, findThinkingRecord } from "./chatRuns";
+import { ChatRun, HistoryRun, UserMessage } from "./chatRuns";
 
 type HistoryRow = SnapshotMsg["history"][number];
 
@@ -53,7 +56,7 @@ export interface ChatLayoutProps {
   updater: ReturnType<typeof useUpdater>;
   onChatScroll: () => void;
   onChatDragStart: React.DragEventHandler<HTMLDivElement>;
-  copyText: (text: string) => void;
+  copyText: (text: string) => void | Promise<boolean>;
   shareConversation: (only?: number) => void;
   startEdit: (index: number, initial: string) => void;
   retract: (index: number) => void;
@@ -86,6 +89,7 @@ export function ChatLayout(props: ChatLayoutProps) {
     sessionLabel, recover, setErr, setSharing, setInput, setToast, setFixing,
   } = props;
 
+  const thinking = useMemo(() => matchHistory(history, snap?.thinking_log), [history, snap?.thinking_log]);
   const liveOffset = (i: number) => history.length + runList.slice(0, i).reduce(
     (n, r) => n + (r.finalText && r.state === "done" ? 2 : 1), 0);
 
@@ -98,14 +102,12 @@ export function ChatLayout(props: ChatLayoutProps) {
              onDragStart={onChatDragStart}>
           <div className="chat-content">
           {/* 历史消息（当前会话持久化历史） */}
-          {history.map((h, i, arr) => {
+          {history.map((h, i) => {
             const latest = !runList.length && h === lastUser && h.idx !== undefined;
             if (h.role === "user") return <UserMessage key={`h${i}`} text={h.text} at={h.at}
               idx={h.idx} onCopy={copyText} onShare={() => shareConversation(i)}
               onEdit={latest ? startEdit : undefined} onRetract={latest ? retract : undefined} onFeedback={recordFeedback} />;
-            // 对齐 thinking：找最近一条用户提问匹配该记录的 input
-            const prevUser = [...arr.slice(0, i)].reverse().find((m) => m.role === "user");
-            const think = findThinkingRecord(snap?.thinking_log, prevUser?.text, h.at);
+            const think = thinking[i];
             return <HistoryRun key={`h${i}`} text={h.text} thinking={think} durationMs={think?.duration_ms} at={h.at}
               idx={h.idx} canRegenerate={!runList.length && i === lastAssistantIdx}
               onCopy={copyText} onShare={() => shareConversation(i)} onRegenerate={regenerate}
@@ -194,7 +196,7 @@ export function ChatLayout(props: ChatLayoutProps) {
         {children}
       </div>
       <div className="right-rail">
-        <ToolDock onGoals={id => { navigate("goals"); focusGoal(id); }} snap={snap} runs={runs} ready={ready} onRunCommand={runTerminalCommand} onError={setErr} dark={theme === "dark"} />
+        <DockActivity.Provider value={runList}><ToolDock onGoals={id => { navigate("goals"); focusGoal(id); }} snap={snap} runs={runs} ready={ready} onRunCommand={runTerminalCommand} onError={setErr} dark={theme === "dark"} /></DockActivity.Provider>
       </div>
     </main>
   );

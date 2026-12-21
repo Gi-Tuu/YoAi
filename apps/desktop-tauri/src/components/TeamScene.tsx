@@ -1,3 +1,4 @@
+import { sceneFrames } from "../lib/sceneFrames";
 import {useLayoutEffect,useRef,useState} from "react";
 import type {Expedition,TeamLane} from "../types/ipc";
 
@@ -19,7 +20,7 @@ function Scout({lane,index,n,dark,motion}:{lane:TeamLane;index:number;n:number;d
     const duration=animate&&fraction!==from?650+Math.abs(fraction-from)*(dark?1100:1700):0;
     const start=performance.now();
     if(fraction!==1){setHome(false);light(false)}
-    let frame=0;
+    const frames=sceneFrames(p.ownerSVGElement??p);
     const tick=(now:number)=>{
       const elapsed=Math.max(0,now-start),t=duration?Math.min(1,elapsed/duration):1;
       const u=from+(fraction-from)*t*t*(3-2*t);
@@ -43,10 +44,10 @@ function Scout({lane,index,n,dark,motion}:{lane:TeamLane;index:number;n:number;d
         setHome(true);
         if(duration&&elapsed<duration+200)light(true);
       }
-      if(t<1||dark&&fraction===1&&animate)frame=requestAnimationFrame(tick);
+      if(t<1||dark&&fraction===1&&animate)frames.request(tick);
     };
     tick(start);
-    return ()=>cancelAnimationFrame(frame);
+    return frames.stop;
   },[fraction,dark,motion,route,n,index]);
   return <g color={color}>
     <path ref={path} d={route} fill="none" stroke="currentColor" opacity=".45" strokeDasharray={lane.required?"5 5":"1 8"} strokeWidth="2"/>

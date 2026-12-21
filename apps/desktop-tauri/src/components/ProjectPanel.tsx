@@ -1,4 +1,7 @@
-import { useLayoutEffect, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { ModalConfirm } from "./Dialog";
+import { Calm } from "../app/DisplayMode";
+import { useContext, useLayoutEffect, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ipc } from "../lib/ipc";
 import { destinations, type Destination } from "../lib/sidebar";
@@ -14,6 +17,7 @@ const paths={
   business:"M3 7h18v13H3ZM8 7V4h8v3M3 12h18M10 12v2h4v-2",
   comms:"M3 4h18v16H3ZM3 5l9 8 9-8",
   more:"M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3ZM14 14h7v7h-7Z",
+  filter:"M3 6h18M6 12h12M10 18h4",
   search:"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6",
   folder:"M2 19V5h7l2 3h11v11ZM2 10h20",
   open:"M3 18V5h7l2 3h8v3M3 19l3-8h16l-3 8Z",
@@ -152,8 +156,9 @@ function useRailDrag<T extends string>(items:T[], reorder:(items:T[])=>void,
   });
 }
 
-export function Shortcuts({pins,reorder,page,go,weak,schedulerOff,offlineDemo}:{pins:Destination[];reorder:(items:Destination[])=>void;page:string;
+export function Shortcuts({home,pins,reorder,page,go,weak,schedulerOff,offlineDemo}:{home?:(page:"workHome"|"agentHome",source:HTMLElement)=>void;pins:Destination[];reorder:(items:Destination[])=>void;page:string;
   go:(id:Destination,source:HTMLElement)=>void;weak:number;schedulerOff:boolean;offlineDemo:boolean}){
+  const calm=useContext(Calm);
   const drag=useRailDrag(pins,reorder);
   function action(id:Destination){
     const item=destinations.find(e=>e.id===id)!;
@@ -163,13 +168,29 @@ export function Shortcuts({pins,reorder,page,go,weak,schedulerOff,offlineDemo}:{
       <Icon name={id}/>{item.label}{alert&&<i aria-hidden="true"/>}
     </button>;
   }
+  const homes=home&&<>
+    <button className="rail-link" aria-current={page==="workHome"?"page":undefined} onClick={e=>home("workHome",e.currentTarget)}><Icon name="business"/>工作空间</button>
+    <button className="rail-link" aria-current={page==="agentHome"?"page":undefined} onClick={e=>home("agentHome",e.currentTarget)}><Icon name="galaxy"/>我的智能体</button>
+  </>;
+  if(calm&&homes)return <>{homes}{pins.map(action)}</>;
   return <>
     {pins.map(action)}
     <Menu label="更多" className="rail-more" trigger={<><Icon name="more"/>更多</>}>
+      {homes}
       <button onClick={e=>go("general",e.currentTarget)}><Icon name="settings"/>自定义快捷入口</button>
       {destinations.filter(d=>!pins.includes(d.id)&&d.id!=="general").map(d=>action(d.id))}
     </Menu>
   </>;
+}
+
+const recentBatch=12;
+const localClock=new Intl.DateTimeFormat("zh-CN",{hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+function recentStamp(s:SessionInfo,today:Date) {
+  const d=new Date(s.last_active||s.created_at||"");
+  if(!Number.isFinite(d.valueOf()))return "";
+  if(d.toDateString()===today.toDateString())return localClock.format(d);
+  if(d.getFullYear()!==today.getFullYear())return String(d.getFullYear());
+  return (d.getMonth()+1)+"/"+d.getDate();
 }
 
 const favoriteKey="yoai-conversation-favorites";
@@ -185,11 +206,37 @@ export function ProjectPanel({space,onSpace,projects,sessions,currentSessionId,r
   const [search,setSearch]=useState(false);
   const [favorites,setFavorites]=useState(readFavorites);
   const [expanded,setExpanded]=useState<Record<string,boolean>>({});
+  const [limit,setLimit]=useState(recentBatch);
+  const [collapsed,collapse]=useState<Record<string,boolean>>({});
+  const filterButton=useRef<HTMLButtonElement>(null);
+  const history=useRef<HTMLElement>(null);
+  const today=new Date();
   const key=query.trim().toLowerCase();
+  const words=key.split(/\s+/);
+  function matches(value:string){
+    const normalized=value.toLowerCase();
+    return words.every(word=>normalized.includes(word));
+  }
+  function toggleFilter(){
+    setQuery("");setSearch(!search);
+    if(search)filterButton.current?.focus();
+  }
+  function group(id:string,title:string,count:number,body:()=>ReactNode,action?:ReactNode){
+    const visible=!!key||!collapsed[id];
+    return <section aria-label={id}>
+      <h3>{key?<span>{title} · {count}</span>:
+        <button className="rail-section-toggle" aria-expanded={visible}
+          onClick={()=>collapse(prev=>({...prev,[id]:!prev[id]}))}>
+          <span>{title}</span><small aria-hidden="true">{count}</small>
+        </button>}{action}</h3>
+      {visible&&body()}
+    </section>;
+  }
   const current=sessions.find(s=>s.id===currentSessionId);
   const active=projects.find(p=>p.id===current?.project_id);
   const known=new Map(projects.map(p=>[p.id,p]));
   const pinned=new Set(favorites);
+  const [removing,remove]=useState<ProjectInfo|null>(null);
   const dialog=useRef<HTMLDialogElement>(null);
   const [pending,setPending]=useState<{sid:string;pid:string}|null>(null);
   const session=sessions.find(s=>s.id===pending?.sid);
@@ -211,9 +258,15 @@ export function ProjectPanel({space,onSpace,projects,sessions,currentSessionId,r
   }
   useEffect(()=>{localStorage.setItem(favoriteKey,JSON.stringify(favorites))},[favorites]);
   useEffect(()=>{
+    const section=pinned.has("s:"+currentSessionId)?"置顶":active?
+      (pinned.has("p:"+active.id)?"置顶":"项目"):current?.project_id||current?.mode==="project"?"项目未关联":"普通会话";
+    collapse(prev=>prev[section]?{...prev,[section]:false}:prev);
     if(active)setExpanded(old=>({...old,[active.id]:true}));
-  },[currentSessionId,active?.id]);
-  const pin=(id:string)=><button onClick={()=>setFavorites(old=>old.includes(id)?old.filter(v=>v!==id):[...old,id])}>
+  },[currentSessionId,active?.id,favorites]);
+  const pin=(id:string)=><button onClick={()=>{
+    if(!pinned.has(id))collapse(prev=>({...prev,"置顶":false}));
+    setFavorites(old=>old.includes(id)?old.filter(v=>v!==id):[...old,id]);
+  }}>
     {pinned.has(id)?"取消置顶":"置顶"}</button>;
   function create(source:HTMLElement,request:()=>Promise<void>){
     setQuery("");setSearch(false);
@@ -230,11 +283,19 @@ export function ProjectPanel({space,onSpace,projects,sessions,currentSessionId,r
   }
   function row(s:SessionInfo,nested=false){
     const parent=known.get(s.project_id??"");
+    const origin=!nested && pinned.has("s:"+s.id)
+      ? parent?.name || (s.project_id||s.mode==="project"?"项目未关联":"") : "";
+    const stamp=!nested&&!origin&&!s.project_id&&s.mode!=="project"?recentStamp(s,today):"";
     const activeRow=!space&&s.id===currentSessionId;
     return <li key={s.id} className="rail-row" {...drag("s:"+s.id,pinned.has("s:"+s.id)||(ready&&!busy))}>
-      <button className="rail-pick" title={(parent?parent.name+" / ":"")+(sessionLabel?.(s)??s.name)}
-        aria-current={activeRow?"true":undefined} disabled={busy&&!activeRow} onClick={e=>onPick?.(s.id,e.currentTarget)}>
-        {!nested&&<Icon name="thread"/>}<span>{s.name}</span>
+      <button className="rail-pick rail-session" title={(parent?parent.name+" / ":"")+(sessionLabel?.(s)??s.name)}
+        aria-current={activeRow?"true":undefined} disabled={busy&&!activeRow} onClick={e=>{
+          onPick?.(s.id,e.currentTarget);
+          if(search){setQuery("");setSearch(false);}
+        }}>
+        {!nested&&<Icon name="thread"/>}
+        <span className="rail-session-name"><span>{s.name}</span>{origin&&<small>{origin}</small>}</span>
+        {stamp&&<time aria-hidden="true" dateTime={s.last_active||s.created_at}>{stamp}</time>}
       </button>
       <Menu label={"会话操作 "+s.name}>
         {pin("s:"+s.id)}
@@ -253,7 +314,7 @@ export function ProjectPanel({space,onSpace,projects,sessions,currentSessionId,r
   const pinnedRows=new Map<string,ReactNode>();
   for(const s of sessions){
     const p=known.get(s.project_id??"");
-    if(key&&!s.name.toLowerCase().includes(key)&&!p?.name.toLowerCase().includes(key))continue;
+    if(key&&!matches((p?.name??"")+" "+s.name))continue;
     if(pinned.has("s:"+s.id)){pinnedRows.set("s:"+s.id,<ul key={"s:"+s.id}>{row(s)}</ul>);continue}
     if(p){
       const list=inProject.get(p.id)??[];
@@ -264,22 +325,22 @@ export function ProjectPanel({space,onSpace,projects,sessions,currentSessionId,r
   const folders:ReactNode[]=[];
   for(const p of projects){
     const rows=inProject.get(p.id)??[];
-    if(key&&!rows.length&&!p.name.toLowerCase().includes(key))continue;
+    if(key&&!rows.length&&!matches(p.name))continue;
     const opened=!!key||(expanded[p.id]??(active?.id===p.id));
     const folder=<section key={"p:"+p.id} aria-label={p.name} className="rail-folder">
       <div className="rail-row" {...drag("p:"+p.id,pinned.has("p:"+p.id))}>
         {onSpace?<><button data-memory-project={p.id} className="space-folder" aria-label={(opened?"收起":"展开")+p.name+"会话"} aria-expanded={opened}
-          onClick={()=>setExpanded(old=>({...old,[p.id]:!opened}))}><Icon name={opened?"open":"folder"}/></button>
+          onClick={()=>setExpanded(old=>({...old,[p.id]:!opened}))} disabled={!!key}><Icon name={opened?"open":"folder"}/></button>
           <button className="rail-pick space-name" aria-current={space===p.id?"page":undefined} title={p.path}
             onClick={e=>onSpace(p.id,e.currentTarget)}><span>{p.name}</span></button></>:
-        <button className="rail-pick" title={p.path} aria-expanded={opened} onClick={()=>setExpanded(old=>({...old,[p.id]:!opened}))}>
+        <button className="rail-pick" title={p.path} aria-expanded={opened} onClick={()=>setExpanded(old=>({...old,[p.id]:!opened}))} disabled={!!key}>
           <Icon name={opened?"open":"folder"}/><span>{p.name}</span>
         </button>}
         <Menu label={"项目操作 "+p.name}>
           <button disabled={!ready||busy} onClick={e=>create(e.currentTarget,()=>ipc.newSessionInProject(p.id))}>新建项目会话</button>
           {pin("p:"+p.id)}
           <button className="rail-remove" title="保留已有会话" disabled={!ready||busy}
-            onClick={()=>void ipc.deleteProject(p.id).catch(e=>onError(String(e)))}>移除项目，保留会话</button>
+            onClick={()=>remove(p)}>移除项目，保留会话</button>
         </Menu>
       </div>
       {opened&&<ul>{rows.map(s=>row(s,true))}{!rows.length&&<li className="rail-empty">暂无未置顶会话</li>}</ul>}
@@ -287,7 +348,17 @@ export function ProjectPanel({space,onSpace,projects,sessions,currentSessionId,r
     if(pinned.has("p:"+p.id))pinnedRows.set("p:"+p.id,folder);
     else folders.push(folder);
   }
+  const visibleRecent=key?ordinary:ordinary.filter((s,i)=>i<limit||s.id===currentSessionId);
+  const remaining=ordinary.length-visibleRecent.length;
   return <>
+    {removing&&createPortal(<ModalConfirm title="移除项目" okLabel="确认移除"
+      text={"移除「"+removing.name+"」？会话会转为普通对话，聊天记录和本地文件都会保留。"}
+      detail={removing.path} onCancel={()=>remove(null)} onOk={()=>{
+        remove(null);
+        if(!ready||busy){onError("请等当前任务结束后再移除项目");return;}
+        if(known.get(removing.id)?.path!==removing.path){onError("项目已变化，请重新选择");return;}
+        void ipc.deleteProject(removing.id).catch(e=>onError(String(e)));
+      }}/>,document.body)}
     {pending&&session&&project&&<dialog className="rail-confirm" ref={dialog} aria-labelledby="move-title" onCancel={()=>setPending(null)}>
       <strong id="move-title">移入「{project.name}」？</strong>
       <p>「{session.name}」将保留聊天记录，后续使用这个项目的记忆和文件读写工具。原有记忆不会迁移。</p>
@@ -299,18 +370,35 @@ export function ProjectPanel({space,onSpace,projects,sessions,currentSessionId,r
     <div className="rail-new">
       <button className="rail-link" data-page="chat" disabled={!ready||busy}
         onClick={e=>create(e.currentTarget,()=>ipc.createSession("新会话"))}><Icon name="chat"/>新对话</button>
-      <button aria-label="搜索会话或项目" title="全局搜索 · Ctrl + K" onClick={onSearch??(()=>{setQuery("");setSearch(!search)})}><Icon name="search"/></button>
+      {onSearch&&<button className="rail-filter-toggle" ref={filterButton} aria-label="筛选侧边栏" title="按项目和会话名筛选"
+        aria-expanded={search} onClick={toggleFilter}><Icon name="filter"/></button>}
+      <button aria-label="搜索会话或项目" ref={onSearch?undefined:filterButton}
+        title={onSearch?"全局搜索 · Ctrl + K":"搜索会话或项目"} onClick={onSearch??toggleFilter}><Icon name="search"/></button>
     </div>
-    {search?<input autoFocus type="search" className="rail-search" aria-label="搜索会话或项目" placeholder="搜索会话或项目"
-      value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==="Escape"){setSearch(false);setQuery("")}}}/>:children}
-    <section className="rail-history" aria-label="会话">
-      {pinnedRows.size>0&&<section aria-label="置顶"><h3>置顶</h3>{favorites.map(id=>pinnedRows.get(id))}</section>}
-      {(!key||folders.length>0)&&<section aria-label="项目">
-        <h3>项目<button aria-label="创建项目" title="创建项目" disabled={!ready||busy} onClick={e=>void pickFolder(e.currentTarget)}>＋</button></h3>
-        {folders}
-      </section>}
-      {missing.length>0&&<section aria-label="项目未关联"><h3>项目未关联</h3><ul>{missing.map(s=>row(s))}</ul></section>}
-      {ordinary.length>0&&<section aria-label="普通会话"><h3>最近对话</h3><ul>{ordinary.map(s=>row(s))}</ul></section>}
+    {search?<div className="rail-filter">
+      <input autoFocus type="search" className="rail-search" aria-label="搜索会话或项目" placeholder="项目名、会话名"
+        value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{
+          if(e.nativeEvent.isComposing)return;
+          if(e.key==="Escape"){e.preventDefault();e.stopPropagation();toggleFilter();}
+          if(e.key==="ArrowDown"||e.key==="Enter"){
+            e.preventDefault();e.stopPropagation();
+            const first=history.current?.querySelector<HTMLButtonElement>(".rail-session");
+            if(e.key==="Enter"&&key)first?.click();
+            else first?.focus();
+          }
+        }}/>
+      <button aria-label="退出筛选" onClick={toggleFilter}>×</button>
+    </div>:children}
+    <section className="rail-history" aria-label="会话" ref={history}>
+      {pinnedRows.size>0&&group("置顶","置顶",pinnedRows.size,()=>favorites.map(id=>pinnedRows.get(id)))}
+      {(!key||folders.length>0)&&group("项目","项目",folders.length,()=>folders,
+        <button aria-label="创建项目" title="创建项目" disabled={!ready||busy} onClick={e=>void pickFolder(e.currentTarget)}>＋</button>)}
+      {missing.length>0&&group("项目未关联","项目未关联",missing.length,()=><ul>{missing.map(s=>row(s))}</ul>)}
+      {ordinary.length>0&&group("普通会话","最近对话",ordinary.length,()=><>
+        <ul>{visibleRecent.map(s=>row(s))}</ul>
+        {remaining>0?<button className="rail-older" onClick={()=>setLimit(v=>v+recentBatch)}>更早的对话 · 还有 {remaining} 条</button>
+          :!key&&limit>recentBatch&&<button className="rail-older" onClick={()=>setLimit(recentBatch)}>收起更早对话</button>}
+      </>)}
       {key&&!pinnedRows.size&&!folders.length&&!ordinary.length&&!missing.length&&<p className="rail-empty">没有匹配的会话</p>}
     </section>
   </>;

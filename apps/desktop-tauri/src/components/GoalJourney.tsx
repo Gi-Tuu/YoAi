@@ -1,3 +1,4 @@
+import { sceneFrames } from "../lib/sceneFrames";
 import {TeamScene} from "./TeamScene";
 import {useMemo,useId,useLayoutEffect,useRef,useState} from "react";
 import type {GoalInfo} from "../types/ipc";
@@ -86,7 +87,8 @@ export function GoalJourney({goal,dark,motion,preview,rest,inspect,forecast,pano
     const start=performance.now(),direction=to>=from?1:-1;
     let segment=0;
     setDemoStop(0);
-    let frame=0,arrived=false;
+    const frames=sceneFrames(path.ownerSVGElement??path);
+    let arrived=false;
     land(!travel&&to===1);
     movingTo(travel?(demo?count:rank):-1);arrive(-1);celebration(false);
     const set=(name:string,attr:string,value:string)=>shape.querySelector("."+name)?.setAttribute(attr,value);
@@ -147,10 +149,10 @@ export function GoalJourney({goal,dark,motion,preview,rest,inspect,forecast,pano
       if(demo&&elapsed>travel+halt+4200){
         position.current=actual;land(actual===1);setDemoEnd(x=>x+1);return;
       }
-      if(t<1||demo||(dark&&animate))frame=requestAnimationFrame(tick);
+      if(t<1||demo||(dark&&animate))frames.request(tick);
     }
     tick(start);
-    return ()=>cancelAnimationFrame(frame);
+    return frames.stop;
   },[actual,count,dark,motion,preview,demoEnd,rest,paths,adopted]);
   return <svg className="goal-journey" viewBox="0 0 1000 340" role="group" data-rest={rest} data-celebrate={celebrate} data-arrived={arrival>0} aria-label={dark?"星际远征航线":"行山路线"} data-landed={landed} data-motion={motion}>
     <defs>

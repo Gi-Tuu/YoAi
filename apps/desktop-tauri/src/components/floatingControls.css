@@ -70,3 +70,6 @@ select[data-picker-open] {appearance:none;padding-right:26px;background-image:li
   .flight-text {animation:flight-text-in .21s ease-out}
 }
 @keyframes flight-text-in {from{opacity:.2;transform:translateY(4px)}}
+.modal-overlay .modal-card :is(.modal-text,.modal-detail) {overflow-wrap:anywhere}
+.modal-overlay .modal-card .modal-detail {color:var(--dim)}
+.modal-overlay .modal-actions {flex-wrap:wrap}

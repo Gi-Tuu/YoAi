@@ -10,7 +10,9 @@ import { isWorkspace, type Destination } from "../lib/sidebar";
 import type { SnapshotMsg } from "../types/ipc";
 import { SidebarClock } from "./chrome";
 
+import { ModeSwitch } from "./DisplayMode";
 export interface AppSidebarProps {
+  chooseMode:(calm:boolean)=>void;
   settingsOpen: boolean;
   theme: "light" | "dark";
   railScrollRef: { current: HTMLDivElement | null };
@@ -40,7 +42,7 @@ export interface AppSidebarProps {
   horizon: ReactNode;
 }
 
-export function AppSidebar({
+export function AppSidebar({ chooseMode,
   settingsOpen, theme, railScrollRef, page, space, setSpace, pulse, navigate, find, snap, sessions, ready, busy,
   setErr, enterSession, sessionLabel, setDialog, pins, setPins, navFlags, offlineDemo, openSettings, horizon,
 }: AppSidebarProps) {
@@ -53,6 +55,7 @@ export function AppSidebar({
         <SidebarClock />
       </div>
 
+      <ModeSwitch choose={chooseMode}/>
       <div className="rail-scroll">
         <div id="rail-list" className="rail-viewport" ref={railScrollRef}>
         <div className="toc-body">
@@ -67,7 +70,7 @@ export function AppSidebar({
             ? { kind, sessionId: s.id, initial: s.name }
             : { kind, sessionId: s.id, name: s.name })}>
           {page !== "chat" && <button className="rail-link" onClick={e => navigate("chat", e.currentTarget)}>← 返回对话</button>}
-          <Shortcuts pins={pins} reorder={setPins} page={page} weak={navFlags.weak} schedulerOff={navFlags.schedulerOff}
+          <Shortcuts home={navigate} pins={pins} reorder={setPins} page={page} weak={navFlags.weak} schedulerOff={navFlags.schedulerOff}
             offlineDemo={offlineDemo} go={(id, source) => isWorkspace(id) ? navigate(id, source) : openSettings(id)} />
         </ProjectPanel>
         </div>

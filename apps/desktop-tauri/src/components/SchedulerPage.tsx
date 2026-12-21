@@ -1,3 +1,4 @@
+import { PageRefresh } from "./PageRefresh";
 import { EmptyState } from "./EmptyState";
 import { Calendar, Sky, slots, minutes, offset, clock, stamp } from "./ScheduleSky";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -533,13 +534,13 @@ export function SchedulerPage({ initialJob,onOpenSession }: { initialJob?:string
       <header className="boundary-head">
         <div>
           <h2>定时任务</h2>
-          <p>到点自动执行 · 结果放在「{session.name}」会话 · 定时运行时只能用只读和记忆类工具</p>
+          <p>结果发到「{session.name}」· 仅可使用只读和记忆工具</p>
         </div>
         <div className="sched-head-actions">
           {session.id && onOpenSession && (
             <button type="button" onClick={() => onOpenSession(session.id)}>打开结果会话</button>
           )}
-          <button type="button" onClick={() => void ipc.getScheduleState()}>↻ 刷新</button>
+          <PageRefresh source="schedule" />
           <button type="button" disabled={readOnly} onClick={() => setSelected("new")}>＋ 新建</button>
         </div>
       </header>

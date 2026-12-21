@@ -11,6 +11,8 @@ import App from "./App";
 import { OverlayBar, OverlayHighlightWindow } from "./components/OverlayBar";
 import "./styles/app.css";
 import "./styles/landscape.css";
+import "./styles/sceneState.css";
+import "./styles/reading.css";
 import { installOrbitRails } from "./lib/orbitRails";
 import { installWindowMotion } from "./lib/windowMotion";
 
@@ -38,6 +40,12 @@ function Root() {
 }
 
 if (!panelId && !overlay && "__TAURI_INTERNALS__" in window) installWindowMotion();
+
+function syncSceneVisibility() {
+  document.documentElement.toggleAttribute("data-scene-sleep", document.hidden);
+}
+document.addEventListener("visibilitychange", syncSceneVisibility);
+syncSceneVisibility();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

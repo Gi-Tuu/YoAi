@@ -423,15 +423,20 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   height: 30px; padding: 0 10px; white-space: nowrap;
   display:inline-flex; align-items:center; justify-content:center;
 }
+.composer-tabs .composer-tab { position:relative; width:38px; padding:0; }
 .composer-tab span {
-  max-width:0; opacity:0; overflow:hidden; transition:max-width .26s var(--ease),opacity .18s,margin .26s;
+  position:absolute; bottom:calc(100% + 7px); left:50%;
+  padding:5px 9px; border-radius:8px; background:var(--ink); color:var(--bg);
+  font:12px/1.4 var(--font); pointer-events:none; opacity:0;
+  transform:translate(-50%,4px);
 }
-.composer-tab:is(:hover,:focus-visible,[aria-expanded="true"]) span {
-  max-width:6em; opacity:1; margin-left:6px;
+.composer-tab:is(:hover,:focus-visible) span { opacity:1; transform:translate(-50%,0); }
+.composer-tab:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+@media (prefers-reduced-motion:no-preference) {
+  .composer-tab span { transition:opacity .14s ease,transform .18s var(--ease); }
 }
 @container (width < 380px) {
-  .composer-tabs .composer-tab span { display:none; }
-  .composer-tabs .composer-tab { padding-inline:6px; }
+  .composer-tabs .composer-tab { width:31px; }
 }
 .composer-tab {
   border: 1px solid var(--card-line); border-bottom: 0;

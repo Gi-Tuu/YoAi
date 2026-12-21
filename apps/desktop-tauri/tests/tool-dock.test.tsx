@@ -188,3 +188,74 @@ it("保存布局后能恢复文件和终端分屏",()=>{
   expect(document.querySelector(".ws-panel .tool-terminal")).toBeNull();
   localStorage.removeItem("yoai.workspace.saved");
 });
+
+it("Shift 点工具直接分屏，再次操作退出，不重载浏览器",()=>{
+  render(<ToolDock runs={new Map()} ready={false} onRunCommand={()=>""}/>);
+  const browser=tile("浏览器");
+  fireEvent.click(browser,{shiftKey:true});
+  const frame=screen.getByTitle("内置浏览器");
+  expect(frame.closest(".ws-panel")?.getAttribute("data-split")).toBe("true");
+  fireEvent.click(tile("终端"),{shiftKey:true});
+  expect(screen.getByRole("separator")).toBeTruthy();
+  fireEvent.click(browser,{shiftKey:true});
+  expect(screen.getByTitle("内置浏览器")).toBe(frame);
+  expect(frame.closest(".ws-panel")?.getAttribute("data-split")).toBe("false");
+  expect(screen.queryByRole("separator")).toBeNull();
+});
+
+it("从布局找回已隐藏的分屏并将它提到浮窗上层",()=>{
+  render(<ToolDock runs={new Map()} ready={false} onRunCommand={()=>""}/>);
+  fireEvent.click(tile("浏览器"),{shiftKey:true});
+  fireEvent.click(tile("终端"));
+  fireEvent.click(screen.getByLabelText("隐藏窗口"));
+  fireEvent.click(screen.getByLabelText("工作区布局"));
+  const list=screen.getByLabelText("已打开的窗口");
+  const entry=Array.from(list.querySelectorAll("button")).find(b=>b.textContent?.includes("浏览器"))!;
+  expect(entry.textContent).toContain("已隐藏");
+  fireEvent.click(entry);
+  const browser=screen.getByRole("region",{name:"内置浏览器"});
+  const terminal=screen.getByRole("region",{name:"终端"});
+  expect(+browser.style.zIndex).toBeGreaterThan(+terminal.style.zIndex);
+  expect(browser.dataset.split).toBe("true");
+  expect(screen.queryByLabelText("已打开的窗口")).toBeNull();
+});
+
+it("上下键能在工具间切换焦点而不打开窗口",()=>{
+  render(<ToolDock runs={new Map()} ready={false} onRunCommand={()=>""}/>);
+  const browser=tile("浏览器");
+  fireEvent.keyDown(browser,{key:"ArrowDown"});
+  expect(document.activeElement).toBe(screen.getByRole("button",{name:"终端"}));
+  expect(document.querySelector(".ws-hint")?.textContent).toBe("终端");
+  expect(document.querySelector(".ws-panel")).toBeNull();
+});
+
+it("移除预设需确认，保留当前窗口和未保存的布局名",()=>{
+  const key="yoai.workspace.saved";
+  localStorage.setItem(key,JSON.stringify([{name:"小窗",windows:[],external:[]}]));
+  try {
+    render(<ToolDock runs={new Map()} ready={false} onRunCommand={()=>""}/>);
+    fireEvent.click(tile("浏览器"));
+    const frame=screen.getByTitle("内置浏览器");
+    fireEvent.click(screen.getByLabelText("工作区布局"));
+    const input=screen.getByLabelText("布局名称") as HTMLInputElement;
+    fireEvent.change(input,{target:{value:"新排列"}});
+    fireEvent.click(screen.getByLabelText("移除布局 小窗"));
+    fireEvent.click(screen.getByText("取消"));
+    expect(localStorage.getItem(key)).toContain("小窗");
+    fireEvent.click(screen.getByLabelText("移除布局 小窗"));
+    fireEvent.click(screen.getByText("确认移除"));
+    expect(localStorage.getItem(key)).toBe("[]");
+    expect(input.value).toBe("新排列");
+    expect(screen.getByTitle("内置浏览器")).toBe(frame);
+  } finally { localStorage.removeItem(key); }
+});
+
+it("布局写入失败时说明真实原因",()=>{
+  render(<ToolDock runs={new Map()} ready={false} onRunCommand={()=>""}/>);
+  fireEvent.click(screen.getByLabelText("工作区布局"));
+  fireEvent.change(screen.getByLabelText("布局名称"),{target:{value:"工作"}});
+  vi.spyOn(Storage.prototype,"setItem").mockImplementation(()=>{throw new Error("quota")});
+  fireEvent.click(screen.getByText("保存"));
+  expect(screen.getByRole("alert").textContent).toContain("无法保存布局");
+  expect(screen.queryByText(/无法打开独立窗口/)).toBeNull();
+});

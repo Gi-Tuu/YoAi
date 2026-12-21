@@ -1,3 +1,4 @@
+import { PageRefresh } from "./PageRefresh";
 /** R4 元策略页：查看阈值版本、发起提案、人工批准。 */
 
 import { useCallback, useEffect, useState } from "react";
@@ -57,9 +58,9 @@ export function MetaPage() {
       <header className="boundary-head">
         <div>
           <h2>元策略</h2>
-          <p>进化规则本身的版本化 · 新版本只进候选，需人工批准才生效</p>
+          <p>新规则需经你批准后才会生效</p>
         </div>
-        <button type="button" onClick={refresh}>↻ 刷新</button>
+        <PageRefresh source="meta" />
       </header>
       {notice && <Notice onClose={() => setNotice("")}>{notice}</Notice>}
 

@@ -8,21 +8,27 @@ import { ProcessPanel, formatDuration } from "../components/ProcessPanel";
 import type { RunState } from "../hooks/useTaskStream";
 import type { ThinkingRecord } from "../types/ipc";
 
-const messageClock = new Intl.DateTimeFormat("zh-CN", {
-  month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+const clock = new Intl.DateTimeFormat("zh-CN", {
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23",
 });
+const shortDate = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit" });
+const fullDate = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium", hourCycle: "h23" });
 
 export function MessageTime({ at }: { at?: string | number }) {
   if (at === undefined) return null;
   const date = new Date(at);
   if (!Number.isFinite(date.getTime())) return null;
-  return <time className="run-time" dateTime={date.toISOString()}
-               title={date.toLocaleString("zh-CN")}>{messageClock.format(date)}</time>;
+  const today = new Date();
+  const year = date.getFullYear() !== today.getFullYear() ? date.getFullYear() + "/" : "";
+  const prefix = date.toDateString() === today.toDateString() ? "" : year + shortDate.format(date) + " ";
+  const exact = fullDate.format(date);
+  return <time className="run-time" dateTime={date.toISOString()} aria-label={exact}
+               title={exact}>{prefix}{clock.format(date)}</time>;
 }
 
 export function UserMessage({ text, at, idx, onCopy, onShare, onEdit, onRetract, onFeedback }: {
   text: string; at?: string | number; idx?: number;
-  onCopy: (text: string) => void; onShare: (text: string) => void;
+  onCopy: (text: string) => void | Promise<boolean>; onShare: (text: string) => void;
   onEdit?: (index: number, text: string) => void;
   onRetract?: (index: number) => void;
   onFeedback: (kind: string, text: string) => void;
@@ -37,49 +43,27 @@ export function UserMessage({ text, at, idx, onCopy, onShare, onEdit, onRetract,
   </div>;
 }
 
-/** 从持久化记录里匹配本轮：优先按提问文本，再按完成时间取最接近的一条。 */
-export function findThinkingRecord(log: ThinkingRecord[] | undefined, input?: string, at?: string) {
-  const needle = input?.trim();
-  if (!needle || !log?.length) return undefined;
-  const matches = log.filter(t => t.input && t.input.trim() === needle);
-  if (!matches.length) return undefined;
-  const target = at ? Date.parse(at) : NaN;
-  if (Number.isFinite(target)) {
-    let best = matches[matches.length - 1];
-    let diff = Infinity;
-    for (const row of matches) {
-      const ts = Date.parse(row.at);
-      if (!Number.isFinite(ts)) continue;
-      const gap = Math.abs(ts - target);
-      if (gap < diff) { diff = gap; best = row; }
-    }
-    return best;
-  }
-  return matches[matches.length - 1];
-}
-
 /** 历史消息：带可展开的 thinking 和用时（从 YoAi 侧持久化记录取回）。 */
 export function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate, onCopy, onShare, onRegenerate, onFeedback }: {
   text: string; thinking?: ThinkingRecord; durationMs?: number; at?: string; idx?: number; canRegenerate?: boolean;
-  onCopy: (text: string) => void; onShare: (text: string) => void;
+  onCopy: (text: string) => void | Promise<boolean>; onShare: (text: string) => void;
   onRegenerate: (index: number, text: string) => void;
   onFeedback: (kind: string, text: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const duration = durationMs != null ? "用时 " + formatDuration(durationMs) : "";
   return (
     <article className="chat-run history-run" data-history={idx}>
       <header className="run-head"><span className="who">YoAi</span><MessageTime at={at} /></header>
       {(durationMs != null || thinking?.text?.trim()) && (
         <div className="history-think">
           <div className="process-head">
-            {durationMs != null && (
-              <span className="process-toggle">用时 {formatDuration(durationMs)} ›</span>
-            )}
-            {thinking?.text?.trim() && (
-              <button type="button" className="think-link" onClick={() => setOpen((v) => !v)}>
-                {open ? "▾ 收起思考过程" : `▸ 查看思考过程（${thinking.text.length} 字）`}
+            {thinking?.text?.trim() ? (
+              <button type="button" className="process-toggle think-link" aria-expanded={open}
+                      title={thinking.text.length + " 字"} onClick={() => setOpen(v => !v)}>
+                {duration && duration + " · "}{open ? "收起思考过程" : "查看思考过程"}
               </button>
-            )}
+            ) : <span className="process-duration">{duration}</span>}
           </div>
           {open && thinking?.text?.trim() && <div className="think-block">[思考] {thinking.text}</div>}
         </div>
@@ -95,7 +79,7 @@ export function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate,
 export function ChatRun({ assistantIndex, run, revealing, finish, follow, canRegenerate, onApproval, onCopy, onShare, onRegenerate, onFeedback }: {
   assistantIndex?: number; run: RunState; revealing: boolean; finish: () => void; follow: () => void; canRegenerate?: boolean;
   onApproval: (runId: string, allow: boolean, seq: number) => void;
-  onCopy: (text: string) => void; onShare: (text: string) => void;
+  onCopy: (text: string) => void | Promise<boolean>; onShare: (text: string) => void;
   onRegenerate: (index: number, text: string) => void;
   onFeedback: (kind: string, text: string) => void;
 }) {
@@ -103,15 +87,15 @@ export function ChatRun({ assistantIndex, run, revealing, finish, follow, canReg
   const hadError = run.events.some((e) =>
     e.name === "error" || e.name === "permission_denied" || e.name === "budget_exceeded");
   const stateText = run.state === "done" && hadError ? "部分失败"
-    : run.state === "queued" ? "排队中" : run.state;
+    : ({ queued: "排队中", running: "处理中", failed: "失败", cancelled: "已取消" } as Record<string, string>)[run.state] ?? run.state;
 
   return (
     <article data-memory-run={run.runId} className="chat-run" data-history={run.historyIndex == null ? undefined : assistantIndex}>
       <header className="run-head">
         <span className="who">YoAi</span>
-        <span className="state" data-state={hadError && run.state === "done" ? "failed" : run.state}>
+        {(run.state !== "done" || hadError) && <span className="state" data-state={hadError && run.state === "done" ? "failed" : run.state}>
           {stateText}
-        </span>
+        </span>}
         <MessageTime at={run.endedAt ?? run.startedAt} />
         {run.evidenceRecorded && (
           <span className="evidence-mark" title={`本轮已计入证据（${run.evidenceId}）`}>证据✓</span>

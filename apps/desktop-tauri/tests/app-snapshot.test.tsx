@@ -33,7 +33,66 @@ function emit(m: unknown) { for (const l of listeners) l(m); }
 describe("App snapshot 消费", () => {
   beforeEach(() => { listeners.clear(); localStorage.clear(); });
 
+  it("设置助手只填写问题，不发送，已有草稿时禁止覆盖",async()=>{
+    render(<App/>);
+    await waitFor(()=>expect(listeners.size).toBeGreaterThan(0));
+    emit({v:1,type:"ready",tools:[],sessions:[],config:{}});
+    emit(snap);
+    const editor=await screen.findByRole("textbox",{name:"输入任务"});
+    function guide(){
+      fireEvent.click(screen.getByRole("button",{name:"设置"}));
+      fireEvent.click(screen.getByRole("button",{name:"与阿序商量"}));
+      fireEvent.click(screen.getByText("删文件前先问我"));
+    }
+    guide();
+    expect(screen.getByText("查看工具审批",{exact:false})).toBeTruthy();
+    fireEvent.click(screen.getByRole("button",{name:"带到对话"}));
+    await waitFor(()=>expect(editor.textContent).toContain("删文件前先问我"));
+    expect(document.querySelector(".user-turn")).toBeNull();
+    const draft=editor.textContent;
+    guide();
+    fireEvent.click(screen.getByText("我想控制花费"));
+    expect(screen.getByRole("button",{name:"带到对话"}).hasAttribute("disabled")).toBe(true);
+    fireEvent.keyDown(window,{key:"Escape"});
+    expect(screen.queryByLabelText("想解决的问题")).toBeNull();
+    fireEvent.click(screen.getByText("← 返回应用"));
+    expect(editor.textContent).toBe(draft);
+  });
+
+  it("自在默认收起工具，切换专业后保留原有顺序和模式",()=>{
+    const app=render(<App/>);
+    expect(screen.getByRole("button",{name:"自在"}).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button",{name:"工作空间"}));
+    expect(screen.getByRole("main",{name:"工作空间"}).textContent).toContain("业务任务");
+    fireEvent.click(screen.getByRole("button",{name:"← 返回对话"}));
+    const dock=document.querySelector(".ws-dock")!;
+    expect(dock.getAttribute("data-visible")).toBe("false");
+    fireEvent.pointerOver(screen.getByRole("button",{name:"工作工具栏"}));
+    expect(dock.getAttribute("data-visible")).toBe("true");
+    fireEvent.click(screen.getByRole("button",{name:"专业"}));
+    expect(screen.getByRole("button",{name:"更多"})).toBeTruthy();
+    app.unmount();
+    render(<App/>);
+    expect(screen.getByRole("button",{name:"专业"}).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button",{name:"自在"}));
+    expect(screen.getByRole("button",{name:"我的智能体"})).toBeTruthy();
+  });
+
+  it("自在模式在右侧提示正在使用的浏览器和待审批事项",async()=>{
+    render(<App/>);
+    await waitFor(()=>expect(listeners.size).toBeGreaterThan(0));
+    const base={v:1,task_id:"simple",run_id:"simple"};
+    emit(snap);
+    emit({...base,type:"status",state:"running",seq:0});
+    emit({...base,type:"event",seq:1,event:"tool_call",data:{tool:"browser_open"}});
+    await waitFor(()=>expect(document.querySelector(".edge-activity")?.textContent).toBe("浏览器"));
+    emit({...base,type:"approval.request",seq:2,tool:"browser_open",question:"是否继续？",detail:"测试"});
+    await waitFor(()=>expect(document.querySelector(".edge-activity")?.textContent).toBe("待审批"));
+    expect(document.querySelector(".permit")).toBeTruthy();
+  });
+
   it("新对话和按顺序固定的快捷入口，重开后保留并过滤无效项",()=>{
+    localStorage.setItem("yoai-display-mode","pro");
     const app=render(<App/>);
     const entries=()=>Array.from(document.querySelectorAll<HTMLElement>(".toc .rail-link[data-page]"),b=>b.dataset.page);
     const base=["chat","galaxy","knowledge","business","schedule","comms"];
@@ -55,6 +114,7 @@ describe("App snapshot 消费", () => {
   });
 
   it("老版本保存的侧栏顺序会自动补入业务入口，且只迁移一次",()=>{
+    localStorage.setItem("yoai-display-mode","pro");
     localStorage.setItem("yoai-sidebar-links",JSON.stringify(["galaxy","knowledge","schedule","comms"]));
     const first=render(<App/>);
     const entries=()=>Array.from(document.querySelectorAll<HTMLElement>(".toc .rail-link[data-page]"),b=>b.dataset.page);
@@ -77,7 +137,8 @@ describe("App snapshot 消费", () => {
     expect(screen.queryByRole("textbox", { name: "快速输入任务" })).toBeNull();
 
     // 星球/定时/通讯页面不显示悬浮输入条
-    fireEvent.click(document.querySelector<HTMLElement>('.toc .rail-link[data-page="schedule"]')!);
+    fireEvent.click(screen.getByRole("button",{name:"工作空间"}));
+    fireEvent.click(screen.getByRole("button",{name:/定时任务/}));
     expect(screen.queryByRole("textbox", { name: "快速输入任务" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "← 返回对话" }));
 
@@ -117,6 +178,9 @@ describe("App snapshot 消费", () => {
     emit(snap);
     emit({ ...base, type: "status", state: "running", seq: 0 });
     emit({ ...base, type: "event", event: "tool_call", seq: 1, data: { tool: "file_read" } });
+    const summary=await screen.findByRole("button",{name:/执行中 · 1 步/});
+    expect(screen.queryByText(/调用工具 读取文件/)).toBeNull();
+    fireEvent.click(summary);
     expect(await screen.findByText(/调用工具 读取文件/)).toBeTruthy();
     emit({ ...base, type: "status", state, seq: 2 });
     const closed = await screen.findByRole("button", { name: /用时/ });
@@ -125,7 +189,8 @@ describe("App snapshot 消费", () => {
     expect(screen.getByText(/调用工具 读取文件/)).toBeTruthy();
   });
 
-  it("执行期间只显示进度，定稿一次排版并保留代码高亮", async () => {
+  it("专业模式执行期间只显示进度，定稿一次排版并保留代码高亮", async () => {
+    localStorage.setItem("yoai-display-mode","pro");
     render(<App />);
     await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
     const base = { v: 1, task_id: "text-task", run_id: "text-run" };
@@ -730,6 +795,7 @@ describe("项目模式 UI", () => {
   });
 
   it("final 后收到 evidence.recorded 才显示已计入证据", async () => {
+    localStorage.setItem("yoai-display-mode","pro");
     render(<App />);
     await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
     await act(async () => {

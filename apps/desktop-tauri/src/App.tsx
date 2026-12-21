@@ -3,6 +3,7 @@ import { Palette, focusMessage, type Action as SearchAction } from "./components
 import { useToasts } from "./components/Notice";
 import { QueueContext, type QueueAction, flyPaper } from "./components/Queue";
 import { usePagePulse, type PageId } from "./components/PagePulse";
+import { Calm, modeKey, calmPinKey, readCalmPins } from "./app/DisplayMode";
 import { isWorkspace, savedPins, pinKey, type Destination } from "./lib/sidebar";
 import { UpdateScene,useArrival } from "./components/UpdateScene";
 import { useUpdater } from "./lib/useUpdater";
@@ -37,6 +38,7 @@ import { HORIZON_STARS } from "./app/chrome";
 import { useTheme } from "./app/useTheme";
 import { useComposerAttachments } from "./hooks/useComposerAttachments";
 import { useSettingsOverlay } from "./hooks/useSettingsOverlay";
+import { HomePages } from "./app/HomePages";
 import { AppPages } from "./app/AppPages";
 import { SessionDialogs, type SessionDialog } from "./app/SessionDialogs";
 import { loadPendingQueue, savePendingQueue, type QueuedMessage } from "./app/pendingQueue";
@@ -81,11 +83,17 @@ export default function App() {
   const [panelCovered, setPanelCovered] = useState(false);   // 对话被放大的工作面板盖住
   const [archiveTarget,setArchiveTarget]=useState<string>();
   const { begin: pulse, layer: pulseLayer } = usePagePulse();
-  const [pins,setPins]=useState(savedPins);
+  const [calm,setCalm]=useState(()=>localStorage.getItem(modeKey)!=="pro");
+  const [proPins,setProPins]=useState(savedPins);
+  const [calmPins,setCalmPins]=useState(readCalmPins);
+  const pins=calm?calmPins:proPins;
+  const setPins=calm?setCalmPins:setProPins;
+  useEffect(()=>{localStorage.setItem(modeKey,calm?"calm":"pro")},[calm]);
+  useEffect(()=>{localStorage.setItem(calmPinKey,JSON.stringify(calmPins))},[calmPins]);
   const togglePin=useCallback((id:Destination)=>{
     setPins(old=>old.includes(id)?old.filter(item=>item!==id):[...old,id]);
-  },[]);
-  useEffect(()=>{localStorage.setItem(pinKey,JSON.stringify(pins))},[pins]);
+  },[setPins]);
+  useEffect(()=>{localStorage.setItem(pinKey,JSON.stringify(proPins))},[proPins]);
   const [snap, setSnap] = useState<SnapshotMsg | null>(null);
   useEffect(()=>{setFixing("");bypassFix.current=""},[snap?.current_id]);
   const recovery = useRef<{id:string; resend?:string} | null>(null);
@@ -484,10 +492,12 @@ export default function App() {
       } else {
         const area = document.createElement("textarea");
         area.value = text; document.body.appendChild(area); area.select();
-        document.execCommand("copy"); area.remove();
+        try {
+          if (!document.execCommand("copy")) throw new Error("剪贴板不可用");
+        } finally { area.remove(); }
       }
-      setToast("已复制到剪贴板");
-    } catch (e) { setErr(`复制失败：${String(e)}`); }
+      return true;
+    } catch (e) { setErr(`复制失败：${String(e)}`); return false; }
   }, []);
 
   const [sharing, setSharing] = useState<{rows:Entry[];only?:number} | null>(null);
@@ -570,8 +580,10 @@ export default function App() {
   const projectName = (id?: string) => snap?.projects?.find(p => p.id === id)?.name;
 
   const [goalTarget,focusGoal]=useState<string>();
+  const [businessTarget,focusBusiness]=useState<string>();
   const [jobTarget,focusJob]=useState<string>();
   const navigate = (next: PageId, source?: HTMLElement) => {
+    if(next==="business")focusBusiness(undefined);
     if(next==="goals")focusGoal(undefined);
     if(next==="schedule")focusJob(undefined);
     if (page === "chat" && next !== "chat") saveChatScroll();
@@ -751,7 +763,8 @@ export default function App() {
         </div>);
   const windowControls = <WindowControls onError={setErr} onFloat={() => void setCapsuleMode(true)} />;
   return (
-    <div className="app-shell" data-launch-ready={ready || !!err}
+    <Calm.Provider value={calm}>
+    <div className="app-shell" data-calm={calm} data-launch-ready={ready || !!err}
          data-panel-covered={panelCovered ? "true" : undefined}>
       {finder}
       {sharing&&<ShareStudio messages={sharing.rows} only={sharing.only} dark={theme==="dark"} close={path=>{
@@ -761,7 +774,7 @@ export default function App() {
       {(updating?(settingsOpen||page!=="chat"):!!arrival)&&<div className="us-floating">
         <UpdateScene state={updating?updater.state:{phase:"latest",arrival}} motion={motion} dark={theme==="dark"}/>
       </div>}
-      <AppSidebar
+      <AppSidebar chooseMode={setCalm}
         settingsOpen={settingsOpen}
         theme={theme}
         railScrollRef={railScrollRef}
@@ -922,7 +935,16 @@ export default function App() {
           </DeliveryContext.Provider>
         )}
 
-        <AppPages
+        {(page==="workHome"||page==="agentHome")&&<HomePages key={page} page={page} snap={snap}
+          ready={ready} dark={theme==="dark"} motion={motion} go={(id,target)=>{
+            if(!isWorkspace(id)){openSettings(id);return}
+            navigate(id);
+            if(id==="business")focusBusiness(target);
+            if(id==="schedule")focusJob(target);
+            if(id==="goals")focusGoal(target);
+            if(id==="galaxy")setArchiveTarget(target);
+          }}/>}
+        <AppPages businessTarget={businessTarget}
           page={page}
           snap={snap}
           project={project}
@@ -962,7 +984,13 @@ export default function App() {
       )}
 
       {settingsTarget !== null && (
-        <SettingsPage key={settingsKey} horizon={horizon} windowControls={windowControls}
+        <SettingsPage hasDraft={!!input||!!fileTransfers||!!attachmentsRef.current.length}
+          askInChat={question=>openSettings(null,()=>{
+            navigate("chat");
+            setInput(old=>old||question);
+            requestAnimationFrame(()=>composerRef.current?.focus());
+          })}
+          key={settingsKey} horizon={horizon} windowControls={windowControls}
           onLocate={id=>openSettings(null,()=>{setArchiveTarget(id);setPage("galaxy")})}
           initialTarget={settingsTarget} pins={pins} onTogglePin={togglePin}
           theme={theme} onTheme={applyTheme}
@@ -1009,5 +1037,6 @@ export default function App() {
         }}
       />
     </div>
+    </Calm.Provider>
   );
 }

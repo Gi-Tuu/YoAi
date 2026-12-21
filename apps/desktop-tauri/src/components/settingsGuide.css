@@ -1,0 +1,22 @@
+.settings-page .ask-entry{display:flex;gap:8px;align-items:center;margin:0 14px 12px 0;padding:9px 12px;color:var(--jade);font:14px var(--font);border:0;border-radius:10px;background:linear-gradient(105deg,var(--wash),transparent);cursor:pointer}
+.ask-entry span{font-size:19px}
+.ask-entry:hover{box-shadow:inset 0 0 0 1px var(--rule)}
+.ask-guide{width:min(530px,90vw);max-height:82vh;overflow:auto;margin:auto;padding:26px;border:1px solid var(--rule);border-radius:22px;color:var(--ink);background:radial-gradient(ellipse at 0 0,var(--wash),transparent 60%),var(--bg);box-shadow:0 22px 84px #0004}
+.ask-guide::backdrop{background:#10111460;backdrop-filter:blur(5px)}
+.ask-guide header,.ask-guide footer div,.ask-examples{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ask-guide header span{font-size:24px;color:var(--jade)}
+.ask-guide h2{font:600 22px var(--font-title);margin:0 auto 0 0}
+.ask-guide button{background:none;border:0;font:14px var(--font);color:var(--jade);cursor:pointer;padding:6px 0}
+.ask-guide header button{font-size:22px;padding:0 6px}
+.ask-guide p,.ask-guide small{font:14px/1.7 var(--font);color:var(--dim);margin:5px 0 14px;display:block}
+.ask-guide textarea{display:block;box-sizing:border-box;width:100%;padding:13px 15px;resize:vertical;min-height:94px;border:1px solid var(--rule);border-radius:13px;background:var(--surface);color:var(--ink);font:16px/1.6 var(--font)}
+.ask-guide textarea:focus{outline:1px solid var(--jade)}
+.ask-examples{margin:12px 0}
+.ask-examples button,.ask-guide footer button{border:1px solid var(--rule);border-radius:16px;padding:5px 11px;font-size:13px}
+.ask-guide button:hover{background:var(--wash)}
+.ask-guide section,.ask-guide footer{padding-top:10px;border-top:1px solid var(--rule)}
+.ask-guide section button{font-weight:600}
+.ask-guide footer div{justify-content:flex-end}
+.ask-guide footer .ask-primary{background:var(--jade);color:var(--bg)}
+.ask-guide button:disabled{opacity:.45;cursor:default}
+@media(prefers-reduced-motion:no-preference){[data-motion=true] .ask-guide[open]{animation:askRise .26s ease-out}@keyframes askRise{from{opacity:0;transform:translateY(10px)}}}
