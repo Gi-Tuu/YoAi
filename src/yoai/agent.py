@@ -114,6 +114,8 @@ class YoAiAgent:
         self._data_dir = data_dir
         self.context = PersonalContext(data_dir / "context.json")
         self.goals = GoalManager(data_dir / "goals.json")
+        from yoai.task_board import TaskBoardStore
+        self.task_board = TaskBoardStore(data_dir / "task_boards.json")
         self._init_temporal_memory(temporal_memory, data_dir)
         self.memory_fallback = bool(memory_fallback)
         self.number_supplement = bool(number_supplement)
@@ -535,6 +537,14 @@ class YoAiAgent:
         except Exception as exc:  # noqa: BLE001
             import sys as _sys
             print(f"[yoai] subagent spec failed: {exc}", file=_sys.stderr, flush=True)
+        # 任务工作台（2026-12-21）：当前会话的轻量计划/进度，跨上下文压缩保留。
+        try:
+            from yoai.task_board import task_board_enabled, task_board_tool_specs
+            if task_board_enabled():
+                specs = specs + task_board_tool_specs(lambda: self)
+        except Exception as exc:  # noqa: BLE001
+            import sys as _sys
+            print(f"[yoai] task board spec failed: {exc}", file=_sys.stderr, flush=True)
         # list_tools：模型自省能力边界（列全部工具名+描述），不再靠猜；
         # request_capability 由 Core 的 discovery 机制注册为 meta_tool 并拦截处理。
         specs.append(self._build_list_tools_spec())
@@ -1004,18 +1014,28 @@ class YoAiAgent:
                     await extra_queue.put(extra)
                 await asyncio.sleep(0.02)
 
-        # 知识库自动注入：按本轮任务检索项目记忆 / 个人知识；失败不影响主任务。
+        # 知识库 + 任务工作台自动注入：都只在有内容时前置，原始任务始终以
+        # 【当前请求】 结尾（测试/宿主按这个边界解析）；失败不影响主任务。
         core_task_text = task
+        prefix_blocks: list[str] = []
+        try:
+            board_sid = str((self.change_context or {}).get("session_id") or "default")
+            board_block = self.task_board.context_block(board_sid)
+            if board_block:
+                prefix_blocks.append(board_block)
+        except Exception as exc:  # noqa: BLE001 - 工作台注入失败不影响主任务
+            _log.warning("task board context block failed: %s", exc, exc_info=True)
         if self._knowledge_context and getattr(self, "knowledge", None) is not None:
             try:
                 chars = int(os.environ.get("YOAI_KNOWLEDGE_CONTEXT_CHARS", "1400") or 1400)
                 block = self.knowledge.context_block(
                     getattr(self, "knowledge_scope", "global"), task, max_chars=max(200, chars))
                 if block:
-                    core_task_text = block + "【当前请求】\n" + task
+                    prefix_blocks.append(block)
             except Exception as exc:  # noqa: BLE001 - 知识注入失败退回原始任务
                 _log.warning("knowledge context block failed, using raw task: %s", exc, exc_info=True)
-                core_task_text = task
+        if prefix_blocks:
+            core_task_text = "\n\n".join(prefix_blocks) + "\n\n【当前请求】\n" + task
 
         poller = asyncio.create_task(_poll_outbox())
         core_iter = self.core.astream(core_task_text).__aiter__()

@@ -32,10 +32,12 @@ def _run_agent(agent, task):
 def test_filter_excludes_recursion_memory_writes_and_list_tools():
     specs = [SimpleNamespace(name=n) for n in
              ("spawn_agent", "spawn_agents", "remember_fact", "remember_event", "list_tools",
-              "kb_remember", "kb_update", "kb_link", "kb_delete", "kb_search", "file_read", "web_search")]
+              "kb_remember", "kb_update", "kb_link", "kb_delete", "kb_search",
+              "set_task_plan", "update_task_step", "get_task_plan", "file_read", "web_search")]
     assert [s.name for s in filter_subagent_specs(specs)] == ["kb_search", "file_read", "web_search"]
     assert SUBAGENT_EXCLUDED_TOOLS == {"spawn_agent", "spawn_agents", "remember_fact", "remember_event", "list_tools",
                                        "kb_remember", "kb_update", "kb_link", "kb_delete",
+                                       "set_task_plan", "update_task_step", "get_task_plan",
                                        "mouse_action", "key_action", "window_action", "computer_batch", "computer_task"}
 
 
