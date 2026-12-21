@@ -38,6 +38,19 @@ if (-not (Test-Path $SitePackages)) {
   throw "找不到依赖目录：$SitePackages（需要含 anthropic / httpx2 / pydantic 等运行依赖）"
 }
 
+# 0) Core 版本锁：core.lock.json 记录稳定版 version/commit/文件指纹。
+# 不一致或 Core 有未提交改动时拒绝打包，避免上游更新悄悄混进安装包。
+$lockScript = Join-Path $repoRoot "tools\core_lock.py"
+$lockPy = Join-Path $CoreRoot ".venv\Scripts\python.exe"
+if (-not (Test-Path $lockPy)) { $lockPy = "python" }
+if (-not (Test-Path $lockScript)) {
+  throw "找不到版本锁校验脚本：$lockScript"
+}
+& $lockPy $lockScript --check --core-root $CoreRoot
+if ($LASTEXITCODE -ne 0) {
+  throw "YAI Agent Core 与 core.lock.json 不一致，已停止打包。请切到锁定提交，测试确认后再运行 tools/core_lock.py --update。"
+}
+
 Write-Host "[python] 源解释器：$PythonHome"
 Write-Host "[python] Core 源码：$CoreRoot"
 Write-Host "[python] 依赖来源：$SitePackages"
@@ -90,6 +103,10 @@ Copy-Item (Join-Path $repoRoot "src\yoai") (Join-Path $spDest "yoai") -Recurse -
 Copy-Item (Join-Path $CoreRoot "src\yai_core") (Join-Path $spDest "yai_core") -Recurse -Force
 Get-ChildItem $spDest -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
   Remove-Item -Recurse -Force
+& $lockPy $lockScript --installed (Join-Path $spDest "yai_core")
+if ($LASTEXITCODE -ne 0) {
+  throw "打包后的 yai_core 与 core.lock.json 不一致，已停止打包。"
+}
 
 Test-Path (Join-Path $dest "python.exe") | Out-Null
 $size = (Get-ChildItem $dest -Recurse -File | Measure-Object Length -Sum).Sum / 1MB

@@ -64,6 +64,16 @@ git clone https://github.com/Gi-Tuu/yai-agent-core.git
 把 Core 和 YoAi 放成兄弟目录，测试会自动找到 Core；也可以用环境变量 `YAI_CORE_SRC` 显式指定。
 Core 的依赖按 Core 仓库的说明安装。
 
+#### 锁定 YAI Agent Core 版本
+
+仓库根目录的 `core.lock.json` 固定当前适配的稳定内核：版本号、上游 commit 和 `src/yai_core/**/*.py` 的内容指纹。当前锁定 `0.62.7`（tag `v0.62.7`，commit `8f4c170760d6`）。
+
+- 校验本地 Core：`python tools/core_lock.py --check`（Core 不在兄弟目录时加 `--core-root "路径"`，或设置 `YAI_CORE_SRC`）
+- 校验已安装/打包副本：`python tools/core_lock.py --installed "路径/到/yai_core"`
+- Windows 打包脚本 `apps/desktop-tauri/scripts/prepare-python.ps1` 在复制前校验 `--check`、复制后校验 `--installed`，版本、commit 或文件指纹不一致会直接拒绝构建
+- 有意升级 Core：切到目标 tag/commit，跑完全量测试后执行 `python tools/core_lock.py --update --core-root "路径"` 更新锁文件并提交
+- 仅源码开发/测试仍直接 import 外部 Core；安装版内是构建时复制进去的独立副本，不受外部 Core 仓库后续更新影响（除非重新打包）
+
 ### 2. 先跑测试（离线，不需要任何 API Key）
 
 ```bash

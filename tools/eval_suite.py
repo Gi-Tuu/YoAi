@@ -44,6 +44,7 @@ HARNESS_TARGETS = [
     "tests/test_tool_resilience.py",
     "tests/test_verify_repair.py",
     "tests/test_self_check.py",
+    "tests/test_core_lock.py",
     "tests/test_task_board.py",
     "tests/test_tool_filter.py",
     "tests/test_subagent.py",
