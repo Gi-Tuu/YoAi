@@ -340,3 +340,61 @@ def tool_discovery_specs(agent_getter: Any) -> list[Any]:
         }, ensure_ascii=False)
 
     return [build_spec(find_tools), build_spec(load_tools)]
+
+
+# --- Core 工具聚焦护栏（2026-12-21）---
+# 桌面默认工具已超过 80（基础 77 + 定时任务 7 + 业务任务 7），Core 会进入
+# schema 聚焦：先让模型从目录里挑本轮要用的工具，只注入选中的 schema。
+# 小模型/聚焦调用可能漏选 web_search 等基础能力，随后模型只看到常驻的
+# request_capability，而 YoAi 的 discovery 是空目录，无法补回 → 误报缺失。
+# 这里在聚焦结果上固定保留核心能力；即使将来 MCP/插件把工具数推高也不丢。
+FOCUS_PINNED_TOOLS: tuple[str, ...] = (
+    "web_search", "web_fetch",
+    "list_tools", "find_tools", "load_tools",
+    "file_list", "file_read", "file_create", "file_patch",
+)
+
+
+def install_focus_guard(core: Any) -> bool:
+    """包装 Core loop 的 _focus_tool_schemas，给聚焦结果钉住基础工具。
+
+    只在聚焦实际裁剪（focused_names 非 None）时生效；预算内全量注入不受影响。
+    用私有方法是因为 Core 0.62.7 没有公开的聚焦钩子；已由 core.lock.json 锁版，
+    找不到方法时静默跳过，不拖垮构造。返回是否安装成功。
+    """
+    loop = getattr(core, "_loop", None)
+    if loop is None or getattr(loop, "_yoai_focus_guard", False):
+        return False
+    orig = getattr(loop, "_focus_tool_schemas", None)
+    if not callable(orig):
+        return False
+
+    async def wrapped(task: str, tier_counts: Any = None):
+        schemas, focused_names, decision = await orig(task, tier_counts)
+        if focused_names is None or not decision:
+            return schemas, focused_names, decision
+        reg = getattr(loop, "registry", None)
+        if reg is None:
+            return schemas, focused_names, decision
+        pinned = [
+            name for name in FOCUS_PINNED_TOOLS
+            if name not in focused_names and reg.has(name)
+        ]
+        if not pinned:
+            return schemas, focused_names, decision
+        next_names = list(focused_names) + pinned
+        with_meta = getattr(loop, "_with_meta_schemas", None)
+        if callable(with_meta):
+            schemas = with_meta(reg.schemas_for(next_names))
+        else:
+            schemas = reg.schemas_for(next_names)
+        new_decision = dict(decision)
+        new_decision["selected"] = [
+            s.get("function", {}).get("name") for s in schemas
+        ]
+        new_decision["yoai_pinned"] = pinned
+        return schemas, next_names, new_decision
+
+    loop._yoai_focus_guard = True  # type: ignore[attr-defined]
+    loop._focus_tool_schemas = wrapped  # type: ignore[attr-defined]
+    return True

@@ -16,7 +16,7 @@ from yai_core import ToolSpec  # noqa: E402
 from yoai.agent import YoAiAgent  # noqa: E402
 from yoai.demo_model import DemoModel  # noqa: E402
 from yoai.tool_resilience import (  # noqa: E402
-    failure_guidance, is_transient_error, search_tool_specs, wrap_tool_spec,
+    failure_guidance, install_focus_guard, is_transient_error, search_tool_specs, wrap_tool_spec,
 )
 
 
@@ -158,3 +158,46 @@ def test_disclosure_unknown_load_reports_error(tmp_path, monkeypatch):
     assert out["loaded"] == []
     assert out["unknown"] == ["not_a_real_tool"]
     assert "find_tools" in out["hint"]
+
+
+def test_focus_guard_pins_web_search_when_schema_focus_drops_it():
+    """聚焦只选了别的工具时，护栏必须把 web_search 等基础工具补回来。"""
+    specs = [_spec("web_search", lambda: "ok"), _spec("web_fetch", lambda: "ok"),
+             _spec("file_read", lambda: "ok"), _spec("mcp_demo", lambda: "ok")]
+
+    class _Registry:
+        def has(self, name):
+            return any(s.name == name for s in specs)
+
+        def all(self):
+            return specs
+
+        def schemas_for(self, names):
+            return [s.llm_schema() for s in specs if s.name in names]
+
+    class _Loop:
+        registry = _Registry()
+
+        async def _focus_tool_schemas(self, task, tier_counts=None):
+            return self.registry.schemas_for(["mcp_demo"]), ["mcp_demo"], {
+                "mode": "focused", "reason": "selected", "selected": ["mcp_demo"],
+            }
+
+        def _with_meta_schemas(self, schemas):
+            return schemas
+
+    class _Core:
+        def __init__(self):
+            self._loop = _Loop()
+
+    core = _Core()
+    assert install_focus_guard(core) is True
+    assert install_focus_guard(core) is False  # 幂等
+    loop = core._loop
+    schemas, names, decision = asyncio.run(loop._focus_tool_schemas("查资料", None))
+    assert "mcp_demo" in names and "web_search" in names and "web_fetch" in names
+    assert "file_read" in names
+    selected = {s["function"]["name"] for s in schemas}
+    assert {"web_search", "web_fetch", "file_read", "mcp_demo"} <= selected
+    assert set(decision["yoai_pinned"]) == {"web_search", "web_fetch", "file_read"}
+    assert "web_search" in decision["selected"]

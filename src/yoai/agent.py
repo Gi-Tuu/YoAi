@@ -209,11 +209,13 @@ class YoAiAgent:
         调大预算让全部 schema 一次注入，跳过聚焦；内核零改动、公开构造参数。
         2026-12-16：新增电脑操作 8 + Blender 4 个工具后全量工具数 67，默认 64 会触发聚焦
         （实测子代理的脚本化模型轮次被聚焦调用吃掉），预算随工具增长调到 80。
+        2026-12-21：桌面默认再加入定时任务 7 + 业务任务 7，共 91 > 80，重新触发聚焦，
+        实测模型聚焦轮漏选 web_search 后误报没有联网搜索；默认再调到 160。
         """
         try:
-            return int(os.environ.get("YOAI_SCHEMA_BUDGET", "80").strip())
+            return int(os.environ.get("YOAI_SCHEMA_BUDGET", "160").strip())
         except ValueError:
-            return 80
+            return 160
 
     def _configure_context(self, model: Any, context_compaction: Any, focus_budget: int) -> Any:
         """解析上下文窗口/压缩预算并返回传给 Core 的 compaction 配置。"""
@@ -357,6 +359,13 @@ class YoAiAgent:
             self._router = YoAiRouter()
             core_kwargs["router"] = self._router
         self.core = AgentCore(model, **core_kwargs)
+        # 聚焦护栏：工具超预算时也钉住 web_search / 网页读取 / 文件读写等基础工具；
+        # 避免聚焦轮漏选后被误判为宿主缺少搜索能力。
+        try:
+            from yoai.tool_resilience import install_focus_guard
+            install_focus_guard(self.core)
+        except Exception as exc:  # noqa: BLE001 - 护栏失败不影响主体
+            _log.debug("focus guard install failed: %s", exc)
 
     def _init_managers(
         self, data_dir: Path, mcp_manager: Any, skill_store: Any, extra_tool_specs: Any,
