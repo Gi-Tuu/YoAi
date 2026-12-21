@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "suite": "harness",
+  "model": "harness-offline",
+  "created_at": "2026-12-21T15:56:41",
+  "passed": 8,
+  "total": 8,
+  "score": 1.0,
+  "secs": 15.97,
+  "tokens": 0,
+  "cost": 0.0,
+  "tasks": [
+    {
+      "name": "test_tool_resilience",
+      "ok": true,
+      "secs": 1.65,
+      "detail": "9 passed",
+      "error": "",
+      "final_preview": "",
+      "tools": [],
+      "tokens": 0,
+      "cost": 0.0
+    },
+    {
+      "name": "test_verify_repair",
+      "ok": true,
+      "secs": 2.36,
+      "detail": "8 passed",
+      "error": "",
+      "final_preview": "",
+      "tools": [],
+      "tokens": 0,
+      "cost": 0.0
+    },
+    {
+      "name": "test_task_board",
+      "ok": true,
+      "secs": 1.91,
+      "detail": "6 passed",
+      "error": "",
+      "final_preview": "",
+      "tools": [],
+      "tokens": 0,
+      "cost": 0.0
+    },
+    {
+      "name": "test_tool_filter",
+      "ok": true,
+      "secs": 1.67,
+      "detail": "5 passed",
+      "error": "",
+      "final_preview": "",
+      "tools": [],
+      "tokens": 0,
+      "cost": 0.0
+    },
+    {
+      "name": "test_subagent",
+      "ok": true,
+      "secs": 3.17,
+      "detail": "13 passed",
+      "error": "",
+      "final_preview": "",
+      "tools": [],
+      "tokens": 0,
+      "cost": 0.0
+    },
+    {
+      "name": "test_context_compaction",
+      "ok": true,
+      "secs": 1.91,
+      "detail": "7 passed",
+      "error": "",
+      "final_preview": "",
+      "tools": [],
+      "tokens": 0,
+      "cost": 0.0
+    },
+    {
+      "name": "test_security_guards",
+      "ok": true,
+      "secs": 1.61,
+      "detail": "4 passed",
+      "error": "",
+      "final_preview": "",
+      "tools": [],
+      "tokens": 0,
+      "cost": 0.0
+    },
+    {
+      "name": "test_permission_levels",
+      "ok": true,
+      "secs": 1.69,
+      "detail": "10 passed",
+      "error": "",
+      "final_preview": "",
+      "tools": [],
+      "tokens": 0,
+      "cost": 0.0
+    }
+  ],
+  "failures": [],
+  "meta": {}
+}

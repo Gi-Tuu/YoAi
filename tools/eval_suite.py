@@ -3,6 +3,7 @@
 
 套件：
   offline  快速确定性回归（不联网、不调模型，CI 默认跑这个）
+  harness  智能体能力放大器门禁（工具韧性/验收返工/任务工作台/子代理隔离/上下文治理）
   coding   代码工具真模型小基准（固定种子仓库，落盘状态客观判分）
   memory   LongMemEval 增量跑 + 评分（需要模型配置；结果按 accuracy 记分）
 
@@ -36,15 +37,29 @@ OFFLINE_TARGETS = [
     "tests/test_tauri_runtime.py",
 ]
 
+# 智能体能力放大器（harness）能力门禁：固定、确定性、不调模型。每次改 harness
+# （任务工作台/验收返工/工具韧性/子代理隔离/上下文治理等）都对照基线跑一遍，
+# 退化直接非 0 退出，避免“凭感觉说变强”。
+HARNESS_TARGETS = [
+    "tests/test_tool_resilience.py",
+    "tests/test_verify_repair.py",
+    "tests/test_task_board.py",
+    "tests/test_tool_filter.py",
+    "tests/test_subagent.py",
+    "tests/test_context_compaction.py",
+    "tests/test_security_guards.py",
+    "tests/test_permission_levels.py",
+]
+
 
 def _run(cmd: list[str], *, timeout: float = 1800, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True,
                           timeout=timeout, env=env)
 
 
-def run_offline(_args) -> dict:
+def _run_pytest_targets(suite: str, model: str, targets: list[str]) -> dict:
     tasks = []
-    for rel in OFFLINE_TARGETS:
+    for rel in targets:
         path = ROOT / rel
         if not path.exists():
             tasks.append({"name": rel, "ok": False, "error": "测试文件不存在"})
@@ -60,7 +75,15 @@ def run_offline(_args) -> dict:
             "detail": f"{passed} passed" if ok else out[-500:],
             "error": "" if ok else out[-600:],
         })
-    return summarize("offline", "offline-tests", tasks)
+    return summarize(suite, model, tasks)
+
+
+def run_offline(_args) -> dict:
+    return _run_pytest_targets("offline", "offline-tests", OFFLINE_TARGETS)
+
+
+def run_harness(_args) -> dict:
+    return _run_pytest_targets("harness", "harness-offline", HARNESS_TARGETS)
 
 
 def run_coding(args) -> dict:
@@ -138,7 +161,7 @@ def run_memory(args) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="YoAi 统一评测与回归门禁")
-    ap.add_argument("--suite", choices=["offline", "coding", "memory"], default="offline")
+    ap.add_argument("--suite", choices=["offline", "harness", "coding", "memory"], default="offline")
     ap.add_argument("--model", default="", help="模型标签（coding 默认 openai）")
     ap.add_argument("--data-dir", default=str(ROOT / "dist" / "output"))
     ap.add_argument("--model-id", default="", help="memory 的模型 id（传给 run_longmemeval_incremental）")
@@ -154,6 +177,8 @@ def main() -> int:
 
     if args.suite == "offline":
         report = run_offline(args)
+    elif args.suite == "harness":
+        report = run_harness(args)
     elif args.suite == "coding":
         report = run_coding(args)
     else:
