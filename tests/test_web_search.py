@@ -109,6 +109,47 @@ def test_run_search_all_low_relevance_returns_empty_with_notice():
     assert result["filtered_out"] >= 1
 
 
+def test_querit_provider_request_mapping_and_selection(monkeypatch):
+    seen = {}
+
+    def fake_http(url, **kwargs):
+        seen["url"] = url
+        seen.update(kwargs)
+        return {
+            "error_code": 200,
+            "results": {"result": [{
+                "title": "示例标题",
+                "url": "https://example.com/a",
+                "snippet": "短摘要",
+                "highlights": ["更完整的相关片段内容"],
+                "page_age": "2026-12-20T00:00:00Z",
+            }]},
+        }
+
+    monkeypatch.setattr(ws, "_http_json", fake_http)
+    items = ws._provider_querit("示例查询", 3, {"querit_api_key": "q-key"}, 8.0)
+    assert seen["url"] == "https://api.querit.ai/v1/search"
+    assert seen["method"] == "POST"
+    assert seen["headers"] == {"Authorization": "Bearer q-key"}
+    assert seen["payload"]["query"] == "示例查询"
+    assert seen["payload"]["count"] == 3
+    assert items == [{
+        "title": "示例标题",
+        "url": "https://example.com/a",
+        "snippet": "更完整的相关片段内容",
+        "published_at": "2026-12-20T00:00:00Z",
+    }]
+    selected = ws._selected_providers({"querit_api_key": "q-key"})
+    assert selected == ["querit", "tavily"]
+
+
+def test_querit_error_code_raises(monkeypatch):
+    monkeypatch.setattr(ws, "_http_json", lambda *a, **k: {
+        "error_code": 429, "error_msg": "rate limited"})
+    with pytest.raises(RuntimeError, match="rate limited"):
+        ws._provider_querit("q", 1, {"querit_api_key": "k"}, 1.0)
+
+
 def test_merge_dedupes_urls_and_caps_domains():
     results = [
         ("tavily", [

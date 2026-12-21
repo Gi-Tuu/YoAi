@@ -51,13 +51,14 @@ _DEFAULTS: dict[str, Any] = {
     "serper_api_key": "",
     "brave_api_key": "",
     "exa_api_key": "",
+    "querit_api_key": "",
     "jina_mode": "off",          # off | fallback | always
     "jina_api_key": "",
     "language": "auto",          # auto | zh-CN | en
 }
 
 _KEY_FIELDS = ("tavily_api_key", "serper_api_key", "brave_api_key",
-               "exa_api_key", "jina_api_key")
+               "exa_api_key", "querit_api_key", "jina_api_key")
 _URL_FIELDS = ("searxng_url",)
 
 
@@ -191,6 +192,7 @@ class SearchConfig:
             ("serper", "Serper.dev", "serper_api_key"),
             ("brave", "Brave Search", "brave_api_key"),
             ("exa", "Exa（语义）", "exa_api_key"),
+            ("querit", "Querit.ai（多语言）", "querit_api_key"),
         ):
             if cfg.get(field):
                 providers.append({"id": pid, "label": label,
@@ -381,6 +383,38 @@ def _provider_exa(query: str, size: int, cfg: dict[str, Any],
     return out
 
 
+def _provider_querit(query: str, size: int, cfg: dict[str, Any],
+                     timeout: float) -> list[dict[str, Any]]:
+    key = str(cfg.get("querit_api_key") or "")
+    data = _http_json(
+        "https://api.querit.ai/v1/search", method="POST",
+        headers={"Authorization": f"Bearer {key}"},
+        payload={"query": query, "count": size, "highlights": True},
+        timeout=timeout,
+    )
+    code = data.get("error_code")
+    if code not in (None, 200):
+        raise RuntimeError(str(data.get("error_msg") or f"Querit error_code={code}"))
+    raw = (data.get("results") or {}).get("result") or []
+    out = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        snippet = str(item.get("snippet") or "").strip()
+        highlights = item.get("highlights")
+        if isinstance(highlights, list):
+            extra = " ".join(str(h).strip() for h in highlights if str(h).strip())
+            if len(extra) > len(snippet):
+                snippet = extra
+        out.append({
+            "title": str(item.get("title") or "").strip(),
+            "url": str(item.get("url") or "").strip(),
+            "snippet": snippet[:1200],
+            "published_at": str(item.get("page_age") or "").strip(),
+        })
+    return out
+
+
 def _provider_freeserp(query: str, size: int, cfg: dict[str, Any],
                        timeout: float) -> list[dict[str, Any]]:
     url = "https://freeserp.ai/api.php?" + urllib.parse.urlencode(
@@ -409,6 +443,7 @@ _PROVIDERS: dict[str, Callable[[str, int, dict[str, Any], float], list[dict[str,
     "serper": _provider_serper,
     "brave": _provider_brave,
     "exa": _provider_exa,
+    "querit": _provider_querit,
     "tavily": _provider_tavily,
     "freeserp": _provider_freeserp,
 }
@@ -424,6 +459,8 @@ def _selected_providers(cfg: dict[str, Any]) -> list[str]:
         selected.append("brave")
     if cfg.get("exa_api_key"):
         selected.append("exa")
+    if cfg.get("querit_api_key"):
+        selected.append("querit")
     if cfg.get("tavily_enabled", True):
         selected.append("tavily")
     return selected
