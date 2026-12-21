@@ -39,6 +39,7 @@ from runtime_helpers import (
     runtime_claim_guard_enabled,
     runtime_data_dir,
     runtime_task_timeout_s,
+    runtime_verify_repair_enabled,
     search_local,
 )
 
@@ -380,8 +381,28 @@ class RuntimeTaskMixin:
                         if t2:
                             text, done_data, done_seq = t2, (d2 or done_data), s2
                             try:
-                                run_model_calls = max(
+                                run_model_calls += max(
                                     0, int((d2 or {}).get("model_calls", 0) or 0))
+                            except (TypeError, ValueError):
+                                pass
+
+                # 验收返工护栏（2026-12-21）：Core 在 DONE 上附 outcome_verifier 结论。
+                # verified_failure = 明确失败的工具收据/只读工具报错，不是模型自评。
+                # 不再直接把失败当最终答复：带上失败原因与收据，让模型核查并修复一次；
+                # 仍失败也照常收尾（只追问一次，不无限纠缠；Plan 模式只读调研不返工）。
+                if runtime_verify_repair_enabled() and self._current_agent_mode() != "plan":
+                    from yoai.verification.repair import repair_prompt, should_repair
+                    verification = (done_data or {}).get("verification")
+                    if should_repair(verification):
+                        _log("verify repair: 验收 verified_failure，带失败原因返工一次")
+                        self.stream_text[run_id] = ""   # 第二轮的流式文本另记
+                        r3, t3, d3, s3 = await _consume(repair_prompt(verification))
+                        receipts += r3
+                        if t3:
+                            text, done_data, done_seq = t3, (d3 or done_data), s3
+                            try:
+                                run_model_calls += max(
+                                    0, int((d3 or {}).get("model_calls", 0) or 0))
                             except (TypeError, ValueError):
                                 pass
 

@@ -54,6 +54,11 @@ def runtime_claim_guard_enabled() -> bool:
     return bool(_runtime_override("_claim_guard_enabled", _claim_guard_enabled)())
 
 
+def runtime_verify_repair_enabled() -> bool:
+    """验收失败返工开关：兼容 monkeypatch ``yoai_runtime._verify_repair_enabled``。"""
+    return bool(_runtime_override("_verify_repair_enabled", _verify_repair_enabled)())
+
+
 def _gate_blocked_tools(agent: Any) -> tuple[str, ...]:
     """本轮被长期记忆门控拦下的工具名。
 
@@ -114,6 +119,11 @@ def _claim_guard_enabled() -> bool:
     只是证据系统仍会如实记成 not_verifiable（无收据 → 不算成功）。
     """
     return os.environ.get("YOAI_CLAIM_GUARD", "1") != "0"
+
+
+def _verify_repair_enabled() -> bool:
+    """验收 verified_failure 后自动带原因返工的开关。默认开。"""
+    return os.environ.get("YOAI_VERIFY_REPAIR", "1") != "0"
 
 
 def _first_line(lines: Any) -> str:
