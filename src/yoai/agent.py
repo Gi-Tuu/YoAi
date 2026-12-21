@@ -561,7 +561,7 @@ class YoAiAgent:
             import sys as _sys
             print(f"[yoai] task board spec failed: {exc}", file=_sys.stderr, flush=True)
         # 工具搜索/按需装载（2026-12-21）：小模型在几十个 schema 里容易迷失；
-        # 默认仍全量展示，YOAI_TOOL_DISCLOSURE=1 时只常驻核心工具，其余按需 load。
+        # 默认关闭，YOAI_TOOL_DISCLOSURE=1 时只常驻核心工具，其余按需 load。
         try:
             from yoai.tool_resilience import tool_discovery_specs
             specs = specs + tool_discovery_specs(lambda: self)
@@ -665,14 +665,34 @@ class YoAiAgent:
         from yai_core import build_spec
 
         def list_tools() -> str:
-            """列出当前会话可用的全部工具（名称+一句话描述）。
+            """列出当前会话可用的全部工具（名称+一句话描述）；渐进披露时标注是否已装载。
             不确定自己能做什么、或找不到想要的工具时先调用它，不要靠猜。"""
-            specs = self.core.registry.all() if self.core is not None else self._all_tool_specs
-            return json.dumps(
-                [{"name": s.name, "description": (s.description or "").strip()}
-                 for s in specs],
-                ensure_ascii=False, indent=1,
+            from yoai.tool_resilience import tool_disclosure_enabled
+            disclosure = (
+                tool_disclosure_enabled()
+                and getattr(self, "tool_filter", None) is None
+                and not getattr(self, "_skill_whitelist", None)
             )
+            if disclosure:
+                specs = list(getattr(self, "_all_tool_specs", None) or [])
+                known = {s.name for s in specs}
+                # Core 注入的 meta 工具（如 request_capability）不在 _all_tool_specs 里
+                if self.core is not None:
+                    specs += [s for s in self.core.registry.all() if s.name not in known]
+            else:
+                specs = self.core.registry.all() if self.core is not None else self._all_tool_specs
+            visible = (
+                {s.name for s in self.core.registry.all()}
+                if disclosure and self.core is not None else None
+            )
+            items = []
+            for s in specs:
+                item = {"name": s.name, "description": (s.description or "").strip()}
+                if visible is not None:
+                    item["loaded"] = s.name in visible
+                    item["requires_load"] = s.name not in visible
+                items.append(item)
+            return json.dumps(items, ensure_ascii=False, indent=1)
 
         return build_spec(list_tools)
 
@@ -684,7 +704,9 @@ class YoAiAgent:
         """
         base = self.tool_filter(task) if self.tool_filter is not None else None
         skill = getattr(self, "_skill_whitelist", None)
-        if base is None and skill is None:
+        # 只有「没有显式 tool_filter / skill 白名单」时才套渐进披露；
+        # 显式 filter 返回 None 仍按旧契约表示不限制（全量工具）。
+        if self.tool_filter is None and skill is None:
             try:
                 from yoai.tool_resilience import CORE_ALWAYS, tool_disclosure_enabled
                 if tool_disclosure_enabled():

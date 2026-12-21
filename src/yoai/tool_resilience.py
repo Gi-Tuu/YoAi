@@ -7,7 +7,8 @@
 - 写/执行类工具副作用未知，绝不自动重试，只补充「先核实状态再决定」的提示。
 - 工具多到几十个时，小模型容易被 schema 淹没。可通过 ``YOAI_TOOL_DISCLOSURE=1``
   开启渐进披露：只常驻核心工具，其余工具用 ``find_tools`` 搜索、``load_tools``
-  按需装载；默认关闭以保持现有行为完全兼容。
+  按需装载。默认关闭：实测 schema 明显变小，但小样本下工具选择正确率尚未稳定超过
+  全量模式，待更多样本/调优后再默认开启。
 
 不修改 Core 内核：只包装 ToolSpec.handler，或调整 YoAi 自己维护的 registry 可见集。
 """
@@ -53,7 +54,8 @@ def tool_resilience_enabled() -> bool:
 
 
 def tool_disclosure_enabled() -> bool:
-    """渐进披露默认关闭（兼容现有全量工具行为）；``YOAI_TOOL_DISCLOSURE=1`` 开启。"""
+    """渐进披露默认关闭（2026-12-21 小样本评测：schema 约减 59%，但工具选择正确率
+    尚未稳定超过全量模式）；``YOAI_TOOL_DISCLOSURE=1`` 开启。"""
     return os.environ.get("YOAI_TOOL_DISCLOSURE", "0").strip().lower() in (
         "1", "on", "true", "yes",
     )
@@ -202,7 +204,7 @@ CORE_ALWAYS: frozenset[str] = frozenset({
     "list_tools", "find_tools", "load_tools", "request_capability",
     "now", "memory_query",
     "remember_fact", "remember_event",
-    "create_goal", "complete_goal", "update_goal_steps", "set_goal_status",
+    "create_goal", "complete_goal", "update_goal_steps", "set_goal_status", "list_goals",
     "task_plan_update", "get_task_plan",
     "web_search", "web_fetch",
     "file_list", "file_read", "file_create", "file_patch",

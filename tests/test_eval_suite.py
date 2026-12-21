@@ -15,6 +15,7 @@ def test_harness_and_offline_targets_exist():
     for rel in eval_suite.OFFLINE_TARGETS + eval_suite.HARNESS_TARGETS:
         assert (ROOT / rel).exists(), rel
     assert "tests/test_tool_resilience.py" in eval_suite.HARNESS_TARGETS
+    assert "tests/test_disclosure_bench.py" in eval_suite.HARNESS_TARGETS
     assert "tests/test_verify_repair.py" in eval_suite.HARNESS_TARGETS
     assert "tests/test_self_check.py" in eval_suite.HARNESS_TARGETS
     assert "tests/test_core_lock.py" in eval_suite.HARNESS_TARGETS
@@ -47,3 +48,41 @@ def test_run_pytest_targets_marks_failure_and_missing(monkeypatch):
     assert report["score"] == 0.0
     assert {t["name"] for t in report["failures"]} == {
         "test_tool_resilience", "tests/no_such_file.py"}
+
+
+def test_run_disclosure_parses_summary_and_meta(monkeypatch):
+    import json
+
+    def fake_run(cmd, **kwargs):
+        out = Path(cmd[cmd.index("--json-out") + 1])
+        out.write_text(json.dumps({
+            "elapsed_s": 1.2,
+            "rows": [
+                {"task": "web_search",
+                 "full": {"ok": True, "error": ""},
+                 "disclosure": {"ok": True, "error": ""}},
+                {"task": "run_tests",
+                 "full": {"ok": True, "error": ""},
+                 "disclosure": {"ok": False, "error": "wrong tool: shell_run"}},
+            ],
+            "summary": {
+                "full": {"accuracy": 1.0, "schema_count": 47, "schema_chars": 50000},
+                "disclosure": {"accuracy": 0.5, "schema_count": 24, "schema_chars": 25000},
+                "schema_reduction": {"schema_chars_ratio": 0.5},
+                "recommend_default_on": True,
+            },
+        }, ensure_ascii=False), encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(eval_suite, "_run", fake_run)
+
+    class _Args:
+        model = "fake-small"
+        data_dir = "D:/x/data"
+        only = ""
+
+    report = eval_suite.run_disclosure(_Args())
+    assert report["suite"] == "disclosure"
+    assert report["passed"] == 1 and report["total"] == 2
+    assert report["meta"]["recommend_default_on"] is True
+    assert report["meta"]["schema_reduction"]["schema_chars_ratio"] == 0.5

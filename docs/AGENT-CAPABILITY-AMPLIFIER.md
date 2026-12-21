@@ -72,17 +72,30 @@
     「先核实状态再决定」的提示，避免重复副作用。
   - 失败时按错误类型追加可行动建议（权限被拒、路径不存在、参数 schema 不合法、临时网络错误）。
   - `YOAI_TOOL_RESILIENCE=0` 可关闭。
-- 渐进披露（`YOAI_TOOL_DISCLOSURE=1` 开启，默认关闭以保持向后兼容）：
-  - 常驻核心工具（`CORE_ALWAYS`：任务工作台、记忆、目标、联网、文件主干、子代理、发现工具等）；
+- 渐进披露（当前**默认关闭**；`YOAI_TOOL_DISCLOSURE=1` 开启）：
+  - 常驻核心工具（`CORE_ALWAYS`：任务工作台、记忆、目标（含 `list_goals`）、联网、文件主干、子代理、发现工具等）；
     其余工具不注入 schema。
   - 新增 `find_tools(query, limit)` 按名称/描述打分搜索隐藏工具；`load_tools(names)` 把选中的
-    工具装回当前会话 registry（下一轮模型就能看到并调用）。Core 自带的 `request_capability`
-    在披露模式下保留。
+    工具装回当前会话 registry（下一轮模型就能看到并调用）。`list_tools` 在披露模式下列出全部工具并标注
+    `loaded` / `requires_load`；Core 自带的 `request_capability` 在披露模式下保留。
+  - 显式 `tool_filter` 返回 `None` 仍按旧契约表示不限制（全量工具），不被披露层改写。
 - 权限：`find_tools` 进只读/智能白名单，`load_tools` 进智能白名单；子代理排除这两个工具，
   避免操作主会话注册表。
 
-**回归测试**：`tests/test_tool_resilience.py` 9 项（只读重试、写工具不重试、非临时错误不重试、
-参数错误提示、异步重试、开关关闭、默认全量 + find_tools 搜索、披露模式常驻/装载、未知工具提示）。
+**实测与默认化决策（2026-12-21，`tools/disclosure_bench.py`）**：
+- 同一组任务、同一小模型（`deepseek-v4.1-flash`）下，schema 从 47 个 / 17,355 字符降到
+  22 个 / 7,105 字符（数量 -53%、字符 -59%）。
+- 但 6 个代表性任务的小样本里（剔除网关 429/超时等模型错误后）：全量模式选对 5/6，
+  按需披露模式选对 4/6；失败样本包括模型直接拿相近常驻工具替代（`file_read` 选了 `file_list`、
+  `kb_query` 选过 `memory_query`），以及先 `find_tools → load_tools` 才调目标工具带来的额外轮次。
+- 结论：**暂不默认开启**，避免为了省 schema 丢掉工具选择准确率；保留 `YOAI_TOOL_DISCLOSURE=1`
+  供后续调优（扩大样本、补核心工具集、强化“相近工具不能替代、先搜索装载”指令）后再评估开关。
+
+**回归测试**：`tests/test_tool_resilience.py` 10 项（只读重试、写工具不重试、非临时错误不重试、
+参数错误提示、异步重试、开关关闭、默认全量 + find_tools 搜索、默认关闭、披露模式常驻/装载与
+list_tools 标注、未知工具提示）。
+对比评测脚本：`tools/disclosure_bench.py`（真模型可选，确定性打分）与 `tests/test_disclosure_bench.py`；
+评测入口新增 `python tools/eval_suite.py --suite disclosure`。
 
 ## 五、本次新增：通用评测门禁（2026-12-21）
 
@@ -129,8 +142,10 @@ MCP/删记忆提示、runtime 触发、无新收据加注、只读不触发、�
 
 ## 七、下一步优先级（待做，按收益排序）
 
-1. **渐进披露实测与默认化**：用评测对比全量 schema vs 按需披露对小模型选工具准确率的影响，
-   再决定是否默认开启。
+1. **渐进披露继续调优后再默认化**：已用 `disclosure_bench.py` 对比全量 vs 按需披露：
+   schema 缩减约 59%，但小样本工具选择正确率暂未稳定超过全量（见第四节），因此保持默认关闭；
+   下一步按失败样本（相近常驻工具替代、漏载）调整 `CORE_ALWAYS`、`find_tools` 排序与披露提示，
+   扩大样本复测通过后再切默认。
 2. **外部公开评测接入**：把可复现的工具调用/文件修复/多步检索任务扩展到编码与记忆套件，
    记录真实模型分数曲线。
 3. **自检成本与命中率观测**：统计自检触发率、自检轮新收据率与追加 caveat 的比例，

@@ -135,6 +135,16 @@ def test_disclosure_off_keeps_all_tools_and_find_tools_searches(tmp_path, monkey
     assert any(m["name"] == "file_read" for m in out["matches"])
 
 
+def test_disclosure_default_off_when_env_unset(tmp_path, monkeypatch):
+    monkeypatch.delenv("YOAI_TOOL_DISCLOSURE", raising=False)
+    agent = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "d0",
+                      temporal_memory=False, builtin_tools=True)
+    agent._apply_tool_filter("")
+    visible = set(agent.list_tools())
+    assert {"find_tools", "load_tools", "web_search", "file_read"} <= visible
+    assert "blender_run" in visible
+
+
 def test_disclosure_on_starts_small_and_load_tools_expands(tmp_path, monkeypatch):
     monkeypatch.setenv("YOAI_TOOL_DISCLOSURE", "1")
     agent = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "e",
@@ -143,6 +153,9 @@ def test_disclosure_on_starts_small_and_load_tools_expands(tmp_path, monkeypatch
     visible = set(agent.list_tools())
     assert {"find_tools", "load_tools", "web_search", "file_read", "request_capability"} <= visible
     assert "blender_run" not in visible
+    listed = {x["name"]: x for x in json.loads(agent.core.registry.get("list_tools").handler())}
+    assert listed["blender_run"]["requires_load"] is True
+    assert listed["file_read"]["loaded"] is True
     out = json.loads(agent.core.registry.get("load_tools").handler("blender_run"))
     assert out["loaded"] == ["blender_run"]
     assert "blender_run" in set(agent.list_tools())

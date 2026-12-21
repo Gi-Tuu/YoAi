@@ -147,9 +147,18 @@ def test_refresh_restores_missing_registry_entries(tmp_path):
 
 @pytest.mark.asyncio
 async def test_astream_hot_loads_plugins_automatically(tmp_path):
+    import json
+    from yoai.tool_resilience import tool_disclosure_enabled
+
     agent, pdir = _mk_agent(tmp_path)
     pdir.mkdir()
     _write(pdir / "calc.py", PLUGIN_V1)
     # 不手动 refresh，直接 astream——每轮开始前自动热加载
     _ = [e async for e in agent.astream("随便说点什么")]
+    if tool_disclosure_enabled():
+        # 渐进披露下新插件先进入工具目录，再由模型 find_tools/load_tools 装载
+        out = json.loads(agent.core.registry.get("find_tools").handler("calc_sum", 5))
+        assert any(m["name"] == "calc_sum" for m in out["matches"])
+        load = json.loads(agent.core.registry.get("load_tools").handler("calc_sum"))
+        assert load["loaded"] == ["calc_sum"]
     assert agent.core.registry.has("calc_sum")

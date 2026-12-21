@@ -6,6 +6,7 @@
   harness  智能体能力放大器门禁（工具韧性/验收返工/任务工作台/子代理隔离/上下文治理）
   coding   代码工具真模型小基准（固定种子仓库，落盘状态客观判分）
   memory   LongMemEval 增量跑 + 评分（需要模型配置；结果按 accuracy 记分）
+  disclosure 渐进披露对比（全量 schema vs 按需披露，工具选择准确率 + schema 开销）
 
 每条结果写入 bench_results/registry/<suite>-<model>-<time>.json（含失败轨迹摘要、
 耗时、token 成本），可指定基线做回归比较；退化时退出码为 1。
@@ -42,6 +43,7 @@ OFFLINE_TARGETS = [
 # 退化直接非 0 退出，避免“凭感觉说变强”。
 HARNESS_TARGETS = [
     "tests/test_tool_resilience.py",
+    "tests/test_disclosure_bench.py",
     "tests/test_verify_repair.py",
     "tests/test_self_check.py",
     "tests/test_core_lock.py",
@@ -161,9 +163,47 @@ def run_memory(args) -> dict:
     })
 
 
+def run_disclosure(args) -> dict:
+    model = args.model or "configured"
+    with tempfile.TemporaryDirectory(prefix="yoai-eval-disclosure-") as td:
+        out_file = Path(td) / "disclosure.json"
+        cmd = [sys.executable, str(ROOT / "tools" / "disclosure_bench.py"),
+               "--data-dir", str(args.data_dir), "--json-out", str(out_file),
+               "--model-label", model]
+        if args.only:
+            cmd += ["--only", args.only]
+        proc = _run(cmd, timeout=1800)
+        if not out_file.exists():
+            return summarize("disclosure", model, [{
+                "name": "disclosure_bench", "ok": False,
+                "detail": ((proc.stdout or "") + (proc.stderr or ""))[-500:],
+                "error": "disclosure_bench 未生成结构化结果",
+            }])
+        raw = json.loads(out_file.read_text(encoding="utf-8"))
+    summary = raw.get("summary") or {}
+    tasks = []
+    for row in raw.get("rows", []):
+        f, d = row.get("full") or {}, row.get("disclosure") or {}
+        tasks.append({
+            "name": str(row.get("task", "")),
+            "ok": bool(f.get("ok")) and bool(d.get("ok")),
+            "secs": 0,
+            "detail": f"full={'OK' if f.get('ok') else 'FAIL'} disclosure={'OK' if d.get('ok') else 'FAIL'}",
+            "error": (f.get("error") or "") + ((" | " + d.get("error")) if d.get("error") else ""),
+        })
+    return summarize("disclosure", model, tasks, meta={
+        "full": summary.get("full"),
+        "disclosure": summary.get("disclosure"),
+        "schema_reduction": summary.get("schema_reduction"),
+        "recommend_default_on": summary.get("recommend_default_on"),
+        "elapsed_s": raw.get("elapsed_s"),
+    })
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="YoAi 统一评测与回归门禁")
-    ap.add_argument("--suite", choices=["offline", "harness", "coding", "memory"], default="offline")
+    ap.add_argument("--suite", choices=["offline", "harness", "coding", "memory", "disclosure"],
+                    default="offline")
     ap.add_argument("--model", default="", help="模型标签（coding 默认 openai）")
     ap.add_argument("--data-dir", default=str(ROOT / "dist" / "output"))
     ap.add_argument("--model-id", default="", help="memory 的模型 id（传给 run_longmemeval_incremental）")
@@ -183,6 +223,8 @@ def main() -> int:
         report = run_harness(args)
     elif args.suite == "coding":
         report = run_coding(args)
+    elif args.suite == "disclosure":
+        report = run_disclosure(args)
     else:
         report = run_memory(args)
 
