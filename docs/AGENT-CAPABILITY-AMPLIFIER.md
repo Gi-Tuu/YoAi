@@ -91,9 +91,22 @@
 - 结论：**暂不默认开启**，避免为了省 schema 丢掉工具选择准确率；保留 `YOAI_TOOL_DISCLOSURE=1`
   供后续调优（扩大样本、补核心工具集、强化“相近工具不能替代、先搜索装载”指令）后再评估开关。
 
-**回归测试**：`tests/test_tool_resilience.py` 10 项（只读重试、写工具不重试、非临时错误不重试、
+**第二轮：解决相近常驻工具替代与发现/装载轮次成本（2026-12-21）**：
+- **相近工具区分提示**：`apply_disambiguation_hints` 给易混淆常驻工具的描述追加一句明确分工
+  （`file_list`↔`file_read`、`get_task_plan`↔`task_plan_update`、`memory_query`↔`kb_query`、
+  `remember_fact`↔`kb_write`、`web_search`↔`web_fetch`），只改 YoAi 侧 ToolSpec 描述，不动 Core。
+- **任务级预装载**：`auto_preload_names` 按当前用户任务里的高置信关键词（如“测试”→`run_tests`、
+  “git”→`git_inspect`、“LSP”→`lsp`、“知识库”→`kb_query`）在模型首轮前预装载最多 2 个隐藏工具；
+  只对当轮生效（不写入 `_dynamic_tools`），下一轮换任务自动收回，schema 通常只从 22 涨到 23～24。
+- **find_tools 自动装载**：`find_tools` 搜索命中隐藏工具前 2 个时直接自动装载，结果返回
+  `auto_loaded` 与“下一轮直接调用，无需再调 load_tools”提示；3 轮（找→装→调）压成 2 轮，
+  预装载命中的任务直接 1 轮完成。未命中预装载关键词的长尾/插件工具仍有完整兜底。
+- 评测脚本同步模拟预装载与自动装载；新增 4 项单测（预装载、下一轮收回、find_tools 自动装载、
+  区分提示），全量 `1051 passed, 9 skipped`。`YOAI_TOOL_DISCLOSURE` 仍默认关闭，待真模型复测通过后切默认。
+
+**回归测试**：`tests/test_tool_resilience.py` 14 项（只读重试、写工具不重试、非临时错误不重试、
 参数错误提示、异步重试、开关关闭、默认全量 + find_tools 搜索、默认关闭、披露模式常驻/装载与
-list_tools 标注、未知工具提示）。
+list_tools 标注、未知工具提示、任务预装载与回收、find_tools 自动装载、区分提示）。
 对比评测脚本：`tools/disclosure_bench.py`（真模型可选，确定性打分）与 `tests/test_disclosure_bench.py`；
 评测入口新增 `python tools/eval_suite.py --suite disclosure`。
 
@@ -142,10 +155,11 @@ MCP/删记忆提示、runtime 触发、无新收据加注、只读不触发、�
 
 ## 七、下一步优先级（待做，按收益排序）
 
-1. **渐进披露继续调优后再默认化**：已用 `disclosure_bench.py` 对比全量 vs 按需披露：
-   schema 缩减约 59%，但小样本工具选择正确率暂未稳定超过全量（见第四节），因此保持默认关闭；
-   下一步按失败样本（相近常驻工具替代、漏载）调整 `CORE_ALWAYS`、`find_tools` 排序与披露提示，
-   扩大样本复测通过后再切默认。
+1. **渐进披露真模型复测后再默认化**：相近常驻工具替代（易混淆工具描述追加分工提示）与
+   发现/装载轮次成本（任务级预加载 + `find_tools` 自动装载）已实现并有确定性单测覆盖，
+   schema 仍保持约 23～24 个（远小于全量 47 个）；因模型网关不稳定未能完成真模型复测，
+   保持 `YOAI_TOOL_DISCLOSURE` 默认关闭，待配额可用时重跑 16 条对比、准确率稳定达到或超过
+   全量模式后再切默认。
 2. **外部公开评测接入**：把可复现的工具调用/文件修复/多步检索任务扩展到编码与记忆套件，
    记录真实模型分数曲线。
 3. **自检成本与命中率观测**：统计自检触发率、自检轮新收据率与追加 caveat 的比例，

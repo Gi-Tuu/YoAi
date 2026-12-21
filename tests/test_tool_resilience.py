@@ -173,6 +173,41 @@ def test_disclosure_unknown_load_reports_error(tmp_path, monkeypatch):
     assert "find_tools" in out["hint"]
 
 
+def test_disclosure_preloads_hidden_tool_by_task_keywords(tmp_path, monkeypatch):
+    monkeypatch.setenv("YOAI_TOOL_DISCLOSURE", "1")
+    agent = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "p",
+                      temporal_memory=False, builtin_tools=True)
+    agent._apply_tool_filter("运行仓库测试，看看有没有失败的用例")
+    assert "run_tests" in set(agent.list_tools())
+    assert "blender_run" not in set(agent.list_tools())
+    # 下一轮换成无关任务：预装载不应永久残留。
+    agent._apply_tool_filter("帮我写一句简短的问候语")
+    assert "run_tests" not in set(agent.list_tools())
+
+
+def test_find_tools_auto_loads_hidden_matches(tmp_path, monkeypatch):
+    monkeypatch.setenv("YOAI_TOOL_DISCLOSURE", "1")
+    agent = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "a",
+                      temporal_memory=False, builtin_tools=True)
+    agent._apply_tool_filter("")
+    assert "blender_run" not in set(agent.list_tools())
+    out = json.loads(agent.core.registry.get("find_tools").handler("blender_run", 5))
+    assert "blender_run" in out["auto_loaded"]
+    assert any(m["name"] == "blender_run" and m["loaded"] for m in out["matches"])
+    assert "blender_run" in set(agent.list_tools())
+
+
+def test_disambiguation_hints_applied_to_confusable_tools(tmp_path, monkeypatch):
+    monkeypatch.delenv("YOAI_TOOL_DISCLOSURE", raising=False)
+    agent = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "h",
+                      temporal_memory=False, builtin_tools=True)
+    descs = {s.name: s.description for s in agent._all_tool_specs}
+    assert "file_read" in descs["file_list"]
+    assert "task_plan_update" in descs["get_task_plan"]
+    assert "kb_query" in descs["memory_query"]
+    assert descs["file_list"].count("file_read") >= 1
+
+
 def test_focus_guard_pins_web_search_when_schema_focus_drops_it():
     """聚焦只选了别的工具时，护栏必须把 web_search 等基础工具补回来。"""
     specs = [_spec("web_search", lambda: "ok"), _spec("web_fetch", lambda: "ok"),

@@ -165,10 +165,17 @@ def _discovery_result(agent: Any, visible: set[str], name: str,
     if name == "find_tools":
         matches = search_tool_specs(agent, str(args.get("query", "") or ""),
                                     limit=int(args.get("limit", 8) or 8))
+        # 与真实 find_tools 对齐：命中前 2 个隐藏工具时自动装载。
+        auto_loaded = [m["name"] for m in matches if m.get("name") not in visible][:2]
+        visible.update(auto_loaded)
         for m in matches:
             m["loaded"] = m.get("name") in visible
             m["requires_load"] = not m["loaded"]
-        return {"matches": matches}, True
+        payload = {"matches": matches}
+        if auto_loaded:
+            payload["auto_loaded"] = auto_loaded
+            payload["hint"] = "命中的隐藏工具已自动装载，下一轮直接调用即可，无需再调 load_tools。"
+        return payload, True
     if name == "load_tools":
         raw = args.get("names", [])
         if isinstance(raw, str):
@@ -211,8 +218,17 @@ async def _run_task(provider: Any, agent: Any, task: dict[str, str], mode: str,
     if mode == "full":
         visible = set(all_names)
     else:
+        from types import SimpleNamespace
+        from yoai.tool_resilience import auto_preload_names
         visible = set(CORE_ALWAYS) & all_names
         visible.update({"find_tools", "load_tools", "list_tools"})
+        # 与真实 _apply_tool_filter 对齐：按任务关键词预装载高置信隐藏工具。
+        preload = auto_preload_names(
+            SimpleNamespace(_all_tool_specs=all_specs, _dynamic_tools=set(),
+                            _active_whitelist=None),
+            task["prompt"], limit=2,
+        )
+        visible.update(n for n in preload if n in all_names)
 
     initial_schemas = _schemas_for(agent, visible)
     initial_count = len(initial_schemas)

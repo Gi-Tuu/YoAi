@@ -160,6 +160,8 @@ class YoAiAgent:
         self._active_whitelist: set[str] | None = None
         self._skill_whitelist: set[str] | None = None
         self._dynamic_tools: set[str] = set()   # 渐进披露时按需装载的工具
+        self._current_task_text: str = ""       # 当前轮用户任务（供工具装载后重算预装载）
+        self._turn_auto_tools: set[str] = set() # 当前轮按任务关键词预装载的隐藏工具
 
     def _init_temporal_memory(self, temporal_memory: bool | Any, data_dir: Path) -> None:
         """时间记忆层（YoAi 内覆盖层）：默认启用，传 False 可关闭以兼容旧行为。"""
@@ -581,6 +583,13 @@ class YoAiAgent:
         except Exception as exc:  # noqa: BLE001
             import sys as _sys
             print(f"[yoai] tool resilience wrap failed: {exc}", file=_sys.stderr, flush=True)
+        # 相近工具区分提示（2026-12-21）：只在 YoAi 侧改写描述，不动 Core。
+        try:
+            from yoai.tool_resilience import apply_disambiguation_hints
+            specs = apply_disambiguation_hints(specs)
+        except Exception as exc:  # noqa: BLE001
+            import sys as _sys
+            print(f"[yoai] tool hints failed: {exc}", file=_sys.stderr, flush=True)
         return specs
 
     def _with_memory_gate(self, spec: Any) -> Any:
@@ -708,9 +717,19 @@ class YoAiAgent:
         # 显式 filter 返回 None 仍按旧契约表示不限制（全量工具）。
         if self.tool_filter is None and skill is None:
             try:
-                from yoai.tool_resilience import CORE_ALWAYS, tool_disclosure_enabled
+                from yoai.tool_resilience import (
+                    CORE_ALWAYS,
+                    auto_preload_names,
+                    tool_disclosure_enabled,
+                )
                 if tool_disclosure_enabled():
-                    base = set(CORE_ALWAYS) | set(getattr(self, "_dynamic_tools", set()))
+                    # 任务级预装载（2026-12-21）：按用户任务里的高置信关键词直接把
+                    # 隐藏工具装好，避免“find_tools→load_tools→目标工具”的多轮成本，
+                    # 也让相近常驻工具不再冒充未装载的目标工具。
+                    auto_tools = set(auto_preload_names(self, task))
+                    self._turn_auto_tools = auto_tools
+                    base = (set(CORE_ALWAYS) | set(getattr(self, "_dynamic_tools", set()))
+                            | auto_tools)
             except Exception as exc:  # noqa: BLE001 - 披露层坏了退回全量工具
                 _log.warning("tool disclosure failed, fallback to all tools: %s", exc)
         if base is None and skill is None:
@@ -1033,6 +1052,7 @@ class YoAiAgent:
         """驱动 Core 执行任务，逐条透出内核事件（不改动事件语义）。"""
         self.reset_write_stats()   # 旁路：本轮写入统计清零
         self._subagent_turn_count = 0   # 子代理派发额度按轮清零
+        self._current_task_text = str(task or "")
         self.memory_gate.begin_turn(task)   # 长期记忆门控只认本轮原话
         try:
             self.refresh_tools()   # 插件热加载（无 plugins 目录时零开销）

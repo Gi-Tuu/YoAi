@@ -17,15 +17,16 @@ import disclosure_bench as db  # noqa: E402
 class _FakeProvider:
     """模拟：看到目标工具就直接选；看不到就 find_tools → load_tools → 选目标。"""
 
-    def __init__(self) -> None:
+    def __init__(self, tasks=None) -> None:
         self.last_error = None
         self.requests = 0
+        self.tasks = list(tasks) if tasks is not None else list(db.TASKS)
 
     async def achat(self, messages, tools=None, *, tier="standard"):
         self.requests += 1
         names = {s["function"]["name"] for s in (tools or [])}
         prompt = next(m["content"] for m in messages if m.get("role") == "user")
-        expected = next(t["expected"] for t in db.TASKS if t["prompt"] == prompt)
+        expected = next(t["expected"] for t in self.tasks if t["prompt"] == prompt)
         if expected in names:
             return ModelResponse(content="", tool_calls=[
                 ToolCallRequest(id="1", name=expected, arguments={})])
@@ -53,7 +54,18 @@ def test_full_vs_disclosure_scores_and_schema_shrinks(tmp_path):
     assert summary["schema_reduction"]["schema_chars_ratio"] < 0.8
     rows = {r["task"]: r for r in result["rows"]}
     assert rows["web_search"]["disclosure"]["rounds"] == 1
-    assert rows["run_tests"]["disclosure"]["tool_calls"] == ["find_tools", "load_tools", "run_tests"]
+    # 任务关键词预装载后直接选目标，不再走 find_tools → load_tools 两轮。
+    assert rows["run_tests"]["disclosure"]["rounds"] == 1
+    assert rows["run_tests"]["disclosure"]["tool_calls"] == ["run_tests"]
+
+
+def test_disclosure_find_tools_auto_loads_and_saves_a_round(tmp_path):
+    task = [{"id": "fallback", "prompt": "帮我处理一下这个事", "expected": "shell_run"}]
+    result = asyncio.run(db.run_benchmark(_FakeProvider(task), _agent(tmp_path), task))
+    disc = result["rows"][0]["disclosure"]
+    assert disc["ok"] is True
+    assert disc["rounds"] == 2
+    assert disc["tool_calls"] == ["find_tools", "shell_run"]
 
 
 class _NoToolProvider:

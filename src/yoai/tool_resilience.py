@@ -211,6 +211,123 @@ CORE_ALWAYS: frozenset[str] = frozenset({
     "spawn_agent", "spawn_agents",
 })
 
+# 相近常驻工具的“别用错”提示（2026-12-21）：模型在按需披露下容易拿常驻工具
+# 替代未装载/相邻工具（file_list vs file_read、get_task_plan vs task_plan_update、
+# memory_query vs kb_query）。把最短区分句追加到描述里，减少选错。
+DISAMBIGUATION_HINTS: dict[str, str] = {
+    "file_list": "只列出目录条目，不读取文件内容；要读文件内容请用 file_read。",
+    "file_read": "读取文本文件内容；只查看目录有哪些文件请用 file_list。",
+    "get_task_plan": "只读取当前任务计划；要新增或更新步骤请用 task_plan_update。",
+    "task_plan_update": "写入或更新当前任务计划；只查看计划请用 get_task_plan。",
+    "memory_query": "只查个人长期记忆/事实/事件；查项目知识库请用 kb_query。",
+    "remember_fact": "只记个人事实或偏好；记项目结论/知识请用 kb_write。",
+    "web_search": "联网搜索关键词用 web_search；抓取指定 URL 正文用 web_fetch。",
+    "web_fetch": "抓取指定 URL 的正文用 web_fetch；关键词检索用 web_search。",
+}
+
+
+def apply_disambiguation_hints(specs: list[Any]) -> list[Any]:
+    """给易混淆的内置工具描述追加一句区分提示（幂等，不改 Core 源码）。"""
+    out: list[Any] = []
+    for spec in specs:
+        hint = DISAMBIGUATION_HINTS.get(str(getattr(spec, "name", "")))
+        desc = str(getattr(spec, "description", "") or "")
+        if hint and hint not in desc:
+            spec = replace(spec, description=(desc.rstrip() + "\n" + hint).strip())
+        out.append(spec)
+    return out
+
+
+# 任务关键词 → 隐藏工具预装载（2026-12-21）：在模型首轮前就把高置信命中工具装好，
+# 把“find_tools → load_tools → 调目标工具”的 3 轮压回 1 轮，同时避免相近常驻工具替代。
+# 只做高置信关键词；未命中时仍保留 find_tools 的通用兜底（find_tools 也会自动装载命中项）。
+PRELOAD_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "run_tests": ("测试", "pytest", "单测", "单元测试", "test"),
+    "grep_search": ("正则", "grep", "搜索包含", "文本搜索", "全文搜索"),
+    "glob_files": ("通配符", "glob", "文件匹配", "按模式列", "*.py", "*.ts"),
+    "git_inspect": ("git", "未提交", "工作区改动", "暂存区", "diff"),
+    "file_outline": ("大纲", "函数和类", "有哪些定义", "整文件", "outline"),
+    "search_symbols": ("符号索引", "符号搜索", "符号定义", "定义位置", "calculate_", "search_symbols"),
+    "find_references": ("引用", "谁调用", "调用方", "被哪些文件", "references"),
+    "computer_inspect": ("显示器", "桌面", "前台窗口", "截屏", "屏幕信息"),
+    "kb_query": ("知识库", "项目记忆", "部署约定"),
+    "kb_write": ("记成一条项目知识", "写入知识库", "记下", "项目知识"),
+    "kb_delete": ("删除知识", "删掉知识", "删除一条知识"),
+    "skill": ("技能列表", "已安装", "有哪些技能", "可用技能", "skill"),
+    "skill_run": ("运行技能", "技能脚本"),
+    "lsp": ("lsp", "语言服务器", "诊断错误", "类型错误", "hover", "跳转定义", "调用层级"),
+    "blender_run": ("blender", "建模脚本", "bpy"),
+    "blender_render": ("渲染", "预览图"),
+    "blender_inspect": ("blend", "场景信息", "面数", "材质"),
+    "shell_run": ("终端命令", "执行命令", "shell", "npm", "pip"),
+    "open_url": ("打开网址", "打开网页", "浏览器打开", "访问 http"),
+    "patch_text": ("精确替换", "局部替换", "只改一处"),
+}
+
+
+def _keyword_hit(text: str, keyword: str) -> bool:
+    kw = keyword.strip()
+    if not kw:
+        return False
+    if re.fullmatch(r"[A-Za-z0-9_.*-]+", kw):
+        return bool(re.search(rf"(?<![A-Za-z0-9_]){re.escape(kw)}(?![A-Za-z0-9_])",
+                              text, re.IGNORECASE))
+    return kw.lower() in text.lower()
+
+
+def auto_preload_names(agent: Any, task: str, *, limit: int = 2) -> list[str]:
+    """按用户任务里的高置信关键词预装载隐藏工具；只返回隐藏（当前未可见）工具名。"""
+    text = str(task or "")
+    if not text.strip():
+        return []
+    # 注意：不能拿上一轮活跃白名单当“已可见”，否则同一任务第二轮会把预装载项排除掉。
+    visible = set(CORE_ALWAYS) | set(getattr(agent, "_dynamic_tools", None) or ())
+    all_names = {str(getattr(s, "name", "")) for s in _catalog(agent)}
+    scored: list[tuple[int, str]] = []
+    for name, keywords in PRELOAD_KEYWORDS.items():
+        if name not in all_names or name in visible:
+            continue
+        hits = [kw for kw in keywords if _keyword_hit(text, kw)]
+        if not hits:
+            continue
+        # 长关键词/多关键词命中更可信；同分按名字稳定排序。
+        score = sum(max(1, len(kw)) for kw in hits)
+        scored.append((score, name))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [name for _, name in scored[:max(1, limit)]]
+
+
+def _visible_names(agent: Any) -> set[str]:
+    whitelist = getattr(agent, "_active_whitelist", None)
+    if whitelist:
+        return set(whitelist)
+    reg = getattr(getattr(agent, "core", None), "registry", None)
+    if reg is not None:
+        return {str(getattr(s, "name", "")) for s in reg.all()}
+    return set(CORE_ALWAYS)
+
+
+def _load_dynamic_names(agent: Any, names: list[str]) -> list[str]:
+    """把工具名加入本会话动态集合并立即重建工具表（按当前用户任务保留预装载项）。"""
+    known = {str(getattr(s, "name", "")) for s in _catalog(agent)}
+    accepted = [n for n in names if n in known]
+    if not accepted:
+        return []
+    dynamic = getattr(agent, "_dynamic_tools", None)
+    if dynamic is None:
+        dynamic = set()
+        try:
+            setattr(agent, "_dynamic_tools", dynamic)
+        except Exception:  # noqa: BLE001
+            pass
+    dynamic.update(accepted)
+    if hasattr(agent, "_apply_tool_filter"):
+        try:
+            agent._apply_tool_filter(str(getattr(agent, "_current_task_text", "") or ""))
+        except Exception:  # noqa: BLE001
+            pass
+    return accepted
+
 
 def _catalog(agent: Any) -> list[Any]:
     return list(getattr(agent, "_all_tool_specs", None) or [])
@@ -282,13 +399,29 @@ def tool_discovery_specs(agent_getter: Any) -> list[Any]:
     def find_tools(query: str, limit: int = 8) -> str:
         """搜索可用工具：按名称与描述匹配，返回最相关的工具名和一句话说明。
         不确定该用哪个工具、或当前工具表里没看到想要的能力时先调用它；
-        开启按需披露后，再用 load_tools 把选中的工具装载进来。"""
+        开启按需披露后，命中的隐藏工具会自动装载，下一轮直接调用即可；
+        需要指定其他工具时可再用 load_tools 手动装载。"""
         agent = agent_getter()
         matches = search_tool_specs(agent, query, limit=limit)
         if not matches:
             return json.dumps({"matches": [], "hint": "没有匹配的工具，可换关键词或调用 list_tools 查看全部。"},
                               ensure_ascii=False)
-        return json.dumps({"matches": matches}, ensure_ascii=False)
+        # 按需披露：搜索命中前几个隐藏工具时直接自动装载，省掉“再调一次 load_tools”的轮次。
+        auto_loaded: list[str] = []
+        if tool_disclosure_enabled():
+            visible = _visible_names(agent)
+            hidden = [m["name"] for m in matches if m["name"] not in visible][:2]
+            if hidden:
+                auto_loaded = _load_dynamic_names(agent, hidden)
+                visible = _visible_names(agent)
+                for item in matches:
+                    item["loaded"] = item["name"] in visible
+                    item["requires_load"] = not item["loaded"]
+        payload: dict[str, Any] = {"matches": matches}
+        if auto_loaded:
+            payload["auto_loaded"] = auto_loaded
+            payload["hint"] = "命中的隐藏工具已自动装载，下一轮直接调用即可，无需再调 load_tools。"
+        return json.dumps(payload, ensure_ascii=False)
 
     def load_tools(names: list[str] | str) -> str:
         """把按需披露模式下的工具装载到当前会话（参数为工具名列表，可传数组或逗号/空格分隔字符串）。
@@ -313,20 +446,11 @@ def tool_discovery_specs(agent_getter: Any) -> list[Any]:
             return json.dumps({"error": "names 不能为空；请传一个或多个工具名。"}, ensure_ascii=False)
         accepted = [n for n in requested if n in known]
         unknown = [n for n in requested if n not in known]
-        dynamic = getattr(agent, "_dynamic_tools", None)
-        if dynamic is None:
-            dynamic = set()
-            try:
-                setattr(agent, "_dynamic_tools", dynamic)
-            except Exception:  # noqa: BLE001
-                pass
-        dynamic.update(accepted)
-        if hasattr(agent, "_apply_tool_filter"):
-            try:
-                agent._apply_tool_filter("")
-            except Exception as exc:  # noqa: BLE001
-                return json.dumps({"error": f"装载失败：{type(exc).__name__}: {exc}"},
-                                  ensure_ascii=False)
+        try:
+            _load_dynamic_names(agent, accepted)
+        except Exception as exc:  # noqa: BLE001
+            return json.dumps({"error": f"装载失败：{type(exc).__name__}: {exc}"},
+                              ensure_ascii=False)
         reg = getattr(getattr(agent, "core", None), "registry", None)
         visible_now = (
             sorted(str(getattr(s, "name", "")) for s in reg.all())
