@@ -8,6 +8,21 @@ import { EmptyState } from "./EmptyState";
 import { Notice } from "./Notice";
 import type { McpStateMsg } from "../types/ipc";
 
+const MCP_PLACEHOLDER = `{
+  "mcpServers": {
+    "search": {
+      "command": "npx",
+      "args": ["-y", "your-mcp-server"],
+      "env": {"API_KEY": "\${MCP_API_KEY}"}
+    },
+    "remote": {
+      "type": "http",
+      "url": "https://example.com/mcp",
+      "headers": {"Authorization": "Bearer \${MCP_TOKEN}"}
+    }
+  }
+}`;
+
 const prefix=(name:string)=>"mcp__"+(name.replace(/[^A-Za-z0-9_-]/gu,"_").replace(/^_+|_+$/g,"")||"x")+"__";
 
 export function McpPage() {
@@ -102,7 +117,7 @@ export function McpPage() {
         <section className="mcp-card">
           <h3>服务器</h3>
           {servers.length === 0 && (
-            !status?<EmptyState loading text="正在读取扩展…"/>:<EmptyState text="还没有配置 MCP server。" hint="在下方「高级」里登记 servers.json 后保存并重载。" />
+            !status?<EmptyState loading text="正在读取扩展…"/>:<EmptyState text="还没有配置 MCP server。" hint="在下方「高级」里粘贴标准 mcpServers 配置，保存并重载即可使用。" />
           )}
           {servers.map(([name, info]) => (
             <div key={name} className="mcp-server">
@@ -133,17 +148,17 @@ export function McpPage() {
         </section>
       </div>
 
-      <Collapse title="高级：servers.json（保存后立即重载）">
+      <Collapse title="高级：MCP 配置（支持标准 mcpServers，保存后立即重载）">
         <section className="mcp-card mcp-config">
           <textarea value={config.text} onChange={(e) => config.edit(e.target.value)}
-                    aria-label="MCP 配置" spellCheck={false} />
+                    aria-label="MCP 配置" spellCheck={false} placeholder={MCP_PLACEHOLDER} />
           <div className="mcp-actions">
             <button type="button" disabled={config.saving} onClick={config.save}>{config.saving ? "保存中…" : "保存并重载"}</button>
             <button type="button" onClick={() => void ipc.reloadMcp()}>仅重载</button>
             {!config.saving && config.status && <span className="config-dirty" role="status">{config.status}</span>}
           </div>
           <p className="boundary-note">
-            配置不会上传。headers 里可放本地 token，但日志不会回显配置内容。
+            可直接粘贴 Claude / Cursor 等客户端的 {"{"} "mcpServers": ... {"}"} 配置，也可以继续使用 YoAi 的 servers 数组。支持 stdio 和 HTTP；配置里的 ${"{ENV_VAR}"} 会从本机环境变量读取，不会上传。
           </p>
         </section>
       </Collapse>

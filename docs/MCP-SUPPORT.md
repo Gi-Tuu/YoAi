@@ -20,13 +20,30 @@
 
 ## 配置
 
-路径：`<data_dir>/mcp/servers.json`，桌面生产通常是：
+路径：`<data_dir>/mcp/servers.json`。管理页「高级：MCP 配置」里可以直接粘贴 Claude / Cursor 等客户端通用的 `mcpServers` 配置，保存时自动转换为内部 `servers` 格式；两种格式都可以直接写入 `servers.json`：
 
-```
-<exe所在目录>/output/mcp/servers.json
+```json
+{
+  "mcpServers": {
+    "search": {
+      "command": "npx",
+      "args": ["-y", "your-mcp-server"],
+      "env": {"API_KEY": "${MCP_API_KEY}"}
+    },
+    "remote": {
+      "type": "http",
+      "url": "https://example.com/mcp",
+      "headers": {"Authorization": "Bearer ${MCP_TOKEN}"}
+    }
+  }
+}
 ```
 
-示例：
+- `command` + `args` 推断为 stdio；`url`（或 `type`: `http` / `streamable-http` / `sse`）推断为 Streamable HTTP；
+- 配置里的 `${VAR}` 从本机环境变量读取，未定义时保留原样；`disabled: true` 的条目会保留但默认停用；
+- `allowedTools` 会映射为 `allowed_tools`，空数组表示全部工具。
+
+内部格式示例：
 
 ```json
 {
@@ -44,7 +61,7 @@
 }
 ```
 
-HTTP server 示例：
+HTTP server 内部格式示例：
 
 ```json
 {

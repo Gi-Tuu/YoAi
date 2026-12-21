@@ -10,6 +10,24 @@ export interface SearchProviderInfo {
   note?: string;
 }
 
+export interface CustomSearchProvider {
+  id: string;
+  name?: string;
+  enabled?: boolean;
+  url: string;
+  method?: "GET" | "POST";
+  headers?: Record<string, string>;
+  params?: Record<string, unknown>;
+  body?: unknown;
+  results_path?: string;
+  fields?: {
+    title?: string;
+    url?: string;
+    snippet?: string;
+    published_at?: string;
+  };
+}
+
 export interface SearchConfigInfo {
   tavily_enabled: boolean;
   tavily_api_key: string;
@@ -25,12 +43,14 @@ export interface SearchConfigInfo {
   jina_api_key: string;
   jina_api_key_set?: boolean;
   language: "auto" | "zh-CN" | "en";
+  custom_providers?: CustomSearchProvider[];
   providers?: SearchProviderInfo[];
 }
 
 export type SearchConfigPatch = Partial<Pick<SearchConfigInfo,
   "tavily_enabled" | "tavily_api_key" | "searxng_url" | "serper_api_key" |
-  "brave_api_key" | "exa_api_key" | "jina_mode" | "jina_api_key" | "language">>;
+  "brave_api_key" | "exa_api_key" | "jina_mode" | "jina_api_key" | "language" |
+  "custom_providers">>;
 
 export interface SearchTestResult {
   ok: boolean;

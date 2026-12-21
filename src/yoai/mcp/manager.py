@@ -16,6 +16,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 import threading
 from dataclasses import dataclass, field
@@ -29,6 +30,91 @@ _log = logging.getLogger(__name__)
 
 # McpClient / McpHttpClient 在 _refresh_async 里按需导入：无配置 MCP server 时
 # 启动不必加载 urllib 等 HTTP 传输依赖。
+
+
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _expand_env(value: str) -> str:
+    """把配置里的 ${VAR} 替换为宿主环境变量；未定义时保留原样。"""
+    return _ENV_REF.sub(lambda m: os.environ.get(m.group(1), m.group(0)), str(value))
+
+
+def _string_map(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict):
+        return {}
+    return {str(k): _expand_env(str(v)) for k, v in value.items()}
+
+
+def _normalize_transport(raw_type: Any, url: str, command: str) -> str:
+    value = str(raw_type or "").strip().lower().replace("_", "-")
+    if value in ("streamable-http", "streamablehttp", "http", "sse"):
+        return "http"
+    if value == "stdio":
+        return "stdio"
+    # 没有显式 type 时按字段推断：标准 mcpServers 的远程项通常只写 url。
+    return "http" if url else "stdio"
+
+
+def normalize_mcp_config(raw: Any) -> dict[str, Any]:
+    """把内部 servers.json 与标准 mcpServers 配置统一成内部 servers 列表。
+
+    支持两种常见输入：
+    - {"servers": [{name, transport, command/args 或 url/headers, ...}]}
+    - {"mcpServers": {"name": {"command": "...", "args": [...]} | {"url": "...", "headers": {...}}}}
+
+    返回 {"servers": [...]}；无效条目忽略，保证导入一个分享配置不会因单条坏项失败。
+    """
+    if not isinstance(raw, dict):
+        raise ValueError("MCP 配置需为 JSON 对象")
+    servers: list[dict[str, Any]] = []
+
+    def add(name: str, item: Any) -> None:
+        if not isinstance(item, dict):
+            return
+        name = str(name or item.get("name") or "").strip()
+        if not name:
+            return
+        command = str(item.get("command") or "").strip()
+        url = str(item.get("url") or item.get("serverUrl") or "").strip()
+        transport = _normalize_transport(
+            item.get("transport") or item.get("type"), url, command)
+        args_raw = item.get("args")
+        if isinstance(args_raw, list):
+            args = [str(_expand_env(a)) for a in args_raw]
+        elif isinstance(args_raw, str) and args_raw.strip():
+            args = args_raw.split()
+        else:
+            args = []
+        enabled = bool(item.get("enabled", True)) and not bool(item.get("disabled", False))
+        allowed = item.get("allowed_tools", item.get("allowedTools", []))
+        if not isinstance(allowed, list):
+            allowed = []
+        servers.append({
+            "name": name,
+            "transport": transport,
+            "command": command,
+            "args": args,
+            "url": url,
+            "headers": _string_map(item.get("headers")),
+            "env": _string_map(item.get("env")),
+            "cwd": str(item.get("cwd") or ""),
+            "enabled": enabled,
+            "allowed_tools": [str(t) for t in allowed if str(t).strip()],
+        })
+
+    if isinstance(raw.get("mcpServers"), dict):
+        for name, item in raw["mcpServers"].items():
+            add(str(name), item)
+    servers_raw = raw.get("servers")
+    if isinstance(servers_raw, list):
+        for item in servers_raw:
+            if isinstance(item, dict):
+                add(str(item.get("name") or ""), item)
+    elif isinstance(servers_raw, dict):
+        for name, item in servers_raw.items():
+            add(str(name), item)
+    return {"servers": servers}
 
 
 @dataclass
@@ -90,15 +176,11 @@ class McpManager:
             return []
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
+            normalized = normalize_mcp_config(raw)
         except (OSError, ValueError):
             return []
-        servers = raw.get("servers") if isinstance(raw, dict) else []
-        if not isinstance(servers, list):
-            return []
         result = []
-        for item in servers:
-            if not isinstance(item, dict):
-                continue
+        for item in normalized["servers"]:
             config = McpServerConfig.from_dict(item)
             configured = (config.command if config.transport == "stdio"
                           else config.url.startswith(("http://", "https://")))

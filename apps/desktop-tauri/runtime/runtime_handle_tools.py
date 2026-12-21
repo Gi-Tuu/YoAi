@@ -221,11 +221,19 @@ class RuntimeHandleToolsMixin:
             text = str(cmd.get("text", ""))
             try:
                 parsed = json.loads(text)
-                if not isinstance(parsed, dict) or not isinstance(parsed.get("servers", []), list):
-                    raise ValueError("配置需为含 servers 数组的对象")
+                if not isinstance(parsed, dict) or not (
+                        {"servers", "mcpServers"} & set(parsed)):
+                    raise ValueError("配置需包含 servers 数组或标准 mcpServers 对象")
+                from yoai.mcp.manager import normalize_mcp_config
+                normalized = normalize_mcp_config(parsed)
                 path = self.mcp_manager.path
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text, encoding="utf-8")
+                # 内部 servers 格式原样保留（不破坏用户排版）；标准 mcpServers 写成规范格式。
+                if "servers" in parsed and not isinstance(parsed.get("mcpServers"), dict):
+                    content = text
+                else:
+                    content = json.dumps(normalized, ensure_ascii=False, indent=2) + "\n"
+                path.write_text(content, encoding="utf-8")
                 self.mcp_manager.refresh()
                 await self.send(mcp_ack(message="MCP 配置已保存并重载"))
                 await self.send(mcp_state(status=self.mcp_manager.status()))

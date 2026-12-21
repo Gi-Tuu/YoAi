@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ipc } from "../lib/ipc";
-import type { SearchConfigInfo, SearchTestResult } from "../types/ipc";
+import type { CustomSearchProvider, SearchConfigInfo, SearchTestResult } from "../types/ipc";
 import "./SearchSettings.css";
 
 type Draft = {
@@ -13,7 +13,27 @@ type Draft = {
   jina_mode: "off" | "fallback" | "always";
   jina_api_key: string;
   language: "auto" | "zh-CN" | "en";
+  custom_providers_text: string;
 };
+
+const CUSTOM_PLACEHOLDER = `[
+  {
+    "id": "my_search",
+    "name": "我的搜索",
+    "url": "https://api.example.com/search",
+    "method": "POST",
+    "headers": {"Authorization": "Bearer \${SEARCH_API_KEY}"},
+    "body": {"query": "{query}", "count": "{size}"},
+    "results_path": "data.results",
+    "fields": {"title": "title", "url": "url", "snippet": "snippet"}
+  }
+]`;
+
+function parseCustomProviders(text: string): CustomSearchProvider[] {
+  const parsed: unknown = JSON.parse(text.trim() || "[]");
+  if (!Array.isArray(parsed)) throw new Error("需要是 JSON 数组");
+  return parsed as CustomSearchProvider[];
+}
 
 function draftFrom(cfg: SearchConfigInfo): Draft {
   return {
@@ -26,6 +46,7 @@ function draftFrom(cfg: SearchConfigInfo): Draft {
     jina_mode: cfg.jina_mode ?? "off",
     jina_api_key: cfg.jina_api_key ?? "",
     language: cfg.language ?? "auto",
+    custom_providers_text: JSON.stringify(cfg.custom_providers ?? [], null, 2),
   };
 }
 
@@ -61,11 +82,24 @@ export function SearchSettings({ tauri = true }: { tauri?: boolean }) {
     setDraft((prev) => (prev ? { ...prev, [key]: value } : prev));
   };
 
+  const buildPatch = () => {
+    if (!draft) return null;
+    try {
+      const { custom_providers_text, ...rest } = draft;
+      return { ...rest, custom_providers: parseCustomProviders(custom_providers_text) };
+    } catch (e) {
+      setNotice(`自定义搜索源 JSON 解析失败：${e instanceof Error ? e.message : String(e)}`);
+      return null;
+    }
+  };
+
   const save = () => {
     if (!draft || busy) return;
+    const patch = buildPatch();
+    if (!patch) return;
     setBusy("save");
     setNotice("");
-    void ipc.setSearchConfig(draft).catch((e) => {
+    void ipc.setSearchConfig(patch).catch((e) => {
       setNotice(String(e));
       setBusy("");
     });
@@ -73,10 +107,12 @@ export function SearchSettings({ tauri = true }: { tauri?: boolean }) {
 
   const runTest = () => {
     if (!draft || busy) return;
+    const patch = buildPatch();
+    if (!patch) return;
     setBusy("test");
     setNotice("");
     setTest(null);
-    void ipc.testSearchConfig(draft, query.trim() || undefined).catch((e) => {
+    void ipc.testSearchConfig(patch, query.trim() || undefined).catch((e) => {
       setNotice(String(e));
       setBusy("");
     });
@@ -157,7 +193,18 @@ export function SearchSettings({ tauri = true }: { tauri?: boolean }) {
               <input value={draft.jina_api_key} onChange={(e) => update("jina_api_key", e.target.value)}
                      placeholder={cfg?.jina_api_key_set ? "已保存，保持脱敏值不变" : "不填也能用限速模式"} />
             </label>
+            <label className="search-field search-field-wide">
+              <span>自定义搜索源 <em>JSON 数组 · 任意 REST 搜索 API 接入即用</em></span>
+              <textarea value={draft.custom_providers_text}
+                        onChange={(e) => update("custom_providers_text", e.target.value)}
+                        aria-label="自定义搜索源" spellCheck={false}
+                        placeholder={CUSTOM_PLACEHOLDER} />
+            </label>
           </div>
+
+          <p className="search-settings-warn">
+            自定义源支持 GET / POST，请求字段可用 {"{query}"}、{"{size}"}、{"{language}"} 占位符；headers 中可用 ${"{ENV_VAR}"} 引用环境变量。results_path 指向结果数组，fields 指定标题、链接、摘要和日期字段路径。
+          </p>
 
           <p className="search-settings-warn">
             Jina Reader 会把要抓取的公开 https 链接发送给第三方；内网与 localhost 地址始终会被拦截。免 Key 限速 20 RPM，填免费 Key 可到 500 RPM。

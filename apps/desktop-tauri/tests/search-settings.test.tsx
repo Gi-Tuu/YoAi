@@ -74,6 +74,36 @@ describe("SearchSettings", () => {
     expect(screen.getByText("搜索配置已保存并生效")).toBeTruthy();
   });
 
+  it("解析自定义搜索源 JSON，非法 JSON 不提交", async () => {
+    render(<SearchSettings />);
+    await feed({ v: 1, type: "search.config", config });
+    const custom = screen.getByLabelText("自定义搜索源");
+    fireEvent.change(custom, {
+      target: { value: JSON.stringify([{
+        id: "my_search", url: "https://search.example/api", method: "POST",
+        body: { query: "{query}", count: "{size}" }, results_path: "data.items",
+      }]) },
+    });
+    fireEvent.click(screen.getByText("保存并生效"));
+    expect(ipc.setSearchConfig).toHaveBeenCalledWith(expect.objectContaining({
+      custom_providers: [expect.objectContaining({
+        id: "my_search", url: "https://search.example/api",
+      })],
+    }));
+    await feed({
+      v: 1, type: "search.config_ack", message: "搜索配置已保存并生效",
+      config: { ...config, custom_providers: [{
+        id: "my_search", url: "https://search.example/api", method: "POST",
+        body: { query: "{query}", count: "{size}" }, results_path: "data.items",
+      }] },
+    });
+    vi.mocked(ipc.setSearchConfig).mockClear();
+    fireEvent.change(custom, { target: { value: "{bad json" } });
+    fireEvent.click(screen.getByText("保存并生效"));
+    expect(ipc.setSearchConfig).not.toHaveBeenCalled();
+    expect(screen.getByText(/JSON 解析失败/)).toBeTruthy();
+  });
+
   it("测试草稿并在结束后展示摘要与失败来源", async () => {
     vi.spyOn(ipc, "getSearchConfig").mockResolvedValue();
     render(<SearchSettings />);

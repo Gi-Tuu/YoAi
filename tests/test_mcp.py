@@ -59,6 +59,49 @@ def test_mcp_manager_registers_tool_spec(tmp_path):
         manager.close()
 
 
+def test_mcp_normalize_standard_mcp_servers_config(monkeypatch):
+    from yoai.mcp import normalize_mcp_config
+
+    monkeypatch.setenv("MCP_TEST_TOKEN", "secret-value")
+    raw = {"mcpServers": {
+        "fs": {
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
+            "env": {"TOKEN": "${MCP_TEST_TOKEN}"},
+        },
+        "remote": {
+            "type": "streamable-http",
+            "url": "https://example.com/mcp",
+            "headers": {"Authorization": "Bearer ${MCP_TEST_TOKEN}"},
+        },
+        "legacy": {"type": "sse", "url": "https://example.com/sse"},
+        "off": {"command": "echo", "disabled": True},
+    }}
+    out = normalize_mcp_config(raw)
+    servers = {s["name"]: s for s in out["servers"]}
+    assert servers["fs"]["transport"] == "stdio"
+    assert servers["fs"]["args"][0] == "-y"
+    assert servers["fs"]["env"]["TOKEN"] == "secret-value"
+    assert servers["remote"]["transport"] == "http"
+    assert servers["remote"]["headers"]["Authorization"] == "Bearer secret-value"
+    assert servers["legacy"]["transport"] == "http"
+    assert servers["off"]["enabled"] is False
+
+
+def test_mcp_manager_loads_standard_mcp_servers_file(tmp_path):
+    config = tmp_path / "mcp" / "servers.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"mcpServers": {"fake": {
+        "command": sys.executable, "args": [str(FIXTURE)],
+    }}}, ensure_ascii=False), encoding="utf-8")
+    manager = McpManager(tmp_path, timeout=10)
+    try:
+        specs = manager.tool_specs()
+        assert [s.name for s in specs] == ["mcp__fake__echo"]
+    finally:
+        manager.close()
+
+
 def test_mcp_version_is_standard():
     assert MCP_VERSION == "2025-06-18"
 

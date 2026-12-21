@@ -63,8 +63,8 @@
 
 .search-field input,
 .search-field select,
+.search-field textarea,
 .search-settings-test input {
-  height: 34px;
   padding: 0 10px;
   border-radius: 9px;
   border: 1px solid var(--rule);
@@ -74,8 +74,23 @@
   outline: none;
 }
 
+.search-field input,
+.search-field select,
+.search-settings-test input {
+  height: 34px;
+}
+
+.search-field textarea {
+  min-height: 150px;
+  padding: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  line-height: 1.55;
+  resize: vertical;
+}
+
 .search-field input:focus,
 .search-field select:focus,
+.search-field textarea:focus,
 .search-settings-test input:focus {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--rule));
 }

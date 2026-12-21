@@ -52,6 +52,7 @@ _DEFAULTS: dict[str, Any] = {
     "brave_api_key": "",
     "exa_api_key": "",
     "querit_api_key": "",
+    "custom_providers": [],
     "jina_mode": "off",          # off | fallback | always
     "jina_api_key": "",
     "language": "auto",          # auto | zh-CN | en
@@ -60,6 +61,110 @@ _DEFAULTS: dict[str, Any] = {
 _KEY_FIELDS = ("tavily_api_key", "serper_api_key", "brave_api_key",
                "exa_api_key", "querit_api_key", "jina_api_key")
 _URL_FIELDS = ("searxng_url",)
+_SENSITIVE_HEADER = re.compile(r"(auth|token|key|secret|cookie|password)", re.I)
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _mask_header_value(value: str) -> str:
+    text = str(value or "")
+    if not text or "${" in text:
+        return text
+    return mask_key(text)
+
+
+def _mask_custom_provider(provider: dict[str, Any]) -> dict[str, Any]:
+    out = dict(provider)
+    headers = provider.get("headers") if isinstance(provider.get("headers"), dict) else {}
+    out["headers"] = {
+        str(k): (_mask_header_value(str(v)) if _SENSITIVE_HEADER.search(str(k)) else str(v))
+        for k, v in headers.items()
+    }
+    return out
+
+
+def _normalize_custom_providers(raw: Any, *, strict: bool = False,
+                                existing: list[dict[str, Any]] | None = None
+                                ) -> list[dict[str, Any]]:
+    """校验并归一化通用 REST 搜索源；支持占位符 {query}/{size}/{language}。"""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        if strict:
+            raise ValueError("custom_providers 需要是数组")
+        return []
+    existing_by_id = {
+        str(item.get("id")): item for item in (existing or []) if isinstance(item, dict)
+    }
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(raw):
+        if not isinstance(item, dict):
+            if strict:
+                raise ValueError(f"custom_providers[{idx}] 需要是对象")
+            continue
+        raw_id = str(item.get("id") or "").strip().lower()
+        pid = re.sub(r"[^a-z0-9_-]+", "_", raw_id).strip("_")
+        if not pid:
+            if strict:
+                raise ValueError(f"custom_providers[{idx}] 缺少 id（仅限字母、数字、_、-）")
+            pid = f"provider_{idx + 1}"
+        while pid in seen:
+            pid = f"{pid}_{idx + 1}"
+        seen.add(pid)
+        url = str(item.get("url") or "").strip()
+        if strict and (not url or not re.match(r"^https?://[^\s/]+", url, re.I)):
+            raise ValueError(f"自定义搜索源 {pid} 的 url 需要是 http(s) 地址")
+        if url and not re.match(r"^https?://[^\s/]+", url, re.I):
+            if strict:
+                raise ValueError(f"自定义搜索源 {pid} 的 url 需要是 http(s) 地址")
+            continue
+        method = str(item.get("method") or "POST").strip().upper()
+        if method not in ("GET", "POST"):
+            if strict:
+                raise ValueError(f"自定义搜索源 {pid} 的 method 只支持 GET / POST")
+            method = "POST"
+        headers_raw = item.get("headers") or {}
+        if not isinstance(headers_raw, dict):
+            if strict:
+                raise ValueError(f"自定义搜索源 {pid} 的 headers 需要是对象")
+            headers_raw = {}
+        old_headers = {}
+        old = existing_by_id.get(pid)
+        if isinstance(old, dict) and isinstance(old.get("headers"), dict):
+            old_headers = {str(k): str(v) for k, v in old["headers"].items()}
+        headers: dict[str, str] = {}
+        for hk, hv in headers_raw.items():
+            hk_text, hv_text = str(hk), str(hv)
+            if hv_text and "*" in hv_text and _SENSITIVE_HEADER.search(hk_text):
+                if hv_text == mask_key(old_headers.get(hk_text, "")):
+                    headers[hk_text] = old_headers[hk_text]
+                    continue
+            headers[hk_text] = hv_text
+        params = item.get("params") or {}
+        if not isinstance(params, dict):
+            if strict:
+                raise ValueError(f"自定义搜索源 {pid} 的 params 需要是对象")
+            params = {}
+        fields_raw = item.get("fields") or {}
+        if not isinstance(fields_raw, dict):
+            if strict:
+                raise ValueError(f"自定义搜索源 {pid} 的 fields 需要是对象")
+            fields_raw = {}
+        fields = {str(k): str(v) for k, v in fields_raw.items() if str(v).strip()}
+        entry: dict[str, Any] = {
+            "id": pid,
+            "name": str(item.get("name") or pid).strip() or pid,
+            "enabled": bool(item.get("enabled", True)),
+            "url": url,
+            "method": method,
+            "headers": headers,
+            "params": params,
+            "body": item.get("body") if "body" in item else {},
+            "results_path": str(item.get("results_path") or "results").strip() or "results",
+            "fields": fields,
+        }
+        out.append(entry)
+    return out
 
 
 def default_data_dir() -> Path:
@@ -129,6 +234,8 @@ class SearchConfig:
         if mode not in ("off", "fallback", "always"):
             mode = "off"
         cfg["jina_mode"] = mode
+        cfg["custom_providers"] = _normalize_custom_providers(
+            raw.get("custom_providers"), strict=False, existing=cfg.get("custom_providers"))
         return cfg
 
     def load(self) -> dict[str, Any]:
@@ -158,6 +265,10 @@ class SearchConfig:
             if mode not in ("off", "fallback", "always"):
                 raise ValueError("jina_mode 只能是 off / fallback / always")
             current["jina_mode"] = mode
+        if "custom_providers" in raw_patch:
+            current["custom_providers"] = _normalize_custom_providers(
+                raw_patch.get("custom_providers"), strict=True,
+                existing=current.get("custom_providers"))
         return self._normalized(current)
 
     def save(self, patch: dict[str, Any]) -> dict[str, Any]:
@@ -184,10 +295,21 @@ class SearchConfig:
             real = cfg.get(key, "")
             out[key] = mask_key(real)
             out[f"{key}_set"] = bool(real)
+        out["custom_providers"] = [
+            _mask_custom_provider(item) for item in cfg.get("custom_providers") or []
+        ]
         providers: list[dict[str, Any]] = []
+        for item in cfg.get("custom_providers") or []:
+            if not item.get("enabled", True):
+                continue
+            providers.append({
+                "id": f"custom:{item['id']}", "label": f"{item.get('name') or item['id']}（自定义）",
+                "configured": True, "priority": len(providers) + 1,
+                "note": "通用 REST 搜索源",
+            })
         if cfg["searxng_url"]:
             providers.append({"id": "searxng", "label": "SearXNG（自建）",
-                              "configured": True, "priority": 1})
+                              "configured": True, "priority": len(providers) + 1})
         for pid, label, field in (
             ("serper", "Serper.dev", "serper_api_key"),
             ("brave", "Brave Search", "brave_api_key"),
@@ -216,8 +338,9 @@ _CONFIG_LOCK = threading.RLock()
 
 # ---- 通用 HTTP ------------------------------------------------------------
 
-def _http_json(url: str, *, method: str = "GET", headers: dict[str, str] | None = None,
-               payload: dict[str, Any] | None = None, timeout: float = 12.0) -> dict[str, Any]:
+def _http_json_value(url: str, *, method: str = "GET", headers: dict[str, str] | None = None,
+                     payload: Any = None, timeout: float = 12.0) -> Any:
+    """发 HTTP 请求并解析 JSON，允许对象或数组作为顶层结果。"""
     hdrs = {"User-Agent": _UA, "Accept": "application/json"}
     if headers:
         hdrs.update(headers)
@@ -242,9 +365,153 @@ def _http_json(url: str, *, method: str = "GET", headers: dict[str, str] | None 
         parsed = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"返回非 JSON：{raw[:120]}") from exc
+    return parsed
+
+
+def _http_json(url: str, *, method: str = "GET", headers: dict[str, str] | None = None,
+               payload: Any = None, timeout: float = 12.0) -> dict[str, Any]:
+    parsed = _http_json_value(url, method=method, headers=headers,
+                              payload=payload, timeout=timeout)
     if not isinstance(parsed, dict):
         raise RuntimeError("返回 JSON 不是对象")
     return parsed
+
+
+def _expand_env_refs(value: str) -> str:
+    return _ENV_REF.sub(lambda m: os.environ.get(m.group(1), m.group(0)), str(value))
+
+
+def _render_search_template(value: Any, mapping: dict[str, Any]) -> Any:
+    """递归替换 {query}/{size}/{language}；不把用户输入当 Python 格式串执行。"""
+    if isinstance(value, str):
+        # 整个字段就是占位符时保留原类型（例如 size 仍是数字）。
+        for key, replacement in mapping.items():
+            if value == "{" + key + "}":
+                return replacement
+        out = value
+        for key, replacement in mapping.items():
+            out = out.replace("{" + key + "}", str(replacement))
+        return out
+    if isinstance(value, list):
+        return [_render_search_template(v, mapping) for v in value]
+    if isinstance(value, dict):
+        return {
+            _render_search_template(k, mapping) if isinstance(k, str) else k:
+                _render_search_template(v, mapping)
+            for k, v in value.items()
+        }
+    return value
+
+
+_MISSING = object()
+
+
+def _lookup_json_path(data: Any, path: str) -> Any:
+    """按 data.items.0.title 或 data[0].title 取值；缺失返回 _MISSING。"""
+    text = str(path or "").strip()
+    if text in ("", "$"):
+        return data
+    if text.startswith("$."):
+        text = text[2:]
+    elif text.startswith("$"):
+        text = text[1:]
+    tokens = [p for p in re.split(r"[.\[\]]+", text) if p]
+    cur = data
+    for token in tokens:
+        if isinstance(cur, dict) and token in cur:
+            cur = cur[token]
+        elif isinstance(cur, list) and token.isdigit() and int(token) < len(cur):
+            cur = cur[int(token)]
+        else:
+            return _MISSING
+    return cur
+
+
+def _value_text(value: Any) -> str:
+    if value is _MISSING or value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, (int, float, bool)):
+        return str(value)
+    if isinstance(value, list):
+        return " ".join(_value_text(v) for v in value if _value_text(v))
+    return ""
+
+
+def _provider_custom(pid: str, query: str, size: int, cfg: dict[str, Any],
+                     timeout: float) -> list[dict[str, Any]]:
+    entry = next((p for p in cfg.get("custom_providers") or []
+                  if isinstance(p, dict) and p.get("id") == pid), None)
+    if not entry:
+        raise RuntimeError(f"自定义搜索源 {pid} 不存在")
+    if not entry.get("enabled", True):
+        raise RuntimeError(f"自定义搜索源 {pid} 已停用")
+    lang = str(cfg.get("language") or "auto")
+    if lang == "auto":
+        lang = "zh-CN" if _looks_chinese(query) else "en"
+    mapping = {"query": query, "size": size, "language": lang}
+    url_mapping = {"query": urllib.parse.quote_plus(query), "size": size,
+                   "language": urllib.parse.quote_plus(lang)}
+    url = str(_render_search_template(entry.get("url") or "", url_mapping)).strip()
+    if not re.match(r"^https?://", url, re.I):
+        raise RuntimeError(f"自定义搜索源 {pid} 的 url 无效")
+    method = str(entry.get("method") or "POST").upper()
+    headers = {
+        str(k): _expand_env_refs(str(_render_search_template(v, mapping)))
+        for k, v in (entry.get("headers") or {}).items()
+    }
+    params = _render_search_template(entry.get("params") or {}, mapping)
+    if not isinstance(params, dict):
+        raise RuntimeError(f"自定义搜索源 {pid} 的 params 需要是对象")
+    if params:
+        if any("?" in str(k) for k in params):
+            raise RuntimeError(f"自定义搜索源 {pid} 的 params 键名不能包含 ?")
+        query_string = urllib.parse.urlencode(params, doseq=True)
+        url += ("&" if "?" in url else "?") + query_string
+    if method == "GET":
+        data = _http_json_value(url, method="GET", headers=headers, timeout=timeout)
+    else:
+        body = _render_search_template(entry.get("body") or {}, mapping)
+        data = _http_json_value(url, method="POST", headers=headers,
+                                payload=body, timeout=timeout)
+    results_path = str(entry.get("results_path") or "results")
+    raw = _lookup_json_path(data, results_path)
+    if raw is _MISSING:
+        raise RuntimeError(f"自定义搜索源 {pid} 的结果路径未找到：{results_path}")
+    if isinstance(raw, dict):
+        raise RuntimeError(f"自定义搜索源 {pid} 的结果路径未指向数组：{results_path}")
+    if not isinstance(raw, list):
+        raise RuntimeError(f"自定义搜索源 {pid} 的结果路径未指向数组：{results_path}")
+
+    fields = entry.get("fields") if isinstance(entry.get("fields"), dict) else {}
+
+    def pick(item: dict[str, Any], role: str, aliases: tuple[str, ...]) -> str:
+        configured = str(fields.get(role) or "").strip()
+        paths = (configured,) if configured else aliases
+        for path in paths:
+            value = _lookup_json_path(item, path)
+            text = _value_text(value)
+            if text:
+                return text
+        return ""
+
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        title = pick(item, "title", ("title", "name"))
+        page_url = pick(item, "url", ("url", "link", "href"))
+        if not page_url:
+            continue
+        out.append({
+            "title": title,
+            "url": page_url,
+            "snippet": pick(item, "snippet", ("snippet", "content", "description", "summary"))[:1200],
+            "published_at": pick(item, "published_at",
+                                 ("published_at", "publishedAt", "date", "datePublished", "page_age")),
+        })
+    return out
 
 
 def _language_hints(query: str, configured: str) -> tuple[str, str]:
@@ -451,6 +718,9 @@ _PROVIDERS: dict[str, Callable[[str, int, dict[str, Any], float], list[dict[str,
 
 def _selected_providers(cfg: dict[str, Any]) -> list[str]:
     selected: list[str] = []
+    for item in cfg.get("custom_providers") or []:
+        if isinstance(item, dict) and item.get("enabled", True) and item.get("id"):
+            selected.append(f"custom:{item['id']}")
     if cfg.get("searxng_url"):
         selected.append("searxng")
     if cfg.get("serper_api_key"):
@@ -668,10 +938,18 @@ def _merge_results(provider_results: list[tuple[str, list[dict[str, Any]]]],
 
 # ---- 搜索入口 -------------------------------------------------------------
 
+def _provider_callable(provider: str, cfg: dict[str, Any]
+                       ) -> Callable[[str, int, dict[str, Any], float], list[dict[str, Any]]] | None:
+    if provider.startswith("custom:"):
+        pid = provider.split(":", 1)[1]
+        return lambda q, s, c, t: _provider_custom(pid, q, s, c, t)
+    return _PROVIDERS.get(provider)
+
+
 def _run_provider(provider: str, query: str, size: int, cfg: dict[str, Any],
                   timeout: float, runner: Callable[..., list[dict[str, Any]]] | None = None
                   ) -> tuple[str, list[dict[str, Any]] | None, str]:
-    fn = runner or _PROVIDERS.get(provider)
+    fn = runner or _provider_callable(provider, cfg)
     if fn is None:
         return provider, None, "未知 provider"
     try:
@@ -730,7 +1008,7 @@ def run_search(query: str, size: int = 5, *, data_dir: Path | str | None = None,
             if fn is None:
                 return provider, None, "测试环境未提供该来源"
         else:
-            fn = _PROVIDERS.get(provider)
+            fn = _provider_callable(provider, cfg)
         return _run_provider(provider, qtext, size, cfg, timeout, fn)
 
     def collect_round(qtext: str) -> dict[str, Any]:

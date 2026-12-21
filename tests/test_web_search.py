@@ -150,6 +150,94 @@ def test_querit_error_code_raises(monkeypatch):
         ws._provider_querit("q", 1, {"querit_api_key": "k"}, 1.0)
 
 
+def test_custom_search_provider_config_masks_headers_and_roundtrips(tmp_path, monkeypatch):
+    monkeypatch.setenv("MY_SEARCH_ENV_TOKEN", "env-token-456")
+    captured = {}
+
+    def fake_http(url, **kwargs):
+        captured["url"] = url
+        captured.update(kwargs)
+        return {"payload": {"hits": [{
+            "name": "Python 官方文档",
+            "link": "https://docs.python.org/3/",
+            "summary": "Python 官方文档与教程",
+            "date": "2026-12-01",
+        }]}}
+
+    monkeypatch.setattr(ws, "_http_json_value", fake_http)
+    cfg = ws.SearchConfig(tmp_path)
+    saved = cfg.save({"tavily_enabled": False, "custom_providers": [{
+        "id": "My_Search",
+        "name": "我的搜索",
+        "url": "https://search.example/api",
+        "method": "POST",
+        "headers": {
+            "Authorization": "Bearer direct-secret-token-123",
+            "X-Trace": "${MY_SEARCH_ENV_TOKEN}",
+        },
+        "params": {"lang": "{language}"},
+        "body": {"q": "{query}", "n": "{size}", "items": [{"q": "{query}"}]},
+        "results_path": "payload.hits",
+        "fields": {"title": "name", "url": "link",
+                   "snippet": "summary", "published_at": "date"},
+    }]})
+    entry = saved["custom_providers"][0]
+    assert entry["id"] == "my_search"
+
+    view = cfg.view()
+    dumped = json.dumps(view, ensure_ascii=False)
+    assert "direct-secret-token-123" not in dumped
+    assert "env-token-456" not in dumped
+    assert "*" in view["custom_providers"][0]["headers"]["Authorization"]
+    assert view["custom_providers"][0]["headers"]["X-Trace"] == "${MY_SEARCH_ENV_TOKEN}"
+    assert view["providers"][0]["id"] == "custom:my_search"
+
+    # 前端回传脱敏 headers 时应保留原 token。
+    cfg.save({"custom_providers": view["custom_providers"]})
+    assert cfg.load()["custom_providers"][0]["headers"]["Authorization"] == \
+        "Bearer direct-secret-token-123"
+
+    result = ws.run_search("Python 官方文档", 3, data_dir=tmp_path)
+    assert result["ok"] is True
+    assert result["providers"]["succeeded"] == ["custom:my_search"]
+    assert result["results"][0]["url"] == "https://docs.python.org/3/"
+    assert captured["method"] == "POST"
+    assert "lang=zh-CN" in captured["url"]
+    assert captured["headers"]["Authorization"] == "Bearer direct-secret-token-123"
+    assert captured["headers"]["X-Trace"] == "env-token-456"
+    assert captured["payload"] == {
+        "q": "Python 官方文档", "n": 3, "items": [{"q": "Python 官方文档"}]}
+
+    with pytest.raises(ValueError):
+        cfg.save({"custom_providers": [{"id": "bad", "url": "ftp://wrong"}]})
+
+
+def test_custom_search_provider_get_and_top_level_array(monkeypatch):
+    seen = {}
+
+    def fake_http(url, **kwargs):
+        seen["url"] = url
+        seen.update(kwargs)
+        return [{"title": "示例结果", "url": "https://example.com/a",
+                 "snippet": "示例摘要", "published_at": "2026-12-20"}]
+
+    monkeypatch.setattr(ws, "_http_json_value", fake_http)
+    cfg = {"custom_providers": [{
+        "id": "get_list", "url": "https://search.example/query?q={query}",
+        "method": "GET", "headers": {}, "params": {"count": "{size}"},
+        "results_path": "$", "fields": {"title": "title", "url": "url",
+                                        "snippet": "snippet", "published_at": "published_at"},
+    }]}
+    items = ws._provider_custom("get_list", "中文 搜索", 2, cfg, 5.0)
+    assert seen["method"] == "GET"
+    assert "q=%E4%B8%AD%E6%96%87+%E6%90%9C%E7%B4%A2" in seen["url"]
+    assert "count=2" in seen["url"]
+    assert items == [{
+        "title": "示例结果", "url": "https://example.com/a",
+        "snippet": "示例摘要", "published_at": "2026-12-20",
+    }]
+
+
 def test_merge_dedupes_urls_and_caps_domains():
     results = [
         ("tavily", [

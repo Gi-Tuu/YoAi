@@ -8,9 +8,11 @@ _LAZY_EXPORTS = {
     "McpHttpClient": ("yoai.mcp.http_client", "McpHttpClient"),
     "McpManager": ("yoai.mcp.manager", "McpManager"),
     "McpServerConfig": ("yoai.mcp.manager", "McpServerConfig"),
+    "normalize_mcp_config": ("yoai.mcp.manager", "normalize_mcp_config"),
 }
 
-__all__ = ["McpClient", "McpHttpClient", "MCP_VERSION", "McpManager", "McpServerConfig"]
+__all__ = ["McpClient", "McpHttpClient", "MCP_VERSION", "McpManager", "McpServerConfig",
+           "normalize_mcp_config"]
 
 
 def __getattr__(name: str):

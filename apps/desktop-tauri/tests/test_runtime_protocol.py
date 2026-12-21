@@ -434,6 +434,24 @@ async def test_runtime_search_config_roundtrip_and_test(monkeypatch, tmp_path):
     assert "serper-secret-123" not in str(ack)
 
     rt.send.reset_mock()
+    await yr.Runtime._handle_search_config(rt, "search.config_set", {
+        "patch": {"custom_providers": [{
+            "id": "my_search", "name": "我的搜索",
+            "url": "https://search.example/api", "method": "POST",
+            "headers": {"Authorization": "Bearer custom-secret-456"},
+            "body": {"query": "{query}", "count": "{size}"},
+            "results_path": "data.items",
+        }]},
+    })
+    saved = ws.SearchConfig(tmp_path).load()
+    assert saved["custom_providers"][0]["id"] == "my_search"
+    ack = rt.send.await_args.args[0]
+    assert ack["config"]["custom_providers"][0]["headers"]["Authorization"] != \
+        "Bearer custom-secret-456"
+    assert "custom-secret-456" not in str(ack)
+    assert ack["config"]["providers"][0]["id"] == "custom:my_search"
+
+    rt.send.reset_mock()
     monkeypatch.setattr(ws, "run_search", lambda *a, **k: {
         "ok": True, "query": "Python", "queries_tried": ["Python"], "count": 2,
         "providers": {"succeeded": ["tavily"], "failed": []}, "results": [],
@@ -444,3 +462,28 @@ async def test_runtime_search_config_roundtrip_and_test(monkeypatch, tmp_path):
     ack = rt.send.await_args.args[0]
     assert ack["type"] == "search.config_ack" and ack["test"]["ok"] is True
     assert "tavily" in ack["message"]
+
+
+@pytest.mark.asyncio
+async def test_runtime_mcp_config_accepts_standard_mcp_servers(tmp_path):
+    """MCP 设置 IPC：粘贴标准 mcpServers 后规范化为内部 servers 格式并重载。"""
+    from unittest.mock import AsyncMock
+    import yoai_runtime as yr
+    from yoai.mcp import McpManager
+
+    manager = McpManager(tmp_path, timeout=2)
+    manager.refresh = lambda: []           # 只验证配置解析与落盘，不拉起真实 server
+    rt = SimpleNamespace(mcp_manager=manager, send=AsyncMock())
+    standard = {"mcpServers": {"search": {
+        "type": "http", "url": "https://example.com/mcp",
+        "headers": {"Authorization": "Bearer token"},
+    }, "local": {"command": "npx", "args": ["-y", "demo"]}}}
+    await yr.Runtime._handle_tools_commands(
+        rt, {"type": "mcp.config_set", "text": json.dumps(standard)}, "mcp.config_set", "", "")
+    saved = json.loads(manager.path.read_text(encoding="utf-8"))
+    by_name = {s["name"]: s for s in saved["servers"]}
+    assert by_name["search"]["transport"] == "http"
+    assert by_name["search"]["url"] == "https://example.com/mcp"
+    assert by_name["local"]["transport"] == "stdio"
+    assert by_name["local"]["command"] == "npx"
+    assert rt.send.await_args_list[0].args[0]["type"] == "mcp.ack"
