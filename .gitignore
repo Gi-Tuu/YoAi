@@ -54,3 +54,6 @@ Desktop.ini
 # src/、tests/、bench/（脚本）、docs/、examples/、tools/、
 # build_exe.py、pyproject.toml、yoai.spec、README.md、
 # LICENSE、CLA.md、CONTRIBUTING.md
+
+# 电脑操作运行时产物（截图、审计日志等本地数据，不入库）
+computer/
