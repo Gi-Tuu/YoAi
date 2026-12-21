@@ -41,13 +41,11 @@ IS_WINDOWS = os.name == "nt"
 
 #: 全部工具名（权限/证据/文档共用一份名单）。
 COMPUTER_TOOL_NAMES = frozenset({
-    "screen_info", "screen_capture", "window_list", "desktop_tree",
+    "computer_inspect",
     "mouse_action", "key_action", "window_action", "computer_batch",
 })
 #: 其中纯只读（感知类）的：可进只读档与智能档自动放行。
-COMPUTER_READONLY_TOOL_NAMES = frozenset({
-    "screen_info", "screen_capture", "window_list", "desktop_tree",
-})
+COMPUTER_READONLY_TOOL_NAMES = frozenset({"computer_inspect"})
 #: 执行类：永不自动放行（写/动用户电脑）。
 COMPUTER_ACTION_TOOL_NAMES = COMPUTER_TOOL_NAMES - COMPUTER_READONLY_TOOL_NAMES
 
@@ -536,7 +534,7 @@ def _resolve_point(x: float, y: float, coord: str) -> tuple[int, int]:
     if mode in ("norm", "normalized"):
         cap = _STATE.get("last_capture")
         if not isinstance(cap, dict):
-            raise ValueError("尚无截图基准：请先调用 screen_capture，或改用 coord='screen' 传屏幕像素坐标")
+            raise ValueError("尚无截图基准：请先调用 computer_inspect(action='capture')，或改用 coord='screen' 传屏幕像素坐标")
         captured_at = cap.get("captured_at")
         if isinstance(captured_at, (int, float)) and captured_at > 0:
             age = time.time() - float(captured_at)
@@ -544,7 +542,7 @@ def _resolve_point(x: float, y: float, coord: str) -> tuple[int, int]:
             if age > limit:
                 raise ValueError(
                     f"最近一次截图已过去 {int(age)} 秒（超过 {int(limit)} 秒时效），界面可能已经变化："
-                    "请先重新调用 screen_capture 获取新截图，再按新基准报归一化坐标")
+                    "请先重新调用 computer_inspect(action='capture') 获取新截图，再按新基准报归一化坐标")
         return normalize_point(x, y, cap)
     raise ValueError(f"未知 coord 模式：{coord!r}（可用 'norm' 或 'screen'）")
 
@@ -573,7 +571,7 @@ def screen_info() -> str:
             "monitors": monitors,
             "foreground_window": _foreground_info(),
             "cursor": {"x": int(pt.x), "y": int(pt.y)},
-            "monitor_param": "screen_capture 的 monitor：0=主屏，1..N=monitors 里的 index，-1=所有屏拼成的虚拟屏",
+            "monitor_param": "computer_inspect(action='capture') 的 monitor：0=主屏，1..N=monitors 里的 index，-1=所有屏拼成的虚拟屏",
         })
     except Exception as exc:  # noqa: BLE001
         return _err(f"{type(exc).__name__}: {exc}")
@@ -721,7 +719,7 @@ def screen_capture(monitor: int = 0, scale: float = 0.5, grid: bool = True) -> s
             "ok": True,
             **meta,
             "coord_space": "mouse_action 默认 coord='norm' 用 0-1000 归一化坐标，相对本张截图",
-            "hint": "当前网关若不能看图：可把本路径交给支持视觉的模型/工具描述画面；窗口与元素信息用 window_list。",
+            "hint": "当前网关若不能看图：可把本路径交给支持视觉的模型/工具描述画面；窗口与元素信息用 computer_inspect(action='windows')。",
         })
     except Exception as exc:  # noqa: BLE001
         return _err(f"{type(exc).__name__}: {exc}")
@@ -740,7 +738,7 @@ def desktop_tree(max_elements: int = 60) -> str:
         return _json({
             "ok": False, "available": False,
             "reason": "未安装可选依赖 uiautomation（pip install uiautomation 后可用 UI 自动化元素树）",
-            "fallback": "用 screen_capture 截图 + window_list 获取窗口信息",
+            "fallback": "用 computer_inspect(action='capture') 截图 + computer_inspect(action='windows') 获取窗口信息",
         })
     try:
         max_elements = max(1, min(200, int(max_elements)))
@@ -799,7 +797,7 @@ def mouse_action(action: str, x: int = 0, y: int = 0, x2: int = 0, y2: int = 0,
                  coord: str = "norm") -> str:
     """执行鼠标动作：move / click / double_click / right_click / middle_click / drag / scroll。
 
-    坐标：coord='norm'（默认）用 0-1000 归一化坐标，相对最近一次 screen_capture 的截图；
+    坐标：coord='norm'（默认）用 0-1000 归一化坐标，相对最近一次 computer_inspect(action='capture') 的截图；
     coord='screen' 用物理屏幕像素坐标。drag 用 (x,y)→(x2,y2)；scroll 用 amount（正=向上滚，
     负=向下，±1 约 3 行）；click 可用 clicks=2/3 或 double_click。"""
     if not IS_WINDOWS:
@@ -963,7 +961,7 @@ def _find_window(handle: int = 0, title_contains: str = "") -> int:
 def window_action(action: str, handle: int = 0, title_contains: str = "") -> str:
     """对窗口执行操作：activate（激活/还原到前台）/ minimize / maximize / close。
 
-    目标用 handle（window_list 返回的句柄）或 title_contains（标题子串，取第一个匹配）指定。"""
+    目标用 handle（computer_inspect(action='windows') 返回的句柄）或 title_contains（标题子串，取第一个匹配）指定。"""
     if not IS_WINDOWS:
         return _platform_error()
     detail: dict[str, Any] = {"action": action, "title_contains": title_contains, "handle": handle}
@@ -976,7 +974,7 @@ def window_action(action: str, handle: int = 0, title_contains: str = "") -> str
             return _err(f"未知 action：{action!r}（可用 activate/minimize/maximize/close）")
         hwnd = _find_window(handle, title_contains)
         if not hwnd:
-            return _err("未找到匹配的可见窗口（用 window_list 查看可用窗口）")
+            return _err("未找到匹配的可见窗口（用 computer_inspect(action='windows') 查看可用窗口）")
         u = _u32()
         info = _window_info(hwnd)
         if act == "activate":
@@ -1212,15 +1210,34 @@ def computer_batch(steps: str) -> str:
 # 工具装配
 # ---------------------------------------------------------------------------
 
+def computer_inspect(action: str = "info", monitor: int = 0, scale: float = 0.5,
+                     grid: bool = True, limit: int = 60,
+                     max_elements: int = 60) -> str:
+    """电脑桌面只读感知统一入口（只读，免确认）。action 取：
+    info=显示器列表/DPI/前台窗口/光标位置；
+    capture=截屏保存 PNG（monitor：0=主屏，1..N=显示器编号，-1=所有屏虚拟屏；
+    scale 缩放倍数；grid 是否叠 0-1000 坐标网格）；
+    windows=列出可见顶层窗口（limit 条）；
+    tree=读取前台窗口 Windows UI Automation 元素树（max_elements 上限）。
+    键鼠/窗口操作仍用 mouse_action / key_action / window_action / computer_batch。"""
+    act = str(action or "info").strip().lower()
+    if act == "info":
+        return screen_info()
+    if act in ("capture", "screenshot"):
+        return screen_capture(monitor=monitor, scale=scale, grid=grid)
+    if act in ("windows", "window_list"):
+        return window_list(limit=limit)
+    if act in ("tree", "desktop_tree"):
+        return desktop_tree(max_elements=max_elements)
+    return _err("action 只能是 info / capture / windows / tree")
+
+
 def computer_tool_specs(root: str | Path, out_dir: str | Path | None = None) -> list[Any]:
     """构建电脑操作工具 specs。root 缺省时用 current dir；截图/审计落 <out_dir>（默认 root/computer）。"""
     base = Path(root or Path.cwd()).resolve()
     set_output_dir(out_dir or (base / "computer"))
     return [
-        build_spec(screen_info),
-        build_spec(screen_capture),
-        build_spec(window_list),
-        build_spec(desktop_tree),
+        build_spec(computer_inspect),
         build_spec(mouse_action),
         build_spec(key_action),
         build_spec(window_action),

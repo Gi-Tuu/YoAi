@@ -1,7 +1,7 @@
 """智能体可调用的业务任务工具。
 
 权限边界：
-- 只读：business_list / business_get / business_templates，可进无人值守白名单；
+- 只读：business_query（action=list/get/templates），可进无人值守白名单；
 - 写操作：business_create / business_run / business_approve 需要用户确认，且定时任务永不放行；
 - 运行期专用：business_write_artifact 只在业务任务步骤运行期间生效，用来保存交付物。
 """
@@ -105,10 +105,25 @@ def business_tool_functions(host: Any) -> dict[str, Any]:
             })
         return _short_json(out)
 
+    def business_query(action: str = "list", task_id: str = "", status: str = "",
+                       limit: int = 20) -> str:
+        """查询业务任务（只读统一入口）。action=list 列出任务（可按状态过滤：
+        draft/queued/running/waiting_approval/completed/failed/cancelled，limit 默认 20）；
+        action=get 读取 task_id 的详情（步骤状态/输出摘要/待确认/产物/错误）；
+        action=templates 列出可用模板与需要填写的输入字段。"""
+        act = str(action or "list").strip().lower()
+        if act == "list":
+            return business_list(status=status, limit=limit)
+        if act == "get":
+            return business_get(task_id)
+        if act == "templates":
+            return business_templates()
+        return f"action 只能是 list / get / templates（收到：{action}）"
+
     def business_create(template_id: str, title: str = "", inputs_json: str = "{}",
                         description: str = "", notify_targets: str = "",
                         retry_max: int = 0, retry_backoff_s: int = 60) -> str:
-        """创建业务任务（草稿）。template_id 用 business_templates 查到的 id（内置或自定义）；inputs_json 是 JSON 对象字符串，填模板要求的输入（如会议纪要的 transcript）；notify_targets 为逗号分隔的 IM 目标（如 feishu,telegram:123）；retry_max 失败自动重试次数（0-5），retry_backoff_s 重试退避基数秒（5-3600）。"""
+        """创建业务任务（草稿）。template_id 用 business_query(action='templates') 查到的 id（内置或自定义）；inputs_json 是 JSON 对象字符串，填模板要求的输入（如会议纪要的 transcript）；notify_targets 为逗号分隔的 IM 目标（如 feishu,telegram:123）；retry_max 失败自动重试次数（0-5），retry_backoff_s 重试退避基数秒（5-3600）。"""
         try:
             raw_inputs = json.loads(inputs_json or "{}")
             if not isinstance(raw_inputs, dict):
@@ -152,9 +167,7 @@ def business_tool_functions(host: Any) -> dict[str, Any]:
         return host.write_artifact(str(name or "artifact.md"), str(content or ""))
 
     return {
-        "business_list": business_list,
-        "business_get": business_get,
-        "business_templates": business_templates,
+        "business_query": business_query,
         "business_create": business_create,
         "business_run": business_run,
         "business_approve": business_approve,

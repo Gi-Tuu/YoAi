@@ -162,7 +162,7 @@ def test_create_list_and_dedupe(tmp_path):
                                      when=job.trigger.at)
     assert "没有重复创建" in again and len(host.store.list_jobs()) == 1
 
-    listed = json.loads(tools["schedule_list"]())
+    listed = json.loads(tools["schedule_query"](action="list"))
     assert listed["count"] == 1 and listed["jobs"][0]["id"] == job.id
     assert listed["jobs"][0]["schedule"].startswith("一次")
 
@@ -209,7 +209,7 @@ def test_run_now_is_queued_then_runs_without_moving_schedule(tmp_path):
         rec = host.store.runs(job.id)[0]
         assert rec.reason == "manual" and rec.state == "ok"
         assert host.store.get(job.id).next_fire_at == planned
-        runs = json.loads(tools["schedule_runs"](job_id=job.id))
+        runs = json.loads(tools["schedule_query"](action="runs", job_id=job.id))
         assert runs[0]["state"] == "ok" and runs[0]["summary"] == "提醒已发出"
     asyncio.run(main())
 
@@ -258,10 +258,10 @@ def test_agent_registers_extra_tools(tmp_path):
     agent = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "agent",
                       extra_tool_specs=host.tool_specs)
     names = set(agent.list_tools())
-    assert {"schedule_list", "schedule_create"} <= names
+    assert {"schedule_query", "schedule_create"} <= names
 
     def broken():
         raise RuntimeError("坏了")
     agent2 = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "agent2", extra_tool_specs=broken)
-    assert "schedule_list" not in set(agent2.list_tools())     # 坏的额外工具不影响构造
+    assert "schedule_query" not in set(agent2.list_tools())     # 坏的额外工具不影响构造
     assert "remember_fact" in set(agent2.list_tools())

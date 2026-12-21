@@ -60,8 +60,8 @@
 
 | 工具 | 性质 | 说明 |
 |---|---|---|
-| `kb_search(query, scope_filter?, limit?)` | 只读 | 当前作用域 + global；`scope_filter="global"` 或 `"all"` |
-| `kb_get(entry_id)` | 只读 | 完整条目 + 关系邻居 |
+| `kb_query(action="search", query, scope_filter?, limit?)` | 只读 | 当前作用域 + global；`scope_filter="global"` 或 `"all"` |
+| `kb_query(action="get", entry_id)` | 只读 | 完整条目 + 关系邻居 |
 | `kb_remember(title, content, kind, tags, importance, link_to?)` | 写入 | 固定写入当前会话作用域，模型不能跨作用域写 |
 | `kb_update(entry_id, …)` | 写入 | 修改标题/正文/类型/标签/重要度 |
 | `kb_link(source_id, target_id, relation)` | 写入 | 建立/更新显式关系 |
@@ -69,10 +69,10 @@
 
 - **自动注入**：`YoAiAgent.astream(task)` 调 `KnowledgeStore.context_block(scope, task, max_chars)`，把检索命中（最多 5 条）+ 置顶/高重要度补充条目（查询命中时最多 6 条，无查询时最多 7 条）拼成前缀（默认 1400 字，`YOAI_KNOWLEDGE_CONTEXT_CHARS` 可调），再附 `【当前请求】`。
 - **会话作用域**：聊天/IM/定时会话为 `global`；项目会话由 `kwargs_for_session` 传 `knowledge_scope=proj.id`，自动检索时带全局知识。
-- **子代理**：`SUBAGENT_EXCLUDED_TOOLS` 排除 `kb_remember/kb_update/kb_link/kb_delete`，保留 `kb_search/kb_get` 只读知识，避免子代理写入归属不清。
+- **子代理**：`SUBAGENT_EXCLUDED_TOOLS` 排除 `kb_remember/kb_update/kb_link/kb_delete`，保留 `kb_query` 只读知识，避免子代理写入归属不清。
 - **权限**：
-  - 智能档白名单（`bootstrap.readonly_and_internal`）：`kb_search`、`kb_get` 自动放行；写入工具走审批。
-  - 定时任务无人值守：`scheduler/policy.READ_ONLY_TOOLS` 加入 `kb_search/kb_get`；写入工具**不**进入 `DEFAULT_UNATTENDED`（不擅自改长期事实/知识）。
+  - 智能档白名单（`bootstrap.readonly_and_internal`）：`kb_query` 自动放行；写入工具走审批。
+  - 定时任务无人值守：`scheduler/policy.READ_ONLY_TOOLS` 加入 `kb_query`；写入工具**不**进入 `DEFAULT_UNATTENDED`（不擅自改长期事实/知识）。
 - 运行时轻量隔离与模块化：`KnowledgeStore` 可单独注入 `YoAiAgent(knowledge=..., knowledge_scope=...)`，便于测试与后续外接。
 
 ## 自动沉淀与待确认收件箱

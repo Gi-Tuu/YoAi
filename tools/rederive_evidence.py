@@ -185,12 +185,12 @@ def rederive_question_failures(data: dict, now: str) -> list[str]:
 READONLY_TOOLS = frozenset({
     "memory_query", "list_goals",
     "file_list", "file_read", "web_search", "web_fetch", "now", "recent_events",
-    "list_tools", "find_tools", "get_task_plan", "file_ro_list", "file_ro_read", "proj_list", "proj_read",
+    "list_tools", "find_tools", "get_task_plan", "file_ro_list", "file_ro_read", "proj_inspect",
     "grep_search", "glob_files", "git_inspect", "file_outline",
     "search_symbols", "find_references", "lsp",
-    "schedule_list", "schedule_runs",
+    "schedule_query",
     # 电脑操作/Blender 只读感知（与 bootstrap.READONLY_ALLOWED 同步，有守护测试）
-    "screen_info", "screen_capture", "window_list", "desktop_tree",
+    "computer_inspect",
     "blender_inspect",
 })
 RULE_READONLY_UNKNOWN = "readonly_unknown_is_failure"

@@ -282,7 +282,7 @@ def test_tool_specs_roundtrip(tmp_path):
     pytest.importorskip("yai_core")
     store = make_store(tmp_path)
     specs = {s.name: s for s in store.tool_specs("proj1")}
-    assert set(specs) == {"kb_search", "kb_get", "kb_remember", "kb_update", "kb_link", "kb_delete"}
+    assert set(specs) == {"kb_query", "kb_remember", "kb_update", "kb_link", "kb_delete"}
 
     saved = json.loads(_call(specs["kb_remember"], title="发布约定",
                              content="同步 runtime 与 python 副本", kind="convention",
@@ -296,9 +296,9 @@ def test_tool_specs_roundtrip(tmp_path):
     assert scoped_saved["scope"] == "proj1"
     g = store.add("全局偏好", "回答简洁", scope="global")
 
-    found = json.loads(_call(specs["kb_search"], query="副本"))
+    found = json.loads(_call(specs["kb_query"], action="search", query="副本"))
     assert found["count"] >= 1 and any(r["id"] == eid for r in found["results"])
-    got = json.loads(_call(specs["kb_get"], entry_id=eid))
+    got = json.loads(_call(specs["kb_query"], action="get", entry_id=eid))
     assert got["entry"]["title"] == "发布约定"
 
     other = store.add("随包副本", "两处目录保持一致", scope="proj1")
@@ -312,13 +312,13 @@ def test_tool_specs_roundtrip(tmp_path):
     assert store.get(eid)["title"] == "发布约定（修订）"
     assert store.get(eid)["importance"] == 5
 
-    all_hits = json.loads(_call(specs["kb_search"], query="偏好", scope_filter="all"))
+    all_hits = json.loads(_call(specs["kb_query"], action="search", query="偏好", scope_filter="all"))
     assert any(r["id"] == g["id"] for r in all_hits["results"])
 
     deleted = _call(specs["kb_delete"], entry_id=eid)
     assert "已删除" in deleted and store.get(eid) is None
     assert "找不到" in _call(specs["kb_delete"], entry_id=eid)
-    assert "检索失败" in _call(specs["kb_search"], query="x", scope_filter="bad scope!")
+    assert "检索失败" in _call(specs["kb_query"], action="search", query="x", scope_filter="bad scope!")
 
 
 # ---------------- 权限与 Agent 接入 ----------------
@@ -328,10 +328,10 @@ def test_permission_whitelists_only_read_tools():
     from yoai import bootstrap
     import inspect as _inspect
     src = _inspect.getsource(bootstrap)
-    assert '"kb_search", "kb_get"' in src
+    assert '"kb_query"' in src
     assert '"kb_remember"' not in src  # 写工具不进智能档白名单
     from yoai.scheduler.policy import READ_ONLY_TOOLS, DEFAULT_UNATTENDED, NEVER_UNATTENDED
-    assert {"kb_search", "kb_get"} <= set(READ_ONLY_TOOLS)
+    assert {"kb_query"} <= set(READ_ONLY_TOOLS)
     for write_tool in ("kb_remember", "kb_update", "kb_link", "kb_delete"):
         assert write_tool not in READ_ONLY_TOOLS
         assert write_tool not in DEFAULT_UNATTENDED
@@ -343,9 +343,9 @@ def test_subagent_filters_knowledge_writes():
     for name in ("kb_remember", "kb_update", "kb_link", "kb_delete"):
         assert name in SUBAGENT_EXCLUDED_TOOLS
     specs = [types.SimpleNamespace(name=n) for n in
-             ("kb_search", "kb_get", "kb_remember", "kb_delete", "file_read")]
+             ("kb_query", "kb_remember", "kb_delete", "file_read")]
     left = {s.name for s in filter_subagent_specs(specs)}
-    assert left == {"kb_search", "kb_get", "file_read"}
+    assert left == {"kb_query", "file_read"}
 
 
 def test_agent_knowledge_tools_scope_and_context_injection(tmp_path, monkeypatch):
@@ -359,7 +359,7 @@ def test_agent_knowledge_tools_scope_and_context_injection(tmp_path, monkeypatch
     agent = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "agent",
                       knowledge=store, knowledge_scope="", change_context={"project_id": "p1"})
     names = set(agent.list_tools())
-    assert {"kb_search", "kb_get", "kb_remember", "kb_update", "kb_link", "kb_delete"} <= names
+    assert {"kb_query", "kb_remember", "kb_update", "kb_link", "kb_delete"} <= names
     assert agent.knowledge_scope == "p1"
 
     captured: list[str] = []
@@ -394,12 +394,12 @@ def test_agent_default_store_and_env_disable(tmp_path, monkeypatch):
     monkeypatch.setenv("YOAI_KNOWLEDGE", "1")
     agent = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "d1")
     assert agent.knowledge is not None and agent.knowledge_scope == "global"
-    assert "kb_search" in set(agent.list_tools())
+    assert "kb_query" in set(agent.list_tools())
     assert (tmp_path / "d1" / "knowledge").is_dir()
 
     monkeypatch.setenv("YOAI_KNOWLEDGE", "0")
     off = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "d2")
-    assert off.knowledge is None and "kb_search" not in set(off.list_tools())
+    assert off.knowledge is None and "kb_query" not in set(off.list_tools())
 
 
 # ---------------- runtime 协议 ----------------

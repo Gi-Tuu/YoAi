@@ -1485,13 +1485,27 @@ class KnowledgeStore:
             return json.dumps({"count": len(out), "results": out}, ensure_ascii=False)
 
         def kb_get(entry_id: str) -> str:
-            """读取一条知识条目的完整内容、标签与关系邻居。id 从 kb_search / kb_remember 获取。"""
+            """读取一条知识条目的完整内容、标签与关系邻居。id 从 kb_query(action='search') / kb_remember 获取。"""
             entry = store.get(entry_id.strip())
             if entry is None or entry["id"] in store._paused():
-                return f"找不到知识条目 {entry_id}（先用 kb_search 搜索）"
+                return f"找不到知识条目 {entry_id}（先用 kb_query(action='search') 搜索）"
             return json.dumps({
                 "entry": entry, "neighbors": store.neighbors(entry["id"]),
             }, ensure_ascii=False)
+
+        def kb_query(action: str = "search", query: str = "", entry_id: str = "",
+                     scope_filter: str = "", limit: int = 6) -> str:
+            """知识库只读统一入口。action=search 按 query 检索个人知识库/项目记忆
+            （scope_filter 留空=当前作用域+个人库，可填 global 或 all；limit 1-20）；
+            action=get 按 entry_id 读取完整内容、标签与关系邻居。写入请用 kb_remember 等写工具。"""
+            act = str(action or "search").strip().lower()
+            if act == "search":
+                return kb_search(query, scope_filter=scope_filter, limit=limit)
+            if act == "get":
+                if not str(entry_id or "").strip():
+                    return "action=get 时必须提供 entry_id"
+                return kb_get(str(entry_id).strip())
+            return f"action 只能是 search 或 get（收到：{action}）"
 
         def kb_remember(title: str, content: str = "", kind: str = "note", tags: str = "",
                         importance: int = 3, link_to: str = "") -> str:
@@ -1535,12 +1549,12 @@ class KnowledgeStore:
                                "relation": edge["relation"]}, ensure_ascii=False)
 
         def kb_delete(entry_id: str) -> str:
-            """删除一条知识条目及其关系（不可恢复）。先 kb_search / kb_get 确认 id。"""
+            """删除一条知识条目及其关系（不可恢复）。先 kb_query(action='search') 确认 id。"""
             if not store.delete(entry_id.strip()):
                 return f"找不到知识条目 {entry_id}"
             return f"已删除知识条目 {entry_id}"
 
-        return [build_spec(fn) for fn in (kb_search, kb_get, kb_remember, kb_update, kb_link, kb_delete)]
+        return [build_spec(fn) for fn in (kb_query, kb_remember, kb_update, kb_link, kb_delete)]
 
 
 def _snippet(text: str, query: str, tokens: list[str], width: int = 160) -> str:

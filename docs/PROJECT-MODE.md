@@ -13,10 +13,10 @@
 
 - `src/yoai/project.py`：`Project` 数据 + `ProjectStore`（CRUD，`<data_dir>/projects/projects.json`），
   `resolve_in_project()` 严格限制路径在项目根内（含符号链接逃逸防护）
-- `src/yoai/project_tools.py`：`proj_list/proj_read/proj_write/proj_patch`，内核零改动。
+- `src/yoai/project_tools.py`：`proj_inspect(action=list|read)/proj_write/proj_patch`，内核零改动。
   写带乐观并发校验（sha256，对齐 Core 的 file_patch 语义）
 - `Session` 加 `mode`/`project_id`；`SessionManager` 支持按会话注入 agent kwargs 与记忆目录
-- 权限联动：`proj_list/proj_read` 进 smart 自动白名单；`proj_write/proj_patch` 不在白名单
+- 权限联动：`proj_inspect` 进 smart 自动白名单；`proj_write/proj_patch` 不在白名单
   → full(allow_all) 直接放行，smart/manual 走既有审批弹窗
 - runtime 命令：`project.create`（建项目+建项目会话）、`project.list`、`project.delete`、
   `session.new_in_project`；snapshot 携带 `projects`

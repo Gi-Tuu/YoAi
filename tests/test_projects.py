@@ -45,7 +45,7 @@ def test_project_tools_confined_and_writable(tmp_path):
     folder.mkdir()
     specs = project_tool_specs(folder, "proj")
     names = [sp.name for sp in specs]
-    assert set(names) == {"proj_list", "proj_read", "proj_write", "proj_patch"}
+    assert set(names) == {"proj_inspect", "proj_write", "proj_patch"}
     assert PROJECT_WRITE_TOOLS == {"proj_write", "proj_patch"}
 
     # 路径越界拦截（含 ..）
@@ -56,7 +56,9 @@ def test_project_tools_confined_and_writable(tmp_path):
     handlers = {sp.name: sp.handler for sp in specs}
     created = json.loads(handlers["proj_write"]("hello.txt", "v1"))
     assert created["created"] is True
-    read = json.loads(handlers["proj_read"]("hello.txt"))
+    listed = json.loads(handlers["proj_inspect"]("list"))
+    assert "hello.txt" in listed
+    read = json.loads(handlers["proj_inspect"]("read", "hello.txt"))
     assert read["content"] == "v1" and read["sha256"]
     patched = json.loads(handlers["proj_patch"]("hello.txt", "v2", read["sha256"]))
     assert patched["updated"] is True
@@ -114,12 +116,12 @@ def test_write_tools_respect_permission_levels(tmp_path):
     from yai_core.policy import AllowlistPolicy
     from yai_core.spi.policy import PermissionDecision as PD
 
-    p = AllowlistPolicy(allowed={"proj_list", "proj_read", "proj_write"}, mode="auto")
+    p = AllowlistPolicy(allowed={"proj_inspect", "proj_write"}, mode="auto")
     apply_permission_level(p, "full")
     assert asyncio.run(p.check("proj_write", {})) == PD.ALLOW
 
     apply_permission_level(p, "smart")
-    assert asyncio.run(p.check("proj_list", {})) == PD.ALLOW   # 读自动
+    assert asyncio.run(p.check("proj_inspect", {})) == PD.ALLOW   # 读自动
     assert asyncio.run(p.check("proj_write", {})) == PD.ASK    # 写审批
 
     apply_permission_level(p, "manual")

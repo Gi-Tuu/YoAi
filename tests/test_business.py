@@ -242,7 +242,7 @@ def test_meeting_followup_waits_for_approval_then_completes(tmp_path):
         assert any(a["action"] == "step_output" and a["name"].startswith("01_") for a in waiting.artifacts)
         assert calls["notify"] and calls["notify"][-1]["state"] == "waiting_approval"
         assert calls["notify"][-1]["targets"] == ["feishu"]
-        assert agent.core.policy.allowed >= {"business_write_artifact", "business_list"}
+        assert agent.core.policy.allowed >= {"business_write_artifact", "business_query"}
         assert "business_write_artifact" in agent.prompts[0] or "产物" in agent.prompts[0]
 
         msg = host.approve(task.id, "extract_actions", True, "行动项确认无误")
@@ -407,10 +407,23 @@ def test_recover_interrupted_task_on_start(tmp_path):
     asyncio.run(run())
 
 
+def test_business_query_dispatch_readonly(tmp_path):
+    from yoai.business.tools import business_tool_functions
+    host, _sessions, _sent, _calls = make_host(tmp_path)
+    funcs = business_tool_functions(host)
+    assert "business_query" in funcs and "business_list" not in funcs
+    listed = json.loads(funcs["business_query"](action="list"))
+    assert listed["total"] == 0 and listed["tasks"] == []
+    temps = json.loads(funcs["business_query"](action="templates"))
+    assert isinstance(temps, list) and temps
+    assert "找不到业务任务" in funcs["business_query"](action="get", task_id="nope")
+    assert "action 只能是" in funcs["business_query"](action="bogus")
+
+
 def test_business_policy_boundaries():
     from yoai.scheduler.policy import UnattendedGate, allowed_set, is_never_allowed
     allowed = allowed_set()
-    assert {"business_list", "business_get", "business_templates", "business_write_artifact"} <= allowed
+    assert {"business_query", "business_write_artifact"} <= allowed
     assert is_never_allowed("business_create") and is_never_allowed("business_run") and is_never_allowed("business_approve")
     gate = UnattendedGate(extra=["business_approve", "business_write_artifact"])
     assert gate.decide("business_approve") is False

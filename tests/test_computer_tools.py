@@ -385,6 +385,20 @@ def test_audit_log_written_for_actions(monkeypatch, tmp_path):
     assert "ts" in rec and "foreground" in rec
 
 
+def test_computer_inspect_routes_actions(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(ct, "screen_info", lambda: json.dumps({"kind": "info"}))
+    monkeypatch.setattr(ct, "screen_capture", lambda **kw: json.dumps({"kind": "capture", **kw}))
+    monkeypatch.setattr(ct, "window_list", lambda limit=60: json.dumps({"kind": "windows", "limit": limit}))
+    monkeypatch.setattr(ct, "desktop_tree", lambda max_elements=60: json.dumps({"kind": "tree", "max": max_elements}))
+    assert json.loads(ct.computer_inspect())["kind"] == "info"
+    got = json.loads(ct.computer_inspect(action="capture", monitor=1, scale=0.25, grid=False))
+    assert got == {"kind": "capture", "monitor": 1, "scale": 0.25, "grid": False}
+    assert json.loads(ct.computer_inspect(action="windows", limit=7))["limit"] == 7
+    assert json.loads(ct.computer_inspect(action="tree", max_elements=9))["max"] == 9
+    assert "action 只能是" in ct.computer_inspect(action="bogus")
+
+
 # ---------------------------------------------------------------------------
 # 权限 / 注册 守护
 # ---------------------------------------------------------------------------
@@ -397,8 +411,7 @@ def test_whitelists_cover_readonly_only_and_never_actions():
     assert COMPUTER_READONLY_TOOL_NAMES <= _SMART_ALLOWED
     assert COMPUTER_ACTION_TOOL_NAMES.isdisjoint(_READONLY_ALLOWED)
     assert COMPUTER_ACTION_TOOL_NAMES.isdisjoint(_SMART_ALLOWED)
-    print_tools = {"screen_info", "screen_capture", "window_list", "desktop_tree"}
-    assert print_tools <= _READONLY_ALLOWED
+    assert {"computer_inspect"} <= _READONLY_ALLOWED
     # 定时任务：执行类永不无人值守放行，即使被显式勾选
     for name in COMPUTER_ACTION_TOOL_NAMES:
         assert is_never_allowed(name)
@@ -427,7 +440,7 @@ def test_subagent_excludes_computer_action_tools():
 
 def test_evidence_tags_for_computer_tools():
     from yoai.evidence.tags import tool_tags
-    assert tool_tags(["screen_capture", "mouse_action"]) == ("computer",)
+    assert tool_tags(["computer_inspect", "mouse_action"]) == ("computer",)
     assert tool_tags(["blender_run"]) == ("modeling",)
     from yoai.evidence.classify import taxonomy
     from yoai.evolution.fingerprint import fingerprint

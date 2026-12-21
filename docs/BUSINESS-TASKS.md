@@ -97,9 +97,7 @@ YoAi 的业务任务不是"一次对话"，而是一条可验收、可重试、�
 
 | 工具 | 作用 | 权限 |
 | --- | --- | --- |
-| `business_list` | 列任务与进度 | 只读，可进无人值守白名单 |
-| `business_get` | 查看任务详情、步骤摘要、产物 | 只读 |
-| `business_templates` | 查模板与输入字段 | 只读 |
+| `business_query(action=list\|get\|templates, …)` | 列任务、看详情、查模板与输入字段 | 只读，可进无人值守白名单 |
 | `business_create` | 按模板创建草稿 | 需确认，无人值守永不放行 |
 | `business_run` | 加入执行队列 | 需确认，无人值守永不放行 |
 | `business_approve` | 确认/驳回待确认节点 | 需确认，无人值守永不放行 |

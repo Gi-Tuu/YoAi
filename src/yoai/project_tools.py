@@ -1,4 +1,4 @@
-"""项目模式的文件工具：proj_list / proj_read / proj_write / proj_patch。
+"""项目模式的文件工具：proj_inspect（action=list/read）/ proj_write / proj_patch。
 
 与只读挂载（file_ro_*）的区别：本组工具**可写**，但严格限制在项目文件夹内；
 写操作由权限档位决定要不要审批（full 放行、smart/manual 走 Core 审批通道）。
@@ -71,6 +71,19 @@ def project_tool_specs(
             "detail": _preview(p, "read"),
         }, ensure_ascii=False)
 
+    def proj_inspect(action: str = "list", path: str = "",
+                     max_chars: int = _MAX_READ) -> str:
+        """项目文件只读统一入口。action=list 列出 path 目录内的文件与子目录（path 留空列项目根）；
+        action=read 读取 path 文本文件内容并返回 sha256（改文件前必须先 read 拿 sha256）。"""
+        act = str(action or "list").strip().lower()
+        if act == "list":
+            return proj_list(path)
+        if act == "read":
+            if not str(path or "").strip():
+                return "action=read 时必须提供 path"
+            return proj_read(path, max_chars=max_chars)
+        return f"action 只能是 list 或 read（收到：{action}）"
+
     def proj_write(path: str, content: str) -> str:
         """在项目文件夹内新建文件（不覆盖已有文件）。已存在请改用 proj_patch。"""
         try:
@@ -92,7 +105,7 @@ def project_tool_specs(
         }, ensure_ascii=False)
 
     def proj_patch(path: str, content: str, expected_sha256: str) -> str:
-        """整体改写项目内已存在文件。expected_sha256 必须是上次 proj_read 返回的 sha256
+        """整体改写项目内已存在文件。expected_sha256 必须是上次 proj_inspect(action='read') 返回的 sha256
         （乐观并发：文件被改过会拒绝，需重新读取）。小改动优先用 patch_text 精确替换
         （更省 token、自动出 diff）；整体改写仅用于大面积改动。"""
         try:
@@ -103,7 +116,7 @@ def project_tool_specs(
             return f"不是文件：{path}"
         actual = hashlib.sha256(p.read_bytes()).hexdigest()
         if actual != expected_sha256:
-            return f"冲突：文件已被修改（期望 {expected_sha256[:8]}，实际 {actual[:8]}），请重新 proj_read"
+            return f"冲突：文件已被修改（期望 {expected_sha256[:8]}，实际 {actual[:8]}），请重新 proj_inspect(action='read')"
         try:
             before = p.read_text(encoding="utf-8", errors="replace")
             p.write_text(content, encoding="utf-8")
@@ -117,12 +130,11 @@ def project_tool_specs(
         }, ensure_ascii=False)
 
     return [
-        build_spec(proj_list),
-        build_spec(proj_read),
+        build_spec(proj_inspect),
         build_spec(proj_write),
         build_spec(proj_patch),
     ]
 
 
 PROJECT_WRITE_TOOLS = {"proj_write", "proj_patch"}
-PROJECT_READ_TOOLS = {"proj_list", "proj_read"}
+PROJECT_READ_TOOLS = {"proj_inspect"}

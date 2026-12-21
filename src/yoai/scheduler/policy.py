@@ -15,13 +15,13 @@ from urllib.parse import urlsplit
 # 只读：查记忆 / 查文件 / 联网读
 READ_ONLY_TOOLS = frozenset({
     "memory_query", "list_goals", "recent_events",
-    "kb_search", "kb_get",
+    "kb_query",
     "file_list", "file_read", "file_ro_list", "file_ro_read",
-    "proj_list", "proj_read",
+    "proj_inspect",
     "web_search", "web_fetch",
     "now", "list_tools", "lsp", "git_inspect",
-    "schedule_list", "schedule_runs",
-    "business_list", "business_get", "business_templates",
+    "schedule_query",
+    "business_query",
 })
 
 # 记忆 / 目标内部写（只改 YoAi 自己的状态，不碰用户文件和系统）

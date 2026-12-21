@@ -33,11 +33,10 @@ def test_tool_registration(tmp_path):
     # + 4 Skill 元工具（skill_list/load/run/resource_read，2026-11-26）
     # + 2 目标更新工具（set_goal_status/update_goal_steps，2026-12-09）
     # + 2 子代理（spawn_agent/spawn_agents，2026-12-12）
-    # + 6 知识库工具（kb_search/kb_get/kb_remember/kb_update/kb_link/kb_delete，2026-12-19）
-    # + 3 任务工作台（set_task_plan/update_task_step/get_task_plan，2026-12-21）
-    # + 2 工具发现（find_tools/load_tools，2026-12-21）
+    # + 6 知识库工具（原 kb_search/kb_get/...，2026-12-19）→ 知识只读合并为 kb_query 后 5 个
     # 工具合并（2026-12-21）：记忆只读 7→1（memory_query）、Skill 读取 3→1（skill）→ 37-6-2=29
-    assert len(off.list_tools()) == 29
+    # 第二批安全合并：kb_search/kb_get→kb_query → 28
+    assert len(off.list_tools()) == 28
     assert {"skill", "skill_run"}.issubset(set(off.list_tools()))
 
 

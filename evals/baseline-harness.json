@@ -2,18 +2,18 @@
   "schema": 1,
   "suite": "harness",
   "model": "harness-offline",
-  "created_at": "2026-12-21T17:41:39",
+  "created_at": "2026-12-21T17:52:24",
   "passed": 10,
   "total": 10,
   "score": 1.0,
-  "secs": 20.72,
+  "secs": 22.71,
   "tokens": 0,
   "cost": 0.0,
   "tasks": [
     {
       "name": "test_tool_resilience",
       "ok": true,
-      "secs": 2.6,
+      "secs": 2.81,
       "detail": "10 passed",
       "error": "",
       "final_preview": "",
@@ -24,7 +24,7 @@
     {
       "name": "test_verify_repair",
       "ok": true,
-      "secs": 1.94,
+      "secs": 2.09,
       "detail": "8 passed",
       "error": "",
       "final_preview": "",
@@ -35,7 +35,7 @@
     {
       "name": "test_self_check",
       "ok": true,
-      "secs": 2.48,
+      "secs": 2.76,
       "detail": "9 passed",
       "error": "",
       "final_preview": "",
@@ -46,7 +46,7 @@
     {
       "name": "test_core_lock",
       "ok": true,
-      "secs": 1.66,
+      "secs": 1.84,
       "detail": "5 passed",
       "error": "",
       "final_preview": "",
@@ -57,7 +57,7 @@
     {
       "name": "test_task_board",
       "ok": true,
-      "secs": 1.8,
+      "secs": 1.97,
       "detail": "6 passed",
       "error": "",
       "final_preview": "",
@@ -68,7 +68,7 @@
     {
       "name": "test_tool_filter",
       "ok": true,
-      "secs": 1.79,
+      "secs": 1.94,
       "detail": "5 passed",
       "error": "",
       "final_preview": "",
@@ -79,7 +79,7 @@
     {
       "name": "test_subagent",
       "ok": true,
-      "secs": 3.1,
+      "secs": 3.36,
       "detail": "13 passed",
       "error": "",
       "final_preview": "",
@@ -90,7 +90,7 @@
     {
       "name": "test_context_compaction",
       "ok": true,
-      "secs": 1.8,
+      "secs": 1.96,
       "detail": "7 passed",
       "error": "",
       "final_preview": "",
@@ -101,7 +101,7 @@
     {
       "name": "test_security_guards",
       "ok": true,
-      "secs": 1.69,
+      "secs": 1.93,
       "detail": "4 passed",
       "error": "",
       "final_preview": "",
@@ -112,7 +112,7 @@
     {
       "name": "test_permission_levels",
       "ok": true,
-      "secs": 1.86,
+      "secs": 2.05,
       "detail": "10 passed",
       "error": "",
       "final_preview": "",

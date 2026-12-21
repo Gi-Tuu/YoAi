@@ -44,6 +44,7 @@ TOOL_TAGS_EXACT: dict[str, str] = {
     "lsp_references": "coding", "lsp_rename": "coding", "lsp_outline": "coding", "lsp_call_hierarchy": "coding", "lsp_workspace_symbols": "coding",
     "revert_file_change": "files",     # 按改动记录恢复文件（files 桶看待）
     # 电脑操作底座（2026-12-16）：看屏/动键鼠/窗口 → computer 桶
+    "computer_inspect": "computer",
     "screen_info": "computer", "screen_capture": "computer",
     "window_list": "computer", "desktop_tree": "computer",
     "mouse_action": "computer", "key_action": "computer",

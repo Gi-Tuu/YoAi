@@ -460,7 +460,7 @@ class YoAiAgent:
                 print(f"[yoai] file change record failed: {exc}", file=_sys.stderr, flush=True)
 
         # 项目模式：挂载项目文件夹的读写工具（严格限制在项目根内）。
-        # 权限：proj_list/proj_read 进 smart 自动白名单；proj_write/patch 不在白名单
+        # 权限：proj_inspect 进 smart 自动白名单；proj_write/patch 不在白名单
         # → smart/manual 档下走 Core 审批通道；full(allow_all) 档直接放行。
         if project_root is not None:
             from yoai.project_tools import project_tool_specs
@@ -533,7 +533,7 @@ class YoAiAgent:
             except Exception as exc:  # noqa: BLE001
                 import sys as _sys
                 print(f"[yoai] extra tools failed: {exc}", file=_sys.stderr, flush=True)
-        # 项目记忆 / 个人知识库工具（kb_search / kb_get / kb_remember ...）。
+        # 项目记忆 / 个人知识库工具（kb_query / kb_remember ...）。
         knowledge = getattr(self, "knowledge", None)
         if knowledge is not None:
             try:

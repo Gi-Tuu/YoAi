@@ -1,11 +1,11 @@
 """S3：让智能体在对话里管理定时任务（对齐 OpenClaw 的 cron 工具，按 YoAi 权限模型拆分）。
 
 OpenClaw 给智能体一个 ``cron`` 工具（add / list / run / remove …）。YoAi 的权限白名单
-按**工具名**判断是否自动放行，所以拆成 6 个工具：
+按**工具名**判断是否自动放行，所以拆成 5 个只读/写入口：
 
 | 工具 | 权限 |
 |---|---|
-| ``schedule_list`` / ``schedule_runs`` | 只读，进 smart 白名单，无人值守也可用 |
+| ``schedule_query``（action=list/runs） | 只读，进 smart 白名单，无人值守也可用 |
 | ``schedule_create`` / ``schedule_cancel`` / ``schedule_toggle`` / ``schedule_run_now`` | **每次弹窗确认**；无人值守**永不放行**（定时任务不能自我繁殖） |
 
 与 OpenClaw 的差异（有意为之）：
@@ -37,7 +37,7 @@ MAX_AGENT_JOBS = 20          # 智能体最多建 20 个任务（防止模型反
 _WEEK_CN = "一二三四五六日"
 _WEEK_ALIASES = {"工作日": [0, 1, 2, 3, 4], "周末": [5, 6], "每天": list(range(7))}
 
-READONLY_SCHEDULE_TOOLS = ("schedule_list", "schedule_runs")
+READONLY_SCHEDULE_TOOLS = ("schedule_query",)
 WRITE_SCHEDULE_TOOLS = ("schedule_create", "schedule_cancel", "schedule_toggle", "schedule_run_now")
 ARTIFACT_SCHEDULE_TOOLS = ("schedule_write_artifact",)   # 无人值守允许：只写定时任务专属产物目录
 
@@ -174,6 +174,18 @@ def schedule_tool_functions(host: Any) -> dict[str, Callable[..., str]]:
             **({"denied_tools": r.denied_tools} if r.denied_tools else {}),
         } for r in runs])
 
+    def schedule_query(action: str = "list", job_id: str = "", limit: int = 5) -> str:
+        """查询定时任务（只读）。action=list 列出全部任务：名称、何时运行、下次运行时间、
+        上次结果、是否开启（用户问"有哪些定时任务/明天几点提醒"时用，也可先查准确 id）；
+        action=runs 查看最近运行记录（时间、状态、结果摘要、被拒绝的工具；job_id 留空
+        查全部任务，limit 1-20）。取消/暂停/立即运行前先用 action=list 查准确 id。"""
+        act = str(action or "list").strip().lower()
+        if act == "list":
+            return schedule_list()
+        if act == "runs":
+            return schedule_runs(job_id=job_id, limit=limit)
+        return f"action 只能是 list 或 runs（收到：{action}）"
+
     def schedule_create(name: str, prompt: str, when: str = "", in_minutes: float = 0,
                         every_minutes: float = 0, daily_at: str = "", weekly: str = "",
                         cron: str = "", active_hours: str = "", notify: str = "") -> str:
@@ -221,11 +233,11 @@ def schedule_tool_functions(host: Any) -> dict[str, Callable[..., str]]:
                 f"{push_note}「{SCHEDULER_SESSION_NAME}」会话。")
 
     def schedule_cancel(job_id: str) -> str:
-        """永久删除一个定时任务（运行记录保留）。job_id 用 schedule_list 查到的准确 id；
-        只想暂停的话用 schedule_toggle。"""
+        """永久删除一个定时任务（运行记录保留）。job_id 用 schedule_query(action='list')
+        查到的准确 id；只想暂停的话用 schedule_toggle。"""
         job = store.get(job_id.strip())
         if job is None:
-            return f"找不到任务 {job_id}（先用 schedule_list 查准确 id）"
+            return f"找不到任务 {job_id}（先用 schedule_query(action='list') 查准确 id）"
         engine.cancel_run(job.id)
         engine.remove_job(job.id)
         _changed()
@@ -263,8 +275,7 @@ def schedule_tool_functions(host: Any) -> dict[str, Callable[..., str]]:
         return host.write_artifact(name, content)
 
     return {
-        "schedule_list": schedule_list,
-        "schedule_runs": schedule_runs,
+        "schedule_query": schedule_query,
         "schedule_create": schedule_create,
         "schedule_cancel": schedule_cancel,
         "schedule_toggle": schedule_toggle,
