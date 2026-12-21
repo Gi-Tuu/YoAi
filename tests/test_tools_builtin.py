@@ -35,7 +35,8 @@ def test_tool_registration(tmp_path):
     # + 2 子代理（spawn_agent/spawn_agents，2026-12-12）
     # + 6 知识库工具（kb_search/kb_get/kb_remember/kb_update/kb_link/kb_delete，2026-12-19）
     # + 3 任务工作台（set_task_plan/update_task_step/get_task_plan，2026-12-21）
-    assert len(off.list_tools()) == 35
+    # + 2 工具发现（find_tools/load_tools，2026-12-21）
+    assert len(off.list_tools()) == 37
     assert {"skill_list", "skill_load", "skill_run", "skill_resource_read"}.issubset(
         set(off.list_tools()))
 

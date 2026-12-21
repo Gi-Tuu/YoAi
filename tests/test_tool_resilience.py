@@ -1,0 +1,160 @@
+"""工具调用韧性测试（2026-12-21）：失败恢复提示 + 渐进披露。"""
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from yai_core import ToolSpec  # noqa: E402
+
+from yoai.agent import YoAiAgent  # noqa: E402
+from yoai.demo_model import DemoModel  # noqa: E402
+from yoai.tool_resilience import (  # noqa: E402
+    failure_guidance, is_transient_error, search_tool_specs, wrap_tool_spec,
+)
+
+
+def _spec(name: str, handler) -> ToolSpec:
+    return ToolSpec(
+        name=name,
+        description=f"test {name}",
+        input_schema={"type": "object", "properties": {}},
+        handler=handler,
+    )
+
+
+def test_transient_retry_on_readonly_tool_succeeds(monkeypatch):
+    monkeypatch.setenv("YOAI_TOOL_RESILIENCE", "1")
+    monkeypatch.setenv("YOAI_TOOL_RETRY_ATTEMPTS", "2")
+    monkeypatch.setenv("YOAI_TOOL_RETRY_DELAY", "0")
+    calls = {"n": 0}
+
+    def file_read():
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise ConnectionError("temporary timeout")
+        return "ok"
+
+    wrapped = wrap_tool_spec(_spec("file_read", file_read))
+    assert wrapped.handler() == "ok"
+    assert calls["n"] == 3
+
+
+def test_write_tool_never_retried_and_gets_guidance(monkeypatch):
+    monkeypatch.setenv("YOAI_TOOL_RESILIENCE", "1")
+    monkeypatch.setenv("YOAI_TOOL_RETRY_ATTEMPTS", "3")
+    monkeypatch.setenv("YOAI_TOOL_RETRY_DELAY", "0")
+    calls = {"n": 0}
+
+    def file_create():
+        calls["n"] += 1
+        raise ConnectionError("connection reset")
+
+    wrapped = wrap_tool_spec(_spec("file_create", file_create))
+    with pytest.raises(RuntimeError) as exc_info:
+        wrapped.handler()
+    message = str(exc_info.value)
+    assert calls["n"] == 1
+    assert "已自动重试" not in message
+    assert "不要重复调用" in message
+    assert "临时性错误" in message
+
+
+def test_non_transient_readonly_error_not_retried(monkeypatch):
+    monkeypatch.setenv("YOAI_TOOL_RESILIENCE", "1")
+    monkeypatch.setenv("YOAI_TOOL_RETRY_ATTEMPTS", "2")
+    monkeypatch.setenv("YOAI_TOOL_RETRY_DELAY", "0")
+    calls = {"n": 0}
+
+    def file_read():
+        calls["n"] += 1
+        raise PermissionError("Permission denied")
+
+    wrapped = wrap_tool_spec(_spec("file_read", file_read))
+    with pytest.raises(RuntimeError) as exc_info:
+        wrapped.handler()
+    assert calls["n"] == 1
+    assert "权限被拒绝" in str(exc_info.value)
+
+
+def test_validation_error_guidance_mentions_schema():
+    exc = ValueError("missing required field: path")
+    guidance = failure_guidance("web_fetch", exc)
+    assert "schema" in guidance
+    assert "必填" in guidance
+    assert is_transient_error(TimeoutError("timed out")) is True
+    assert is_transient_error(ValueError("bad input")) is False
+
+
+def test_async_tool_retry(monkeypatch):
+    monkeypatch.setenv("YOAI_TOOL_RESILIENCE", "1")
+    monkeypatch.setenv("YOAI_TOOL_RETRY_ATTEMPTS", "1")
+    monkeypatch.setenv("YOAI_TOOL_RETRY_DELAY", "0")
+    calls = {"n": 0}
+
+    async def web_fetch():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise TimeoutError("timed out")
+        return {"ok": True}
+
+    wrapped = wrap_tool_spec(_spec("web_fetch", web_fetch))
+    assert asyncio.run(wrapped.handler()) == {"ok": True}
+    assert calls["n"] == 2
+
+
+def test_resilience_can_be_disabled(monkeypatch):
+    monkeypatch.setenv("YOAI_TOOL_RESILIENCE", "0")
+    calls = {"n": 0}
+
+    def web_search():
+        calls["n"] += 1
+        raise ConnectionError("connection reset")
+
+    wrapped = wrap_tool_spec(_spec("web_search", web_search))
+    with pytest.raises(ConnectionError):
+        wrapped.handler()
+    assert calls["n"] == 1
+
+
+def test_disclosure_off_keeps_all_tools_and_find_tools_searches(tmp_path, monkeypatch):
+    monkeypatch.setenv("YOAI_TOOL_DISCLOSURE", "0")
+    agent = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "d",
+                      temporal_memory=False, builtin_tools=True)
+    agent._apply_tool_filter("")
+    assert len(agent.list_tools()) > 25
+    matches = search_tool_specs(agent, "读文件", limit=8)
+    assert any(m["name"] in ("file_read", "file_list", "file_ro_read") for m in matches)
+    out = json.loads(agent.core.registry.get("find_tools").handler("file_read", 5))
+    assert any(m["name"] == "file_read" for m in out["matches"])
+
+
+def test_disclosure_on_starts_small_and_load_tools_expands(tmp_path, monkeypatch):
+    monkeypatch.setenv("YOAI_TOOL_DISCLOSURE", "1")
+    agent = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "e",
+                      temporal_memory=False, builtin_tools=True)
+    agent._apply_tool_filter("")
+    visible = set(agent.list_tools())
+    assert {"find_tools", "load_tools", "web_search", "file_read", "request_capability"} <= visible
+    assert "blender_run" not in visible
+    out = json.loads(agent.core.registry.get("load_tools").handler("blender_run"))
+    assert out["loaded"] == ["blender_run"]
+    assert "blender_run" in set(agent.list_tools())
+    assert agent.core.registry.has("blender_run")
+
+
+def test_disclosure_unknown_load_reports_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("YOAI_TOOL_DISCLOSURE", "1")
+    agent = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "f",
+                      temporal_memory=False, builtin_tools=False)
+    agent._apply_tool_filter("")
+    out = json.loads(agent.core.registry.get("load_tools").handler("not_a_real_tool"))
+    assert out["loaded"] == []
+    assert out["unknown"] == ["not_a_real_tool"]
+    assert "find_tools" in out["hint"]

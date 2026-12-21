@@ -159,6 +159,7 @@ class YoAiAgent:
         self.tool_filter = tool_filter
         self._active_whitelist: set[str] | None = None
         self._skill_whitelist: set[str] | None = None
+        self._dynamic_tools: set[str] = set()   # 渐进披露时按需装载的工具
 
     def _init_temporal_memory(self, temporal_memory: bool | Any, data_dir: Path) -> None:
         """时间记忆层（YoAi 内覆盖层）：默认启用，传 False 可关闭以兼容旧行为。"""
@@ -545,12 +546,27 @@ class YoAiAgent:
         except Exception as exc:  # noqa: BLE001
             import sys as _sys
             print(f"[yoai] task board spec failed: {exc}", file=_sys.stderr, flush=True)
+        # 工具搜索/按需装载（2026-12-21）：小模型在几十个 schema 里容易迷失；
+        # 默认仍全量展示，YOAI_TOOL_DISCLOSURE=1 时只常驻核心工具，其余按需 load。
+        try:
+            from yoai.tool_resilience import tool_discovery_specs
+            specs = specs + tool_discovery_specs(lambda: self)
+        except Exception as exc:  # noqa: BLE001
+            import sys as _sys
+            print(f"[yoai] tool discovery spec failed: {exc}", file=_sys.stderr, flush=True)
         # list_tools：模型自省能力边界（列全部工具名+描述），不再靠猜；
         # request_capability 由 Core 的 discovery 机制注册为 meta_tool 并拦截处理。
         specs.append(self._build_list_tools_spec())
         _revert_spec = self._build_revert_file_change_spec()
         if _revert_spec is not None:
             specs.append(_revert_spec)
+        # 工具调用韧性（2026-12-21）：只读临时错误有限重试 + 失败修复提示。
+        try:
+            from yoai.tool_resilience import wrap_specs_resilient
+            specs = wrap_specs_resilient(specs)
+        except Exception as exc:  # noqa: BLE001
+            import sys as _sys
+            print(f"[yoai] tool resilience wrap failed: {exc}", file=_sys.stderr, flush=True)
         return specs
 
     def _with_memory_gate(self, spec: Any) -> Any:
@@ -655,6 +671,13 @@ class YoAiAgent:
         base = self.tool_filter(task) if self.tool_filter is not None else None
         skill = getattr(self, "_skill_whitelist", None)
         if base is None and skill is None:
+            try:
+                from yoai.tool_resilience import CORE_ALWAYS, tool_disclosure_enabled
+                if tool_disclosure_enabled():
+                    base = set(CORE_ALWAYS) | set(getattr(self, "_dynamic_tools", set()))
+            except Exception as exc:  # noqa: BLE001 - 披露层坏了退回全量工具
+                _log.warning("tool disclosure failed, fallback to all tools: %s", exc)
+        if base is None and skill is None:
             return
         if base is None:
             whitelist: set[str] | None = set(skill) if skill else None
@@ -671,8 +694,22 @@ class YoAiAgent:
             allowed = set(whitelist)
             target = [s for s in self._all_tool_specs if s.name in allowed]
         # 就地替换：先清后注册（ToolRegistry 无公开 clear，_tools 是其内部 dict）
+        # 渐进披露模式下把 Core 自己注册的常驻 meta 工具（如 request_capability）
+        # 一并保留；显式 tool_filter 白名单保持原有语义，不额外塞工具进去。
+        _meta_specs: list[Any] = []
+        try:
+            from yoai.tool_resilience import CORE_ALWAYS, tool_disclosure_enabled
+            if tool_disclosure_enabled():
+                _all_names = {s.name for s in self._all_tool_specs}
+                _meta_specs = [
+                    s for s in reg.all()
+                    if s.name not in _all_names and s.name in CORE_ALWAYS
+                    and (whitelist is None or s.name in whitelist)
+                ]
+        except Exception:  # noqa: BLE001
+            _meta_specs = []
         reg._tools.clear()
-        reg.register_many(target)
+        reg.register_many(list(target) + _meta_specs)
         self._active_whitelist = set(whitelist) if whitelist is not None else None
 
     def list_tools(self) -> list[str]:
@@ -728,7 +765,12 @@ class YoAiAgent:
         """
         added: list[str] = []
         reg = self.core.registry
+        try:
+            from yoai.tool_resilience import wrap_tool_spec
+        except Exception:  # noqa: BLE001
+            wrap_tool_spec = lambda s: s  # type: ignore[assignment]
         for spec in self._scan_plugins():
+            spec = wrap_tool_spec(spec)
             name = spec.name
             owner = self._plugin_tool_names.get(name)
             if owner is None and reg.has(name):
@@ -744,7 +786,11 @@ class YoAiAgent:
             reg.register(spec)
             self._plugin_tool_names[name] = owner or "plugin"
         # registry 缺失补回（例如 tool_filter 白名单外清掉、但白名单现已放开）
-        missing = [s for s in self._all_tool_specs if not reg.has(s.name)]
+        active = self._active_whitelist
+        missing = [
+            s for s in self._all_tool_specs
+            if not reg.has(s.name) and (active is None or s.name in active)
+        ]
         if missing:
             reg.register_many(missing)
             added.extend(s.name for s in missing if s.name not in added)

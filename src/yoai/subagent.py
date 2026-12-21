@@ -46,6 +46,8 @@ from typing import Any
 SUBAGENT_EXCLUDED_TOOLS = frozenset({
     "spawn_agent", "spawn_agents", "remember_fact", "remember_event",
     "kb_remember", "kb_update", "kb_link", "kb_delete", "list_tools",
+    # 工具发现/按需装载绑定主会话注册表：子代理用自己的注册表，避免互相污染
+    "find_tools", "load_tools",
     # 任务工作台是主会话的计划状态：子代理不能改写/读取后误当自己的进度
     "set_task_plan", "update_task_step", "get_task_plan",
     # 电脑操作执行类不进子代理：动用户桌面的动作只在主对话链、经用户审批后执行

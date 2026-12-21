@@ -50,7 +50,7 @@ _SMART_ALLOWED = {
     "file_list", "file_read", "web_search", "web_fetch", "open_url",
     "remember_event", "remember_fact", "create_goal", "complete_goal",
     "set_goal_status", "update_goal_steps",
-    "now", "recent_events", "list_tools",
+    "now", "recent_events", "list_tools", "find_tools", "load_tools",
     "set_task_plan", "update_task_step", "get_task_plan",
     "file_ro_list", "file_ro_read",
     "proj_list", "proj_read",
@@ -72,7 +72,7 @@ _READONLY_ALLOWED = {
     "all_topics", "events_between", "facts_by_tag", "list_facts", "list_goals",
     "recall_fact", "related_events", "summarize_theme",
     "file_list", "file_read", "web_search", "web_fetch",
-    "now", "recent_events", "list_tools", "get_task_plan",
+    "now", "recent_events", "list_tools", "find_tools", "get_task_plan",
     "file_ro_list", "file_ro_read",
     "proj_list", "proj_read",
     "grep_search", "glob_files", "git_status", "git_diff", "file_outline",   # 代码搜索/只读 git

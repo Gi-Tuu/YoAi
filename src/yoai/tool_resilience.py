@@ -1,0 +1,342 @@
+"""工具调用韧性（2026-12-21）：失败恢复与渐进披露。
+
+解决的问题：
+- 临时性工具错误（超时、断网、429/5xx）以前直接回灌给模型，小模型常常原样重试
+  或干脆放弃。这里对**只读工具 + 临时性错误**做有限次自动重试，并把确定失败
+  转成带修复建议的错误，避免模型盲试。
+- 写/执行类工具副作用未知，绝不自动重试，只补充「先核实状态再决定」的提示。
+- 工具多到几十个时，小模型容易被 schema 淹没。可通过 ``YOAI_TOOL_DISCLOSURE=1``
+  开启渐进披露：只常驻核心工具，其余工具用 ``find_tools`` 搜索、``load_tools``
+  按需装载；默认关闭以保持现有行为完全兼容。
+
+不修改 Core 内核：只包装 ToolSpec.handler，或调整 YoAi 自己维护的 registry 可见集。
+"""
+from __future__ import annotations
+
+import functools
+import inspect
+import json
+import os
+import re
+import time
+from dataclasses import replace
+from typing import Any
+
+_TRANSIENT_RE = re.compile(
+    r"timed?\s*out|timeout|connection\s+(?:reset|refused|aborted|closed)|"
+    r"temporar(?:y|ily)|rate[ -]?limit|too many requests|429|"
+    r"502|503|504|network|dns|remote end closed|broken pipe|"
+    r"connection error|service unavailable|try again",
+    re.IGNORECASE,
+)
+_VALIDATION_RE = re.compile(
+    r"TypeError|ValueError|KeyError|validation|invalid|missing|required|"
+    r"unexpected keyword|参数|必填|类型错误",
+    re.IGNORECASE,
+)
+_PERMISSION_RE = re.compile(
+    r"PermissionError|Permission denied|not allowed|access denied|"
+    r"权限|拒绝|禁止",
+    re.IGNORECASE,
+)
+_NOT_FOUND_RE = re.compile(
+    r"FileNotFoundError|No such file|not found|does not exist|不存在|找不到",
+    re.IGNORECASE,
+)
+
+
+def tool_resilience_enabled() -> bool:
+    """默认开启；``YOAI_TOOL_RESILIENCE=0`` 可关闭。"""
+    return os.environ.get("YOAI_TOOL_RESILIENCE", "1").strip().lower() not in (
+        "0", "off", "false", "no",
+    )
+
+
+def tool_disclosure_enabled() -> bool:
+    """渐进披露默认关闭（兼容现有全量工具行为）；``YOAI_TOOL_DISCLOSURE=1`` 开启。"""
+    return os.environ.get("YOAI_TOOL_DISCLOSURE", "0").strip().lower() in (
+        "1", "on", "true", "yes",
+    )
+
+
+def _env_int(name: str, default: int, low: int, high: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(low, min(high, int(raw)))
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float, low: float, high: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(low, min(high, float(raw)))
+    except ValueError:
+        return default
+
+
+def max_retries() -> int:
+    """只读工具遇到临时性错误时的额外重试次数（默认 2）。"""
+    return _env_int("YOAI_TOOL_RETRY_ATTEMPTS", 2, 0, 4)
+
+
+def retry_delay() -> float:
+    """首次重试等待秒数，之后线性递增（默认 0.4 秒）。"""
+    return _env_float("YOAI_TOOL_RETRY_DELAY", 0.4, 0.0, 5.0)
+
+
+def is_transient_error(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, ConnectionError, InterruptedError)):
+        return True
+    text = f"{type(exc).__name__}: {exc}"
+    return bool(_TRANSIENT_RE.search(text))
+
+
+def failure_guidance(tool: str, exc: BaseException) -> str:
+    """按错误类型给模型一条下一步建议，而不是只说「失败了」。"""
+    text = f"{type(exc).__name__}: {exc}"
+    if _PERMISSION_RE.search(text):
+        return "权限被拒绝：不要绕过权限或换路径试探，直接向用户说明限制并给出替代方案。"
+    if _NOT_FOUND_RE.search(text):
+        return "先确认路径/名称/ID 是否存在（例如用 file_list、glob_files、grep_search 或对应查询工具），再决定是否重试。"
+    if _VALIDATION_RE.search(text):
+        return "检查参数是否符合工具 schema（必填项、类型、枚举值），修正后再调用一次，不要原样重放。"
+    if _TRANSIENT_RE.search(text):
+        return "这是临时性错误，可稍后重试或改用等价的备用方式；仍失败就如实报告，不要反复刷同一调用。"
+    return "先根据错误信息检查当前真实状态，再修复或如实说明；不要原样重复调用。"
+
+
+def is_readonly_tool(name: str) -> bool:
+    try:
+        from yoai.bootstrap import READONLY_ALLOWED
+        if name in READONLY_ALLOWED:
+            return True
+    except Exception:  # noqa: BLE001 - 导入失败时退回保守名单
+        pass
+    return name in {
+        "list_tools", "find_tools", "get_task_plan",
+        "file_list", "file_read", "file_ro_list", "file_ro_read",
+        "web_search", "web_fetch", "now", "recent_events",
+    }
+
+
+def _format_failure(tool: str, exc: BaseException, retries: int, readonly: bool) -> RuntimeError:
+    base = f"{type(exc).__name__}: {exc}"
+    if retries > 0:
+        base = f"{base}（已自动重试 {retries} 次仍失败）"
+    prefix = "" if readonly else "写/执行类工具可能有副作用，确认实际状态前不要重复调用。"
+    return RuntimeError(f"{base}。{prefix}{failure_guidance(tool, exc)}")
+
+
+def wrap_tool_spec(spec: Any) -> Any:
+    """包装单个 ToolSpec.handler：只读临时错误有限重试，失败附加修复提示。"""
+    handler = getattr(spec, "handler", None)
+    if handler is None or getattr(spec, "source", "native") in ("code", "composite"):
+        return spec
+    if getattr(handler, "_yoai_resilient", False):
+        return spec
+    name = str(getattr(spec, "name", "") or "tool")
+    readonly = is_readonly_tool(name)
+    retries = max_retries() if readonly else 0
+    delay = retry_delay()
+    if inspect.iscoroutinefunction(handler):
+        @functools.wraps(handler)
+        async def wrapped(*args: Any, **kwargs: Any) -> Any:
+            attempt = 0
+            while True:
+                try:
+                    return await handler(*args, **kwargs)
+                except Exception as exc:  # noqa: BLE001 - 统一转成可行动的失败信息
+                    if (attempt < retries and is_transient_error(exc)
+                            and tool_resilience_enabled()):
+                        await _async_sleep(delay * (attempt + 1))
+                        attempt += 1
+                        continue
+                    if not tool_resilience_enabled():
+                        raise
+                    raise _format_failure(
+                        name, exc, attempt if readonly else 0, readonly) from exc
+    else:
+        @functools.wraps(handler)
+        def wrapped(*args: Any, **kwargs: Any) -> Any:
+            attempt = 0
+            while True:
+                try:
+                    result = handler(*args, **kwargs)
+                    return result
+                except Exception as exc:  # noqa: BLE001
+                    if (attempt < retries and is_transient_error(exc)
+                            and tool_resilience_enabled()):
+                        if delay > 0:
+                            time.sleep(delay * (attempt + 1))
+                        attempt += 1
+                        continue
+                    if not tool_resilience_enabled():
+                        raise
+                    raise _format_failure(
+                        name, exc, attempt if readonly else 0, readonly) from exc
+    wrapped._yoai_resilient = True  # type: ignore[attr-defined]
+    return replace(spec, handler=wrapped)
+
+
+async def _async_sleep(seconds: float) -> None:
+    if seconds > 0:
+        import asyncio
+        await asyncio.sleep(seconds)
+
+
+def wrap_specs_resilient(specs: list[Any]) -> list[Any]:
+    if not tool_resilience_enabled():
+        return list(specs)
+    return [wrap_tool_spec(s) for s in specs]
+
+
+# --- 渐进披露：核心常驻工具 + find_tools / load_tools ---
+
+# 小模型最常用的主干工具常驻；其余按需加载，避免几十个 schema 一次淹没。
+CORE_ALWAYS: frozenset[str] = frozenset({
+    "list_tools", "find_tools", "load_tools", "request_capability",
+    "now", "remember_fact", "recall_fact", "list_facts",
+    "remember_event", "recent_events",
+    "create_goal", "complete_goal", "update_goal_steps", "set_goal_status",
+    "set_task_plan", "update_task_step", "get_task_plan",
+    "web_search", "web_fetch",
+    "file_list", "file_read", "file_create", "file_patch",
+    "spawn_agent", "spawn_agents",
+})
+
+
+def _catalog(agent: Any) -> list[Any]:
+    return list(getattr(agent, "_all_tool_specs", None) or [])
+
+
+def _tokenize(text: str) -> list[str]:
+    text = str(text or "").lower()
+    words = re.findall(r"[a-z0-9_]+|[\u4e00-\u9fff]+", text)
+    out: list[str] = []
+    for w in words:
+        out.append(w)
+        if re.match(r"^[\u4e00-\u9fff]+$", w) and len(w) > 2:
+            for n in (2, 3):
+                out.extend(w[i:i + n] for i in range(0, len(w) - n + 1))
+    return out
+
+
+def search_tool_specs(agent: Any, query: str, limit: int = 8) -> list[dict[str, Any]]:
+    """按名称/描述给工具打分，供 find_tools 与测试复用。"""
+    q = str(query or "").strip().lower()
+    tokens = _tokenize(q)
+    if not tokens:
+        return []
+    visible = set(getattr(agent, "_active_whitelist", None) or ())
+    scored: list[tuple[int, str, Any]] = []
+    for spec in _catalog(agent):
+        name = str(getattr(spec, "name", "") or "")
+        desc = str(getattr(spec, "description", "") or "")
+        hay_name = name.lower()
+        hay = f"{name} {desc}".lower()
+        score = 0
+        if q and q == hay_name:
+            score += 100
+        elif q and q in hay_name:
+            score += 40
+        elif q and q in hay:
+            score += 18
+        for tok in set(tokens):
+            if tok in hay_name:
+                score += 8
+            elif tok in hay:
+                score += 3
+        if score <= 0:
+            continue
+        scored.append((score, name, spec))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    out: list[dict[str, Any]] = []
+    try:
+        top = max(1, min(20, int(limit)))
+    except (TypeError, ValueError):
+        top = 8
+    for score, name, spec in scored[:top]:
+        item: dict[str, Any] = {
+            "name": name,
+            "description": " ".join(str(getattr(spec, "description", "") or "").split())[:180],
+            "score": score,
+        }
+        if tool_disclosure_enabled():
+            item["loaded"] = visible and name in visible
+            item["requires_load"] = not (visible and name in visible)
+        out.append(item)
+    return out
+
+
+def tool_discovery_specs(agent_getter: Any) -> list[Any]:
+    """find_tools / load_tools：渐进披露的搜索与装载入口。"""
+    from yai_core import build_spec
+
+    def find_tools(query: str, limit: int = 8) -> str:
+        """搜索可用工具：按名称与描述匹配，返回最相关的工具名和一句话说明。
+        不确定该用哪个工具、或当前工具表里没看到想要的能力时先调用它；
+        开启按需披露后，再用 load_tools 把选中的工具装载进来。"""
+        agent = agent_getter()
+        matches = search_tool_specs(agent, query, limit=limit)
+        if not matches:
+            return json.dumps({"matches": [], "hint": "没有匹配的工具，可换关键词或调用 list_tools 查看全部。"},
+                              ensure_ascii=False)
+        return json.dumps({"matches": matches}, ensure_ascii=False)
+
+    def load_tools(names: list[str] | str) -> str:
+        """把按需披露模式下的工具装载到当前会话（参数为工具名列表，可传数组或逗号/空格分隔字符串）。
+        装载后对应工具 schema 会立即出现在下一轮可用工具里，然后再正常调用它。"""
+        agent = agent_getter()
+        raw = names
+        if isinstance(raw, str):
+            text = raw.strip()
+            if text.startswith("["):
+                try:
+                    parsed = json.loads(text)
+                    raw = parsed if isinstance(parsed, list) else [text]
+                except Exception:  # noqa: BLE001
+                    raw = re.split(r"[,，\s]+", text)
+            else:
+                raw = re.split(r"[,，\s]+", text)
+        if not isinstance(raw, (list, tuple, set)):
+            raw = [raw]
+        known = {str(getattr(s, "name", "")) for s in _catalog(agent)}
+        requested = [str(n).strip() for n in raw if str(n).strip()]
+        if not requested:
+            return json.dumps({"error": "names 不能为空；请传一个或多个工具名。"}, ensure_ascii=False)
+        accepted = [n for n in requested if n in known]
+        unknown = [n for n in requested if n not in known]
+        dynamic = getattr(agent, "_dynamic_tools", None)
+        if dynamic is None:
+            dynamic = set()
+            try:
+                setattr(agent, "_dynamic_tools", dynamic)
+            except Exception:  # noqa: BLE001
+                pass
+        dynamic.update(accepted)
+        if hasattr(agent, "_apply_tool_filter"):
+            try:
+                agent._apply_tool_filter("")
+            except Exception as exc:  # noqa: BLE001
+                return json.dumps({"error": f"装载失败：{type(exc).__name__}: {exc}"},
+                                  ensure_ascii=False)
+        reg = getattr(getattr(agent, "core", None), "registry", None)
+        visible_now = (
+            sorted(str(getattr(s, "name", "")) for s in reg.all())
+            if reg is not None
+            else sorted(set(getattr(agent, "_active_whitelist", None) or ()))
+        )
+        return json.dumps({
+            "loaded": accepted,
+            "unknown": unknown,
+            "visible_now": visible_now,
+            "hint": ("工具已装载，下一轮可直接调用。" if accepted
+                     else "没有可装载的工具名，请先调用 find_tools 搜索。"),
+        }, ensure_ascii=False)
+
+    return [build_spec(find_tools), build_spec(load_tools)]
