@@ -38,6 +38,7 @@ from runtime_helpers import (
     _usage_snapshot,
     runtime_claim_guard_enabled,
     runtime_data_dir,
+    runtime_self_check_enabled,
     runtime_task_timeout_s,
     runtime_verify_repair_enabled,
     search_local,
@@ -390,10 +391,12 @@ class RuntimeTaskMixin:
                 # verified_failure = 明确失败的工具收据/只读工具报错，不是模型自评。
                 # 不再直接把失败当最终答复：带上失败原因与收据，让模型核查并修复一次；
                 # 仍失败也照常收尾（只追问一次，不无限纠缠；Plan 模式只读调研不返工）。
+                did_repair = False
                 if runtime_verify_repair_enabled() and self._current_agent_mode() != "plan":
                     from yoai.verification.repair import repair_prompt, should_repair
                     verification = (done_data or {}).get("verification")
                     if should_repair(verification):
+                        did_repair = True
                         _log("verify repair: 验收 verified_failure，带失败原因返工一次")
                         self.stream_text[run_id] = ""   # 第二轮的流式文本另记
                         r3, t3, d3, s3 = await _consume(repair_prompt(verification))
@@ -405,6 +408,35 @@ class RuntimeTaskMixin:
                                     0, int((d3 or {}).get("model_calls", 0) or 0))
                             except (TypeError, ValueError):
                                 pass
+
+                # 可验证自检（2026-12-21）：本轮做过高风险操作（写文件/shell/电脑操作/
+                # Blender/删记忆/MCP）时，收尾前强制模型先读真实状态或跑检查再汇报。
+                # 不是问「你觉得完成了吗」；自检轮没产生任何新工具收据会如实加注。
+                # 已经因 verified_failure 返工过、或 Plan 只读模式，不再叠加自检。
+                if (not did_repair and runtime_self_check_enabled()
+                        and self._current_agent_mode() != "plan"):
+                    from yoai.verification.self_check import (
+                        SELF_CHECK_CAVEAT, self_check_prompt, should_self_check)
+                    tools_used = list(self._run_tools.get(run_id) or [])
+                    verification = (done_data or {}).get("verification")
+                    if should_self_check(
+                        tools_used, text, verification,
+                        mode=self._current_agent_mode(), high_risk=_HIGH_RISK_TOOLS,
+                    ):
+                        _log("self-check: 高风险操作后触发收尾验证")
+                        self.stream_text[run_id] = ""   # 自检轮流式文本另记
+                        r4, t4, d4, s4 = await _consume(self_check_prompt(
+                            tools_used, high_risk=_HIGH_RISK_TOOLS))
+                        receipts += r4
+                        if t4:
+                            text, done_data, done_seq = t4, (d4 or done_data), s4
+                            try:
+                                run_model_calls += max(
+                                    0, int((d4 or {}).get("model_calls", 0) or 0))
+                            except (TypeError, ValueError):
+                                pass
+                            if r4 <= 0:
+                                text = (text.rstrip() + "\n\n" + SELF_CHECK_CAVEAT).strip()
 
                 if done_data:
                     # thinking 与用时落盘（历史消息回放也能看到思考与用时）

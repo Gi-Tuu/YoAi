@@ -16,6 +16,7 @@ def test_harness_and_offline_targets_exist():
         assert (ROOT / rel).exists(), rel
     assert "tests/test_tool_resilience.py" in eval_suite.HARNESS_TARGETS
     assert "tests/test_verify_repair.py" in eval_suite.HARNESS_TARGETS
+    assert "tests/test_self_check.py" in eval_suite.HARNESS_TARGETS
     assert "tests/test_task_board.py" in eval_suite.HARNESS_TARGETS
 
 

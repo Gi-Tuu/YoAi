@@ -59,6 +59,11 @@ def runtime_verify_repair_enabled() -> bool:
     return bool(_runtime_override("_verify_repair_enabled", _verify_repair_enabled)())
 
 
+def runtime_self_check_enabled() -> bool:
+    """高风险任务收尾自检开关：兼容 monkeypatch ``yoai_runtime._self_check_enabled``。"""
+    return bool(_runtime_override("_self_check_enabled", _self_check_enabled)())
+
+
 def _gate_blocked_tools(agent: Any) -> tuple[str, ...]:
     """本轮被长期记忆门控拦下的工具名。
 
@@ -81,7 +86,8 @@ _HIGH_RISK_TOOLS = frozenset({
     "shell_run", "computer_batch", "computer_task",
     "mouse_action", "key_action", "window_action",
     "blender_run", "blender_render",
-    "file_create", "file_patch", "forget_fact", "forget_event",
+    "file_create", "file_patch", "proj_write", "proj_patch", "revert_file_change",
+    "forget_fact", "forget_event",
 })
 
 
@@ -124,6 +130,11 @@ def _claim_guard_enabled() -> bool:
 def _verify_repair_enabled() -> bool:
     """验收 verified_failure 后自动带原因返工的开关。默认开。"""
     return os.environ.get("YOAI_VERIFY_REPAIR", "1") != "0"
+
+
+def _self_check_enabled() -> bool:
+    """高风险操作收尾前强制读状态/跑检查的自检开关。默认开。"""
+    return os.environ.get("YOAI_SELF_CHECK", "1") != "0"
 
 
 def _first_line(lines: Any) -> str:
