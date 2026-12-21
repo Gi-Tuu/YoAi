@@ -56,6 +56,59 @@ def test_rewrite_query_strips_filler():
     assert ws.rewrite_query("帮我 查一下 OpenAI Responses API 怎么用？") == "OpenAI Responses API 怎么用"
 
 
+def test_emphasize_query_and_variants_quote_leading_entity():
+    assert ws.emphasize_query("蜜雪冰城 主题曲 歌词") == '"蜜雪冰城" 主题曲 歌词'
+    assert ws.emphasize_query('"蜜雪冰城" 主题曲') == ""
+    assert ws.query_variants("蜜雪冰城 主题曲 歌词") == [
+        "蜜雪冰城 主题曲 歌词", '"蜜雪冰城" 主题曲 歌词']
+    assert ws.query_variants("请问一下 广东海洋大学是什么")[1] == "广东海洋大学"
+
+
+def test_run_search_filters_low_relevance_and_retries_quoted_entity():
+    seen = []
+
+    def runner(q, size, cfg, timeout):
+        seen.append(q)
+        if q.startswith('"蜜雪冰城"'):
+            return [_item("蜜雪冰城主题曲歌词完整版", "https://music.example/mixue",
+                          "蜜雪冰城 主题曲歌词")]
+        return [
+            _item("爱情转移 主题曲 歌词", "https://lyrics.example/a", "主题曲 歌词"),
+            _item("大理寺少卿游 主题曲", "https://tv.example/b", "主题曲"),
+        ]
+
+    result = ws.run_search(
+        "蜜雪冰城 主题曲 歌词", 3,
+        config={"tavily_enabled": True},
+        providers_override=["tavily"],
+        runner_map={"tavily": runner},
+    )
+    assert seen == ["蜜雪冰城 主题曲 歌词", '"蜜雪冰城" 主题曲 歌词']
+    assert result["ok"] is True
+    assert result["queries_tried"] == seen
+    assert result["best_query"] == '"蜜雪冰城" 主题曲 歌词'
+    assert result["filtered_out"] >= 2
+    assert result["results"][0]["url"] == "https://music.example/mixue"
+    assert all(r["relevance"] >= result["relevance_threshold"] for r in result["results"])
+
+
+def test_run_search_all_low_relevance_returns_empty_with_notice():
+    def runner(q, size, cfg, timeout):
+        return [_item("天气预报表", "https://weather.example/1", "今天晴")]
+
+    result = ws.run_search(
+        "蜜雪冰城 主题曲 歌词", 3,
+        config={"tavily_enabled": True},
+        providers_override=["tavily"],
+        runner_map={"tavily": runner},
+    )
+    assert result["ok"] is False
+    assert result["count"] == 0
+    assert result["results"] == []
+    assert "已过滤" in result["notice"]
+    assert result["filtered_out"] >= 1
+
+
 def test_merge_dedupes_urls_and_caps_domains():
     results = [
         ("tavily", [

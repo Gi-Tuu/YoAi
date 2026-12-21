@@ -39,6 +39,7 @@ _log = logging.getLogger(__name__)
 DEFAULT_PROVIDER_TIMEOUT = 12.0
 DEFAULT_FETCH_TIMEOUT = 30.0
 JINA_FALLBACK_THRESHOLD = 500
+DEFAULT_RELEVANCE_THRESHOLD = 0.6
 _UA = "Mozilla/5.0 (compatible; YoAi/1.0; +https://github.com/Gi-Tuu/YoAi)"
 
 # ---- 配置 ----------------------------------------------------------------
@@ -463,6 +464,40 @@ def rewrite_query(query: str) -> str:
     return q if q and q != original else ""
 
 
+def emphasize_query(query: str) -> str:
+    """把查询的首个实体词加引号，帮助泛化型引擎锁住品牌/专名。"""
+    q = re.sub(r"\s+", " ", str(query or "")).strip()
+    if not q or '"' in q or "“" in q or "”" in q:
+        return ""
+    parts = q.split()
+    if len(parts) < 2:
+        return ""
+    head = parts[0].strip("，,。；;：:")
+    if len(head) < 2 or not re.search(r"[\u4e00-\u9fffA-Za-z0-9]", head):
+        return ""
+    return f'"{head}" ' + " ".join(parts[1:])
+
+
+def query_variants(query: str) -> list[str]:
+    """按成本从低到高生成去重后的检索式候选。"""
+    base = re.sub(r"\s+", " ", str(query or "")).strip()
+    if not base:
+        return []
+    out: list[str] = []
+
+    def add(value: str) -> None:
+        value = re.sub(r"\s+", " ", value or "").strip()
+        if value and value not in out:
+            out.append(value)
+
+    add(base)
+    rewritten = rewrite_query(base)
+    add(rewritten)
+    add(emphasize_query(base))
+    add(emphasize_query(rewritten))
+    return out
+
+
 _STOPWORDS = {
     "the", "a", "an", "of", "for", "to", "in", "on", "and", "or", "is", "are",
     "what", "how", "why", "who", "when", "where", "please", "tell", "me",
@@ -630,7 +665,8 @@ def _query_providers(query: str, size: int, cfg: dict[str, Any], providers: list
 def run_search(query: str, size: int = 5, *, data_dir: Path | str | None = None,
                config: dict[str, Any] | None = None, timeout: float | None = None,
                providers_override: list[str] | None = None,
-               runner_map: dict[str, Callable[..., list[dict[str, Any]]]] | None = None
+               runner_map: dict[str, Callable[..., list[dict[str, Any]]]] | None = None,
+               relevance_threshold: float | None = None
                ) -> dict[str, Any]:
     """执行一次多源搜索并返回可直接 JSON 序列化的结果字典。"""
     q = re.sub(r"\s+", " ", str(query or "")).strip()
@@ -641,6 +677,15 @@ def run_search(query: str, size: int = 5, *, data_dir: Path | str | None = None,
     timeout = float(timeout if timeout is not None else
                     (os.environ.get("YOAI_SEARCH_TIMEOUT") or DEFAULT_PROVIDER_TIMEOUT))
     providers = providers_override if providers_override is not None else _selected_providers(cfg)
+    if relevance_threshold is None:
+        raw_threshold = os.environ.get("YOAI_SEARCH_RELEVANCE_THRESHOLD", "").strip()
+        try:
+            threshold = float(raw_threshold) if raw_threshold else DEFAULT_RELEVANCE_THRESHOLD
+        except ValueError:
+            threshold = DEFAULT_RELEVANCE_THRESHOLD
+    else:
+        threshold = float(relevance_threshold)
+    threshold = max(0.0, min(1.0, threshold))
 
     def dispatch(provider: str, qtext: str):
         if runner_map is not None:
@@ -666,70 +711,83 @@ def run_search(query: str, size: int = 5, *, data_dir: Path | str | None = None,
                 failed.append({"provider": p, "error": err[:200]})
         return {"collected": collected, "succeeded": succeeded, "failed": failed}
 
-    first = collect_round(q)
-
-    # 全部主源失败：用 freeserp 兜底
+    variants = query_variants(q)
+    all_succeeded: list[str] = []
+    all_failed: list[dict[str, str]] = []
+    queries_tried: list[str] = []
     fallback_used = False
-    if not first["succeeded"] and "freeserp" not in providers:
-        provider, items, err = dispatch("freeserp", q)
-        fallback_used = True
-        if items is not None:
-            first["collected"].append(("freeserp", items))
-            first["succeeded"].append("freeserp")
-        else:
-            first["failed"].append({"provider": "freeserp", "error": err[:200]})
+    best_merged: list[dict[str, Any]] = []
+    best_query = q
+    best_rel = 0.0
+    raw_count = 0
+    filtered_out = 0
+    candidate_limit = max(size * 3, size)
 
-    queries_tried = [q]
-    merged = _merge_results(first["collected"], q, size)
-    best_rel = max((r["relevance"] for r in merged), default=0.0)
+    for qtext in variants:
+        first = collect_round(qtext)
 
-    # 结果为空或相关度过低：做一次确定性改写重试
-    rewritten = rewrite_query(q)
-    if rewritten and (not merged or best_rel < 0.15 or len(merged) < min(2, size)):
-        alt = collect_round(rewritten)
-        if not alt["succeeded"] and "freeserp" not in providers:
-            provider, items, err = dispatch("freeserp", rewritten)
+        # 全部主源失败：用 freeserp 兜底
+        if not first["succeeded"] and "freeserp" not in providers:
+            provider, items, err = dispatch("freeserp", qtext)
+            fallback_used = True
             if items is not None:
-                alt["collected"].append(("freeserp", items))
-                alt["succeeded"].append("freeserp")
+                first["collected"].append(("freeserp", items))
+                first["succeeded"].append("freeserp")
             else:
-                alt["failed"].append({"provider": "freeserp", "error": err[:200]})
-        queries_tried.append(rewritten)
-        combined = list(first["collected"]) + list(alt["collected"])
-        merged_alt = _merge_results(combined, rewritten, size)
-        merged = merged_alt if merged_alt else merged
-        for name in alt["succeeded"]:
-            if name not in first["succeeded"]:
-                first["succeeded"].append(name)
-        first["failed"].extend(alt["failed"])
+                first["failed"].append({"provider": "freeserp", "error": err[:200]})
+
+        queries_tried.append(qtext)
+        for name in first["succeeded"]:
+            if name not in all_succeeded:
+                all_succeeded.append(name)
+        all_failed.extend(first["failed"])
+
+        merged_raw = _merge_results(first["collected"], qtext, candidate_limit)
+        raw_count += len(merged_raw)
+        if merged_raw:
+            best_rel = max(best_rel, max(r["relevance"] for r in merged_raw))
+        filtered = [r for r in merged_raw if r["relevance"] >= threshold]
+        filtered_out += len(merged_raw) - len(filtered)
+        if filtered:
+            best_merged = filtered[:size]
+            best_query = qtext
+            break
 
     # 去重 failed（同 provider 同错误只留一条）
     seen_fail: set[tuple[str, str]] = set()
     failed_clean = []
-    for f in first["failed"]:
+    for f in all_failed:
         key = (f["provider"], f["error"])
         if key not in seen_fail:
             seen_fail.add(key)
             failed_clean.append(f)
 
-    ok = bool(first["succeeded"]) and bool(merged)
+    ok = bool(all_succeeded) and bool(best_merged)
     out: dict[str, Any] = {
         "ok": ok,
         "query": q,
         "queries_tried": queries_tried,
-        "count": len(merged),
+        "best_query": best_query if best_merged else "",
+        "count": len(best_merged),
+        "relevance_threshold": threshold,
+        "best_relevance": round(best_rel, 3),
+        "filtered_out": filtered_out,
         "providers": {
-            "succeeded": sorted(set(first["succeeded"])),
+            "succeeded": sorted(set(all_succeeded)),
             "failed": failed_clean,
         },
         "fallback_used": fallback_used,
-        "results": merged,
+        "results": best_merged,
     }
-    if not first["succeeded"]:
+    if not all_succeeded:
         out["error"] = "所有搜索来源均失败：" + "; ".join(
             f"{f['provider']}（{f['error']}）" for f in failed_clean[:4]) or "无可用搜索来源"
-    elif not merged:
-        out["notice"] = "搜索来源返回了 0 条结果，可尝试换更具体的关键词"
+    elif not best_merged:
+        if raw_count:
+            out["notice"] = (f"已过滤 {filtered_out} 条低相关结果（相关度低于 {threshold:.2f}），"
+                             "可尝试换更具体的关键词")
+        else:
+            out["notice"] = "搜索来源返回了 0 条结果，可尝试换更具体的关键词"
     return out
 
 
