@@ -14,13 +14,12 @@ from urllib.parse import urlsplit
 
 # 只读：查记忆 / 查文件 / 联网读
 READ_ONLY_TOOLS = frozenset({
-    "all_topics", "events_between", "facts_by_tag", "list_facts", "list_goals",
-    "recall_fact", "related_events", "summarize_theme",
+    "memory_query", "list_goals", "recent_events",
     "kb_search", "kb_get",
     "file_list", "file_read", "file_ro_list", "file_ro_read",
     "proj_list", "proj_read",
     "web_search", "web_fetch",
-    "now", "recent_events", "list_tools",
+    "now", "list_tools", "lsp", "git_inspect",
     "schedule_list", "schedule_runs",
     "business_list", "business_get", "business_templates",
 })

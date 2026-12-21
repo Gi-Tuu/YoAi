@@ -11,6 +11,17 @@ class GitTools:
     def __init__(self, base: Path) -> None:
         self.base = base
 
+    def git_inspect(self, action: str = "status", path: str = "", staged: bool = False) -> str:
+        """查看 git 状态或改动（只读）。action=status 看已改/未跟踪文件；
+        action=diff 看相对 HEAD 的 diff（staged=true 只看已暂存部分）。
+        path 可限定文件/子目录；不是 git 仓库时如实说明。"""
+        act = str(action or "status").strip().lower()
+        if act == "status":
+            return self.git_status(path)
+        if act == "diff":
+            return self.git_diff(path, staged)
+        return _err("action 只能是 status 或 diff")
+
     def git_status(self, path: str = "") -> str:
         """查看 git 工作区状态（已改/未跟踪文件列表）。只读。
 

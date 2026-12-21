@@ -22,7 +22,7 @@ describe("技能页", () => {
           enforce_tools: false, scripts: [], resources: [] }],
         dependencies: { research: { requirements: "req", requirements_exists: true,
           lock: "lock", lock_exists: false, venv: "venv", venv_exists: false, inline: [] } },
-        tools: ["skill_load", "skill_list", "skill_run", "skill_resource_read"],
+        tools: ["skill_run"],
       } });
       ipc.inject({ v: 1, type: "skill.config", text: '{"skills": []}' });
       ipc.inject({ v: 1, type: "skill.market.state", status: {
@@ -36,7 +36,7 @@ describe("技能页", () => {
       await new Promise((r) => setTimeout(r, 50));
     });
     await waitFor(() => expect(screen.getByText("research")).toBeTruthy());
-    expect(screen.getByText("skill_load")).toBeTruthy();
+    expect(screen.getByText("skill_run")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("技能配置"), { target: { value: '{"skills": [1]}' } });
     fireEvent.click(screen.getByText("保存并重载"));
     expect(setConfig).toHaveBeenCalledWith('{"skills": [1]}');

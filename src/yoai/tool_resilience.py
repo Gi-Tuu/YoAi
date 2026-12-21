@@ -200,8 +200,8 @@ def wrap_specs_resilient(specs: list[Any]) -> list[Any]:
 # 小模型最常用的主干工具常驻；其余按需加载，避免几十个 schema 一次淹没。
 CORE_ALWAYS: frozenset[str] = frozenset({
     "list_tools", "find_tools", "load_tools", "request_capability",
-    "now", "remember_fact", "recall_fact", "list_facts",
-    "remember_event", "recent_events",
+    "now", "memory_query",
+    "remember_fact", "remember_event", "recent_events",
     "create_goal", "complete_goal", "update_goal_steps", "set_goal_status",
     "set_task_plan", "update_task_step", "get_task_plan",
     "web_search", "web_fetch",
@@ -349,7 +349,7 @@ def tool_discovery_specs(agent_getter: Any) -> list[Any]:
 # request_capability，而 YoAi 的 discovery 是空目录，无法补回 → 误报缺失。
 # 这里在聚焦结果上固定保留核心能力；即使将来 MCP/插件把工具数推高也不丢。
 FOCUS_PINNED_TOOLS: tuple[str, ...] = (
-    "web_search", "web_fetch",
+    "web_search", "web_fetch", "memory_query",
     "list_tools", "find_tools", "load_tools",
     "file_list", "file_read", "file_create", "file_patch",
 )

@@ -28,9 +28,9 @@ def test_skill_store_loads_and_registers_tools(tmp_path):
     store = SkillStore(tmp_path)
     assert [s["name"] for s in store.status()["skills"]] == ["research"]
     specs = {s.name: s for s in store.tool_specs()}
-    assert set(specs) == {"skill_list", "skill_load", "skill_run", "skill_resource_read"}
-    assert "research" in specs["skill_list"].handler()
-    loaded = specs["skill_load"].handler(name="research")
+    assert set(specs) == {"skill", "skill_run"}
+    assert "research" in specs["skill"].handler(action="list")
+    loaded = specs["skill"].handler(action="load", name="research")
     assert "先列主题" in loaded and "web_search" in loaded
 
 
@@ -51,10 +51,10 @@ def test_skill_script_and_resource_packs(tmp_path):
     specs = {s.name: s for s in SkillStore(tmp_path).tool_specs()}
     result = specs["skill_run"].handler(name="demo", script="upper", args={"text": "hi"})
     assert json.loads(result)["text"] == "HI"
-    assert specs["skill_resource_read"].handler(
-        name="demo", path="templates/report.md").startswith("# 报告模板")
-    assert "资源未声明" in specs["skill_resource_read"].handler(
-        name="demo", path="../secret.txt")
+    assert specs["skill"].handler(
+        action="resource", name="demo", path="templates/report.md").startswith("# 报告模板")
+    assert "资源未声明" in specs["skill"].handler(
+        action="resource", name="demo", path="../secret.txt")
 
 
 def test_skill_enforced_whitelist_applies_to_agent(tmp_path):
@@ -69,8 +69,8 @@ def test_skill_enforced_whitelist_applies_to_agent(tmp_path):
     store = SkillStore(tmp_path)
     agent = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "agent",
                       temporal_memory=False, skill_store=store)
-    load = next(s for s in agent._all_tool_specs if s.name == "skill_load")
-    load.handler(name="locked")
+    load = next(s for s in agent._all_tool_specs if s.name == "skill")
+    load.handler(action="load", name="locked")
     assert "web_search" in agent._skill_whitelist
     assert "skill_run" in agent._skill_whitelist
     assert "list_tools" in agent._skill_whitelist

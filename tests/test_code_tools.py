@@ -134,16 +134,16 @@ def test_git_status_and_diff(tmp_path):
     (root / "f.txt").write_text("one\ntwo\n", encoding="utf-8")
     (root / "new.txt").write_text("new\n", encoding="utf-8")
     specs = _specs_by_name(root)
-    status = json.loads(_call(specs["git_status"]))
+    status = json.loads(_call(specs["git_inspect"]))
     changed = " ".join(status["changed"])
     assert "f.txt" in changed and "new.txt" in changed
-    diff = json.loads(_call(specs["git_diff"], path="f.txt"))
+    diff = json.loads(_call(specs["git_inspect"], action="diff", path="f.txt"))
     assert "+two" in diff["diff"]
 
 
 def test_git_tools_not_a_repo(tmp_path):
     specs = _specs_by_name(tmp_path)
-    out = json.loads(_call(specs["git_status"]))
+    out = json.loads(_call(specs["git_inspect"]))
     assert "error" in out
 
 
@@ -351,7 +351,7 @@ def test_lsp_diagnostics_fake_pyright_and_unavailable(tmp_path, monkeypatch):
         encoding="utf-8")
     monkeypatch.setenv("YOAI_PYRIGHT_BIN", str(fake))
     specs = {s.name: s for s in code_tool_specs(proj)}
-    out = json.loads(_call(specs["lsp_diagnostics"], path="src/bad.py"))
+    out = json.loads(_call(specs["lsp"], action="diagnostics", path="src/bad.py"))
     assert out["available"] is True and out["servers_checked"] == ["pyright"]
     d = out["diagnostics"][0]
     assert d["path"] == "src/bad.py" and d["line"] == 2 and d["column"] == 12
@@ -359,10 +359,10 @@ def test_lsp_diagnostics_fake_pyright_and_unavailable(tmp_path, monkeypatch):
     assert d["rule"] == "reportUndefinedVariable"
     # 覆盖指向不存在脚本 → 不回退到真 pyright，available=false 且有说明
     monkeypatch.setenv("YOAI_PYRIGHT_BIN", str(tmp_path / "nope.py"))
-    out2 = json.loads(_call(specs["lsp_diagnostics"], path="src/bad.py"))
+    out2 = json.loads(_call(specs["lsp"], action="diagnostics", path="src/bad.py"))
     assert out2["available"] is False and out2["servers_checked"] == []
     assert any("pyright" in n for n in out2["notes"])
-    bad = json.loads(_call(specs["lsp_diagnostics"], path="../outside.py"))
+    bad = json.loads(_call(specs["lsp"], action="diagnostics", path="../outside.py"))
     assert "error" in bad
     assert _sys.version_info  # 测试替身脚本走 sys.executable（见 _lsp_argv）
 
@@ -460,7 +460,7 @@ while True:
 
 
 def test_lsp_hover_and_definition_fake_server(tmp_path, monkeypatch):
-    """lsp_hover/lsp_definition 走假 pyright-langserver：帧协议、坐标换算(1起→0起)、
+    """lsp(action=hover/definition) 走假 pyright-langserver：帧协议、坐标换算(1起→0起)、
     结果归一化；服务器缺失/非 Python 文件如实 available=false。"""
     from yoai.code_tools import code_tool_specs
     proj = tmp_path / "proj"
@@ -472,26 +472,26 @@ def test_lsp_hover_and_definition_fake_server(tmp_path, monkeypatch):
     fake.write_text(_FAKE_LSP_SERVER, encoding="utf-8")
     monkeypatch.setenv("YOAI_PYRIGHT_LS_BIN", str(fake))
     specs = {s.name: s for s in code_tool_specs(proj)}
-    hov = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=1, character=10))
+    hov = json.loads(_call(specs["lsp"], action="hover", path="src/pricing.py", line=1, character=10))
     assert hov["available"] is True and "list[dict]" in hov["hover"] and "-> int" in hov["hover"]
-    locs = json.loads(_call(specs["lsp_definition"], path="src/pricing.py", line=4, character=10))
+    locs = json.loads(_call(specs["lsp"], action="definition", path="src/pricing.py", line=4, character=10))
     assert locs["locations"] == [{"path": "src/pricing.py", "line": 1, "column": 5, "in_root": True}]
     # references：跨文件归一化（含 report.py 的引用行）
     (proj / "src" / "report.py").write_text(
         "from pricing import compute_total\n", encoding="utf-8")
-    refs = json.loads(_call(specs["lsp_references"], path="src/pricing.py", line=1, character=10))
+    refs = json.loads(_call(specs["lsp"], action="references", path="src/pricing.py", line=1, character=10))
     assert refs["available"] is True and refs["include_declaration"] is True
     ref_paths = {(r["path"], r["line"]) for r in refs["locations"]}
     assert ("src/pricing.py", 4) in ref_paths and ("src/report.py", 1) in ref_paths
     # rename 预览：逐处计划带 old_text/new_text，且不落盘
-    plan = json.loads(_call(specs["lsp_rename"], path="src/pricing.py", line=1, character=10, new_name="grand_total"))
+    plan = json.loads(_call(specs["lsp"], action="rename", path="src/pricing.py", line=1, character=10, new_name="grand_total"))
     assert plan["available"] is True and plan["renamable"] is True and plan["new_name"] == "grand_total"
     assert {e["path"] for e in plan["edits"]} == {"src/pricing.py", "src/report.py"}
     assert all(e["old_text"] == "compute_total" and e["new_text"] == "grand_total" for e in plan["edits"])
     assert "compute_total" in (proj / "src" / "pricing.py").read_text(encoding="utf-8")
     assert "grand_total" not in (proj / "src" / "pricing.py").read_text(encoding="utf-8")
     # outline：层级树 + kind 映射 + selectionRange 定位，扁平 SymbolInformation 兼容
-    ol = json.loads(_call(specs["lsp_outline"], path="src/pricing.py"))
+    ol = json.loads(_call(specs["lsp"], action="outline", path="src/pricing.py"))
     assert ol["available"] is True and ol["path"] == "src/pricing.py"
     syms = ol["symbols"]
     assert syms[0]["name"] == "compute_total" and syms[0]["kind"] == "Function"
@@ -499,41 +499,41 @@ def test_lsp_hover_and_definition_fake_server(tmp_path, monkeypatch):
     assert syms[0]["children"][0]["name"] == "_inner" and syms[0]["children"][0]["line"] == 6
     assert syms[1]["kind"] == "Module" and syms[1]["line"] == 9
     # call hierarchy：prepare→incoming/outgoing 两步动态会话，根外 calle 标 in_root=false
-    ch = json.loads(_call(specs["lsp_call_hierarchy"], path="src/pricing.py", line=1, character=10))
+    ch = json.loads(_call(specs["lsp"], action="call_hierarchy", path="src/pricing.py", line=1, character=10))
     assert ch["available"] is True and ch["items"][0]["name"] == "compute_total" and ch["items"][0]["kind"] == "Function"
     assert ch["incoming"][0]["caller"]["name"] == "build_report"
     assert ch["incoming"][0]["caller"]["path"] == "src/report.py" and ch["incoming"][0]["caller"]["in_root"] is True
     assert ch["incoming"][0]["ranges"] == [{"line": 5, "column": 22}]
     assert ch["outgoing"][0]["callee"]["name"] == "sum" and ch["outgoing"][0]["callee"]["in_root"] is False
-    ch_inc = json.loads(_call(specs["lsp_call_hierarchy"], path="src/pricing.py", line=1, character=10, direction="incoming"))
+    ch_inc = json.loads(_call(specs["lsp"], action="call_hierarchy", path="src/pricing.py", line=1, character=10, direction="incoming"))
     assert "incoming" in ch_inc and "outgoing" not in ch_inc
     # workspace symbols：锚点 didOpen 后工作区查询，双路合并中本例仅 Python 路有锚点
-    ws = json.loads(_call(specs["lsp_workspace_symbols"], query="compute"))
+    ws = json.loads(_call(specs["lsp"], action="workspace_symbols", query="compute"))
     assert ws["available"] is True and ws["servers_checked"] == ["pyright-langserver"]
     ws_by_name = {s["name"]: s for s in ws["symbols"]}
     assert ws_by_name["compute_total"]["path"] == "src/pricing.py"
     assert ws_by_name["build_report"]["path"] == "src/report.py"
     assert ws_by_name["compute_total"]["server"] == "pyright-langserver"
-    bad_dir = json.loads(_call(specs["lsp_call_hierarchy"], path="src/pricing.py", line=1, character=10, direction="sideways"))
+    bad_dir = json.loads(_call(specs["lsp"], action="call_hierarchy", path="src/pricing.py", line=1, character=10, direction="sideways"))
     assert "error" in bad_dir
-    bad_name = json.loads(_call(specs["lsp_rename"], path="src/pricing.py", line=1, character=10, new_name="2bad"))
+    bad_name = json.loads(_call(specs["lsp"], action="rename", path="src/pricing.py", line=1, character=10, new_name="2bad"))
     assert "error" in bad_name and "标识符" in bad_name["error"]
     # 服务器缺失：不回退假装可用
     monkeypatch.setenv("YOAI_PYRIGHT_LS_BIN", str(tmp_path / "nope.py"))
-    hov2 = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=1, character=10))
+    hov2 = json.loads(_call(specs["lsp"], action="hover", path="src/pricing.py", line=1, character=10))
     assert hov2["available"] is False and "pyright-langserver" in hov2["notes"][0]
     # 不支持的后缀（.md）：仅支持 Python/TS 的说明（.js 已放行走 TS 服务器）
     (proj / "src" / "note.md").write_text("# hi\n", encoding="utf-8")
-    hov3 = json.loads(_call(specs["lsp_hover"], path="src/note.md", line=1, character=10))
+    hov3 = json.loads(_call(specs["lsp"], action="hover", path="src/note.md", line=1, character=10))
     assert hov3["available"] is False and "Python 与 TypeScript" in hov3["notes"][0]
     # 两路服务器都缺失：workspace symbols 如实 unavailable 且 notes 点名两边
     monkeypatch.setenv("YOAI_TSLS_BIN", str(tmp_path / "nope3.py"))
-    ws2 = json.loads(_call(specs["lsp_workspace_symbols"], query="compute"))
+    ws2 = json.loads(_call(specs["lsp"], action="workspace_symbols", query="compute"))
     assert ws2["available"] is False and ws2["symbols"] == []
     joined = " ".join(ws2["notes"])
     assert "pyright-langserver" in joined and "typescript-language-server" in joined
     # 坐标 0 起拒绝（工具面是 1 起）
-    bad = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=0, character=10))
+    bad = json.loads(_call(specs["lsp"], action="hover", path="src/pricing.py", line=0, character=10))
     assert "error" in bad
 
 
@@ -552,18 +552,18 @@ def test_lsp_ts_files_via_env_override(tmp_path, monkeypatch):
     monkeypatch.setenv("YOAI_TSLS_BIN", str(fake))
     monkeypatch.setenv("YOAI_PYRIGHT_LS_BIN", str(tmp_path / "nope.py"))
     specs = {s.name: s for s in code_tool_specs(proj)}
-    hov = json.loads(_call(specs["lsp_hover"], path="src/labels.ts", line=1, character=20))
+    hov = json.loads(_call(specs["lsp"], action="hover", path="src/labels.ts", line=1, character=20))
     assert hov["available"] is True and hov["servers_checked"] == ["typescript-language-server"]
     assert "list[dict]" in hov["hover"]  # 假服务器固定回执（与语言无关的帧协议证明）
-    ol = json.loads(_call(specs["lsp_outline"], path="src/labels.ts"))
+    ol = json.loads(_call(specs["lsp"], action="outline", path="src/labels.ts"))
     assert ol["available"] is True and ol["servers_checked"] == ["typescript-language-server"]
     # 服务器缺失：如实回报且点名 typescript-language-server
     monkeypatch.setenv("YOAI_TSLS_BIN", str(tmp_path / "nope2.py"))
-    hov2 = json.loads(_call(specs["lsp_hover"], path="src/labels.ts", line=1, character=20))
+    hov2 = json.loads(_call(specs["lsp"], action="hover", path="src/labels.ts", line=1, character=20))
     assert hov2["available"] is False and "typescript-language-server" in hov2["notes"][0]
     # 不支持的后缀（.md）拒绝
     (proj / "src" / "note.md").write_text("# hi\n", encoding="utf-8")
-    ol2 = json.loads(_call(specs["lsp_outline"], path="src/note.md"))
+    ol2 = json.loads(_call(specs["lsp"], action="outline", path="src/note.md"))
     assert ol2["available"] is False and "Python 与 TypeScript" in ol2["notes"][0]
 
 
@@ -624,18 +624,18 @@ def test_lsp_pool_reuse_and_crash_recovery(tmp_path, monkeypatch):
     monkeypatch.setattr(ct_lsp, "_LspClient", CountingClient)
     specs = {s.name: s for s in code_tool_specs(proj)}
     for _ in range(2):
-        hov = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=1, character=10))
+        hov = json.loads(_call(specs["lsp"], action="hover", path="src/pricing.py", line=1, character=10))
         assert hov["available"] is True
     assert made["n"] == 1, f"两次 hover 应复用同一会话，实际新建 {made['n']} 次"
     # 文件改动后复用会话经 didChange 刷新（假服务器不敏感内容，只验不报错且仍复用）
     (proj / "src" / "pricing.py").write_text(
         "def compute_total(items: list) -> int:\n    return 0\n", encoding="utf-8")
-    hov3 = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=1, character=10))
+    hov3 = json.loads(_call(specs["lsp"], action="hover", path="src/pricing.py", line=1, character=10))
     assert hov3["available"] is True and made["n"] == 1
     # 关池复用：REUSE=0 时每次新建
     monkeypatch.setenv("YOAI_LSP_REUSE", "0")
     for _ in range(2):
-        hov4 = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=1, character=10))
+        hov4 = json.loads(_call(specs["lsp"], action="hover", path="src/pricing.py", line=1, character=10))
         assert hov4["available"] is True
     assert made["n"] == 3, f"REUSE=0 应每次新建，实际累计 {made['n']}"
     monkeypatch.delenv("YOAI_LSP_REUSE")
@@ -646,7 +646,7 @@ def test_lsp_pool_reuse_and_crash_recovery(tmp_path, monkeypatch):
     monkeypatch.setenv("YOAI_PYRIGHT_LS_BIN", str(crashy))
     monkeypatch.setattr(ct_lsp, "_LspClient", real_client)
     for _ in range(2):
-        hov5 = json.loads(_call(specs["lsp_hover"], path="src/pricing.py", line=1, character=10))
+        hov5 = json.loads(_call(specs["lsp"], action="hover", path="src/pricing.py", line=1, character=10))
         assert hov5["available"] is True and hov5["hover"] == "alive", hov5
     ct_lsp._lsp_pool_close_all()
 

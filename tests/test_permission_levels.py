@@ -61,7 +61,7 @@ def test_readonly_level_denies_writes():
 
     from yai_core.spi.policy import PermissionDecision as PD
     assert asyncio.run(decide("file_read")) == PD.ALLOW
-    assert asyncio.run(decide("list_facts")) == PD.ALLOW
+    assert asyncio.run(decide("memory_query")) == PD.ALLOW
     assert asyncio.run(decide("file_create")) == PD.DENY
     assert asyncio.run(decide("remember_fact")) == PD.DENY
     assert asyncio.run(decide("shell_run")) == PD.DENY

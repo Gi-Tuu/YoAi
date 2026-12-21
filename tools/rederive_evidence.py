@@ -183,17 +183,15 @@ def rederive_question_failures(data: dict, now: str) -> list[str]:
 # 只读名单照抄 src/yoai/bootstrap.py 的 READONLY_ALLOWED（test_rederive_evidence 里有
 # 名单一致性守护测试，两边对不齐会红）。
 READONLY_TOOLS = frozenset({
-    "all_topics", "events_between", "facts_by_tag", "list_facts", "list_goals",
-    "recall_fact", "related_events", "summarize_theme",
+    "memory_query", "list_goals",
     "file_list", "file_read", "web_search", "web_fetch", "now", "recent_events",
     "list_tools", "find_tools", "get_task_plan", "file_ro_list", "file_ro_read", "proj_list", "proj_read",
-    "grep_search", "glob_files", "git_status", "git_diff", "file_outline",
-    "search_symbols", "find_references", "lsp_diagnostics", "lsp_hover", "lsp_definition",
-    "lsp_references", "lsp_rename", "lsp_outline", "lsp_call_hierarchy", "lsp_workspace_symbols",
+    "grep_search", "glob_files", "git_inspect", "file_outline",
+    "search_symbols", "find_references", "lsp",
     "schedule_list", "schedule_runs",
     # 电脑操作/Blender 只读感知（与 bootstrap.READONLY_ALLOWED 同步，有守护测试）
     "screen_info", "screen_capture", "window_list", "desktop_tree",
-    "blender_info", "blender_inspect",
+    "blender_inspect",
 })
 RULE_READONLY_UNKNOWN = "readonly_unknown_is_failure"
 

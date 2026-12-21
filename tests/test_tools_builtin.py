@@ -36,9 +36,9 @@ def test_tool_registration(tmp_path):
     # + 6 知识库工具（kb_search/kb_get/kb_remember/kb_update/kb_link/kb_delete，2026-12-19）
     # + 3 任务工作台（set_task_plan/update_task_step/get_task_plan，2026-12-21）
     # + 2 工具发现（find_tools/load_tools，2026-12-21）
-    assert len(off.list_tools()) == 37
-    assert {"skill_list", "skill_load", "skill_run", "skill_resource_read"}.issubset(
-        set(off.list_tools()))
+    # 工具合并（2026-12-21）：记忆只读 7→1（memory_query）、Skill 读取 3→1（skill）→ 37-6-2=29
+    assert len(off.list_tools()) == 29
+    assert {"skill", "skill_run"}.issubset(set(off.list_tools()))
 
 
 def test_file_write_read_and_gate(tmp_path):

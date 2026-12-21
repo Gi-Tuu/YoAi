@@ -28,7 +28,7 @@ def test_package_manifest_is_complete():
         p = PKG / res
         assert p.is_file() and p.stat().st_size > 500, res
     # 提示词里要求先加载手册
-    assert "skill_resource_read" in m["prompt"] and "blender-modeling" in m["prompt"]
+    assert "skill(action='resource'" in m["prompt"] and "blender-modeling" in m["prompt"]
 
 
 def test_playbook_covers_blender53_specifics():
@@ -52,16 +52,16 @@ def test_install_via_market_and_load(tmp_path, monkeypatch):
 
     fresh = SkillStore(data_dir)
     specs = {s.name: s for s in fresh.tool_specs(object())}
-    assert {"skill_list", "skill_load", "skill_run", "skill_resource_read"} <= set(specs)
-    listed = specs["skill_list"].handler()
+    assert {"skill", "skill_run"} <= set(specs)
+    listed = specs["skill"].handler(action="list")
     assert "blender-modeling" in listed
-    loaded = specs["skill_load"].handler(name="blender-modeling")
+    loaded = specs["skill"].handler(action="load", name="blender-modeling")
     assert "blender_run" in loaded and "playbook.md" in loaded and "灰模" in loaded
-    playbook = specs["skill_resource_read"].handler(name="blender-modeling", path="playbook.md")
+    playbook = specs["skill"].handler(action="resource", name="blender-modeling", path="playbook.md")
     assert "shade_smooth_by_angle" in playbook
     # 越界路径仍被拒
-    assert "资源未声明" in specs["skill_resource_read"].handler(
-        name="blender-modeling", path="../skills.json")
+    assert "资源未声明" in specs["skill"].handler(
+        action="resource", name="blender-modeling", path="../skills.json")
 
 
 def test_install_skill_tool_script_help():

@@ -415,7 +415,12 @@ class YoAiAgent:
         project_name: str = "",
     ) -> list[Any]:
         """构造基础工具表（capabilities + 实操 + meta），__init__ 与 refresh 共用。"""
-        specs = [self._with_memory_gate(s) for s in discover(self.capabilities)]
+        from yoai.capabilities import LEGACY_MEMORY_TOOL_NAMES
+        specs = [
+            self._with_memory_gate(s)
+            for s in discover(self.capabilities)
+            if s.name not in LEGACY_MEMORY_TOOL_NAMES
+        ]
         # 实操工具（文件/联网）：Core 公开 API 注册，内核零改动、升级兼容。
         # 默认关闭，验证后再决定是否设默认。
         if builtin_tools:

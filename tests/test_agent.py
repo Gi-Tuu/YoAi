@@ -29,12 +29,26 @@ def test_tools_are_introspected(tmp_path):
     tools = set(agent.list_tools())
     assert {
         "remember_fact",
-        "recall_fact",
-        "list_facts",
+        "memory_query",
         "create_goal",
         "complete_goal",
         "list_goals",
     }.issubset(tools)
+
+
+def test_memory_query_routes_readonly_modes(tmp_path):
+    """合并后的记忆只读入口：按 mode 分发到事实 / 事件 / 主题查询。"""
+    agent = YoAiAgent(data_dir=tmp_path)
+    agent.capabilities.remember_fact("城市", "杭州", "loc")
+    agent.capabilities.remember_event("去杭州出差", event_time="2026-01-01", tag="trip")
+    cap = agent.capabilities
+    assert cap.memory_query(mode="facts").get("城市") == "杭州"
+    assert cap.memory_query(mode="fact", key="城市") == "杭州"
+    events = cap.memory_query(mode="events", start="2025-12-01", end="2026-02-01")
+    assert [e.get("what") for e in events] == ["去杭州出差"]
+    assert cap.memory_query(mode="fact_tag", tag="trip")
+    assert cap.memory_query(mode="bogus").get("error")
+    assert cap.memory_query(mode="events").get("error")
 
 
 def test_end_to_end_task_with_tool_call(tmp_path):
@@ -307,10 +321,10 @@ def test_old_turn_authorization_does_not_carry_over(tmp_path):
 def test_blocked_memory_write_keeps_other_tools_real_success(tmp_path):
     text = "这周末想理一下取快递和洗衣服"
     model = _TurnModel({text: [_call("m1", "remember_fact", key="周末偏好", value="取快递和洗衣服"),
-                               _call("m2", "list_facts")]})
+                               _call("m2", "memory_query", mode="facts")]})
     agent = YoAiAgent(model=model, data_dir=tmp_path)
     _, done, results = _turn(agent, text)
-    assert {r.get("tool"): r.get("ok") for r in results} == {"remember_fact": False, "list_facts": True}
+    assert {r.get("tool"): r.get("ok") for r in results} == {"remember_fact": False, "memory_query": True}
     verification = done.get("verification") or {}
     assert verification.get("status") == "verified_success"       # list_facts 真成功，保留
     assert "门控拦下" in verification.get("reason", "")              # 但写明记忆没写进去

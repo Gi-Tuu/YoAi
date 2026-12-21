@@ -69,7 +69,7 @@ def should_self_check(
 def _check_hints(high: list[str]) -> list[str]:
     hints: list[str] = []
     if any(t in {"file_create", "file_patch", "proj_write", "proj_patch"} for t in high):
-        hints.append("- 重新读取被改写的文件（file_read / proj_read），必要时看 git_diff，确认内容真的落盘且符合要求。")
+        hints.append("- 重新读取被改写的文件（file_read / proj_read），必要时看 git_inspect(action='diff')，确认内容真的落盘且符合要求。")
     if any(t == "shell_run" for t in high):
         hints.append("- 检查命令的真实退出码与输出，必要时重跑关键检查命令或测试，而不是相信记忆里的结果。")
     if any(t in {"computer_batch", "computer_task", "mouse_action", "key_action", "window_action"} for t in high):
@@ -77,7 +77,7 @@ def _check_hints(high: list[str]) -> list[str]:
     if any(t in {"blender_run", "blender_render"} for t in high):
         hints.append("- 用 blender_inspect 检查场景对象/变换，必要时重新渲染预览确认输出。")
     if any(t in {"forget_fact", "forget_event"} for t in high):
-        hints.append("- 用 list_facts / recent_events 确认要删的内容确实不在了。")
+        hints.append("- 用 memory_query(mode='facts') / recent_events 确认要删的内容确实不在了。")
     if any(t.startswith("mcp__") for t in high):
         hints.append("- 通过对应的只读查询工具回读外部系统状态，确认修改真实生效。")
     if not hints:

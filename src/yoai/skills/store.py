@@ -31,7 +31,7 @@ _SAFE_ENV_KEYS = (
     "APPDATA", "LOCALAPPDATA", "COMSPEC", "PATHEXT",
     "ProgramFiles", "ProgramFiles(x86)",
 )
-_META_TOOLS = {"skill_list", "skill_load", "skill_run", "skill_resource_read", "list_tools"}
+_META_TOOLS = {"skill", "skill_run", "list_tools"}
 
 
 def _safe_env() -> dict[str, str]:
@@ -274,26 +274,38 @@ class SkillStore:
             except OSError as exc:
                 return f"读取资源失败：{exc}"
 
+        def skill(action: str = "list", name: str = "", path: str = "") -> str:
+            """技能统一入口。action=list 列出可用技能包；action=load 按 name 加载技能提示词、
+            脚本包与资源包（enforce_tools 会叠加工具白名单）；action=resource 读取资源包中
+            声明的文本文件（需 name + path）。运行技能脚本请改用 skill_run。"""
+            act = str(action or "list").strip().lower()
+            if act in ("list", "ls"):
+                return skill_list()
+            if act in ("load", "get"):
+                if not str(name or "").strip():
+                    return "action=load 时必须提供 name"
+                return skill_load(str(name).strip())
+            if act in ("resource", "read", "resource_read"):
+                if not str(name or "").strip() or not str(path or "").strip():
+                    return "action=resource 时必须提供 name 和 path"
+                return skill_resource_read(str(name).strip(), str(path).strip())
+            return "action 只能是 list / load / resource"
+
         return [
-            ToolSpec(name="skill_list", description="列出当前可用的技能包。",
-                     input_schema={"type": "object", "properties": {}},
-                     handler=skill_list, source="native", version="v1"),
-            ToolSpec(name="skill_load", description="按需加载一个技能的提示词、脚本包与资源包。",
+            ToolSpec(name="skill", description="技能统一入口：列出、加载技能或读取技能资源（只读）。action=list/load/resource。",
                      input_schema={"type": "object", "properties": {
-                         "name": {"type": "string", "description": "技能名称"}},
-                         "required": ["name"]},
-                     handler=skill_load, source="native", version="v1"),
+                         "action": {"type": "string", "enum": ["list", "load", "resource"],
+                                    "description": "list 列出全部；load 加载技能；resource 读资源文件"},
+                         "name": {"type": "string", "description": "技能名称（load/resource 必填）"},
+                         "path": {"type": "string", "description": "资源文件路径（resource 必填）"}},
+                         "required": ["action"]},
+                     handler=skill, source="native", version="v1"),
             ToolSpec(name="skill_run", description="运行技能脚本包中的一个脚本。",
                      input_schema={"type": "object", "properties": {
                          "name": {"type": "string"}, "script": {"type": "string"},
                          "args": {"type": "object"}},
                          "required": ["name", "script"]},
                      handler=skill_run, source="native", version="v1"),
-            ToolSpec(name="skill_resource_read", description="读取技能资源包中声明的文本文件。",
-                     input_schema={"type": "object", "properties": {
-                         "name": {"type": "string"}, "path": {"type": "string"}},
-                         "required": ["name", "path"]},
-                     handler=skill_resource_read, source="native", version="v1"),
         ]
 
     def tool_specs(self, agent: Any = None) -> list[ToolSpec]:

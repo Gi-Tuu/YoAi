@@ -28,14 +28,14 @@
 
 ## 工具
 
-自动注册四个元工具：
+自动注册两个元工具（读取入口合并为一个 `skill`，执行独立的 `skill_run`）：
 
-- `skill_list()`：列出技能、脚本包、资源包；
-- `skill_load(name)`：返回 prompt、建议工具、脚本/资源清单；`enforce_tools=true` 时叠加工具白名单；
-- `skill_run(name, script, args)`：运行声明的脚本包；
-- `skill_resource_read(name, path)`：读取声明的资源包文本文件。
+- `skill(action="list")`：列出技能、脚本包、资源包；
+- `skill(action="load", name="...")`：返回 prompt、建议工具、脚本/资源清单；`enforce_tools=true` 时叠加工具白名单；
+- `skill(action="resource", name="...", path="...")`：读取声明的资源包文本文件；
+- `skill_run(name, script, args)`：运行声明的脚本包。
 
-模型按需调用 `skill_load` 后才看到技能细节，避免所有技能提示词常驻上下文。
+模型按需调用 `skill(action="load", name=...)` 后才看到技能细节，避免所有技能提示词常驻上下文。
 
 ## 脚本包与资源包
 
@@ -60,8 +60,8 @@
 
 ## 强制工具白名单
 
-`enforce_tools=true` 时，调用 `skill_load` 会在当前 agent 叠加白名单：
-技能声明工具 + `skill_list/load/run/resource_read/list_tools`；
+`enforce_tools=true` 时，调用 `skill(action="load", name=...)` 会在当前 agent 叠加白名单：
+技能声明工具 + `skill` / `skill_run` / `list_tools`；
 再与专家白名单取交集，下一轮 `astream` 生效。技能加载工具始终保留，避免把自己锁死。
 
 ## 安全边界
@@ -75,7 +75,7 @@
 
 左侧「技能」页：
 - 查看技能名称、描述、prompt、建议工具；
-- 查看 `skill_list` / `skill_load` / `skill_run` / `skill_resource_read` 四个元工具；
+- 查看 `skill`（list/load/resource）与 `skill_run` 两个元工具；
 - 直接编辑并保存 `skills.json`，保存后立即重载。
 
 协议：`skill.status` / `skill.config_get` / `skill.config_set` / `skill.reload`。

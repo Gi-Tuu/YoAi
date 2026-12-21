@@ -45,7 +45,7 @@ def test_high_risk_tools_dedup_and_preserve_order():
 def test_self_check_prompt_requires_real_checks():
     prompt = self_check_prompt(["file_patch", "shell_run"])
     assert "file_patch" in prompt and "shell_run" in prompt
-    assert "file_read" in prompt and "git_diff" in prompt
+    assert "file_read" in prompt and "git_inspect" in prompt
     assert "退出码" in prompt
     assert "不要只凭记忆" in prompt
     assert "实际检查结果" in prompt
@@ -54,7 +54,7 @@ def test_self_check_prompt_requires_real_checks():
 
 def test_self_check_prompt_handles_mcp_and_forget():
     prompt = self_check_prompt(["forget_event", "mcp__docs__update"])
-    assert "list_facts" in prompt
+    assert "memory_query" in prompt
     assert "mcp__docs__update" in prompt
     assert "只读查询" in prompt
 

@@ -58,7 +58,7 @@ def _isolate(tmp_path):
 def test_tool_names_and_specs(tmp_path):
     specs = blender_tool_specs(tmp_path)
     assert {s.name for s in specs} == set(BLENDER_TOOL_NAMES)
-    assert BLENDER_READONLY_TOOL_NAMES == {"blender_info", "blender_inspect"}
+    assert BLENDER_READONLY_TOOL_NAMES == {"blender_inspect"}
     assert BLENDER_READONLY_TOOL_NAMES < BLENDER_TOOL_NAMES
     for s in specs:
         assert s.description and s.input_schema.get("type") == "object"
@@ -110,7 +110,7 @@ def test_info_parses_version(tmp_path, monkeypatch):
         return 0, "Blender 5.3.0\n\tbuild date: 2026-01-01\n", "", 0.3
 
     monkeypatch.setattr(bt, "_exec", fake_exec)
-    out = json.loads(_call(specs["blender_info"]))
+    out = json.loads(_call(specs["blender_inspect"], mode="info"))
     assert out["ok"] is True and out["available"] is True
     assert out["version"] == "Blender 5.3.0"
     assert out["path"] == "/fake/blender"
@@ -121,7 +121,7 @@ def test_info_reports_failure(tmp_path, monkeypatch):
     specs = _specs(tmp_path)
     monkeypatch.setattr(bt, "find_blender", lambda: "/fake/blender")
     monkeypatch.setattr(bt, "_exec", lambda cmd, timeout: (-2, "", "boom", 0.1))
-    out = json.loads(_call(specs["blender_info"]))
+    out = json.loads(_call(specs["blender_inspect"], mode="info"))
     assert out["ok"] is False and "探测失败" in out["error"]
 
 
@@ -228,7 +228,7 @@ def test_inspect_parses_scene_summary(tmp_path, monkeypatch):
         return 0, "Blender log\n" + _marker(summary), "", 1.4
 
     monkeypatch.setattr(bt, "_exec", fake_exec)
-    out = json.loads(_call(specs["blender_inspect"], blend="model.blend"))
+    out = json.loads(_call(specs["blender_inspect"], mode="scene", blend="model.blend"))
     assert out["ok"] is True and out["counts"] == {"objects": 2, "materials": 1}
     assert out["camera"] == "Camera"
     cmd = seen["cmd"]
@@ -241,10 +241,10 @@ def test_inspect_errors(tmp_path, monkeypatch):
     monkeypatch.setattr(bt, "find_blender", lambda: "/fake/blender")
     monkeypatch.setattr(bt, "_exec", lambda cmd, timeout: (1, "", "ERROR: cannot read file", 0.2))
     insp = specs["blender_inspect"]
-    assert "越界" in json.loads(_call(insp, blend="../x.blend"))["error"]
-    assert "找不到" in json.loads(_call(insp, blend="nope.blend"))["error"]
+    assert "越界" in json.loads(_call(insp, mode="scene", blend="../x.blend"))["error"]
+    assert "找不到" in json.loads(_call(insp, mode="scene", blend="nope.blend"))["error"]
     (tmp_path / "bad.blend").write_bytes(b"x")
-    out = json.loads(_call(insp, blend="bad.blend"))
+    out = json.loads(_call(insp, mode="scene", blend="bad.blend"))
     assert out["ok"] is False and "场景读取失败" in out["error"]
 
 
@@ -358,7 +358,7 @@ _REAL_BLENDER = bool(bt.find_blender())
 @pytest.mark.skipif(not _REAL_BLENDER, reason="本机未安装 Blender")
 def test_real_blender_modeling_roundtrip(tmp_path):
     specs = _specs(tmp_path)
-    info = json.loads(_call(specs["blender_info"]))
+    info = json.loads(_call(specs["blender_inspect"], mode="info"))
     assert info["ok"] is True and info["available"] is True
     assert "Blender" in info["version"]
 
@@ -375,7 +375,7 @@ def test_real_blender_modeling_roundtrip(tmp_path):
     assert run["ok"] is True, run
     assert Path(run["saved"]).is_file()
 
-    insp = json.loads(_call(specs["blender_inspect"], blend="mug.blend"))
+    insp = json.loads(_call(specs["blender_inspect"], mode="scene", blend="mug.blend"))
     assert insp["ok"] is True, insp
     names = {o["name"] for o in insp["objects"]}
     assert "CupBody" in names

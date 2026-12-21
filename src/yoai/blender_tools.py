@@ -6,8 +6,7 @@
 
 ::
 
-    blender_info    探测 Blender 可执行文件与版本（只读，免确认）
-    blender_inspect 读取 .blend 场景摘要：对象/尺寸/面数/材质/相机/灯光/单位（只读）
+    blender_inspect 统一只读入口：mode=info 探测 Blender 环境；mode=scene 读取 .blend 场景摘要
     blender_run     在后台执行一段 bpy 脚本（可指定工程、可选保存），返回输出与退出码（执行代码 → 需审批）
     blender_render  渲染一张预览 PNG 落到工作区，供模型看图自查（执行脚本 → 需审批）
 
@@ -33,9 +32,9 @@ from typing import Any, Callable
 
 from yai_core import build_spec
 
-BLENDER_TOOL_NAMES = frozenset({"blender_info", "blender_inspect", "blender_run", "blender_render"})
+BLENDER_TOOL_NAMES = frozenset({"blender_inspect", "blender_run", "blender_render"})
 #: 纯只读（探测 + 场景摘要），可进只读档与智能档白名单。
-BLENDER_READONLY_TOOL_NAMES = frozenset({"blender_info", "blender_inspect"})
+BLENDER_READONLY_TOOL_NAMES = frozenset({"blender_inspect"})
 
 _MARK_START = "<<<YOAI_JSON>>>"
 _MARK_END = "<<<END_YOAI_JSON>>>"
@@ -281,7 +280,7 @@ print("<<<YOAI_JSON>>>" + json.dumps(info, ensure_ascii=False) + "<<<END_YOAI_JS
 '''
 
 
-def blender_inspect(blend: str) -> str:
+def _blender_scene_inspect(blend: str) -> str:
     """读取 .blend 场景摘要：对象（类型/位置/尺寸/面数/材质）、材质、相机、灯光、渲染设置、单位。只读。
 
     blend 是相对生效根（或生效根内绝对路径）的 .blend 文件。"""
@@ -302,6 +301,20 @@ def blender_inspect(blend: str) -> str:
         return _err(f"场景读取失败（exit={code}）：{_tail(errtext or out, 600)}",
                     exit_code=code, stderr_tail=_tail(errtext, 800))
     return _json({"ok": True, "path": str(target), "duration_s": round(elapsed, 2), **data})
+
+
+def blender_inspect(mode: str = "info", blend: str = "") -> str:
+    """查看 Blender 环境或 .blend 场景（只读，免确认）。
+    mode=info 探测 Blender 可执行文件/版本/路径；mode=scene 读取 blend 的对象、尺寸、
+    面数、材质、相机、灯光、单位与渲染设置（此时 blend 必填，相对生效根）。"""
+    m = str(mode or "info").strip().lower()
+    if m == "info":
+        return blender_info()
+    if m == "scene":
+        if not str(blend or "").strip():
+            return _err("mode=scene 时必须提供 blend 文件路径")
+        return _blender_scene_inspect(blend)
+    return _err("mode 只能是 info 或 scene")
 
 
 # ---------------------------------------------------------------------------
@@ -523,7 +536,6 @@ def blender_tool_specs(root: str | Path, out_dir: str | Path | None = None) -> l
     _ROOT = Path(root).resolve()
     set_output_dir(Path(out_dir).resolve() if out_dir else _ROOT / "blender")
     return [
-        build_spec(blender_info),
         build_spec(blender_inspect),
         build_spec(blender_run),
         build_spec(blender_render),

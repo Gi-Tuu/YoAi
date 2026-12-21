@@ -45,8 +45,7 @@ def apply_permission_level(policy: Any, level: str) -> str:
 
 
 _SMART_ALLOWED = {
-    "all_topics", "events_between", "facts_by_tag", "list_facts", "list_goals",
-    "recall_fact", "related_events", "summarize_theme",
+    "memory_query", "list_goals",
     "file_list", "file_read", "web_search", "web_fetch", "open_url",
     "remember_event", "remember_fact", "create_goal", "complete_goal",
     "set_goal_status", "update_goal_steps",
@@ -56,31 +55,30 @@ _SMART_ALLOWED = {
     "proj_list", "proj_read",
     # 代码工具只读四件套自动放行（与 code_tools.CODE_READONLY_TOOL_NAMES 同步，
     # 有守护测试）；patch_text（写）/run_tests（执行代码）不进白名单 → 弹窗确认
-    "grep_search", "glob_files", "git_status", "git_diff", "file_outline",
-    "search_symbols", "find_references", "lsp_diagnostics", "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename", "lsp_outline", "lsp_call_hierarchy", "lsp_workspace_symbols",
+    "grep_search", "glob_files", "git_inspect", "file_outline",
+    "search_symbols", "find_references", "lsp",
     "schedule_list", "schedule_runs",   # 只读；schedule_create/cancel/toggle/run_now 弹窗
     # 电脑操作感知类只读自动放行；执行类（mouse_action/key_action/window_action/computer_batch）
     # 永不自动放行 → 弹窗确认；blender_run/blender_render 执行代码 → 弹窗确认
     "screen_info", "screen_capture", "window_list", "desktop_tree",
-    "blender_info", "blender_inspect",
+    "blender_inspect",
 }
 
 # readonly 档白名单：纯只读（查记忆/目标/文件/项目/定时、联网检索、读挂载目录）。
 # 刻意不含：记忆与目标写入（remember_*/create_goal/...）、文件与项目写、删除、
 # shell、定时任务变更、open_url（会拉起外部程序，有系统侧副作用）。
 _READONLY_ALLOWED = {
-    "all_topics", "events_between", "facts_by_tag", "list_facts", "list_goals",
-    "recall_fact", "related_events", "summarize_theme",
+    "memory_query", "list_goals",
     "file_list", "file_read", "web_search", "web_fetch",
     "now", "recent_events", "list_tools", "find_tools", "get_task_plan",
     "file_ro_list", "file_ro_read",
     "proj_list", "proj_read",
-    "grep_search", "glob_files", "git_status", "git_diff", "file_outline",   # 代码搜索/只读 git
-    "search_symbols", "find_references", "lsp_diagnostics", "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename", "lsp_outline", "lsp_call_hierarchy", "lsp_workspace_symbols",
+    "grep_search", "glob_files", "git_inspect", "file_outline",   # 代码搜索/只读 git
+    "search_symbols", "find_references", "lsp",
     "schedule_list", "schedule_runs",
     # 电脑/Blender 只读感知进只读档；执行类不在只读档（直接拒绝）
     "screen_info", "screen_capture", "window_list", "desktop_tree",
-    "blender_info", "blender_inspect",
+    "blender_inspect",
 }
 
 # 公开只读集合：验收器判「只读工具收据 unknown」时共用同一份名单（只读无副作用，
@@ -164,8 +162,7 @@ def agent_kwargs(data_dir=None, *, channel=None, auto_approve: bool = False) -> 
             kwargs["channel"] = channel
         return kwargs
     readonly_and_internal = {
-        "all_topics", "events_between", "facts_by_tag", "list_facts", "list_goals",
-        "recall_fact", "related_events", "summarize_theme",
+        "memory_query", "list_goals",
         "kb_search", "kb_get",
         "file_list", "file_read", "web_search", "web_fetch", "open_url",
         "remember_event", "remember_fact", "create_goal", "complete_goal",
@@ -175,14 +172,14 @@ def agent_kwargs(data_dir=None, *, channel=None, auto_approve: bool = False) -> 
         "file_ro_list", "file_ro_read",
         # 项目读工具自动放行；proj_write/proj_patch 是写操作，不进白名单 → 弹窗确认
         "proj_list", "proj_read",
-        "grep_search", "glob_files", "git_status", "git_diff", "file_outline",
-        "search_symbols", "find_references", "lsp_diagnostics", "lsp_hover", "lsp_definition", "lsp_references", "lsp_rename", "lsp_outline", "lsp_call_hierarchy", "lsp_workspace_symbols",
+        "grep_search", "glob_files", "git_inspect", "file_outline",
+        "search_symbols", "find_references", "lsp",
         # 定时任务：只读的进白名单；建 / 删 / 暂停 / 立即运行都会持久化自主行为 → 弹窗确认
         "schedule_list", "schedule_runs",
         # 电脑操作 / Blender 只读感知自动放行；执行类（mouse_action/key_action/window_action/
         # computer_batch/blender_run/blender_render）不进白名单 → 弹窗确认
         "screen_info", "screen_capture", "window_list", "desktop_tree",
-        "blender_info", "blender_inspect",
+        "blender_inspect",
         # forget_fact / forget_event 是删除操作、shell_run 可执行命令：
         # 不进白名单，auto 档每次弹窗确认（默认拒绝）
     }

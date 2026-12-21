@@ -28,6 +28,7 @@ from typing import Any, Iterable
 # 工具名 → 能力标签。只放"用了就说明在做这件事"的工具；
 # shell_run / now / list_tools / request_capability 等通用工具不映射，避免误标。
 TOOL_TAGS_EXACT: dict[str, str] = {
+    "memory_query": "memory",
     "remember_fact": "memory", "recall_fact": "memory",
     "list_facts": "memory", "forget_fact": "memory",
     # remember_event 与 remember_fact 受同一道长期记忆门控管
@@ -36,8 +37,9 @@ TOOL_TAGS_EXACT: dict[str, str] = {
     "web_search": "research", "web_fetch": "research",
     # 代码工具（2026-12-13）：用了就说明在做编码任务，进 coding 桶（与 classify 固定表同口径）
     "grep_search": "coding", "glob_files": "coding", "patch_text": "coding",
-    "git_status": "coding", "git_diff": "coding", "run_tests": "coding",
+    "git_inspect": "coding", "git_status": "coding", "git_diff": "coding", "run_tests": "coding",
     "file_outline": "coding", "search_symbols": "coding", "find_references": "coding",
+    "lsp": "coding",
     "lsp_diagnostics": "coding", "lsp_hover": "coding", "lsp_definition": "coding",
     "lsp_references": "coding", "lsp_rename": "coding", "lsp_outline": "coding", "lsp_call_hierarchy": "coding", "lsp_workspace_symbols": "coding",
     "revert_file_change": "files",     # 按改动记录恢复文件（files 桶看待）

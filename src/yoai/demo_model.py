@@ -86,11 +86,11 @@ class DemoModel:
         if re.search(r"(是什么|我记得|查一下|取回|回忆)", text) and "目标" not in text:
             key = self._extract_key(text, ("是什么", "我记得", "查一下", "取回", "回忆"))
             if key:
-                return ("recall_fact", {"key": key})
+                return ("memory_query", {"mode": "fact", "key": key})
 
         # 列出事实：我都记住了什么 / 列出事实 / 列偏好
         if re.search(r"(记住了什么|列出.*事实|我的偏好|有哪些事实|列.*偏好)", text):
-            return ("list_facts", {})
+            return ("memory_query", {"mode": "facts"})
 
         # 创建目标：目标/计划/要做 X
         if re.search(r"(目标|计划|要做|待办)", text) and re.search(r"(创建|新建|加|加个|设|定)", text):

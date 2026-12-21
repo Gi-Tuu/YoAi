@@ -31,6 +31,12 @@ _STATUS_ALIASES: dict[str, str] = {
     "cancelled": "cancelled", "canceled": "cancelled", "abandoned": "cancelled",
     "已取消": "cancelled", "取消": "cancelled", "放弃": "cancelled",
 }
+#: 旧的记忆只读工具名：方法保留给内部/测试调用，但不再注册为独立工具，
+#: 模型侧统一走 memory_query（2026-12-21 工具合并，7 个只读入口 → 1 个）。
+LEGACY_MEMORY_TOOL_NAMES: frozenset[str] = frozenset({
+    "all_topics", "events_between", "facts_by_tag", "list_facts",
+    "recall_fact", "related_events", "summarize_theme",
+})
 
 
 class PersonalCapabilities:
@@ -60,15 +66,51 @@ class PersonalCapabilities:
         value = self._context.recall(key)
         return "未找到" if value is None else str(value)
 
+    def memory_query(self, mode: str = "facts", key: str = "", tag: str = "",
+                     topic: str = "", start: str = "", end: str = "") -> Any:
+        """查询长期记忆（只读统一入口）。mode 取：
+        facts=全部个人事实；fact=按 key 取一条事实；fact_tag=按 tag 聚合相关事件；
+        events=按 start/end（ISO 8601）列事件；related=按 topic 找相关事件；
+        summary=汇总 topic 的事件数量；topics=列出全部主题。"""
+        m = str(mode or "facts").strip().lower()
+        if m in ("facts", "list_facts"):
+            return self.list_facts()
+        if m in ("fact", "recall_fact"):
+            if not str(key or "").strip():
+                return {"error": "mode=fact 时必须提供 key"}
+            return self.recall_fact(str(key).strip())
+        if m in ("fact_tag", "facts_by_tag", "tag"):
+            target = str(tag or topic or key or "").strip()
+            if not target:
+                return {"error": "mode=fact_tag 时必须提供 tag（或 topic/key）"}
+            return self.facts_by_tag(target)
+        if m in ("events", "events_between"):
+            if not str(start or "").strip() or not str(end or "").strip():
+                return {"error": "mode=events 时必须提供 start 和 end（ISO 8601）"}
+            return self.events_between(start, end)
+        if m in ("related", "related_events"):
+            target = str(topic or key or tag or "").strip()
+            if not target:
+                return {"error": "mode=related 时必须提供 topic（或 key/tag）"}
+            return self.related_events(target)
+        if m in ("summary", "summarize_theme"):
+            target = str(topic or key or tag or "").strip()
+            if not target:
+                return {"error": "mode=summary 时必须提供 topic（或 key/tag）"}
+            return self.summarize_theme(target)
+        if m in ("topics", "all_topics"):
+            return self.all_topics()
+        return {"error": "mode 只能是 facts / fact / fact_tag / events / related / summary / topics"}
+
     def list_facts(self) -> dict[str, Any]:
         """列出全部已记住的个人事实。"""
         return self._context.list_all()
 
     def forget_fact(self, key: str) -> str:
         """删除一条已记住的个人事实（按键名精确匹配）。删除不可恢复；
-        键名不确定时先用 list_facts 查准确键名。"""
+        键名不确定时先用 memory_query(mode='facts') 查准确键名。"""
         removed = self._context.forget(key)
-        return f"已删除：{key}" if removed else f"没有名为 {key} 的事实（先用 list_facts 查）"
+        return f"已删除：{key}" if removed else f"没有名为 {key} 的事实（先用 memory_query(mode='facts') 查）"
 
     def now(self) -> str:
         """当前本地时间（ISO 8601 带时区）。给事件打 event_time、排序、
@@ -177,13 +219,13 @@ class PersonalCapabilities:
 
     def forget_event(self, what: str, tag: str = "") -> str:
         """删除一条已记住的事件（按 what 原文精确匹配，tag 可选收窄）。
-        删除不可恢复；what 必须用 recent_events / facts_by_tag 查到的准确原文，
+        删除不可恢复；what 必须用 recent_events / memory_query(mode='fact_tag') 查到的准确原文，
         不要凭记忆改写。"""
         if self._tmem is None:
             return "时间记忆未启用"
         count = self._tmem.forget(what, tag=tag)
         if count == 0:
-            return "没有精确匹配的事件（先用 recent_events / facts_by_tag 查准确原文）"
+            return "没有精确匹配的事件（先用 recent_events / memory_query(mode='fact_tag') 查准确原文）"
         return f"已删除 {count} 条匹配事件"
 
 

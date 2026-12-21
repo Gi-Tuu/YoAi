@@ -35,6 +35,35 @@ class LspTools:
     def __init__(self, base: Path) -> None:
         self.base = base
 
+    def lsp(self, action: str, path: str = "", line: int = 0, character: int = 0,
+            new_name: str = "", query: str = "", direction: str = "both",
+            max_results: int = 50, include_declaration: bool = True) -> str:
+        """语言服务器统一入口（只读/预览，不直接改文件）。action 取：
+        diagnostics（path 可选，整个根或指定文件/目录）；
+        hover / definition / references / rename / call_hierarchy（path + 1 起 line/character；
+        rename 需 new_name；call_hierarchy 可选 direction=incoming|outgoing|both）；
+        outline（path）；workspace_symbols（query，可选 max_results）。
+        服务器不可用时如实返回 available=false，可用 search_symbols/file_outline 退路。"""
+        act = str(action or "").strip().lower()
+        if act == "diagnostics":
+            return self.lsp_diagnostics(path)
+        if act == "hover":
+            return self.lsp_hover(path, line, character)
+        if act == "definition":
+            return self.lsp_definition(path, line, character)
+        if act == "references":
+            return self.lsp_references(path, line, character, include_declaration)
+        if act == "rename":
+            return self.lsp_rename(path, line, character, new_name)
+        if act == "outline":
+            return self.lsp_outline(path)
+        if act == "call_hierarchy":
+            return self.lsp_call_hierarchy(path, line, character, direction)
+        if act == "workspace_symbols":
+            return self.lsp_workspace_symbols(query, max_results)
+        return _err("action 只能是 diagnostics / hover / definition / references / "
+                    "rename / outline / call_hierarchy / workspace_symbols")
+
     def lsp_diagnostics(self, path: str = "") -> str:
         """对生效根（或指定文件/目录）跑本机语言服务器诊断，返回错误/警告列表。
 
