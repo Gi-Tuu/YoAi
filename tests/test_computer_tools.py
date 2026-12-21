@@ -399,6 +399,23 @@ def test_computer_inspect_routes_actions(monkeypatch):
     assert "action 只能是" in ct.computer_inspect(action="bogus")
 
 
+def test_computer_action_routes_families(monkeypatch):
+    monkeypatch.setattr(ct, "mouse_action", lambda act, **kw: json.dumps({"family": "mouse", "act": act, **kw}))
+    monkeypatch.setattr(ct, "key_action", lambda act, **kw: json.dumps({"family": "key", "act": act, **kw}))
+    monkeypatch.setattr(ct, "window_action", lambda act, **kw: json.dumps({"family": "window", "act": act, **kw}))
+    got = json.loads(ct.computer_action("click", x=10, y=20, coord="screen"))
+    assert got["family"] == "mouse" and got["act"] == "click" and got["coord"] == "screen"
+    got = json.loads(ct.computer_action("scroll", amount=-3))
+    assert got["family"] == "mouse" and got["amount"] == -3
+    got = json.loads(ct.computer_action("type", text="你好"))
+    assert got["family"] == "key" and got["act"] == "type" and got["text"] == "你好"
+    got = json.loads(ct.computer_action("press", keys="ctrl+s"))
+    assert got["family"] == "key" and got["keys"] == "ctrl+s"
+    got = json.loads(ct.computer_action("activate", title_contains="记事本"))
+    assert got["family"] == "window" and got["act"] == "activate"
+    assert "未知 action" in ct.computer_action("bogus")
+
+
 # ---------------------------------------------------------------------------
 # 权限 / 注册 守护
 # ---------------------------------------------------------------------------

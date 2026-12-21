@@ -282,16 +282,16 @@ def test_tool_specs_roundtrip(tmp_path):
     pytest.importorskip("yai_core")
     store = make_store(tmp_path)
     specs = {s.name: s for s in store.tool_specs("proj1")}
-    assert set(specs) == {"kb_query", "kb_remember", "kb_update", "kb_link", "kb_delete"}
+    assert set(specs) == {"kb_query", "kb_write", "kb_delete"}
 
-    saved = json.loads(_call(specs["kb_remember"], title="发布约定",
+    saved = json.loads(_call(specs["kb_write"], action="remember", title="发布约定",
                              content="同步 runtime 与 python 副本", kind="convention",
                              tags="发布, 桌面端", importance=4))
     assert saved["saved"] is True and saved["scope"] == "proj1"
     eid = saved["id"]
 
     # 工具绑定了会话作用域，scope 不能由模型随意改
-    scoped_saved = json.loads(_call(specs["kb_remember"], title="全局偏好",
+    scoped_saved = json.loads(_call(specs["kb_write"], action="remember", title="全局偏好",
                                      content="回答简洁", tags="偏好"))
     assert scoped_saved["scope"] == "proj1"
     g = store.add("全局偏好", "回答简洁", scope="global")
@@ -302,12 +302,12 @@ def test_tool_specs_roundtrip(tmp_path):
     assert got["entry"]["title"] == "发布约定"
 
     other = store.add("随包副本", "两处目录保持一致", scope="proj1")
-    linked = json.loads(_call(specs["kb_link"], source_id=eid, target_id=other["id"],
+    linked = json.loads(_call(specs["kb_write"], action="link", source_id=eid, target_id=other["id"],
                               relation="depends_on"))
     assert linked["linked"] is True and linked["relation"] == "depends_on"
 
-    updated = json.loads(_call(specs["kb_update"], entry_id=eid, title="发布约定（修订）",
-                               importance=5))
+    updated = json.loads(_call(specs["kb_write"], action="update", entry_id=eid,
+                               title="发布约定（修订）", importance=5))
     assert updated["updated"] is True
     assert store.get(eid)["title"] == "发布约定（修订）"
     assert store.get(eid)["importance"] == 5
@@ -318,6 +318,9 @@ def test_tool_specs_roundtrip(tmp_path):
     deleted = _call(specs["kb_delete"], entry_id=eid)
     assert "已删除" in deleted and store.get(eid) is None
     assert "找不到" in _call(specs["kb_delete"], entry_id=eid)
+    assert "action 只能是" in _call(specs["kb_write"], action="bogus")
+    assert "必须提供 entry_id" in _call(specs["kb_write"], action="update")
+    assert "必须提供 source_id" in _call(specs["kb_write"], action="link", source_id=eid)
     assert "检索失败" in _call(specs["kb_query"], action="search", query="x", scope_filter="bad scope!")
 
 
@@ -340,10 +343,10 @@ def test_permission_whitelists_only_read_tools():
 
 def test_subagent_filters_knowledge_writes():
     from yoai.subagent import filter_subagent_specs, SUBAGENT_EXCLUDED_TOOLS
-    for name in ("kb_remember", "kb_update", "kb_link", "kb_delete"):
+    for name in ("kb_write", "kb_delete"):
         assert name in SUBAGENT_EXCLUDED_TOOLS
     specs = [types.SimpleNamespace(name=n) for n in
-             ("kb_query", "kb_remember", "kb_delete", "file_read")]
+             ("kb_query", "kb_write", "kb_delete", "file_read")]
     left = {s.name for s in filter_subagent_specs(specs)}
     assert left == {"kb_query", "file_read"}
 
@@ -359,7 +362,7 @@ def test_agent_knowledge_tools_scope_and_context_injection(tmp_path, monkeypatch
     agent = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "agent",
                       knowledge=store, knowledge_scope="", change_context={"project_id": "p1"})
     names = set(agent.list_tools())
-    assert {"kb_query", "kb_remember", "kb_update", "kb_link", "kb_delete"} <= names
+    assert {"kb_query", "kb_write", "kb_delete"} <= names
     assert agent.knowledge_scope == "p1"
 
     captured: list[str] = []

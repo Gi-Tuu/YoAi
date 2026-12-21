@@ -105,7 +105,7 @@ def render_board(board: dict[str, Any]) -> str:
     notes = str(board.get("notes") or "").strip()
     if notes:
         lines.append(f"备注：{notes}")
-    lines.append("维护：新计划/改步骤用 set_task_plan；推进或失败用 update_task_step。")
+    lines.append("维护：新计划/改步骤用 task_plan_update(action='set')；推进或失败用 task_plan_update(action='update')。")
     return "\n".join(lines)
 
 
@@ -229,7 +229,7 @@ class TaskBoardStore(SharedJsonFile):
     ) -> tuple[bool, str, dict[str, Any] | None]:
         board = self._active(self._key(session_id))
         if board is None:
-            return False, "当前没有任务工作台；请先用 set_task_plan 建立计划。", None
+            return False, "当前没有任务工作台；请先用 task_plan_update(action='set') 建立计划。", None
         steps = board.get("steps") if isinstance(board.get("steps"), list) else []
         try:
             index = int(step)
@@ -238,7 +238,7 @@ class TaskBoardStore(SharedJsonFile):
         if index < 1 or index > len(steps):
             return False, (
                 f"步骤编号超出范围：当前共 {len(steps)} 步，请传 1-{len(steps)}。"
-                if steps else "当前计划还没有步骤；请先用 set_task_plan 添加步骤。"
+                if steps else "当前计划还没有步骤；请先用 task_plan_update(action='set') 添加步骤。"
             ), dict(board)
         normalized = _normalize_status(status)
         if normalized is None:
@@ -278,7 +278,7 @@ class TaskBoardStore(SharedJsonFile):
 
 
 def task_board_tool_specs(agent_getter: Any) -> list[Any]:
-    """三个工具：set_task_plan / update_task_step / get_task_plan。"""
+    """两个工具：task_plan_update（action=set/update）/ get_task_plan。"""
     from yai_core import build_spec
 
     def _store_and_session() -> tuple[TaskBoardStore, str]:
@@ -290,7 +290,7 @@ def task_board_tool_specs(agent_getter: Any) -> list[Any]:
     def set_task_plan(goal: str = "", steps: list[str] | None = None, notes: str = "") -> str:
         """为当前任务建立或重写工作台：目标、步骤清单、备注（跨上下文压缩保留）。
 
-        适合多步任务开始前先拆解；执行中用 update_task_step 推进状态。
+        适合多步任务开始前先拆解；执行中用 task_plan_update(action='update') 推进状态。
         重写时同名步骤保留原状态；全部留空可清空工作台。
         不要用它记录长期目标（那用 create_goal）。
         """
@@ -310,6 +310,20 @@ def task_board_tool_specs(agent_getter: Any) -> list[Any]:
             return message
         return message + "\n" + render_board(board) if board else message
 
+    def task_plan_update(action: str = "set", goal: str = "", steps: list[str] | None = None,
+                         notes: str = "", step: int = 0, status: str = "done",
+                         note: str = "") -> str:
+        """更新当前会话的任务工作台。action=set 建立或重写计划（goal、steps、notes；
+        同名步骤保留原状态；全部留空可清空工作台；不要用它记录长期目标，那用 create_goal）；
+        action=update 更新某一步（step 为编号从 1 开始，status 可用 pending/doing/done/blocked
+        或 待开始/进行中/完成/阻塞，note 写失败原因、阻塞点或产出摘要）。"""
+        act = str(action or "set").strip().lower()
+        if act in ("set", "plan", "replace"):
+            return set_task_plan(goal=goal, steps=steps, notes=notes)
+        if act in ("update", "step"):
+            return update_task_step(step=step, status=status, note=note)
+        return f"action 只能是 set 或 update（收到：{action}）"
+
     def get_task_plan() -> str:
         """查看当前会话的任务工作台（目标、各步骤状态与备注）。"""
         store, sid = _store_and_session()
@@ -318,4 +332,4 @@ def task_board_tool_specs(agent_getter: Any) -> list[Any]:
             return "当前没有任务工作台。"
         return render_board(board)
 
-    return [build_spec(set_task_plan), build_spec(update_task_step), build_spec(get_task_plan)]
+    return [build_spec(task_plan_update), build_spec(get_task_plan)]

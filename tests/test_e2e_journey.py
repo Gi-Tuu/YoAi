@@ -47,7 +47,7 @@ class FakeAgent:
             yield SimpleNamespace(type=SimpleNamespace(value=name), data=data)
 
     def list_tools(self) -> list[str]:
-        return ["remember_fact", "file_ro_list"]
+        return ["remember_fact", "file_ro_inspect"]
 
     def _config(self):  # 让 resolve_model_name 走通
         return ("", "", "fake-model")

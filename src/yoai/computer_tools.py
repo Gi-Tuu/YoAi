@@ -5,16 +5,11 @@
 
 感知类（只读，可进 smart / readonly 白名单）::
 
-    screen_info     显示器/DPI/前台窗口/光标位置
-    screen_capture  截屏（缩放 + 0-1000 归一化坐标网格）落盘为 PNG，供模型或后续视觉通路使用
-    window_list     可见顶层窗口清单（标题/进程/边界/是否前台）
-    desktop_tree    Windows UI Automation 元素树（可选依赖 uiautomation，缺了如实报不可用）
+    computer_inspect 只读感知统一入口（info/capture/windows/tree）
 
 执行类（**不自动放行**：smart/manual 档弹窗确认，readonly 档拒绝，定时/子代理不用）::
 
-    mouse_action    move / click / double_click / right_click / middle_click / drag / scroll
-    key_action      type（Unicode 逐字输入，支持中文）/ press（组合键，如 ctrl+s）
-    window_action   activate / minimize / maximize / close
+    computer_action 执行鼠标/键盘/窗口动作（move/click/type/press/activate 等）
     computer_batch  一次执行多步动作（点击+等待+键入混合），减少模型往返——逼近实时操作的关键
 
 实现取舍：
@@ -42,7 +37,7 @@ IS_WINDOWS = os.name == "nt"
 #: 全部工具名（权限/证据/文档共用一份名单）。
 COMPUTER_TOOL_NAMES = frozenset({
     "computer_inspect",
-    "mouse_action", "key_action", "window_action", "computer_batch",
+    "computer_action", "computer_batch",
 })
 #: 其中纯只读（感知类）的：可进只读档与智能档自动放行。
 COMPUTER_READONLY_TOOL_NAMES = frozenset({"computer_inspect"})
@@ -664,7 +659,7 @@ def screen_capture(monitor: int = 0, scale: float = 0.5, grid: bool = True) -> s
     monitor：0=主屏，1..N=screen_info 里的显示器编号，-1=所有屏幕拼成的虚拟屏。
     scale：0.1-1.0 缩放比例（越小越省上下文）。grid：是否叠加归一化坐标网格。
     返回 JSON 含 path（本地 PNG 绝对路径）与 screen_rect（该截图覆盖的屏幕物理像素范围）。
-    后续 mouse_action 用 coord='norm' 报 0-1000 坐标，就相对这张截图换算。"""
+    后续 computer_action 用 coord='norm' 报 0-1000 坐标，就相对这张截图换算。"""
     if not IS_WINDOWS:
         return _platform_error()
     try:
@@ -718,7 +713,7 @@ def screen_capture(monitor: int = 0, scale: float = 0.5, grid: bool = True) -> s
         return _json({
             "ok": True,
             **meta,
-            "coord_space": "mouse_action 默认 coord='norm' 用 0-1000 归一化坐标，相对本张截图",
+            "coord_space": "computer_action 默认 coord='norm' 用 0-1000 归一化坐标，相对本张截图",
             "hint": "当前网关若不能看图：可把本路径交给支持视觉的模型/工具描述画面；窗口与元素信息用 computer_inspect(action='windows')。",
         })
     except Exception as exc:  # noqa: BLE001
@@ -1011,6 +1006,35 @@ def window_action(action: str, handle: int = 0, title_contains: str = "") -> str
         return _err(f"{type(exc).__name__}: {exc}")
 
 
+def computer_action(action: str, x: int = 0, y: int = 0, x2: int = 0, y2: int = 0,
+                    button: str = "left", clicks: int = 1, amount: int = 0,
+                    coord: str = "norm", text: str = "", keys: str = "",
+                    handle: int = 0, title_contains: str = "") -> str:
+    """执行电脑动作统一入口（执行类，需确认；急停 Ctrl+Alt+Q）。action 取：
+
+    鼠标：move / click / double_click / right_click / middle_click / drag / scroll。
+    坐标 coord='norm'（默认）用 0-1000 归一化坐标，相对最近一次 computer_inspect(action='capture')
+    的截图；coord='screen' 用物理屏幕像素坐标。drag 用 (x,y)→(x2,y2)；scroll 用 amount
+    （正=上滚，负=下滚，±1 约 3 行）；click 可用 clicks=2/3 或 double_click；button=left/right/middle。
+
+    键盘：type 用 text 输入文本（Unicode 注入，支持中文，≤3000 字；焦点是密码框会拒绝）；
+    press 用 keys 按组合键（如 'ctrl+s'、'alt+f4'、'enter'、'ctrl+shift+esc'）。
+
+    窗口：activate（激活/还原到前台）/ minimize / maximize / close；目标用 handle
+    （computer_inspect(action='windows') 返回的句柄）或 title_contains（标题子串，取第一个匹配）。
+    多步连续操作可用 computer_batch。"""
+    act = str(action or "").strip().lower()
+    if act in ("move", "click", "double_click", "right_click", "middle_click", "drag", "scroll"):
+        return mouse_action(act, x=x, y=y, x2=x2, y2=y2, button=button, clicks=clicks,
+                            amount=amount, coord=coord)
+    if act in ("type", "press"):
+        return key_action(act, text=text, keys=keys)
+    if act in ("activate", "minimize", "maximize", "close"):
+        return window_action(act, handle=handle, title_contains=title_contains)
+    return _err(f"未知 action：{action!r}（鼠标 move/click/double_click/right_click/middle_click/"
+                "drag/scroll；键盘 type/press；窗口 activate/minimize/maximize/close）")
+
+
 def _resolve_step_xy(step: dict[str, Any]) -> tuple[float, float, str]:
     """批处理步骤的落点：优先 ref（元素引用），否则用 x/y + coord。"""
     ref = str(step.get("ref") or "").strip()
@@ -1219,7 +1243,7 @@ def computer_inspect(action: str = "info", monitor: int = 0, scale: float = 0.5,
     scale 缩放倍数；grid 是否叠 0-1000 坐标网格）；
     windows=列出可见顶层窗口（limit 条）；
     tree=读取前台窗口 Windows UI Automation 元素树（max_elements 上限）。
-    键鼠/窗口操作仍用 mouse_action / key_action / window_action / computer_batch。"""
+    键鼠/窗口操作仍用 computer_action / computer_batch。"""
     act = str(action or "info").strip().lower()
     if act == "info":
         return screen_info()
@@ -1238,8 +1262,6 @@ def computer_tool_specs(root: str | Path, out_dir: str | Path | None = None) -> 
     set_output_dir(out_dir or (base / "computer"))
     return [
         build_spec(computer_inspect),
-        build_spec(mouse_action),
-        build_spec(key_action),
-        build_spec(window_action),
+        build_spec(computer_action),
         build_spec(computer_batch),
     ]

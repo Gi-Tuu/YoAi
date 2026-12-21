@@ -99,13 +99,14 @@ def test_readonly_read_and_list(tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "demo.py").write_text("print('hello')", encoding="utf-8")
     specs = {s.name: s for s in readonly_tool_specs([tmp_path])}
-    assert set(specs) == {"file_ro_list", "file_ro_read"}
-    assert json.loads(specs["file_ro_list"].handler("")) == {
+    assert set(specs) == {"file_ro_inspect"}
+    assert json.loads(specs["file_ro_inspect"].handler("list", "")) == {
         str(tmp_path): ["src/"],
     }
-    assert "demo.py/" in json.loads(specs["file_ro_list"].handler("src"))[0] or \
-        json.loads(specs["file_ro_list"].handler("src")) == ["demo.py"]
-    assert specs["file_ro_read"].handler("src/demo.py") == "print('hello')"
+    src_list = json.loads(specs["file_ro_inspect"].handler("list", "src"))
+    assert "demo.py/" in src_list[0] or src_list == ["demo.py"]
+    assert specs["file_ro_inspect"].handler("read", "src/demo.py") == "print('hello')"
+    assert "action 只能是" in specs["file_ro_inspect"].handler("bogus")
 
 
 def test_readonly_rejects_outside_roots(tmp_path):
@@ -125,9 +126,10 @@ def test_readonly_rejects_outside_roots(tmp_path):
             return False
         return False
 
-    assert _expect_permission_error(lambda: specs["file_ro_read"].handler(str(outside / "secret.txt")))
+    assert _expect_permission_error(
+        lambda: specs["file_ro_inspect"].handler("read", str(outside / "secret.txt")))
     # 白名单内的正常读
-    assert specs["file_ro_read"].handler(str(tmp_path / "inner" / "ok.txt")) == "ok"
+    assert specs["file_ro_inspect"].handler("read", str(tmp_path / "inner" / "ok.txt")) == "ok"
 
 
 def test_agent_wires_readonly_roots(tmp_path):
@@ -137,4 +139,4 @@ def test_agent_wires_readonly_roots(tmp_path):
     agent = YoAiAgent(data_dir=tmp_path / "d", builtin_tools=True,
                       readonly_roots=[project])
     names = {s.name for s in agent._all_tool_specs}
-    assert {"file_ro_read", "file_ro_list"} <= names
+    assert "file_ro_inspect" in names

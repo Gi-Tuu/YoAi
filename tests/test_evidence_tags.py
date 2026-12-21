@@ -14,7 +14,7 @@ from yoai.evolution.fingerprint import fingerprint
 
 # --- 工具 → 标签 ---
 def test_tool_tags_mapping():
-    assert tool_tags(["file_list", "proj_read", "file_ro_read"]) == ("files",)
+    assert tool_tags(["file_list", "proj_inspect", "file_ro_inspect"]) == ("files",)
     assert tool_tags(["remember_fact", "web_search"]) == ("memory", "research")
     assert tool_tags(["shell_run", "now", "list_tools", "request_capability"]) == ()
 

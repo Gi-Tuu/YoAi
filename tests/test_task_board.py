@@ -95,10 +95,10 @@ def test_agent_registers_tools_and_injects_board(tmp_path, monkeypatch):
     agent = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "agent",
                       change_context={"session_id": "s1"})
     names = set(agent.list_tools())
-    assert {"set_task_plan", "update_task_step", "get_task_plan"} <= names
+    assert {"task_plan_update", "get_task_plan"} <= names
 
-    spec = next(s for s in agent._all_tool_specs if s.name == "set_task_plan")
-    out = spec.handler(goal="发布前检查", steps=["跑测试", "同步副本"])
+    spec = next(s for s in agent._all_tool_specs if s.name == "task_plan_update")
+    out = spec.handler(action="set", goal="发布前检查", steps=["跑测试", "同步副本"])
     assert "已保存任务工作台" in out
 
     captured: list[str] = []
@@ -135,7 +135,7 @@ def test_agent_registers_tools_and_injects_board(tmp_path, monkeypatch):
     # 开关关闭不注册工具
     monkeypatch.setenv("YOAI_TASK_BOARD", "0")
     off = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "off")
-    assert "set_task_plan" not in set(off.list_tools())
+    assert "task_plan_update" not in set(off.list_tools())
 
 
 def test_tool_update_step_cn_status_and_get(tmp_path):
@@ -146,8 +146,8 @@ def test_tool_update_step_cn_status_and_get(tmp_path):
     agent = YoAiAgent(model=DemoModel(), data_dir=tmp_path / "agent",
                       change_context={"session_id": "s1"})
     specs = {s.name: s for s in agent._all_tool_specs}
-    specs["set_task_plan"].handler(goal="测试", steps=["查资料", "写结论"])
-    out = specs["update_task_step"].handler(step=1, status="阻塞", note="等权限")
+    specs["task_plan_update"].handler(action="set", goal="测试", steps=["查资料", "写结论"])
+    out = specs["task_plan_update"].handler(action="update", step=1, status="阻塞", note="等权限")
     assert "已更新第 1 步为「阻塞」" in out
     assert "[!] 1. 查资料（阻塞）" in out
     got = specs["get_task_plan"].handler()

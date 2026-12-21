@@ -49,16 +49,16 @@ _SMART_ALLOWED = {
     "file_list", "file_read", "web_search", "web_fetch", "open_url",
     "remember_event", "remember_fact", "create_goal", "complete_goal",
     "set_goal_status", "update_goal_steps",
-    "now", "recent_events", "list_tools", "find_tools", "load_tools",
-    "set_task_plan", "update_task_step", "get_task_plan",
-    "file_ro_list", "file_ro_read",
+    "now", "list_tools", "find_tools", "load_tools",
+    "task_plan_update", "get_task_plan",
+    "file_ro_inspect",
     "proj_inspect",
     # 代码工具只读四件套自动放行（与 code_tools.CODE_READONLY_TOOL_NAMES 同步，
     # 有守护测试）；patch_text（写）/run_tests（执行代码）不进白名单 → 弹窗确认
     "grep_search", "glob_files", "git_inspect", "file_outline",
     "search_symbols", "find_references", "lsp",
     "schedule_query",   # 只读；schedule_create/cancel/toggle/run_now 弹窗
-    # 电脑操作感知类只读自动放行；执行类（mouse_action/key_action/window_action/computer_batch）
+    # 电脑操作感知类只读自动放行；执行类（computer_action/computer_batch）
     # 永不自动放行 → 弹窗确认；blender_run/blender_render 执行代码 → 弹窗确认
     "computer_inspect",
     "blender_inspect",
@@ -70,8 +70,8 @@ _SMART_ALLOWED = {
 _READONLY_ALLOWED = {
     "memory_query", "list_goals",
     "file_list", "file_read", "web_search", "web_fetch",
-    "now", "recent_events", "list_tools", "find_tools", "get_task_plan",
-    "file_ro_list", "file_ro_read",
+    "now", "list_tools", "find_tools", "get_task_plan",
+    "file_ro_inspect",
     "proj_inspect",
     "grep_search", "glob_files", "git_inspect", "file_outline",   # 代码搜索/只读 git
     "search_symbols", "find_references", "lsp",
@@ -168,16 +168,16 @@ def agent_kwargs(data_dir=None, *, channel=None, auto_approve: bool = False) -> 
         "remember_event", "remember_fact", "create_goal", "complete_goal",
         # 目标状态 / 步骤更新：只改目标元数据，不删数据 → 自动放行
         "set_goal_status", "update_goal_steps",
-        "now", "recent_events", "list_tools",
-        "file_ro_list", "file_ro_read",
+        "now", "list_tools",
+        "file_ro_inspect",
         # 项目读工具自动放行；proj_write/proj_patch 是写操作，不进白名单 → 弹窗确认
         "proj_inspect",
         "grep_search", "glob_files", "git_inspect", "file_outline",
         "search_symbols", "find_references", "lsp",
         # 定时任务：只读的进白名单；建 / 删 / 暂停 / 立即运行都会持久化自主行为 → 弹窗确认
         "schedule_query",
-        # 电脑操作 / Blender 只读感知自动放行；执行类（mouse_action/key_action/window_action/
-        # computer_batch/blender_run/blender_render）不进白名单 → 弹窗确认
+        # 电脑操作 / Blender 只读感知自动放行；执行类（computer_action/computer_batch/
+        # blender_run/blender_render）不进白名单 → 弹窗确认
         "computer_inspect",
         "blender_inspect",
         # forget_fact / forget_event 是删除操作、shell_run 可执行命令：

@@ -130,7 +130,7 @@ def test_disclosure_off_keeps_all_tools_and_find_tools_searches(tmp_path, monkey
     agent._apply_tool_filter("")
     assert len(agent.list_tools()) > 25
     matches = search_tool_specs(agent, "读文件", limit=8)
-    assert any(m["name"] in ("file_read", "file_list", "file_ro_read") for m in matches)
+    assert any(m["name"] in ("file_read", "file_list", "file_ro_inspect") for m in matches)
     out = json.loads(agent.core.registry.get("find_tools").handler("file_read", 5))
     assert any(m["name"] == "file_read" for m in out["matches"])
 

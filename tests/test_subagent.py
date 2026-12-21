@@ -32,14 +32,14 @@ def _run_agent(agent, task):
 def test_filter_excludes_recursion_memory_writes_and_list_tools():
     specs = [SimpleNamespace(name=n) for n in
              ("spawn_agent", "spawn_agents", "remember_fact", "remember_event", "list_tools",
-              "kb_remember", "kb_update", "kb_link", "kb_delete", "kb_search", "find_tools", "load_tools",
-              "set_task_plan", "update_task_step", "get_task_plan", "file_read", "web_search")]
-    assert [s.name for s in filter_subagent_specs(specs)] == ["kb_search", "file_read", "web_search"]
+              "kb_write", "kb_delete", "kb_query", "find_tools", "load_tools",
+              "task_plan_update", "get_task_plan", "file_read", "web_search")]
+    assert [s.name for s in filter_subagent_specs(specs)] == ["kb_query", "file_read", "web_search"]
     assert SUBAGENT_EXCLUDED_TOOLS == {"spawn_agent", "spawn_agents", "remember_fact", "remember_event", "list_tools",
-                                       "kb_remember", "kb_update", "kb_link", "kb_delete",
+                                       "kb_write", "kb_delete",
                                        "find_tools", "load_tools",
-                                       "set_task_plan", "update_task_step", "get_task_plan",
-                                       "mouse_action", "key_action", "window_action", "computer_batch", "computer_task"}
+                                       "task_plan_update", "get_task_plan",
+                                       "computer_action", "computer_batch", "computer_task"}
 
 
 def test_subagent_enabled_env_switch(monkeypatch):

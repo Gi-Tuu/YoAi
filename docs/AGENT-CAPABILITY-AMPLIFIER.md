@@ -46,12 +46,12 @@
 - `src/yoai/task_board.py`：按 `session_id` 保存当前会话的任务工作台（目标、步骤状态
   pending/doing/done/blocked、备注），`task_boards.json` 原子写 + 多会话共享同步；
   默认 24 小时过期（`YOAI_TASK_BOARD_TTL_H`），全部步骤完成后不再自动注入。
-- 新工具：`set_task_plan`（建立/重写计划，同名步骤保留原状态与备注）、
-  `update_task_step`（更新步骤状态/备注，认中文状态词）、`get_task_plan`（显式查看）。
+- 新工具：`task_plan_update(action='set')`（建立/重写计划，同名步骤保留原状态与备注）、
+  `task_plan_update(action='update')`（更新步骤状态/备注，认中文状态词）、`get_task_plan`（显式查看）。
 - 注入：`YoAiAgent.astream` 在知识库注入前拼上工作台摘要，原始请求仍以
   `【当前请求】` 结尾；与当前请求无关时模型可忽略。
-- 权限：`set_task_plan` / `update_task_step` 进智能档自动白名单（只改内部计划元数据）；
-  `get_task_plan` 进智能档与只读档；子代理排除这三个工具，避免改写主会话计划。
+- 权限：`task_plan_update` 进智能档自动白名单（只改内部计划元数据）；
+  `get_task_plan` 进智能档与只读档；子代理排除这两个工具，避免改写主会话计划。
 - 开关：`YOAI_TASK_BOARD=0` 关闭。
 
 **回归测试**：`tests/test_task_board.py` 6 项（状态更新与重写保留、参数校验/清空、

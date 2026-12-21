@@ -46,6 +46,8 @@ def test_memory_query_routes_readonly_modes(tmp_path):
     assert cap.memory_query(mode="fact", key="城市") == "杭州"
     events = cap.memory_query(mode="events", start="2025-12-01", end="2026-02-01")
     assert [e.get("what") for e in events] == ["去杭州出差"]
+    recent = cap.memory_query(mode="recent", limit=5)
+    assert [e.get("what") for e in recent] == ["去杭州出差"]
     assert cap.memory_query(mode="fact_tag", tag="trip")
     assert cap.memory_query(mode="bogus").get("error")
     assert cap.memory_query(mode="events").get("error")

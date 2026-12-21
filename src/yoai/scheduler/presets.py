@@ -12,7 +12,7 @@ from yoai.scheduler.models import MISFIRE_SKIP, Job, Trigger
 HEARTBEAT_ID = "heartbeat"
 
 HEARTBEAT_PROMPT = (
-    "这是一次定时主动检查。先阅读下面的检查清单，需要时用 list_goals、recent_events "
+    "这是一次定时主动检查。先阅读下面的检查清单，需要时用 list_goals、memory_query(mode='recent') "
     "等工具查看现状。只报告需要我注意、而且我可以采取行动的变化，每条一句话；"
     "如果没有，就只回复 NO_REPLY。"
 )

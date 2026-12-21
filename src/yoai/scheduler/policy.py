@@ -14,9 +14,9 @@ from urllib.parse import urlsplit
 
 # 只读：查记忆 / 查文件 / 联网读
 READ_ONLY_TOOLS = frozenset({
-    "memory_query", "list_goals", "recent_events",
+    "memory_query", "list_goals",
     "kb_query",
-    "file_list", "file_read", "file_ro_list", "file_ro_read",
+    "file_list", "file_read", "file_ro_inspect",
     "proj_inspect",
     "web_search", "web_fetch",
     "now", "list_tools", "lsp", "git_inspect",
@@ -43,7 +43,7 @@ NEVER_UNATTENDED = frozenset({
     "schedule_create", "schedule_cancel", "schedule_run_now",  # 定时任务不能自我繁殖
     "skill_run", "ct_anchor",      # 执行技能脚本 / 向外提交
     # 电脑操作执行类 / Blender 执行：无人值守绝不动用户桌面或跑建模脚本
-    "mouse_action", "key_action", "window_action", "computer_batch", "computer_task",
+    "computer_action", "computer_batch", "computer_task",
     "blender_run", "blender_render",
 })
 

@@ -126,7 +126,7 @@ def readonly_tool_specs(roots: list[str | Path]) -> list[Any]:
 
     场景：AI 调试宿主项目时需要读项目源码，而 file_* 工具
     的根是 workspace/，Core 电池按设计拒绝盘符绝对路径（PathEscapeError）。
-    这里在 **YoAi 侧**提供第二个只读入口：file_ro_read / file_ro_list，
+    这里在 **YoAi 侧**提供第二个只读入口：file_ro_inspect(action='list'|'read')，
     路径 resolve 后必须落在白名单根内（跟随符号链接也会被 resolve 排除），
     写类操作不存在（没有 create/patch），不改 Core 内核、升级兼容。
 
@@ -187,7 +187,7 @@ def readonly_tool_specs(roots: list[str | Path]) -> list[Any]:
         file_read / shell_run 受沙箱限制，读不到宿主机绝对路径。
 
         【path 怎么写】相对挂载根的路径，例如 src/yoai/agent.py、docs/README.md；
-        不知道有哪些文件时先调 file_ro_list(path="") 拿到根和顶层清单。不要传 <盘符>:\\ 绝对路径。
+        不知道有哪些文件时先调 file_ro_inspect(action='list', path='') 拿到根和顶层清单。不要传 <盘符>:\\ 绝对路径。
 
         max_chars 限制返回长度（上限 50000）；二进制文件会如实报错。只读，不能写。"""
         max_chars = max(500, min(50000, int(max_chars)))
@@ -200,4 +200,25 @@ def readonly_tool_specs(roots: list[str | Path]) -> list[Any]:
             return f"读取失败：{type(exc).__name__}: {exc}"
         return text[:max_chars]
 
-    return [build_spec(file_ro_list), build_spec(file_ro_read)]
+    def file_ro_inspect(action: str = "list", path: str = "",
+                        max_chars: int = 20000) -> str:
+        """读取宿主机只读挂载目录（统一只读入口）。访问宿主机真实磁盘（如 E 盘项目目录）必须用本工具。
+
+        action=list：列出挂载目录内容（path 写相对挂载根的路径如 src、docs；留空列所有挂载根
+        顶层内容）；不知道有哪些文件时先调这个。
+
+        action=read：读取文本文件内容（源码/文档/配置），path 写相对挂载根的路径，
+        例如 src/yoai/agent.py、docs/README.md；max_chars 限制返回长度（上限 50000），
+        二进制文件会如实报错。
+
+        不要传 <盘符>:\\ 这种绝对路径。只读，不能写。"""
+        act = str(action or "list").strip().lower()
+        if act == "list":
+            return file_ro_list(path)
+        if act == "read":
+            if not str(path or "").strip():
+                return "action=read 时必须提供 path（不知道文件路径时先 action='list'）"
+            return file_ro_read(path, max_chars=max_chars)
+        return f"action 只能是 list 或 read（收到：{action}）"
+
+    return [build_spec(file_ro_inspect)]

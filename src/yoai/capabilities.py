@@ -35,7 +35,7 @@ _STATUS_ALIASES: dict[str, str] = {
 #: 模型侧统一走 memory_query（2026-12-21 工具合并，7 个只读入口 → 1 个）。
 LEGACY_MEMORY_TOOL_NAMES: frozenset[str] = frozenset({
     "all_topics", "events_between", "facts_by_tag", "list_facts",
-    "recall_fact", "related_events", "summarize_theme",
+    "recall_fact", "recent_events", "related_events", "summarize_theme",
 })
 
 
@@ -67,11 +67,12 @@ class PersonalCapabilities:
         return "未找到" if value is None else str(value)
 
     def memory_query(self, mode: str = "facts", key: str = "", tag: str = "",
-                     topic: str = "", start: str = "", end: str = "") -> Any:
+                     topic: str = "", start: str = "", end: str = "",
+                     limit: int = 10) -> Any:
         """查询长期记忆（只读统一入口）。mode 取：
         facts=全部个人事实；fact=按 key 取一条事实；fact_tag=按 tag 聚合相关事件；
-        events=按 start/end（ISO 8601）列事件；related=按 topic 找相关事件；
-        summary=汇总 topic 的事件数量；topics=列出全部主题。"""
+        events=按 start/end（ISO 8601）列事件；recent=最近 limit 条事件（默认 10，最多 50）；
+        related=按 topic 找相关事件；summary=汇总 topic 的事件数量；topics=列出全部主题。"""
         m = str(mode or "facts").strip().lower()
         if m in ("facts", "list_facts"):
             return self.list_facts()
@@ -88,6 +89,9 @@ class PersonalCapabilities:
             if not str(start or "").strip() or not str(end or "").strip():
                 return {"error": "mode=events 时必须提供 start 和 end（ISO 8601）"}
             return self.events_between(start, end)
+        if m in ("recent", "recent_events"):
+            n = max(1, min(50, int(limit or 10)))
+            return self.recent_events(n)
         if m in ("related", "related_events"):
             target = str(topic or key or tag or "").strip()
             if not target:
@@ -100,7 +104,7 @@ class PersonalCapabilities:
             return self.summarize_theme(target)
         if m in ("topics", "all_topics"):
             return self.all_topics()
-        return {"error": "mode 只能是 facts / fact / fact_tag / events / related / summary / topics"}
+        return {"error": "mode 只能是 facts / fact / fact_tag / events / recent / related / summary / topics"}
 
     def list_facts(self) -> dict[str, Any]:
         """列出全部已记住的个人事实。"""
@@ -219,13 +223,13 @@ class PersonalCapabilities:
 
     def forget_event(self, what: str, tag: str = "") -> str:
         """删除一条已记住的事件（按 what 原文精确匹配，tag 可选收窄）。
-        删除不可恢复；what 必须用 recent_events / memory_query(mode='fact_tag') 查到的准确原文，
+        删除不可恢复；what 必须用 memory_query(mode='recent' / 'fact_tag') 查到的准确原文，
         不要凭记忆改写。"""
         if self._tmem is None:
             return "时间记忆未启用"
         count = self._tmem.forget(what, tag=tag)
         if count == 0:
-            return "没有精确匹配的事件（先用 recent_events / memory_query(mode='fact_tag') 查准确原文）"
+            return "没有精确匹配的事件（先用 memory_query(mode='recent' / 'fact_tag') 查准确原文）"
         return f"已删除 {count} 条匹配事件"
 
 

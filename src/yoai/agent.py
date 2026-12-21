@@ -428,7 +428,7 @@ class YoAiAgent:
             specs = specs + builtin_tool_specs(workspace_root,
                                              data_dir=getattr(self, "_data_dir", None))
             # 只读挂载扩展目录（如宿主项目源码，供 AI 调试宿主自己）：
-            # 仅 file_ro_list / file_ro_read，路径必须落在白名单根内，无写类操作。
+            # 仅 file_ro_inspect，路径必须落在白名单根内，无写类操作。
             if readonly_roots:
                 specs = specs + readonly_tool_specs(readonly_roots)
                 # 可发现性：模型看到 file_list 就想读宿主机盘符，但那受沙箱限制必失败。
@@ -436,7 +436,7 @@ class YoAiAgent:
                 # 引导它遇到绝对路径/盘符时立刻改用 file_ro_*。
                 _hint = (
                     " 【YoAi 提示】本工具受工作区沙箱限制，不能访问宿主机盘符绝对路径"
-                    "（如 <盘符>:\\...）。用户要看宿主机项目目录/文件时，改用 file_ro_list / file_ro_read"
+                    "（如 <盘符>:\\...）。用户要看宿主机项目目录/文件时，改用 file_ro_inspect(action='list'/'read')"
                     "（path 传相对挂载根的路径，或留空列顶层）。"
                 )
                 for s in specs:
@@ -485,7 +485,7 @@ class YoAiAgent:
                 print(f"[yoai] code tools failed: {exc}", file=_sys.stderr, flush=True)
         # 电脑操作底座（2026-12-16）：截屏/窗口/键鼠/批处理，对标 Skydive 的桌面操作。
         # 仅 Windows 有实操，非 Windows 如实返回不可用；YOAI_COMPUTER=0 可关。
-        # 感知类进智能/只读白名单；执行类（mouse/key/window/batch/computer_task）不进 → 弹窗确认。
+        # 感知类进智能/只读白名单；执行类（computer_action/batch/computer_task）不进 → 弹窗确认。
         if builtin_tools and os.environ.get("YOAI_COMPUTER", "1").strip().lower() not in ("0", "off", "false", "no"):
             try:
                 from yoai.computer_tools import computer_tool_specs
@@ -533,7 +533,7 @@ class YoAiAgent:
             except Exception as exc:  # noqa: BLE001
                 import sys as _sys
                 print(f"[yoai] extra tools failed: {exc}", file=_sys.stderr, flush=True)
-        # 项目记忆 / 个人知识库工具（kb_query / kb_remember ...）。
+        # 项目记忆 / 个人知识库工具（kb_query / kb_write / kb_delete）。
         knowledge = getattr(self, "knowledge", None)
         if knowledge is not None:
             try:

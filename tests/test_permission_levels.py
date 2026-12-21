@@ -213,10 +213,10 @@ def test_readonly_tools_are_discoverable(monkeypatch, tmp_path):
     (tmp_path / "data").mkdir(parents=True, exist_ok=True)
     a = YoAiAgent(**kw)
     specs = {s.name: s for s in a._all_tool_specs}
-    assert "file_ro_list" in specs and "file_ro_read" in specs
+    assert "file_ro_inspect" in specs
     for name in ("file_list", "shell_run"):
-        assert "file_ro_list" in specs[name].description, f"{name} 缺少只读工具引导"
-    assert "宿主机" in specs["file_ro_list"].description
+        assert "file_ro_inspect" in specs[name].description, f"{name} 缺少只读工具引导"
+    assert "宿主机" in specs["file_ro_inspect"].description
 
 
 def test_readonly_tools_are_discoverable(monkeypatch, tmp_path):
@@ -230,7 +230,7 @@ def test_readonly_tools_are_discoverable(monkeypatch, tmp_path):
     (tmp_path / "data").mkdir(parents=True, exist_ok=True)
     a = YoAiAgent(**kw)
     specs = {s.name: s for s in a._all_tool_specs}
-    assert "file_ro_list" in specs and "file_ro_read" in specs
+    assert "file_ro_inspect" in specs
     for name in ("file_list", "shell_run"):
-        assert "file_ro_list" in specs[name].description, f"{name} 缺少只读工具引导"
-    assert "宿主机" in specs["file_ro_list"].description
+        assert "file_ro_inspect" in specs[name].description, f"{name} 缺少只读工具引导"
+    assert "宿主机" in specs["file_ro_inspect"].description

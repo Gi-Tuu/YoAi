@@ -119,8 +119,8 @@ def is_readonly_tool(name: str) -> bool:
         pass
     return name in {
         "list_tools", "find_tools", "get_task_plan",
-        "file_list", "file_read", "file_ro_list", "file_ro_read",
-        "web_search", "web_fetch", "now", "recent_events",
+        "file_list", "file_read", "file_ro_inspect",
+        "web_search", "web_fetch", "now",
     }
 
 
@@ -201,9 +201,9 @@ def wrap_specs_resilient(specs: list[Any]) -> list[Any]:
 CORE_ALWAYS: frozenset[str] = frozenset({
     "list_tools", "find_tools", "load_tools", "request_capability",
     "now", "memory_query",
-    "remember_fact", "remember_event", "recent_events",
+    "remember_fact", "remember_event",
     "create_goal", "complete_goal", "update_goal_steps", "set_goal_status",
-    "set_task_plan", "update_task_step", "get_task_plan",
+    "task_plan_update", "get_task_plan",
     "web_search", "web_fetch",
     "file_list", "file_read", "file_create", "file_patch",
     "spawn_agent", "spawn_agents",
