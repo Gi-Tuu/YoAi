@@ -37,6 +37,7 @@ from runtime_helpers import (
     _task_timeout_s,
     _usage_snapshot,
     runtime_claim_guard_enabled,
+    runtime_action_guard_enabled,
     runtime_data_dir,
     runtime_self_check_enabled,
     runtime_task_timeout_s,
@@ -285,6 +286,7 @@ class RuntimeTaskMixin:
                 usage_start = _usage_snapshot(usage_provider)
 
                 kb_before: set[str] | None = None
+                core_error: dict[str, Any] = {}
 
                 async def _consume_impl(text_in: str) -> tuple[int, str, dict[str, Any], int]:
                     """跑一轮对话，返回 (工具收据数, 最终文本, DONE 事件数据, DONE 的 seq)。"""
@@ -294,10 +296,13 @@ class RuntimeTaskMixin:
                     done_data: dict[str, Any] = {}
                     done_seq = self.seq.for_run(task_id, run_id)
                     nonlocal kb_before
+                    core_error.clear()
                     async for ev in agent.astream(text_in):
                         name = getattr(ev.type, "value", str(ev.type))
                         data = dict(getattr(ev, "data", {}) or {})
                         seq = self.seq.for_run(task_id, run_id)
+                        if name == "error":
+                            core_error.update(data)
                         if name == "tool_call":
                             tool_name = str(data.get("tool") or data.get("name")
                                             or data.get("tool_name") or "")
@@ -369,16 +374,30 @@ class RuntimeTaskMixin:
                 except (TypeError, ValueError):
                     run_model_calls = 0
 
+                def _core_failed(d: dict[str, Any] | None = None, t: str | None = None) -> bool:
+                    from yoai.models.fail_closed import is_gateway_error_text
+                    data = done_data if d is None else d
+                    body = text if t is None else t
+                    return (
+                        bool(core_error)
+                        or str((data or {}).get("status") or "ok") != "ok"
+                        or is_gateway_error_text(body)
+                    )
+
+                turn_receipts = receipts
                 # 护栏（2026-12-09）：模型宣称"已完成"但本轮**没有任何工具收据** →
                 # 实际根本没做。真实案例：说"已把目标状态改成进行中"，状态其实没变，
                 # 下一轮它自查才发现。追问一次，让它真去调工具；做不到就如实说。
                 # Plan 模式本来就只读调研，不触发"没工具收据"追问。
-                if runtime_claim_guard_enabled() and self._current_agent_mode() != "plan":
+                # 模型网关已报错时不再叠追问，避免错误连发。
+                if (not _core_failed() and runtime_claim_guard_enabled()
+                        and self._current_agent_mode() != "plan"):
                     from yoai.verification.unverified_claim import CLAIM_NUDGE, should_reask
                     if should_reask(user_input, text, receipts):
                         _log("claim guard: 宣称完成但无工具收据，追问一次")
                         self.stream_text[run_id] = ""   # 第二轮的流式文本另记
                         r2, t2, d2, s2 = await _consume(CLAIM_NUDGE)
+                        turn_receipts = r2
                         if t2:
                             text, done_data, done_seq = t2, (d2 or done_data), s2
                             try:
@@ -387,12 +406,37 @@ class RuntimeTaskMixin:
                             except (TypeError, ValueError):
                                 pass
 
+                # 空头行动承诺护栏（2026-12-24）：模型说“我重试一下/我去查一下/马上处理”
+                # 但本轮 0 工具执行。覆盖带上下文的长句承诺，不只匹配短句。
+                # 追问一次要求直接调工具或说明阻塞；仍只说不做时明示未执行，不拿承诺当结果。
+                if (not _core_failed() and turn_receipts == 0
+                        and runtime_action_guard_enabled()
+                        and self._current_agent_mode() != "plan"):
+                    from yoai.models.stall import (
+                        action_promise_prompt, honest_stall_text, is_stall_text,
+                    )
+                    if is_stall_text(text):
+                        _log("action guard: 回复含未执行的行动承诺，追问一次")
+                        self.stream_text[run_id] = ""
+                        ra, ta, da, sa = await _consume(action_promise_prompt(text))
+                        turn_receipts = ra
+                        if ta:
+                            text, done_data, done_seq = ta, (da or done_data), sa
+                        try:
+                            run_model_calls += max(
+                                0, int((da or {}).get("model_calls", 0) or 0))
+                        except (TypeError, ValueError):
+                            pass
+                        if turn_receipts <= 0 and is_stall_text(text):
+                            text = honest_stall_text(text)
+
                 # 验收返工护栏（2026-12-21）：Core 在 DONE 上附 outcome_verifier 结论。
                 # verified_failure = 明确失败的工具收据/只读工具报错，不是模型自评。
                 # 不再直接把失败当最终答复：带上失败原因与收据，让模型核查并修复一次；
                 # 仍失败也照常收尾（只追问一次，不无限纠缠；Plan 模式只读调研不返工）。
                 did_repair = False
-                if runtime_verify_repair_enabled() and self._current_agent_mode() != "plan":
+                if (not _core_failed() and runtime_verify_repair_enabled()
+                        and self._current_agent_mode() != "plan"):
                     from yoai.verification.repair import repair_prompt, should_repair
                     verification = (done_data or {}).get("verification")
                     if should_repair(verification):
@@ -413,7 +457,7 @@ class RuntimeTaskMixin:
                 # Blender/删记忆/MCP）时，收尾前强制模型先读真实状态或跑检查再汇报。
                 # 不是问「你觉得完成了吗」；自检轮没产生任何新工具收据会如实加注。
                 # 已经因 verified_failure 返工过、或 Plan 只读模式，不再叠加自检。
-                if (not did_repair and runtime_self_check_enabled()
+                if (not did_repair and not _core_failed() and runtime_self_check_enabled()
                         and self._current_agent_mode() != "plan"):
                     from yoai.verification.self_check import (
                         SELF_CHECK_CAVEAT, self_check_prompt, should_self_check)
@@ -469,17 +513,42 @@ class RuntimeTaskMixin:
                                     record=self.file_changes._public(rec)))
                         except Exception as exc:  # noqa: BLE001
                             _log(f"file.changed push failed: {exc}")
-                    await self.send(final(task_id, run_id, done_seq, text))
-                    run_final_text = text
-                    run_status = "done"
-                    await self.send(status(task_id, run_id,
-                                           self.seq.for_run(task_id, run_id),
-                                           "done"))
-                    await self._capture_knowledge_after_run(
-                        user_input, text, run_session_id, run_id, kb_before)
-                    await self._push_snapshot()   # 刷新侧栏（记忆/事实/目标）
-                    if self.checkpoints is not None:
-                        self.checkpoints.remove(run_id)
+                    from yoai.models.fail_closed import is_gateway_error_text
+                    done_status = str((done_data or {}).get("status") or "ok")
+                    gateway_text = is_gateway_error_text(text)
+                    if done_status != "ok" or gateway_text or _core_failed():
+                        # 模型/网关失败不是正常交付：不发 final、不标 done、不把失败话术写进快照当答案。
+                        run_status = "failed"
+                        err_msg = str(
+                            (done_data or {}).get("error")
+                            or core_error.get("error")
+                            or text
+                            or "模型调用失败"
+                        )
+                        run_final_text = err_msg
+                        # 若自定义 agent 只发了 DONE(error) 没发 error 事件，补一条前端可见的错误卡。
+                        if not core_error:
+                            await self.send(event(
+                                task_id, run_id, self.seq.for_run(task_id, run_id), "error",
+                                {"stage": "model" if done_status != "ok" else "gateway",
+                                 "error": err_msg}))
+                        _save_checkpoint("model_error", err_msg)
+                        await self._push_checkpoints()
+                        await self.send(status(task_id, run_id,
+                                               self.seq.for_run(task_id, run_id),
+                                               "failed", err_msg[:240]))
+                    else:
+                        await self.send(final(task_id, run_id, done_seq, text))
+                        run_final_text = text
+                        run_status = "done"
+                        await self.send(status(task_id, run_id,
+                                               self.seq.for_run(task_id, run_id),
+                                               "done"))
+                        await self._capture_knowledge_after_run(
+                            user_input, text, run_session_id, run_id, kb_before)
+                        await self._push_snapshot()   # 刷新侧栏（记忆/事实/目标）
+                        if self.checkpoints is not None:
+                            self.checkpoints.remove(run_id)
             except asyncio.CancelledError:
                 keep_inflight = run_id not in self._user_cancelled
                 self._user_cancelled.discard(run_id)
@@ -494,6 +563,9 @@ class RuntimeTaskMixin:
                        "可以点「继续执行」从当前进度接着跑。")
                 _save_checkpoint("timeout", msg)
                 await self._push_checkpoints()
+                # 同时发一条 run 事件级 error：前端正文只渲染 event(name="error")，顶层 error 主要给非对话页。
+                await self.send(event(task_id, run_id, self.seq.for_run(task_id, run_id),
+                                      "error", {"stage": "runtime", "error": msg}))
                 await self.send(error("runtime", msg, task_id=task_id, run_id=run_id))
                 await self.send(status(task_id, run_id,
                                        self.seq.for_run(task_id, run_id),
@@ -504,6 +576,8 @@ class RuntimeTaskMixin:
                 err_text = f"{type(exc).__name__}: {exc}"
                 _save_checkpoint("failed", err_text)
                 await self._push_checkpoints()
+                await self.send(event(task_id, run_id, self.seq.for_run(task_id, run_id),
+                                      "error", {"stage": "runtime", "error": err_text}))
                 await self.send(error("runtime", err_text,
                                       task_id=task_id, run_id=run_id))
                 await self.send(status(task_id, run_id,

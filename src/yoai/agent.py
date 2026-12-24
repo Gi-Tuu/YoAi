@@ -360,7 +360,13 @@ class YoAiAgent:
             from yoai.routing import YoAiRouter
             self._router = YoAiRouter()
             core_kwargs["router"] = self._router
-        self.core = AgentCore(model, **core_kwargs)
+        # Core 主循环模型外包一层失败收口：网关 503/429 等错误不再以
+        # "[模型网关错误]..." 普通文本进入 assistant 历史与 DONE(ok)，而是走 Core
+        # 标准 model error（ERROR + DONE(status=error)）。self.model 保留底层 provider
+        # 供旁路用量/决策读取（2026-12-24）。
+        from yoai.models.fail_closed import FailClosedModelProvider
+        self._core_model = FailClosedModelProvider(model)
+        self.core = AgentCore(self._core_model, **core_kwargs)
         # 聚焦护栏：工具超预算时也钉住 web_search / 网页读取 / 文件读写等基础工具；
         # 避免聚焦轮漏选后被误判为宿主缺少搜索能力。
         try:

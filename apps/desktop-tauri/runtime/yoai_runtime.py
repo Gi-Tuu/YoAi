@@ -77,6 +77,7 @@ from protocol import (  # noqa: E402  (自举后导入)
     trial_report, trial_state, usage_state,
 )
 from runtime_helpers import (
+    _action_guard_enabled,
     _append_run_usage,
     _claim_guard_enabled,
     _data_dir,

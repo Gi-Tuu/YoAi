@@ -54,6 +54,11 @@ def runtime_claim_guard_enabled() -> bool:
     return bool(_runtime_override("_claim_guard_enabled", _claim_guard_enabled)())
 
 
+def runtime_action_guard_enabled() -> bool:
+    """空头行动承诺护栏开关：兼容 monkeypatch ``yoai_runtime._action_guard_enabled``。"""
+    return bool(_runtime_override("_action_guard_enabled", _action_guard_enabled)())
+
+
 def runtime_verify_repair_enabled() -> bool:
     """验收失败返工开关：兼容 monkeypatch ``yoai_runtime._verify_repair_enabled``。"""
     return bool(_runtime_override("_verify_repair_enabled", _verify_repair_enabled)())
@@ -125,6 +130,11 @@ def _claim_guard_enabled() -> bool:
     只是证据系统仍会如实记成 not_verifiable（无收据 → 不算成功）。
     """
     return os.environ.get("YOAI_CLAIM_GUARD", "1") != "0"
+
+
+def _action_guard_enabled() -> bool:
+    """「承诺重试/继续但 0 工具执行」护栏开关。默认开（YOAI_ACTION_GUARD=0 关闭）。"""
+    return os.environ.get("YOAI_ACTION_GUARD", "1") != "0"
 
 
 def _verify_repair_enabled() -> bool:
