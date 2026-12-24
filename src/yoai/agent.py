@@ -321,10 +321,20 @@ class YoAiAgent:
         }
         # 上下文预算透传（Core 新配置链）：旧 Core 无此参数时跳过（兼容），
         # 预算仍记在 self._context_max_chars 上供子代理/诊断读取。
+        # 若装错旧 Core（如系统 site-packages 里的旧版）导致关键参数缺失，必须显式告警，不再静默吞掉。
+        self._core_capability_warnings: list[str] = []
         try:
             import inspect as _inspect
+            import yai_core as _yc_mod
             _core_params = _inspect.signature(AgentCore.__init__).parameters
-            if "context_max_chars" in _core_params:
+            if self._context_max_tokens > 0 and "context_max_tokens" not in _core_params:
+                warn = (
+                    f"当前加载的 yai_core 不支持 context_max_tokens（期望配置 {self._context_max_tokens}）；"
+                    f"实际加载路径：{getattr(_yc_mod, '__file__', '?')}。请检查 PYTHONPATH 或锁版安装。"
+                )
+                self._core_capability_warnings.append(warn)
+                _log.warning("core capability mismatch: %s", warn)
+            elif "context_max_chars" in _core_params:
                 core_kwargs["context_max_chars"] = self._context_max_chars
             if "context_max_tokens" in _core_params:
                 core_kwargs["context_max_tokens"] = self._context_max_tokens
@@ -991,10 +1001,12 @@ class YoAiAgent:
             extra = str(instruction or "").strip()
             if extra:
                 system += f"\n用户额外要求（必须优先保留）：{extra}"
-            resp = await self.model_for_role("compaction").achat(
-                [{"role": "system", "content": system},
-                 {"role": "user", "content": plan["text"]}],
-                tools=None, tier="standard")
+            from yoai.models.call_ledger import purpose_scope
+            with purpose_scope("compaction", role="compaction"):
+                resp = await self.model_for_role("compaction").achat(
+                    [{"role": "system", "content": system},
+                     {"role": "user", "content": plan["text"]}],
+                    tools=None, tier="standard")
             summary = (getattr(resp, "content", "") or "").strip()
             if not summary:
                 return {"ok": False, "error": "摘要模型返回为空，上下文未改动"}
@@ -1034,10 +1046,12 @@ class YoAiAgent:
             if not plan:
                 return None
             system_base = self._summary_system_prompt()
-            resp = await self.model_for_role("compaction").achat(
-                [{"role": "system", "content": system_base},
-                 {"role": "user", "content": plan["text"]}],
-                tools=None, tier="standard")
+            from yoai.models.call_ledger import purpose_scope
+            with purpose_scope("compaction", role="compaction"):
+                resp = await self.model_for_role("compaction").achat(
+                    [{"role": "system", "content": system_base},
+                     {"role": "user", "content": plan["text"]}],
+                    tools=None, tier="standard")
             summary = (getattr(resp, "content", "") or "").strip()
             if not summary:
                 return None

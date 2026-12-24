@@ -105,6 +105,22 @@ def _task_timeout_s() -> float:
     return value if value > 0 else 0.0
 
 
+def _looks_like_tool_error_preview(tool_name: str, preview: Any) -> bool:
+    """识别 Core TOOL_RESULT（ok=True）正文里的业务失败，不误伤正常文本提到 error 的情况。"""
+    text = str(preview or "").strip()
+    if not text or not text.startswith("{"):
+        return False
+    import re
+    head = text[:240]
+    if re.search(r'^\{\s*"error"\s*:\s*(\{[^\}]{2,}|"(?!\s*")[^"]{2,})', head):
+        return True
+    if str(tool_name or "") in ("web_search", "multi_search") and re.search(
+        r'"succeeded"\s*:\s*\[\s*\]', head
+    ):
+        return True
+    return False
+
+
 def _append_run_usage(rec: dict[str, Any]) -> None:
     try:
         base = runtime_data_dir() / "runs"

@@ -34,6 +34,7 @@ from runtime_helpers import (
     _first_line,
     _gate_blocked_tools,
     _log,
+    _looks_like_tool_error_preview,
     _task_timeout_s,
     _usage_snapshot,
     runtime_claim_guard_enabled,
@@ -210,6 +211,15 @@ class RuntimeTaskMixin:
             run_model_calls = 0
             run_session_id = self._session_id()
             run_session_name = ""
+            from yoai.models.call_ledger import (
+                current_ledger_path, current_purpose, current_run_id,
+                current_session_id, summarize_run_calls,
+            )
+            _ledger_tok_run = current_run_id.set(run_id)
+            _ledger_tok_sess = current_session_id.set(run_session_id)
+            _ledger_tok_path = current_ledger_path.set(
+                runtime_data_dir() / "runs" / "model_calls.jsonl"
+            )
             try:
                 if self.sessions is not None and self.sessions.current is not None:
                     run_session_name = str(getattr(self.sessions.current, "name", "") or "")
@@ -332,9 +342,21 @@ class RuntimeTaskMixin:
                                 started_at = starts.pop(0)
                                 tool_timing["duration_ms"] += max(
                                     0, int((time.monotonic() - started_at) * 1000))
-                            if result_status not in {"", "ok", "success", "done", "completed",
-                                                     "succeeded", "cached"}:
+                            failed_by_status = result_status not in {
+                                "", "ok", "success", "done", "completed",
+                                "succeeded", "cached",
+                            }
+                            failed_by_preview = False
+                            if not failed_by_status and raw_ok is not False:
+                                failed_by_preview = _looks_like_tool_error_preview(
+                                    result_tool, data.get("preview") or data.get("error")
+                                )
+                            if failed_by_status or failed_by_preview:
                                 tool_timing["failures"] += 1
+                                if failed_by_preview:
+                                    tool_timing["business_failures"] = (
+                                        int(tool_timing.get("business_failures", 0)) + 1
+                                    )
                             audit_security(runtime_data_dir(), "tool_result",
                                            task_id=task_id, run_id=run_id,
                                            tool=result_tool,
@@ -358,15 +380,24 @@ class RuntimeTaskMixin:
                         text_out = self.stream_text.get(run_id, "")
                     return receipts, text_out, done_data, done_seq
 
-                async def _consume(text_in: str) -> tuple[int, str, dict[str, Any], int]:
-                    coro = _consume_impl(text_in)
-                    if deadline <= 0:
-                        return await coro
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        coro.close()
-                        raise asyncio.TimeoutError()
-                    return await asyncio.wait_for(coro, timeout=remaining)
+                async def _consume(
+                    text_in: str, purpose: str = "main_loop"
+                ) -> tuple[int, str, dict[str, Any], int]:
+                    _p_tok = current_purpose.set(purpose)
+                    try:
+                        coro = _consume_impl(text_in)
+                        if deadline <= 0:
+                            return await coro
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            coro.close()
+                            raise asyncio.TimeoutError()
+                        return await asyncio.wait_for(coro, timeout=remaining)
+                    finally:
+                        try:
+                            current_purpose.reset(_p_tok)
+                        except Exception:  # noqa: BLE001
+                            pass
 
                 receipts, text, done_data, done_seq = await _consume(run_input)
                 try:
@@ -396,7 +427,7 @@ class RuntimeTaskMixin:
                     if should_reask(user_input, text, receipts):
                         _log("claim guard: 宣称完成但无工具收据，追问一次")
                         self.stream_text[run_id] = ""   # 第二轮的流式文本另记
-                        r2, t2, d2, s2 = await _consume(CLAIM_NUDGE)
+                        r2, t2, d2, s2 = await _consume(CLAIM_NUDGE, purpose="guard_claim")
                         turn_receipts = r2
                         if t2:
                             text, done_data, done_seq = t2, (d2 or done_data), s2
@@ -418,7 +449,7 @@ class RuntimeTaskMixin:
                     if is_stall_text(text):
                         _log("action guard: 回复含未执行的行动承诺，追问一次")
                         self.stream_text[run_id] = ""
-                        ra, ta, da, sa = await _consume(action_promise_prompt(text))
+                        ra, ta, da, sa = await _consume(action_promise_prompt(text), purpose="guard_action")
                         turn_receipts = ra
                         if ta:
                             text, done_data, done_seq = ta, (da or done_data), sa
@@ -443,7 +474,7 @@ class RuntimeTaskMixin:
                         did_repair = True
                         _log("verify repair: 验收 verified_failure，带失败原因返工一次")
                         self.stream_text[run_id] = ""   # 第二轮的流式文本另记
-                        r3, t3, d3, s3 = await _consume(repair_prompt(verification))
+                        r3, t3, d3, s3 = await _consume(repair_prompt(verification), purpose="guard_repair")
                         receipts += r3
                         if t3:
                             text, done_data, done_seq = t3, (d3 or done_data), s3
@@ -469,8 +500,10 @@ class RuntimeTaskMixin:
                     ):
                         _log("self-check: 高风险操作后触发收尾验证")
                         self.stream_text[run_id] = ""   # 自检轮流式文本另记
-                        r4, t4, d4, s4 = await _consume(self_check_prompt(
-                            tools_used, high_risk=_HIGH_RISK_TOOLS))
+                        r4, t4, d4, s4 = await _consume(
+                            self_check_prompt(tools_used, high_risk=_HIGH_RISK_TOOLS),
+                            purpose="guard_selfcheck",
+                        )
                         receipts += r4
                         if t4:
                             text, done_data, done_seq = t4, (d4 or done_data), s4
@@ -591,6 +624,28 @@ class RuntimeTaskMixin:
                 self._run_tools.pop(run_id, None)
                 try:
                     usage_end = _usage_snapshot(usage_provider)
+                    ledger_sum = summarize_run_calls(run_id)
+                    if ledger_sum["calls"] > 0:
+                        prompt_delta = ledger_sum["prompt_tokens"]
+                        completion_delta = ledger_sum["completion_tokens"]
+                        total_delta = ledger_sum["total_tokens"]
+                        model_calls_n = ledger_sum["calls"]
+                        cached_tokens = ledger_sum["cached_tokens"]
+                        reasoning_tokens = ledger_sum["reasoning_tokens"]
+                        http_attempts = ledger_sum["http_attempts"]
+                        usage_source = "call_ledger"
+                    else:
+                        # 非 Gateway 假模型 / DemoModel / CoreAnthropicProvider：回退到原快照差值
+                        prompt_delta = usage_end["prompt_tokens"] - usage_start["prompt_tokens"]
+                        completion_delta = (
+                            usage_end["completion_tokens"] - usage_start["completion_tokens"]
+                        )
+                        total_delta = usage_end["total_tokens"] - usage_start["total_tokens"]
+                        model_calls_n = run_model_calls
+                        cached_tokens = None
+                        reasoning_tokens = None
+                        http_attempts = 0
+                        usage_source = "usage_snapshot_fallback"
                     _append_run_usage({
                         "run_id": run_id, "task_id": task_id,
                         "session_id": run_session_id,
@@ -598,18 +653,35 @@ class RuntimeTaskMixin:
                         "model_id": self.model_id,
                         "status": run_status,
                         "duration_ms": max(0, int((time.monotonic() - run_started) * 1000)),
-                        "prompt_tokens": usage_end["prompt_tokens"] - usage_start["prompt_tokens"],
-                        "completion_tokens": usage_end["completion_tokens"] - usage_start["completion_tokens"],
-                        "total_tokens": usage_end["total_tokens"] - usage_start["total_tokens"],
-                        "model_calls": run_model_calls,
+                        "prompt_tokens": prompt_delta,
+                        "completion_tokens": completion_delta,
+                        "total_tokens": total_delta,
+                        "model_calls": model_calls_n,
+                        "core_model_calls": run_model_calls,
+                        "http_attempts": http_attempts,
+                        "cached_tokens": cached_tokens,
+                        "cached_reported": bool(ledger_sum["cached_reported"]),
+                        "reasoning_tokens": reasoning_tokens,
+                        "usage_source": usage_source,
+                        "purpose_breakdown": ledger_sum["by_purpose"],
                         "tool_calls": run_tool_count,
                         "tool_duration_ms": tool_timing["duration_ms"],
                         "tool_failures": tool_timing["failures"],
+                        "tool_business_failures": int(tool_timing.get("business_failures", 0)),
                         "final_chars": len(run_final_text),
                         "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
                     })
                 except Exception:  # noqa: BLE001
                     pass
+                for _var, _tok in (
+                    (current_run_id, _ledger_tok_run),
+                    (current_session_id, _ledger_tok_sess),
+                    (current_ledger_path, _ledger_tok_path),
+                ):
+                    try:
+                        _var.reset(_tok)
+                    except Exception:  # noqa: BLE001
+                        pass
                 if self.inflight is not None and not keep_inflight:
                     try:
                         self.inflight.finish(run_id)

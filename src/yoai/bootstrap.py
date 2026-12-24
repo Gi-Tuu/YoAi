@@ -243,6 +243,10 @@ def build_main_model(data_dir=None, *, model_id: str = ""):
     if base is None:
         base = DemoModel()
 
+    if hasattr(base, "ledger_path"):
+        base.provider_id = getattr(base, "provider_id", "") or "main_gateway"
+        base.ledger_path = Path(data_dir) / "runs" / "model_calls.jsonl" if data_dir else None
+
     # 进化档案 + 节能路由：给主对话一个"谁执行"的真实决策
     return _wrap_expert_provider(base, data_dir)
 

@@ -75,7 +75,9 @@ class RuntimeEvolutionMixin:
             async def job() -> None:
                 try:
                     from yoai.evidence.classify import classify_tags
-                    tags = await classify_tags(model, task_text)
+                    from yoai.models.call_ledger import purpose_scope
+                    with purpose_scope("evidence_classify", run_id=None, session_id=""):
+                        tags = await classify_tags(model, task_text)
                     if tags:
                         store.update_tags(ev_id, tags)
                 except Exception as exc:  # noqa: BLE001
@@ -113,8 +115,10 @@ class RuntimeEvolutionMixin:
                 builtin_tools=False, outcome_verifier=None,
             )
             collector = ExecutionEvidenceCollector()
-            async for event in shadow_agent.astream(task):
-                collector.observe(event)
+            from yoai.models.call_ledger import purpose_scope
+            with purpose_scope("shadow_parent", run_id=None, session_id=f"shadow-{trial.id}"):
+                async for event in shadow_agent.astream(task):
+                    collector.observe(event)
             fp = evo_fingerprint(task)
             evidence = collector.finish(
                 session_id=f"shadow-{trial.id}", task=task,

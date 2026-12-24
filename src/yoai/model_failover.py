@@ -364,6 +364,11 @@ class ModelRouterProvider:
                 if adapter is None or not adapter.available():
                     continue
                 gateway = GatewayModelProvider(adapter)
+                gateway.provider_id = pid
+                gateway.provider_label = str(p.get("name") or pid)
+                gateway.model_name_hint = model
+                if data_dir is not None:
+                    gateway.ledger_path = Path(data_dir) / "runs" / "model_calls.jsonl"
             except Exception as exc:  # noqa: BLE001 - 单个坏档案不影响其他供应商
                 _log.warning("provider profile %s unusable, skipped: %s", pid, exc, exc_info=True)
                 continue
@@ -531,7 +536,20 @@ class ModelRouterProvider:
             else:
                 started = self._clock()
                 try:
-                    response = await gateway.achat(messages, tools, tier=tier)
+                    from yoai.models.call_ledger import (
+                        current_model_role, current_provider_id,
+                    )
+                    _t_role = current_model_role.set(role)
+                    _t_pid = current_provider_id.set(str(cid))
+                    try:
+                        response = await gateway.achat(messages, tools, tier=tier)
+                    finally:
+                        for _v, _tok in ((current_model_role, _t_role),
+                                         (current_provider_id, _t_pid)):
+                            try:
+                                _v.reset(_tok)
+                            except Exception:  # noqa: BLE001
+                                pass
                     err = getattr(gateway, "last_error", None)
                     raw_meta = getattr(gateway, "last_call_meta", None)
                     if isinstance(raw_meta, dict):

@@ -15,11 +15,21 @@ usage 如实透传（拿不到就 None）；同步 HTTP 放 asyncio.to_thread �
 from __future__ import annotations
 
 import asyncio
+import json
+import time
+from pathlib import Path
 from typing import Any
 
 from yai_core.types import ModelResponse, TokenUsage, ToolCallRequest
 
 from yoai.adapters.base import PeerAdapter
+from yoai.models.call_ledger import (
+    current_provider_id,
+    extract_usage_details,
+    record_call,
+    resolve_ledger_file,
+    resolve_purpose,
+)
 from yoai.models.stall import STALL_NUDGE, is_stall_text
 
 
@@ -47,6 +57,12 @@ class GatewayModelProvider:
         # 真实 token 用量累计：Core 的 DONE 只在配置 Budget 时带 usage，
         # 未配置时宿主可从这里读（来自真实 ModelResponse.usage，不臆造）。
         self.total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        # 逐次调用账本（call_ledger）元信息：由 ModelRouter/bootstrap 注入或 contextvar 覆盖。
+        self.ledger_path: Path | None = None
+        self.provider_id: str = ""
+        self.provider_label: str = ""
+        self.model_name_hint: str = ""
+        self._model_name_cache: str | None = None
 
     def _govern_outbound(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """模型调用前做工具输出/上下文预算治理；治理异常不阻断主调用。"""
@@ -87,14 +103,31 @@ class GatewayModelProvider:
         self.last_call_meta = {}
         self.last_governance = {}
         messages = self._govern_outbound(messages)
-        if self.tool_mode:
-            # 工具模式：透传完整对话与工具 schema，保留 tool 结果轮次
-            result = await asyncio.to_thread(
-                self.adapter.send, "", tools=tools, messages=messages,
+        started = time.monotonic()
+        tools_chars = 0
+        if tools:
+            try:
+                tools_chars = len(json.dumps(tools, ensure_ascii=False, default=str))
+            except (TypeError, ValueError):
+                tools_chars = 0
+        try:
+            if self.tool_mode:
+                # 工具模式：透传完整对话与工具 schema，保留 tool 结果轮次
+                result = await asyncio.to_thread(
+                    self.adapter.send, "", tools=tools, messages=messages,
+                )
+            else:
+                prompt = self._render(messages)
+                result = await asyncio.to_thread(self.adapter.send, prompt)
+        except Exception as exc:
+            latency_ms = max(0, int((time.monotonic() - started) * 1000))
+            self._record_ledger_entry(
+                tools_chars=tools_chars, latency_ms=latency_ms, ok=False,
+                status=f"exception:{type(exc).__name__}", http_status=None,
+                usage_info=extract_usage_details(None), error_detail=str(exc)[:200],
             )
-        else:
-            prompt = self._render(messages)
-            result = await asyncio.to_thread(self.adapter.send, prompt)
+            raise
+        latency_ms = max(0, int((time.monotonic() - started) * 1000))
         raw_call = getattr(self.adapter, "last_call", None)
         if isinstance(raw_call, dict):
             self.last_call_meta = dict(raw_call)
@@ -153,6 +186,12 @@ class GatewayModelProvider:
                 "http_status": http_status,
                 "kind": kind,
             }
+            self._record_ledger_entry(
+                tools_chars=tools_chars, latency_ms=latency_ms, ok=False,
+                status=status, http_status=http_status,
+                usage_info=extract_usage_details(raw_usage if isinstance(raw_usage, dict) else None),
+                error_detail=detail[:200],
+            )
             return ModelResponse(content=f"[模型网关错误] {detail}", usage=usage), True
 
         tool_calls = [
@@ -164,7 +203,76 @@ class GatewayModelProvider:
             for tc in result.tool_calls
             if isinstance(tc, dict) and tc.get("name")
         ]
+        self._record_ledger_entry(
+            tools_chars=tools_chars, latency_ms=latency_ms, ok=True,
+            status="ok", http_status=None,
+            usage_info=extract_usage_details(raw_usage if isinstance(raw_usage, dict) else None),
+            error_detail="",
+        )
         return ModelResponse(content=result.text, tool_calls=tool_calls, usage=usage), False
+
+    def _model_label(self) -> str:
+        if self.model_name_hint:
+            return self.model_name_hint
+        if self._model_name_cache is None:
+            try:
+                from yoai.model_context import provider_model_name
+                self._model_name_cache = str(provider_model_name(self.adapter) or "")
+            except Exception:  # noqa: BLE001
+                self._model_name_cache = str(getattr(self.adapter, "model", "") or "")
+        return self._model_name_cache
+
+    def _record_ledger_entry(
+        self, *, tools_chars: int, latency_ms: int, ok: bool, status: str,
+        http_status: int | None, usage_info: dict[str, Any], error_detail: str,
+    ) -> None:
+        try:
+            from yoai.models.call_ledger import current_run_id, current_session_id
+            purpose, role = resolve_purpose()
+            meta = self.last_call_meta if isinstance(self.last_call_meta, dict) else {}
+            raw_attempts = meta.get("attempts", 1)
+            try:
+                attempts = max(1, int(raw_attempts or 1))
+            except (TypeError, ValueError):
+                attempts = 1
+            governance: dict[str, Any] = {}
+            if isinstance(self.last_governance, dict) and self.last_governance.get("changed"):
+                governance = {
+                    k: self.last_governance.get(k) for k in (
+                        "saved_tokens", "messages_dropped", "messages_shrunk",
+                        "tool_results_truncated", "tool_results_folded", "over_budget",
+                    ) if k in self.last_governance
+                }
+            row = {
+                "run_id": current_run_id.get(),
+                "session_id": current_session_id.get(),
+                "purpose": purpose,
+                "role": role,
+                "provider_id": current_provider_id.get() or self.provider_id,
+                "provider_name": self.provider_label or str(getattr(self.adapter, "name", "") or ""),
+                "model": self._model_label(),
+                "ok": bool(ok),
+                "status": str(status or ("ok" if ok else "error")),
+                "http_status": http_status,
+                "prompt_tokens": int(usage_info.get("prompt_tokens") or 0),
+                "completion_tokens": int(usage_info.get("completion_tokens") or 0),
+                "total_tokens": int(usage_info.get("total_tokens") or 0),
+                "cached_tokens": usage_info.get("cached_tokens"),
+                "cached_reported": bool(usage_info.get("cached_reported")),
+                "reasoning_tokens": usage_info.get("reasoning_tokens"),
+                "reasoning_reported": bool(usage_info.get("reasoning_reported")),
+                "attempts": attempts,
+                "latency_ms": int(latency_ms),
+                "ttft_ms": meta.get("ttft_ms"),
+                "tools_chars": int(tools_chars),
+                "governance": governance,
+            }
+            if error_detail:
+                # 不落 key / 长报错全文，只留 120 字摘要（adapter detail 已过 _safe_error 同层处理）
+                row["error"] = str(error_detail)[:120]
+            record_call(row, path=resolve_ledger_file(self))
+        except Exception:  # noqa: BLE001 - 账本异常绝不阻断模型调用
+            pass
 
     async def achat(
         self,

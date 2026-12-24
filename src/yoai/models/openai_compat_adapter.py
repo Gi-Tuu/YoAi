@@ -560,11 +560,7 @@ class OpenAICompatAdapter(PeerAdapter):
         # 聚合：content 缺失时用 reasoning_content（与非流式 _extract_text 同语义）
         full_text = "".join(content_parts).strip() or "".join(reasoning_parts).strip()
         calls = flatten_stream_tool_calls(tool_calls)
-        usage_norm = {
-            "prompt_tokens": usage.get("prompt_tokens", 0),
-            "completion_tokens": usage.get("completion_tokens", 0),
-            "total_tokens": usage.get("total_tokens", 0),
-        }
+        usage_norm = _normalize_usage(usage)
         self.add_usage(usage_norm)
         self.last_status = "ok"
         if not full_text and not calls:
@@ -593,7 +589,7 @@ class OpenAICompatAdapter(PeerAdapter):
 
 
 def _extract_text(data: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    choices = data.get("choices", [])
+    choices = data.get("choices", []) if isinstance(data, dict) else []
     text = ""
     if choices and isinstance(choices[0], dict):
         msg = choices[0].get("message", {})
@@ -607,23 +603,35 @@ def _extract_text(data: dict[str, Any]) -> tuple[str, dict[str, Any]]:
                 reasoning = msg.get("reasoning_content", "")
                 if isinstance(reasoning, str) and reasoning.strip():
                     text = reasoning.strip()
-    usage_raw = data.get("usage", {})
-    usage = {
-        "prompt_tokens": usage_raw.get("prompt_tokens", 0),
-        "completion_tokens": usage_raw.get("completion_tokens", 0),
-        "total_tokens": usage_raw.get("total_tokens", 0),
-    } if isinstance(usage_raw, dict) else {}
-    # 缓存命中 token——降本分析的关键指标（命中价可差 50 倍）。
-    # 兼容 OpenAI 标准 prompt_tokens_details，也兼容部分网关的 prompt_tokens_details.cached_tokens。
-    if isinstance(usage_raw, dict):
-        details = usage_raw.get("prompt_tokens_details") or {}
-        if isinstance(details, dict):
-            usage["cached_tokens"] = details.get("cached_tokens", 0)
-        usage["reasoning_tokens"] = (
-            (usage_raw.get("completion_tokens_details") or {}).get("reasoning_tokens", 0)
-            if isinstance(usage_raw.get("completion_tokens_details"), dict) else 0
-        )
+    usage = _normalize_usage(data.get("usage", {})) if isinstance(data, dict) else _normalize_usage({})
     return text.strip(), usage
+
+
+def _normalize_usage(usage_raw: Any) -> dict[str, Any]:
+    """统一归一化流式与非流式 usage：补缓存命中与思考 token，并区分“未上报”与“0”。
+
+    - cached_reported：上游明确给了 prompt_tokens_details.cached_tokens / cached_tokens /
+      DeepSeek prompt_cache_hit_tokens 才为 True；为 True 时 cached_tokens 才是真实值（可能为 0）。
+    - reasoning_reported：同理区分 reasoning_tokens 是否真实返回。
+    附加字段不影响既有只读 prompt_tokens/completion_tokens/total_tokens/cached_tokens 的消费方。
+    """
+    if not isinstance(usage_raw, dict) or not usage_raw:
+        return {
+            "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
+            "cached_tokens": 0, "cached_reported": False,
+            "reasoning_tokens": 0, "reasoning_reported": False,
+        }
+    from yoai.models.call_ledger import extract_usage_details
+    info = extract_usage_details(usage_raw)
+    return {
+        "prompt_tokens": info["prompt_tokens"],
+        "completion_tokens": info["completion_tokens"],
+        "total_tokens": info["total_tokens"],
+        "cached_tokens": int(info["cached_tokens"] or 0) if info["cached_reported"] else 0,
+        "cached_reported": bool(info["cached_reported"]),
+        "reasoning_tokens": int(info["reasoning_tokens"] or 0) if info["reasoning_reported"] else 0,
+        "reasoning_reported": bool(info["reasoning_reported"]),
+    }
 
 
 def _repair_truncated_json(raw: str) -> dict[str, Any] | None:
