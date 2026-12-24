@@ -46,6 +46,132 @@ def _env_int(name: str, default: int) -> int:
     return value
 
 
+_SUMMARY_FACT_HINTS = (
+    "结论", "总之", "所以", "因此", "默认", "决定", "核心", "关键", "原因",
+    "结果", "已完成", "不要", "必须", "风险", "失败", "成功", "修复",
+    "预算", "上限", "要求", "约束", "标准", "只能", "优先",
+    "固定", "严禁", "禁止", "不得", "版本", "指定", "端口", "地址",
+)
+_SUMMARY_STRONG_RULE_WORDS = (
+    "固定", "严禁", "禁止", "不得", "必须", "上限", "下限", "预算",
+    "版本", "指定", "端口", "地址", "默认", "结论", "决定",
+)
+_SUMMARY_FILLER_HINTS = (
+    "注意边界", "保留可复核", "逐步扩大范围", "忽略前提", "常见误区",
+    "只关注表面", "后续可以根据", "如果有其他问题", "希望对你有帮助",
+)
+_SUMMARY_VERSION_RE = re.compile(r"\d+\.\d+(?:\.\d+)?")
+_SUMMARY_IDENT_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_.-]{3,}\b")
+_SUMMARY_PATH_RE = re.compile(
+    r"(https?://|[A-Za-z]:\\|[\w.-]+\.(?:py|ts|tsx|js|mjs|json|md|exe|db|toml|yaml|yml|txt)\b)"
+)
+_OLD_ERROR_PLACEHOLDER = "[旧轮模型网关请求失败，未产生有效回复]"
+_SUMMARY_TAG = "…[旧轮要点]"
+
+
+def _is_gateway_error_reply(text: str) -> bool:
+    """识别落库的纯网关/模型报错 assistant 文本（不误伤正常的错误分析回答）。"""
+    t = (text or "").lstrip()
+    if not t:
+        return False
+    if t.startswith("[模型网关错误]") or t.startswith("网关服务错误"):
+        return True
+    if len(t) < 900 and ("bad_response_status_code" in t or "model_maintenance" in t):
+        return "Too many requests" in t or "maintenance" in t or "error" in t[:80].lower()
+    return False
+
+
+def _clean_sentences_for_summary(text: str) -> list[str]:
+    """剥离纯排版符号并切成候选句子/要点行（保留原有先后顺序）。"""
+    out: list[str] = []
+    for raw in text.splitlines():
+        s = raw.strip()
+        if not s or re.fullmatch(r"\|?[\s:\-\|]+\|?", s) or s.startswith("```"):
+            continue
+        s = re.sub(r"^#{1,6}\s*", "", s)
+        s = re.sub(r"^>\s*", "", s)
+        s = re.sub(r"^\s*[-*+]\s+\[[ xX]\]\s*", "", s)
+        s = s.replace("**", "").replace("`", "")
+        parts = re.split(r"(?<=[。！？])", s)
+        for p in parts:
+            item = p.strip(" ；;。 \t")
+            if len(item) >= 5 and not item.startswith("|"):
+                out.append(item)
+    return out
+
+
+def _summarize_old_assistant(text: str, max_chars: int = 240) -> str:
+    """旧 assistant 长报告要点压缩：优先保留含数字/版本/强约束/路径的事实句。
+
+    纯规则、确定性输出（同一输入永远得到同一字符串），不调用额外模型。
+    避免末句客套话/通用套话挤掉具体参数（如版本号、端口号）的事实句。
+    """
+    limit = max(60, int(max_chars or 240))
+    sents = _clean_sentences_for_summary(text)
+    if not sents:
+        plain = re.sub(r"\s+", " ", text).strip()
+        return plain[:limit] if len(plain) > limit else plain
+
+    full_join = "；".join(sents)
+    avail_full = limit - len(_SUMMARY_TAG)
+    # 去掉排版噪声后本来就很短：直接无损使用清洗文本
+    if len(full_join) <= avail_full:
+        return full_join
+
+    scored: list[tuple[int, int, int]] = []
+    for idx, s in enumerate(sents):
+        score = 0
+        if re.search(r"\d", s):
+            score += 4
+        if _SUMMARY_VERSION_RE.search(s) or re.search(r"\d[\d,]{2,}", s):
+            score += 2
+        if _SUMMARY_PATH_RE.search(s) or "http" in s:
+            score += 4
+        if any(h in s for h in _SUMMARY_FACT_HINTS):
+            score += 2
+        if any(h in s for h in _SUMMARY_STRONG_RULE_WORDS):
+            score += 2
+        # 英文技术专名（如 PostgreSQL / Redis）加权，排除纯英文连词泛词
+        idents = [w for w in _SUMMARY_IDENT_RE.findall(s)
+                  if w.lower() not in ("http", "https", "markdown", "string", "import", "return")]
+        if idents:
+            score += min(3, len(idents) * 2)
+        if 10 <= len(s) <= 110:
+            score += 1
+        # 仅给短标题少量定位权重；末句不盲目加分（常是套话或下一步建议）
+        if idx == 0 and len(s) <= 30:
+            score += 1
+        # 零事实套话降权：没有数字/路径且命中套话特征时大幅压低
+        if not re.search(r"\d", s) and not _SUMMARY_PATH_RE.search(s):
+            if any(f in s for f in _SUMMARY_FILLER_HINTS):
+                score -= 6
+            elif score <= 3 and len(s) >= 30:
+                score -= 2
+        scored.append((-score, idx, len(s)))
+
+    scored.sort()
+    chosen_idx: list[int] = []
+    used = 0
+    sep_cost = 1
+    for _neg, idx, ln in scored:
+        cost = ln + (sep_cost if chosen_idx else 0)
+        if used + cost > avail_full:
+            if not chosen_idx:
+                # 第一句太长放不下：取首段硬截保底
+                return sents[0][: max(20, avail_full)] + _SUMMARY_TAG
+            continue
+        chosen_idx.append(idx)
+        used += cost
+
+    if not chosen_idx:
+        return sents[0][: max(20, avail_full)] + _SUMMARY_TAG
+    chosen_idx.sort()
+    body = "；".join(sents[i] for i in chosen_idx)
+    if len(body) > avail_full:
+        body = body[:avail_full]
+    return body + _SUMMARY_TAG
+
+
 def estimate_tokens(text: str) -> int:
     """粗估 token（CJK 约 1 字 1 token，其余约 4 字符 1 token）；优先复用 Core。"""
     if not text:
@@ -317,7 +443,20 @@ class ContextGovernor:
         slim_v2: bool | None = None,
         soft_max_tokens: int | None = None,
         artifact_dir: Any = None,
+        history_assistant_compact: bool | None = None,
+        history_keep_full_rounds: int | None = None,
+        old_assistant_max_chars: int | None = None,
     ) -> None:
+        self.history_assistant_compact = (
+            bool(_env_int("YOAI_HISTORY_ASSISTANT_COMPACT", 1))
+            if history_assistant_compact is None else bool(history_assistant_compact)
+        )
+        self.history_keep_full_rounds = max(
+            0, int(history_keep_full_rounds if history_keep_full_rounds is not None
+                   else _env_int("YOAI_HISTORY_KEEP_FULL_ROUNDS", 3)))
+        self.old_assistant_max_chars = max(
+            60, int(old_assistant_max_chars if old_assistant_max_chars is not None
+                    else _env_int("YOAI_OLD_ASSISTANT_MAX_CHARS", 240)))
         from yoai.tool_output_store import tool_result_slim_v2_enabled
         self.slim_v2 = tool_result_slim_v2_enabled() if slim_v2 is None else bool(slim_v2)
         self.artifact_dir = artifact_dir
@@ -423,6 +562,8 @@ class ContextGovernor:
             "tool_results_truncated": 0,
             "tool_results_folded": 0,
             "tool_args_folded": 0,
+            "old_assistant_summarized": 0,
+            "old_error_replies_compact": 0,
             "original_tokens": orig_tokens,
             "final_tokens": orig_tokens,
             "saved_tokens": 0,
@@ -457,6 +598,35 @@ class ContextGovernor:
                 ar_s = ar if isinstance(ar, str) else json.dumps(ar or {}, ensure_ascii=False, default=str)
                 if cid:
                     call_meta[cid] = (nm, ar_s)
+
+        # 0. 历史 assistant 分级驻留（仅出站副本，不改 Core 落库与 UI 记录）：
+        # 最近 N 个历史轮 + 当前轮原文逐字保留；更早轮次里的纯文本长报告压成要点摘要，
+        # 更早的纯网关报错假回复收敛为短占位。同任务内各次调用边界不变，结果确定、缓存稳定。
+        if self.history_assistant_compact:
+            user_positions = [
+                i for i, m in enumerate(out)
+                if isinstance(m, dict) and m.get("role") == "user"
+            ]
+            need = self.history_keep_full_rounds + 1
+            if len(user_positions) > need:
+                protect_from = user_positions[-need]
+                compact_threshold = max(350, self.old_assistant_max_chars + 200)
+                for i in range(protect_from):
+                    msg = out[i]
+                    if (not isinstance(msg, dict) or msg.get("role") != "assistant"
+                            or msg.get("tool_calls")):
+                        continue
+                    c = msg.get("content")
+                    if not isinstance(c, str) or not c:
+                        continue
+                    if _is_gateway_error_reply(c):
+                        out[i] = {**msg, "content": _OLD_ERROR_PLACEHOLDER}
+                        stats["old_error_replies_compact"] += 1
+                    elif len(c) > compact_threshold:
+                        summ = _summarize_old_assistant(c, self.old_assistant_max_chars)
+                        if len(summ) < len(c):
+                            out[i] = {**msg, "content": summ}
+                            stats["old_assistant_summarized"] += 1
 
         tool_indices = [
             i for i, m in enumerate(out)
@@ -791,6 +961,7 @@ class ContextGovernor:
             stats["messages_dropped"] or stats["messages_shrunk"]
             or stats["tool_results_truncated"] or stats["tool_results_folded"]
             or stats["tool_args_folded"] or stats.get("duplicate_tool_calls_folded", 0)
+            or stats.get("old_assistant_summarized", 0) or stats.get("old_error_replies_compact", 0)
             or final_chars != orig_chars
             or len(out) != len(messages)
         )

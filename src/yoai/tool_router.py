@@ -44,6 +44,23 @@ TASK_COORD_TOOLS: tuple[str, ...] = (
     "memory_query", "remember_fact", "remember_event",
 )
 
+# guard（自检/返工）轮不重新按提示词关键词扩预装，仅确保少量只读核对工具可用。
+_GUARD_READONLY_CORE: tuple[str, ...] = ("file_read", "file_list", "git_inspect")
+_GUARD_TASK_PREFIXES = ("收尾自检：", "上一轮任务已经结束，但自动验收")
+
+
+def _is_guard_turn(task: str) -> bool:
+    """判断当前任务是否为宿主自检/返工/催办轮（guard 轮）。"""
+    try:
+        from yoai.models.call_ledger import current_purpose
+        purpose = str(current_purpose.get(None) or "")
+        if purpose.startswith("guard_"):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    t = (task or "").lstrip()
+    return t.startswith(_GUARD_TASK_PREFIXES)
+
 # 每轮必带元工具（与 Core/YoAi 既有约定一致）
 META_ALWAYS: tuple[str, ...] = (
     "list_tools", "find_tools", "load_tools", "request_capability",
@@ -511,6 +528,13 @@ def route_tool_names(agent: Any, task: str, *, soft_cap: int = 34) -> set[str]:
     if meta["light"]:
         for n in LIGHT_CORE:
             if n not in forbidden and (n in all_names or n == "request_capability"):
+                selected.add(n)
+    elif _is_guard_turn(task):
+        # guard（自检/返工/催办）轮：主任务会话已预装的工具经下方“只增不删”并集自动保留，
+        # 不再拿 guard 提示词里的“执行/修改/文件”等词触发新工具族预装，避免 schema 膨胀
+        # 与把写文件等工具误塞进自检轮。这里只补齐核对常用的少量只读工具。
+        for n in _GUARD_READONLY_CORE:
+            if n not in forbidden and n in all_names:
                 selected.add(n)
     else:
         for n in TASK_COORD_TOOLS:

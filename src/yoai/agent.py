@@ -20,6 +20,26 @@ from yai_core import AgentCore, EventType, ModelResponse, ScriptedModel, discove
 
 _log = logging.getLogger(__name__)
 
+_FIXED_CATALOG_NOTE = (
+    "（可用工具及完整参数说明以本次请求附带的工具列表（tools）为准；"
+    "需要未列出的扩展工具时，可用 find_tools 查找、load_tools 装载。）"
+)
+
+
+def _bind_fixed_catalog_text(reg: Any) -> None:
+    """把当前 registry 实例的 catalog_text 固定为静态指引（仅当前实例，不影响全局）。
+
+    OpenAI 工具模式下完整工具名与描述已由 tools 参数提供；system 首消息不再随预装
+    白名单变化，避免跨轮任务 system 字节变化打断前缀缓存。
+    """
+    if reg is None or getattr(reg, "_yoai_fixed_catalog_bound", False):
+        return
+    try:
+        reg.catalog_text = lambda: _FIXED_CATALOG_NOTE
+        reg._yoai_fixed_catalog_bound = True
+    except Exception:  # noqa: BLE001
+        pass
+
 
 @dataclass
 class _YoAiType:
@@ -406,6 +426,8 @@ class YoAiAgent:
             install_os_env_provider(self)
         except Exception:  # noqa: BLE001
             pass
+        # 固定 system 工具目录占位：避免 registry 白名单变化改写首条 system 消息而打断前缀缓存
+        _bind_fixed_catalog_text(getattr(self.core, "registry", None))
 
     def _init_managers(
         self, data_dir: Path, mcp_manager: Any, skill_store: Any, extra_tool_specs: Any,
@@ -851,8 +873,23 @@ class YoAiAgent:
                 ]
         except Exception:  # noqa: BLE001
             _meta_specs = []
+        _bind_fixed_catalog_text(reg)
+        # 保前缀缓存：已在 registry 中的工具保持原有相对顺序不动，新工具一律尾部追加；
+        # 避免把新工具插到中间导致后续 tools 序列化 token 全部错位、前缀缓存提前失效。
+        prev_order = list(getattr(reg, "_tools", {}).keys())
+        combined = list(target) + list(_meta_specs)
+        by_name: dict[str, Any] = {}
+        for spec in combined:
+            by_name.setdefault(str(spec.name), spec)
+        prev_set = set(prev_order)
+        ordered_specs: list[Any] = []
+        seen_names: set[str] = set()
+        for name in list(prev_order) + list(by_name.keys()):
+            if name in by_name and name not in seen_names:
+                ordered_specs.append(by_name[name])
+                seen_names.add(name)
         reg._tools.clear()
-        reg.register_many(list(target) + _meta_specs)
+        reg.register_many(ordered_specs)
         self._active_whitelist = set(whitelist) if whitelist is not None else None
 
     def list_tools(self) -> list[str]:

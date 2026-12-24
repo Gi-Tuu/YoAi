@@ -139,6 +139,7 @@ class GatewayModelProvider:
                     "messages_dropped", "messages_shrunk",
                     "tool_results_truncated", "tool_results_folded",
                     "tool_args_folded", "over_budget",
+                    "old_assistant_summarized", "old_error_replies_compact",
                 )
             }
 
@@ -242,6 +243,7 @@ class GatewayModelProvider:
                     k: self.last_governance.get(k) for k in (
                         "saved_tokens", "messages_dropped", "messages_shrunk",
                         "tool_results_truncated", "tool_results_folded", "over_budget",
+                        "old_assistant_summarized", "old_error_replies_compact",
                     ) if k in self.last_governance
                 }
             row = {
