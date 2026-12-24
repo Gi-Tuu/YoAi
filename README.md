@@ -66,7 +66,7 @@ Core 的依赖按 Core 仓库的说明安装。
 
 #### 锁定 YAI Agent Core 版本
 
-仓库根目录的 `core.lock.json` 固定当前适配的稳定内核：版本号、上游 commit 和 `src/yai_core/**/*.py` 的内容指纹。当前锁定 `0.62.8`（基于 tag `v0.62.7` 的经济预算补丁提交 `0bef76a6e689`：工具 schema 计入预算、临时注入尾部挂载）。
+仓库根目录的 `core.lock.json` 固定当前适配的稳定内核：版本号、上游 commit 和 `src/yai_core/**/*.py` 的内容指纹。当前锁定 `0.62.8`（tag `v0.62.8` 合入 `main` 的提交 `c19378a`：工具 schema 计入预算、临时注入尾部挂载）。
 
 - 校验本地 Core：`python tools/core_lock.py --check`（Core 不在兄弟目录时加 `--core-root "路径"`，或设置 `YAI_CORE_SRC`）
 - 校验已安装/打包副本：`python tools/core_lock.py --installed "路径/到/yai_core"`
