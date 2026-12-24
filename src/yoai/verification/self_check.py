@@ -27,6 +27,104 @@ DEFAULT_HIGH_RISK_TOOLS: frozenset[str] = frozenset({
 
 SELF_CHECK_CAVEAT = "（自检未执行额外验证工具，以上结论未经过独立核查。）"
 
+# 纯查看类命令首词白名单（cmd / PowerShell / Unix 常见只读命令）。策略：宁漏勿滥——
+# 只豁免一眼能确定不改文件/系统状态的形式，拿不准的一律保留收尾自检。
+_READONLY_SHELL_CMDS = frozenset({
+    "ls", "dir", "pwd", "cat", "type", "echo", "printf", "wc", "head", "tail",
+    "findstr", "where", "which", "whoami", "hostname", "uname", "stat", "file",
+    "tree", "ps", "get-childitem", "gci", "get-content", "gc", "get-location",
+    "gl", "get-item", "gi", "get-itemproperty", "get-process", "get-service",
+    "get-command", "get-module", "get-variable", "select-object", "select",
+    "format-list", "fl", "format-table", "ft", "select-string", "sls",
+    "measure-object", "measure", "sort-object", "sort", "where-object",
+    "test-path", "resolve-path", "split-path", "join-path", "out-string",
+})
+
+def _unwrap_readonly_call(cleaned: str) -> str | None:
+    """识别 ``cmd /c ...`` 与简单 ``powershell ... -Command "..."`` 只读包装的内层文本。
+
+    只允许最简外层参数（防止用 ``-ExecutionPolicy``/编码参数藏命令），内层不得含
+    ``$``（变量/子表达式）、脚本块 ``{ }`` 或重定向。无法安全确认时返回 ``None``。
+    """
+    import shlex as _shlex
+    try:
+        toks = _shlex.split(cleaned, posix=False)
+    except ValueError:
+        return None
+    if not toks:
+        return None
+    exe = toks[0].lower().strip("\"'")
+    if exe in ("cmd", "cmd.exe"):
+        if len(toks) < 3 or toks[1].lower() not in ("/c", "/k"):
+            return None
+        rest = cleaned[cleaned.lower().index(toks[1].lower()) + len(toks[1]):].strip()
+        if len(rest) >= 2 and rest[0] == rest[-1] and rest[0] in "\"'":
+            rest = rest[1:-1]
+        return rest
+    if exe in ("powershell", "powershell.exe", "pwsh", "pwsh.exe"):
+        i = 1
+        while i < len(toks) and toks[i].lower() in ("-noprofile", "-noninteractive"):
+            i += 1
+        if i >= len(toks) or toks[i].lower() not in ("-command", "-c"):
+            return None
+        rest = cleaned
+        # 从原始字符串里按大小写不敏感定位 -Command / -c 后的内容
+        import re as _re
+        m = _re.search(r"(?i)(?:^|\s)-(?:command|c)\s+", rest)
+        if not m:
+            return None
+        rest = rest[m.end():].strip()
+        if len(rest) >= 2 and rest[0] == rest[-1] and rest[0] == '"':
+            rest = rest[1:-1]
+        elif '"' in rest or "'" in rest:
+            return None
+        return rest
+    return None
+
+
+def is_readonly_shell_command(command: str, _depth: int = 0) -> bool:
+    """保守判断一条 shell 命令是否纯只读（无文件写入、无删除、无任意代码执行）。
+
+    规则：拒绝重定向（仅允许 ``2>&1`` 流合并）、后台/调用运算符 ``&``、脚本块
+    ``{ }`` 与 .NET 方法调用；按 ``;`` 或管道 ``|`` 切分后要求每段首词都在纯只读
+    白名单内（``git`` 仅放行 status/diff/log/show）。对简单的 ``cmd /c`` 与
+    ``powershell -Command`` 只读包装可解包识别（深度限 2 层）。
+    """
+    text = str(command or "").strip()
+    if not text or len(text) > 600 or _depth > 2:
+        return False
+    cleaned = text.replace("2>&1", " ").replace("*>&1", " ")
+    if any(tok in cleaned for tok in (">", "<", "`", "\n", "\r", "::", "{", "}", "&")):
+        return False
+    lowered = cleaned.lower()
+    if "[system." in lowered or "xargs" in lowered or "eval " in lowered:
+        return False
+
+    unwrapped = _unwrap_readonly_call(cleaned)
+    if unwrapped is not None:
+        if any(bad in unwrapped for bad in ("$", "{", "}", "%", "`")):
+            return False
+        return is_readonly_shell_command(unwrapped, _depth + 1)
+
+    import re as _re
+    parts = [seg.strip() for seg in _re.split(r"[|;]", lowered)]
+    if not parts:
+        return False
+    for i, seg in enumerate(parts):
+        if not seg:
+            return False
+        first = seg.split()[0]
+        if first == "git":
+            rest = seg[3:].strip().split()
+            if not rest or rest[0] not in ("status", "diff", "log", "show"):
+                return False
+            continue
+        if i > 0 and seg == "out-null":
+            continue
+        if first not in _READONLY_SHELL_CMDS:
+            return False
+    return True
+
 
 def high_risk_tools_used(
     tools_used: Sequence[str] | None,
@@ -52,8 +150,15 @@ def should_self_check(
     *,
     mode: str = "",
     high_risk: frozenset[str] | set[str] | None = None,
+    shell_commands: Sequence[str] | None = None,
 ) -> bool:
-    """高风险操作后是否需要触发一轮收尾自检。"""
+    """高风险操作后是否需要触发一轮收尾自检。
+
+    ``shell_commands`` 为 runtime 记录的本轮全部 ``shell_run`` 命令原文：当本轮
+    唯一的高风险工具是 ``shell_run``，且每次命令记录齐全、经保守白名单确认纯
+    只读（如 ``ls -laR``、``Get-ChildItem``）时，不触发收尾自检。传入 ``None``
+    或缺记录时维持原有行为，保证安全默认不放松。
+    """
     if str(mode or "").lower() == "plan":
         return False
     if not str(final_text or "").strip():
@@ -62,7 +167,14 @@ def should_self_check(
         # verified_failure 交给 repair 返工；避免同一轮既返工又自检浪费两次调用。
         if str(verification.get("status") or "") == "verified_failure":
             return False
-    return bool(high_risk_tools_used(tools_used, high_risk=high_risk))
+    high = high_risk_tools_used(tools_used, high_risk=high_risk)
+    if high == ["shell_run"] and shell_commands is not None:
+        shell_count = list(tools_used or []).count("shell_run")
+        if shell_count > 0 and len(shell_commands) == shell_count and all(
+            is_readonly_shell_command(c) for c in shell_commands
+        ):
+            return False
+    return bool(high)
 
 
 def _check_hints(high: list[str]) -> list[str]:
@@ -70,7 +182,7 @@ def _check_hints(high: list[str]) -> list[str]:
     if any(t in {"file_create", "file_patch", "proj_write", "proj_patch"} for t in high):
         hints.append("- 重新读取被改写的文件（file_read / proj_inspect(action='read')），必要时看 git_inspect(action='diff')，确认内容真的落盘且符合要求。")
     if any(t == "shell_run" for t in high):
-        hints.append("- 检查命令的真实退出码与输出，必要时重跑关键检查命令或测试，而不是相信记忆里的结果。")
+        hints.append("- 核对命令的真实退出码与输出（列目录/读文件请直接用免审批的 file_list / file_read 查看），不要盲目重跑命令或测试。")
     if any(t in {"computer_action", "computer_batch", "computer_task"} for t in high):
         hints.append("- 用 computer_inspect(action='capture' / 'tree' / 'windows') 查看当前桌面，确认动作产生的界面状态符合预期。")
     if any(t in {"blender_run", "blender_render"} for t in high):
@@ -98,4 +210,9 @@ def self_check_prompt(
         "不要只凭记忆回答「已完成」。请先调用只读/检查类工具核实目标是否真的达成：",
     ]
     lines.extend(_check_hints(high))
+    lines.append(
+        "规模约束：若现有结果已足够说明状态可直接简要汇报；确需核实时最多只调 1 个只读工具"
+        "（优先 file_read / file_list / git_inspect），拿到该工具结果后立即简短汇报（不超过 150 字），"
+        "不要再调第 2 个工具、不要全量重跑上一轮检查。"
+    )
     return "\n".join(lines)

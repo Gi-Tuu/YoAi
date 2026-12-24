@@ -1231,6 +1231,12 @@ def run_fetch(url: str, max_chars: int = 12000, *,
               timeout: float | None = None) -> dict[str, Any]:
     """抓取公开 https 网页并返回结构化正文。"""
     max_chars = max(500, min(30000, int(max_chars)))
+    url = str(url or "").strip()
+    try:
+        url.encode("ascii")
+    except UnicodeEncodeError:
+        from urllib.parse import quote
+        url = quote(url, safe=":/?#[]@!$&'()*+,;=%")
     cfg = config if isinstance(config, dict) else SearchConfig(data_dir).load()
     timeout = float(timeout or DEFAULT_FETCH_TIMEOUT)
     try:

@@ -230,6 +230,8 @@ class RuntimeTaskMixin:
             usage_provider: Any = None
             self._run_tools = getattr(self, "_run_tools", {})
             self._run_tools.setdefault(run_id, [])
+            self._run_shell_cmds = getattr(self, "_run_shell_cmds", {})
+            self._run_shell_cmds.setdefault(run_id, [])
 
             def _save_checkpoint(reason: str, err: str) -> None:
                 if getattr(self, "checkpoints", None) is None:
@@ -337,6 +339,10 @@ class RuntimeTaskMixin:
                             if tool_name:
                                 self._run_tools.setdefault(run_id, []).append(tool_name)
                                 tool_timing["starts"].setdefault(tool_name, []).append(time.monotonic())
+                            if tool_name == "shell_run":
+                                sh_args = data.get("arguments") or data.get("args") or {}
+                                sh_cmd = str(sh_args.get("command") or "") if isinstance(sh_args, dict) else ""
+                                self._run_shell_cmds.setdefault(run_id, []).append(sh_cmd)
                             audit_security(runtime_data_dir(), "tool_call",
                                            task_id=task_id, run_id=run_id,
                                            tool=tool_name,
@@ -455,9 +461,11 @@ class RuntimeTaskMixin:
                         and runtime_self_check_enabled() and mode_name != "plan"):
                     from yoai.verification.self_check import self_check_prompt, should_self_check
                     tools_used = list(self._run_tools.get(run_id) or [])
+                    shell_cmds = list((getattr(self, "_run_shell_cmds", None) or {}).get(run_id) or [])
                     if should_self_check(
                         tools_used, text, verification,
                         mode=mode_name, high_risk=_HIGH_RISK_TOOLS,
+                        shell_commands=shell_cmds,
                     ):
                         guard_kind = "self_check"
                         guard_prompt = self_check_prompt(tools_used, high_risk=_HIGH_RISK_TOOLS)

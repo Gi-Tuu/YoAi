@@ -176,6 +176,15 @@ def _structured_stub_body(inner: str, tool_name: str, call_args: str, budget: in
     lines = [ln.rstrip() for ln in inner.splitlines() if ln.strip()]
     body = ""
 
+    def _readable_url(raw_u: str) -> str:
+        s = str(raw_u or "")
+        try:
+            from urllib.parse import unquote
+            s = unquote(s)
+        except Exception:  # noqa: BLE001
+            pass
+        return s[:78]
+
     if name in ("web_search", "web_search_multi") or '"results"' in inner[:200]:
         # 搜索类：尝试 JSON 解析，保留状态 + 前 4 条标题/URL/核心摘要
         obj: Any = None
@@ -198,7 +207,7 @@ def _structured_stub_body(inner: str, tool_name: str, call_args: str, budget: in
                 if not isinstance(it, dict):
                     continue
                 title = " ".join(str(it.get("title") or "").split())[:42]
-                url = str(it.get("url") or "")[:65]
+                url = _readable_url(it.get("url"))
                 snip = " ".join(str(it.get("snippet") or it.get("content") or "").split())[:75]
                 rel = it.get("relevance")
                 rel_tag = f" rel={rel}" if rel is not None else ""
@@ -375,9 +384,10 @@ class ContextGovernor:
             total += _message_costs(m if isinstance(m, dict) else {"content": m})[1]
         return total
 
-    def _save_handle(self, inner: str, session_id: str) -> str:
+    def _save_handle(self, inner: str, session_id: str, min_chars: int | None = None) -> str:
         from yoai.tool_output_store import FOLD_STORE_THRESHOLD, save_tool_output
-        if len(inner) < FOLD_STORE_THRESHOLD:
+        threshold = FOLD_STORE_THRESHOLD if min_chars is None else max(200, int(min_chars))
+        if len(inner) < threshold:
             return ""
         try:
             from pathlib import Path
@@ -470,9 +480,12 @@ class ContextGovernor:
             cid = str(msg.get("tool_call_id") or "")
             meta_nm, meta_args = call_meta.get(cid, ("", "{}"))
             tool_name = str(msg.get("name") or "") or meta_nm
-            _wo, inner, _wc = _unwrap_tool_output(content)
-            handle = self._save_handle(inner, session_id) if self.slim_v2 else ""
             is_old = recent_tool_start is not None and idx < recent_tool_start
+            _wo, inner, _wc = _unwrap_tool_output(content)
+            # 旧工具结果更早落可回读句柄（>=700 字符即可），避免折叠成存根后丢失全文入口
+            handle_min = (min(4000, max(700, self.old_tool_output_max_chars + 80))
+                          if is_old else None)
+            handle = self._save_handle(inner, session_id, min_chars=handle_min) if self.slim_v2 else ""
             if is_old:
                 folded = _fold_tool_output(
                     content, tool_name, self.old_tool_output_max_chars,
@@ -519,6 +532,46 @@ class ContextGovernor:
             else:
                 prev_tool_sig = None
                 last_tool_idx = idx
+
+        # 2b. 同上下文非紧邻只读工具去重：仅对显式只读白名单工具，且两次返回字节完全一致、
+        # 中间未夹任何非白名单（写/命令/代码/外部副作用）工具结果时才省略重复副本。
+        _DEDUP_READONLY = frozenset({
+            "file_list", "file_read", "glob_files", "grep_search",
+            "web_search", "web_search_multi", "web_fetch",
+        })
+        if self.slim_v2:
+            seen_reads: dict[tuple[str, str], tuple[int, str]] = {}
+            last_mut_idx = -1
+            for idx in tool_indices:
+                msg = out[idx]
+                content = msg.get("content")
+                if not isinstance(content, str):
+                    continue
+                cid = str(msg.get("tool_call_id") or "")
+                meta_nm, meta_args = call_meta.get(cid, ("", "{}"))
+                tool_name = str(msg.get("name") or "") or meta_nm
+                if tool_name not in _DEDUP_READONLY:
+                    last_mut_idx = idx
+                    continue
+                if len(content) <= 200 or "只读结果复用：" in content[:60]:
+                    continue
+                try:
+                    norm_args = json.dumps(json.loads(meta_args or "{}"), ensure_ascii=False, sort_keys=True)
+                except Exception:  # noqa: BLE001
+                    norm_args = str(meta_args or "")
+                key = (tool_name, norm_args)
+                _wo, inner, _wc = _unwrap_tool_output(content)
+                prev = seen_reads.get(key)
+                if prev is not None and prev[0] > last_mut_idx and prev[1] == inner:
+                    note = (
+                        f"[只读结果复用：本次上下文中已有一次同名同参数 {tool_name} 调用"
+                        f"（第 {prev[0]} 条工具结果，原长 {len(content)} 字符），返回内容完全一致，"
+                        "且此后未执行写入/命令等修改类操作。请直接沿用先前结果，无需再次调用。]"
+                    )
+                    msg["content"] = f"{_wo}{note}{_wc}" if (_wo and _wc) else note
+                    stats["duplicate_tool_calls_folded"] = stats.get("duplicate_tool_calls_folded", 0) + 1
+                else:
+                    seen_reads[key] = (idx, inner)
 
         # 3. assistant 的 tool_calls 参数：旧的折叠；最近的超大参数也设硬上限
         if recent_tool_start is not None:

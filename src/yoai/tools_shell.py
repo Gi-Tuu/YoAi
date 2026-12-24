@@ -46,10 +46,11 @@ def _failure_hint(command: str, argv: list[str]) -> str:
             prefix = ("检测到 && / | / > 等 shell 语法，本工具默认不走 shell；"
                       if has_shell_syntax else "")
             return (
-                f"{prefix}Windows 下 pwd / ls / cat 等是 PowerShell 别名而不是可执行文件。"
-                '请显式调用：powershell -NoProfile -NonInteractive -Command '
-                '"Get-Location; Get-ChildItem -Force" 或 cmd /c "dir /a"；'
-                "组合命令需要写在引号里的 PowerShell/CMD 命令中，或拆成多次 shell_run。"
+                f"{prefix}Windows 下 pwd / ls / cat 等是 PowerShell 别名而不是可执行文件，"
+                "裸的 && 也不生效。若只是查看目录或读文件，强烈建议直接改用免审批内置工具 "
+                'file_list / file_read（无需审批、速度快）。确需命令行时请用简短写法：'
+                'cmd /c "dir /a" 或 powershell -NoProfile -Command "Get-ChildItem -Force"'
+                "（单条命令即可，不要拼接多条语句或写复杂脚本块）。"
             )
     elif first in {"cd", "pwd", "echo", "export", "source"} or has_shell_syntax:
         return (
@@ -80,14 +81,17 @@ def shell_tool_specs(root: str | Path) -> list[Any]:
     cwd = str(Path(root).resolve())
 
     def shell_run(command: str, timeout: int = 15, max_chars: int = 8000) -> str:
-        """在工作目录内执行一条命令并返回输出（受限，无 shell）。
+        """执行外部程序/脚本命令并返回输出（受限，不经 shell，shell=False）。
+
+        查看目录里有哪些文件或读文件内容时，请优先直接用免审批内置只读工具
+        `file_list` / `file_read`（更快、无需弹审批）；本工具适合跑外部程序、
+        脚本、构建或测试，以及明确需要审批确认的命令行操作。
 
         command 是可执行文件 + 参数（如 `python script.py --flag`），
-        **不支持**管道 |、重定向 >、&&、||、; 等 shell 语法——它们不会被解释。
+        **不支持**裸的管道 |、重定向 >、&&、||、; 等 shell 语法——它们不会被解释。
         - Windows：pwd / ls / cat / dir 等是 PowerShell 别名而不是可执行文件。
-          查看当前目录和文件请用：
-          `powershell -NoProfile -NonInteractive -Command "Get-Location; Get-ChildItem -Force"`
-          或 `cmd /c "dir /a"`。
+          确需命令行列目录请用简短形式（单条命令，勿拼接多语句或脚本块）：
+          `cmd /c dir` 或 `powershell -NoProfile -Command "Get-ChildItem -Force"`。
         - Linux/macOS：需要 shell 语法时显式调用 `sh -c "命令"`，或拆成多次调用。
         timeout 秒数（1-60，默认15）；max_chars 限制返回长度（500-30000）。
 
@@ -128,12 +132,18 @@ def shell_tool_specs(root: str | Path) -> list[Any]:
             return json.dumps(payload, ensure_ascii=False)
         out = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
         truncated = len(out) > max_chars
-        return json.dumps({
+        payload = {
             "ok": proc.returncode == 0,
             "exit_code": proc.returncode,
             "output": out[:max_chars],
             "truncated": truncated,
-        }, ensure_ascii=False)
+        }
+        # 非零退出码（参数写错/别名不可执行）同样附一次纠偏提示，帮模型一次改对而非盲目重试
+        if proc.returncode != 0:
+            hint = _failure_hint(command, argv)
+            if hint:
+                payload["hint"] = hint
+        return json.dumps(payload, ensure_ascii=False)
 
     return [build_spec(shell_run)]
 
