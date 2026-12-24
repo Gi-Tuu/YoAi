@@ -122,7 +122,7 @@ def is_readonly_tool(name: str) -> bool:
     return name in {
         "list_tools", "find_tools", "get_task_plan",
         "file_list", "file_read", "file_ro_inspect",
-        "web_search", "web_fetch", "now",
+        "web_search", "web_fetch", "now", "read_tool_output",
     }
 
 
@@ -406,11 +406,13 @@ def tool_discovery_specs(agent_getter: Any) -> list[Any]:
         if not matches:
             return json.dumps({"matches": [], "hint": "没有匹配的工具，可换关键词或调用 list_tools 查看全部。"},
                               ensure_ascii=False)
-        # 按需披露：搜索命中前几个隐藏工具时直接自动装载，省掉“再调一次 load_tools”的轮次。
+        # 按需披露或工具路由 V2：搜索命中的隐藏工具直接自动装载，省掉“再调一次 load_tools”的轮次。
         auto_loaded: list[str] = []
-        if tool_disclosure_enabled():
+        from yoai.tool_router import tool_route_v2_enabled
+        v2 = tool_route_v2_enabled() and getattr(agent, "tool_filter", None) is None
+        if tool_disclosure_enabled() or v2:
             visible = _visible_names(agent)
-            hidden = [m["name"] for m in matches if m["name"] not in visible][:2]
+            hidden = [m["name"] for m in matches if m["name"] not in visible][:(3 if v2 else 2)]
             if hidden:
                 auto_loaded = _load_dynamic_names(agent, hidden)
                 visible = _visible_names(agent)

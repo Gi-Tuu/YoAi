@@ -533,3 +533,39 @@
   - **1.5 知识库**：确认显式「记住」窄触发自动入库（`auto=True`）原本已生效，补上密码/API Key/token 敏感信息过滤；`context_block` 加空库短路、默认注入上限 `1400 → 800` 字符。显式落库已由测试覆盖，`knowledge/graph.json` 待真实新会话产生事实后自然生成。
 - **测试结果**：新增 `tests/test_stage1_context_optimizations.py`（14 项）全过；全量 `tests/` **1082 passed / 9 skipped / 0 failed**；`apps/desktop-tauri/tests` 22 passed；`sync_runtime_copies.py` 已同步；改动已同步 4 处 `site-packages/yoai` 与安装版 runtime，并用 4 处打包自带 `python.exe` 完成 import 冒烟测试（需重启桌面端生效）。
 - **B1 对比诚实说明**：B1 直接驱动 `core.astream`，不走 `YoAiAgent.astream` 的知识块前缀与 runtime 护栏，所以 S1 首轮 prompt 仍约 2,945 tok（工具 schema 2,301 + system 643）——这正说明下一阶段（阶段 2：工具渐进披露精简核心集、system prompt 精简与历史滚动摘要）才是压降首轮固定开销的主战场。
+
+
+---
+
+## 阶段 2 实施与离线验收记录（2026-12-24）
+
+### 2A Core 预算与前缀缓存改造（Core commit `0bef76a`，版本 `0.62.8`）
+- `src/yai_core/kernel/context.py`：`Context` 支持 `overhead_tokens` 计入 `budget_usage()` / `enforce_budget()`；`llm_messages(..., transient_at_tail=False)` 可把临时系统提示挂到消息尾部，保护前缀缓存命中。
+- `src/yai_core/kernel/compaction.py`、`loop.py`、`react.py`、`core.py`：透传 `count_tools_in_budget=False`、`transient_at_tail=False`（默认关闭保持兼容），由 YoAi 通过环境变量 `YOAI_CORE_ECONOMIC_CTX=1`（默认开）启用。
+- 新增 `tests/test_economic_context_budget.py`（4 项单测通过）。
+
+### 2B 工具路由 V2（`src/yoai/tool_router.py`，开关 `YOAI_TOOL_ROUTE_V2=1`）
+- 基于真实工具池（48 个内建 + schedule/business/kb + Core 元工具）构建字面规则与 `_COMBOS` 组合打分；会话内工具集只增不删并固定排序，保护工具缓存前缀。
+- 保护项：`kb_delete` 永不预载（`NEVER_PRELOAD`）；`find_tools` 在 V2 下自动装载前 3 个匹配工具（消除发现/装载额外轮次）；元工具常驻；否定意图在打分、pair_added 与最终选择三处过滤；严格白名单 / Skill 白名单 / 显式 `tool_filter` 不泄漏。
+- 脚本/演示占位模型（精确类型 `ScriptedModel` / `DemoModel`）豁免路由，避免固定脚本调用不存在工具报错。
+- 热加载插件工具自动加入 `_dynamic_tools`，路由重建不误删。
+
+### 2C 结构化存根与历史三段瘦身（开关 `YOAI_TOOL_RESULT_SLIM_V2=1`、`YOAI_HISTORY_SLIM_V2=1`）
+- `src/yoai/tool_output_store.py`：工具结果存盘句柄（8hex_12hex），支持跨会话与路径遍历校验；新增内置只读工具 `read_tool_output` 按句柄回读切片；单条工具结果超阈值结构化存根（搜索保留标题/URL/fallback_used）并保留原文句柄。
+- `src/yoai/context_governor.py`：`tools_tokens` 计入预算与软线（`YOAI_CONTEXT_SOFT_MAX_TOKENS`，默认 24000）；修复跨 assistant 紧邻重复工具调用拦截与 `<tool_output>` 换行解析。
+- `src/yoai/history_slim.py` + `conversation_actions.py`：最近 2 轮原文、5 轮内 1200→600、7 轮内 800→400、更早超 360→300 的三段压缩；`history_full()` 与手工压缩保持原文；工具痕迹写入 `model_tool_traces.json` 旁路索引仅注入模型视图。
+- 软线保护：`ContextGovernor.govern` 接收完整 `tools` 计算 `tools_tokens`。
+
+### 离线门禁与回归结果
+- 路由门禁 `tools/tool_route_gate.py`（139 条人工标注真实工具名用例）：首轮可达率 100%、66 条指定 Top-1 命中率 100%（旧 `search_tool_specs` Top-1 基线 33.33%）、`kb_delete` 预载 0、禁止预载 0、严格白名单泄漏 0，6 项 gate 全 true。
+- B1 离线回放（`tools/context_replay_bench.py`，对照 `output/context_replay_baseline_stage0.json`）：
+  - 5 个开关全关时精确复现基线（误差 ≤0.3%，证明一键回滚有效）。
+  - `s1_smalltalk_short` 累计 prompt：2,948 → 1,333（-54.8%，目标 ≤3,000~3,500）。
+  - `s1_smalltalk_long_hist`（41 轮规模历史）：6,988 → 5,373（-23.1%，目标 ≤6,000~8,000）。
+  - `s2_search_6_rounds` 累计 prompt：57,433 → 31,345（-45.4%，目标 ≥45%）。
+  - `s3_code_loop_15_calls` 累计 prompt：95,687 → 13,263（-86.1%）。
+  - 补充 8 次工具调用序列回放（Core 单轮默认迭代上限内完成 6 轮工具调用 + 收尾）：49,005 → 15,369（-68.6%）。
+  - 注：长对话超 1200 字符报告的额外三段压缩在真实长报告样例（45,821 字符）上单次模型视图降到 12,242 字符（-73.3%）；B1 预填短回复未触发 360 阈值。
+- 回归：YoAi 全量 `pytest tests` = 1,098 passed, 9 skipped；桌面测试 + `test_core_lock.py` = 27 passed。
+- Core 锁与多副本同步：`core.lock.json` 更新至 `0.62.8` @ `0bef76a6e689`（tree `4f719e93f602`）；安装版、仓库 resources、target debug/release resources、系统 Python 5 处 `site-packages/yai_core` 镜像同步并通过 `core_lock.py --installed` 校验；`src/yoai` 本轮改动文件（含 3 个新模块）同步至 4 处 `site-packages/yoai`（同步前已备份至 `%TEMP%/yoai_sync_backup_20261224_214416`），安装版 Python 无 PYTHONPATH 冒烟通过（Core 0.62.8、经济开关开启、路由正常）。
+- 一键回滚：设置 `YOAI_TOOL_ROUTE_V2=0`、`YOAI_TOOL_RESULT_SLIM_V2=0`、`YOAI_HISTORY_SLIM_V2=0`、`YOAI_CORE_ECONOMIC_CTX=0` 即回滚对应特性，无需回退代码。

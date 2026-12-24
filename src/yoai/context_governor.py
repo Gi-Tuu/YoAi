@@ -152,30 +152,125 @@ def _truncate_text(text: str, max_chars: int, *, note: str = "") -> str:
     return result
 
 
-def _fold_tool_output(text: str, tool_name: str, cap_chars: int) -> str:
-    """较早工具输出折叠成短存根；保留 <tool_output> 包装边界。"""
-    if len(text) <= cap_chars:
-        return text
-    wrapped_open = ""
-    wrapped_close = ""
-    inner = text
+def _unwrap_tool_output(text: str) -> tuple[str, str, str]:
+    """拆出 (wrapped_open, inner, wrapped_close)，保留原包装边界（兼容开标签后有无换行）。"""
     if text.startswith(_TOOL_OPEN):
-        open_nl = text.find("\n")
         close_at = text.rfind(_TOOL_CLOSE)
-        if open_nl != -1 and close_at != -1 and close_at > open_nl:
-            wrapped_open = text[:open_nl + 1]
-            wrapped_close = "\n" + _TOOL_CLOSE
-            inner = text[open_nl + 1:close_at]
-            if inner.endswith("\n"):
-                inner = inner[:-1]
+        if close_at != -1 and close_at >= len(_TOOL_OPEN):
+            body_start = len(_TOOL_OPEN) + (1 if text[len(_TOOL_OPEN):len(_TOOL_OPEN) + 1] == "\n" else 0)
+            if close_at >= body_start:
+                inner = text[body_start:close_at]
+                if inner.endswith("\n"):
+                    inner = inner[:-1]
+                return _TOOL_OPEN + "\n", inner, "\n" + _TOOL_CLOSE
+    return "", text, ""
+
+
+def _structured_stub_body(inner: str, tool_name: str, call_args: str, budget: int) -> str:
+    """按工具类别抽取结构化存根正文（纯本地规则，目标控制在 budget 字符内）。"""
+    from yoai.tool_output_store import tool_result_slim_v2_enabled
+    budget = max(80, budget)
+    if budget <= 0:
+        return ""
+    name = (tool_name or "").lower()
+    lines = [ln.rstrip() for ln in inner.splitlines() if ln.strip()]
+    body = ""
+
+    if name in ("web_search", "web_search_multi") or '"results"' in inner[:200]:
+        # 搜索类：尝试 JSON 解析，保留状态 + 前 4 条标题/URL/核心摘要
+        obj: Any = None
+        try:
+            obj = json.loads(inner)
+        except Exception:  # noqa: BLE001
+            obj = None
+        rows: list[str] = []
+        if isinstance(obj, dict):
+            q = str(obj.get("query") or "")[:50]
+            flags = []
+            if obj.get("fallback_used"):
+                flags.append("fallback_used=true")
+            if obj.get("succeeded") is not None:
+                flags.append(f"succeeded={obj.get('succeeded')}")
+            items = obj.get("results") if isinstance(obj.get("results"), list) else []
+            head = f"查询:{q} 共{len(items)}条" + (" " + ",".join(flags) if flags else "")
+            rows.append(head[:90])
+            for it in items[:4]:
+                if not isinstance(it, dict):
+                    continue
+                title = " ".join(str(it.get("title") or "").split())[:42]
+                url = str(it.get("url") or "")[:65]
+                snip = " ".join(str(it.get("snippet") or it.get("content") or "").split())[:75]
+                rel = it.get("relevance")
+                rel_tag = f" rel={rel}" if rel is not None else ""
+                rows.append(f"- {title} {url}{rel_tag} {snip}".rstrip()[:130])
+        if not rows:
+            urls = re.findall(r"https?://[^\s\"',]+", inner)[:4]
+            rows.append(" | ".join(urls) if urls else inner[:120])
+        body = "\n".join(rows)
+    elif name in ("file_read", "file_ro_inspect", "file_patch", "patch_text", "proj_inspect") or "path" in name:
+        # 文件/代码：函数类大纲 + 行数 + 头尾预览
+        all_lines = inner.splitlines()
+        syms = [ln.strip()[:70] for ln in all_lines
+                if re.match(r"^\s*(?:async\s+def|def|class|function|export\s+(?:function|const|class))\b", ln)][:10]
+        sym_txt = "符号:" + ", ".join(syms) if syms else ""
+        path_m = re.search(r'"(?:path|file)"\s*:\s*"([^"]+)"', call_args)
+        head_txt = f"文件:{path_m.group(1)} 共{len(all_lines)}行" if path_m else f"共{len(all_lines)}行"
+        head = head_txt + (" " + sym_txt if sym_txt else "")
+        snippet = _truncate_text(inner, max(60, min(300, budget // 2)), note=" · 文件预览")
+        body = head[:160] + "\n" + snippet
+    elif name in ("shell_run", "run_tests", "git_inspect") or "shell" in name or "test" in name:
+        # 命令/测试：提取退出码、passed/failed 行与末尾关键行
+        cmd_m = re.search(r'"command"\s*:\s*"([^"]{1,80})', call_args)
+        key_lines = [ln.strip() for ln in lines if re.search(
+            r"(passed|failed|error|Error|Traceback|exit|exitcode|OK\b|FAIL\b)", ln)]
+        picked = (key_lines[-6:] if key_lines else lines[-8:])[:6]
+        tail_txt = "\n".join(s[:100] for s in picked)
+        head = f"命令:{cmd_m.group(1)} 共{len(lines)}行" if cmd_m else f"输出共{len(lines)}行"
+        body = head + "\n末尾关键:\n" + tail_txt
+
+    if not body:
+        # 通用兜底：前 45% + 后 45%
+        body = _truncate_text(inner, budget, note=" · 通用存根")
+    if len(body) > budget:
+        body = _truncate_text(body, budget, note="")
+    return body
+
+
+def _fold_tool_output(text: str, tool_name: str, cap_chars: int, *,
+                      structured: bool = False, call_args: str = "",
+                      handle: str = "") -> str:
+    """较早工具输出折叠成短存根；保留 <tool_output> 包装边界与总长上限。"""
+    if len(text) <= cap_chars and not (structured and handle and len(text) > 0):
+        if len(text) <= cap_chars:
+            return text
+    wrapped_open, inner, wrapped_close = _unwrap_tool_output(text)
     name = (tool_name or "未知").strip()[:40]
     prefix = f"[较早工具输出已折叠 · 工具 {name} · 原长 {len(text)} 字符]\n"
-    available = cap_chars - len(prefix) - len(wrapped_open) - len(wrapped_close)
-    if available < 32:
-        available = 32
-    preview = _truncate_text(inner, available)
-    folded = prefix + preview
-    return (wrapped_open + folded + wrapped_close) if wrapped_open else folded
+    pointer = (
+        f"\n[完整结果句柄:{handle} 可用 read_tool_output 读取]\n" if handle else "\n"
+    )
+    # 固定开销超上限时压缩 prefix（绝不超 cap_chars）
+    avail_fixed = cap_chars - len(wrapped_open) - len(wrapped_close) - len(pointer)
+    if avail_fixed < 48:
+        pointer = "\n"
+        avail_fixed = max(16, cap_chars - len(wrapped_open) - len(wrapped_close) - 1)
+    prefix_budget = min(len(prefix), max(16, avail_fixed // 3))
+    prefix_use = _truncate_text(prefix.strip(), prefix_budget) + "\n"
+    body_budget = cap_chars - len(wrapped_open) - len(wrapped_close) - len(pointer) - len(prefix_use)
+    if body_budget < 24:
+        body_budget = max(8, cap_chars - len(wrapped_open) - len(wrapped_close) - len(pointer))
+        body = inner[:body_budget]
+        folded = prefix_use[:max(0, cap_chars - len(wrapped_open) - len(wrapped_close) - len(pointer) - len(body))] + body
+    elif structured:
+        body = _structured_stub_body(inner, tool_name, call_args, body_budget)
+        folded = prefix_use + body + pointer.rstrip("\n")
+    else:
+        folded = prefix + _truncate_text(inner, max(16, body_budget))
+    out = (wrapped_open + folded + wrapped_close) if wrapped_open else folded
+    # 非包装兜底极值保护
+    if len(out) > cap_chars:
+        out = _truncate_text(out, cap_chars)
+    return out
 
 
 def _fold_args(arguments: Any, preview_chars: int = 240) -> tuple[str, bool]:
@@ -210,7 +305,13 @@ class ContextGovernor:
         old_tool_output_max_chars: int | None = None,
         arg_preview_chars: int = 300,
         recent_tool_arg_max_chars: int = 16000,
+        slim_v2: bool | None = None,
+        soft_max_tokens: int | None = None,
+        artifact_dir: Any = None,
     ) -> None:
+        from yoai.tool_output_store import tool_result_slim_v2_enabled
+        self.slim_v2 = tool_result_slim_v2_enabled() if slim_v2 is None else bool(slim_v2)
+        self.artifact_dir = artifact_dir
         self.model_name = str(model_name or "")
         raw_tokens = (max_tokens if max_tokens is not None
                       else _env_int("YOAI_CONTEXT_SEND_MAX_TOKENS", 0))
@@ -227,21 +328,34 @@ class ContextGovernor:
         self.max_chars = max(0, int(raw_chars or 0))
         self.keep_recent_tools = max(
             0, int(keep_recent_tools if keep_recent_tools is not None
-                   else _env_int("YOAI_KEEP_RECENT_TOOL_RESULTS", 4)))
+                   else _env_int("YOAI_KEEP_RECENT_TOOL_RESULTS", 2 if self.slim_v2 else 4)))
         self.keep_recent_rounds = max(
             1, int(keep_recent_rounds if keep_recent_rounds is not None
                    else _env_int("YOAI_KEEP_RECENT_ROUNDS", 2)))
         self.tool_output_max_chars = max(200, int(
             tool_output_max_chars if tool_output_max_chars is not None
-            else _env_int("YOAI_TOOL_OUTPUT_MAX_CHARS", 8000)))
+            else _env_int("YOAI_TOOL_OUTPUT_MAX_CHARS", 4000 if self.slim_v2 else 8000)))
         self.old_tool_output_max_chars = max(120, int(
             old_tool_output_max_chars if old_tool_output_max_chars is not None
-            else _env_int("YOAI_OLD_TOOL_OUTPUT_MAX_CHARS", 600)))
+            else _env_int("YOAI_OLD_TOOL_OUTPUT_MAX_CHARS", 520 if self.slim_v2 else 600)))
+        raw_soft = (soft_max_tokens if soft_max_tokens is not None
+                    else _env_int("YOAI_CONTEXT_SOFT_MAX_TOKENS", 24000 if self.slim_v2 else 0))
+        self.soft_max_tokens = max(0, int(raw_soft or 0))
         self.arg_preview_chars = max(80, int(arg_preview_chars))
         self.recent_tool_arg_max_chars = max(500, int(recent_tool_arg_max_chars))
 
     # ---- 预算判定 ---------------------------------------------------------
-    def _over_budget(self, messages: list[dict[str, Any]]) -> bool:
+    @staticmethod
+    def _tools_tokens(tools: Any) -> int:
+        if not tools:
+            return 0
+        try:
+            raw = tools if isinstance(tools, str) else json.dumps(tools, ensure_ascii=False, default=str)
+            return estimate_tokens(raw)
+        except Exception:  # noqa: BLE001
+            return 0
+
+    def _over_budget(self, messages: list[dict[str, Any]], tools_tokens: int = 0) -> bool:
         if not self.max_tokens and not self.max_chars:
             return False
         chars = tokens = 0
@@ -251,11 +365,28 @@ class ContextGovernor:
             tokens += t
         if self.max_chars and chars > self.max_chars:
             return True
-        if self.max_tokens and tokens > self.max_tokens:
+        if self.max_tokens and (tokens + max(0, tools_tokens)) > self.max_tokens:
             return True
         return False
 
-    def govern(self, messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    def _msgs_tokens(self, messages: list[dict[str, Any]], tools_tokens: int = 0) -> int:
+        total = tools_tokens
+        for m in messages:
+            total += _message_costs(m if isinstance(m, dict) else {"content": m})[1]
+        return total
+
+    def _save_handle(self, inner: str, session_id: str) -> str:
+        from yoai.tool_output_store import FOLD_STORE_THRESHOLD, save_tool_output
+        if len(inner) < FOLD_STORE_THRESHOLD:
+            return ""
+        try:
+            from pathlib import Path
+            d = Path(self.artifact_dir) if self.artifact_dir else None
+            return save_tool_output(inner, session_id, data_dir=d)
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def govern(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """返回 (治理后的消息, 统计)。未变化时返回原列表引用以省拷贝。"""
         if not isinstance(messages, list) or not messages:
             return (messages if isinstance(messages, list) else []), {
@@ -292,6 +423,30 @@ class ContextGovernor:
 
         # 只复制 dict 消息；非 dict 原样透传（不破坏未知消息类型）
         out: list[dict[str, Any]] = [dict(m) if isinstance(m, dict) else m for m in messages]
+        tools_tokens = self._tools_tokens(tools)
+        stats["tools_tokens"] = tools_tokens
+        session_id = ""
+        try:
+            from yoai.models.call_ledger import current_session_id
+            session_id = str(current_session_id.get(None) or "")
+        except Exception:  # noqa: BLE001
+            pass
+
+        # 建立 tool_call_id → (工具名, 参数JSON) 映射，供结构化存根提取路径/命令/查询
+        call_meta: dict[str, tuple[str, str]] = {}
+        for m in out:
+            if not isinstance(m, dict) or m.get("role") != "assistant":
+                continue
+            for call in (m.get("tool_calls") or []):
+                if not isinstance(call, dict):
+                    continue
+                cid = str(call.get("id") or "")
+                fn = call.get("function") or {}
+                nm = str(fn.get("name") or m.get("name") or "") if isinstance(fn, dict) else ""
+                ar = fn.get("arguments") if isinstance(fn, dict) else ""
+                ar_s = ar if isinstance(ar, str) else json.dumps(ar or {}, ensure_ascii=False, default=str)
+                if cid:
+                    call_meta[cid] = (nm, ar_s)
 
         tool_indices = [
             i for i, m in enumerate(out)
@@ -304,26 +459,66 @@ class ContextGovernor:
         else:
             recent_tool_start = None
 
-        # 1/2. 工具结果：新的截断到上限；较早的折叠成短存根
+        # 1/2. 工具结果：新的截断到上限；较早的折叠成结构化存根（长结果顺手落句柄可回读）
+        prev_tool_sig: tuple[str, str, str] | None = None
+        last_tool_idx = -1
         for idx in tool_indices:
             msg = out[idx]
             content = msg.get("content")
             if not isinstance(content, str):
                 continue
-            tool_name = str(msg.get("name") or "")
+            cid = str(msg.get("tool_call_id") or "")
+            meta_nm, meta_args = call_meta.get(cid, ("", "{}"))
+            tool_name = str(msg.get("name") or "") or meta_nm
+            _wo, inner, _wc = _unwrap_tool_output(content)
+            handle = self._save_handle(inner, session_id) if self.slim_v2 else ""
             is_old = recent_tool_start is not None and idx < recent_tool_start
             if is_old:
-                folded = _fold_tool_output(content, tool_name, self.old_tool_output_max_chars)
+                folded = _fold_tool_output(
+                    content, tool_name, self.old_tool_output_max_chars,
+                    structured=self.slim_v2, call_args=meta_args, handle=handle)
                 if folded != content:
                     msg["content"] = folded
                     stats["tool_results_folded"] += 1
             else:
                 truncated = _truncate_text(
-                    content, self.tool_output_max_chars,
+                    content, self.tool_output_max_chars - (len(handle) + 56 if handle else 0),
                     note=f" · 工具 {tool_name}" if tool_name else "")
+                if handle and truncated != content:
+                    # 把句柄指针放在 </tool_output> 之内，兼顾包装完整与总长上限
+                    wo, tr_inner, wc = _unwrap_tool_output(truncated)
+                    ptr = f"\n[完整结果句柄:{handle} 可用 read_tool_output 读取]"
+                    truncated = (wo + tr_inner + ptr + wc) if wo else (tr_inner + ptr)
                 if truncated != content:
                     msg["content"] = truncated
                     stats["tool_results_truncated"] += 1
+
+            # V2 相同连续重复调用且结果未变：第 2 次起替换为极短防重提示
+            if self.slim_v2 and len(content) > 160:
+                try:
+                    norm_args = json.dumps(json.loads(meta_args), ensure_ascii=False, sort_keys=True)
+                except Exception:
+                    norm_args = str(meta_args or "")
+                sig = (tool_name, norm_args, content)
+                # 两次工具结果之间只隔着 assistant 的 tool_call 决策（中间无新用户消息或其他工具结果）
+                only_assistant_between = (
+                    idx > last_tool_idx
+                    and all(str(m.get("role") or "") == "assistant" for m in out[last_tool_idx + 1:idx])
+                )
+                if prev_tool_sig is not None and sig == prev_tool_sig and only_assistant_between:
+                    msg["content"] = (
+                        f"[重复调用拦截：与紧邻上一次 {tool_name} 工具名、参数和返回结果完全相同；"
+                        "结果未变化，请勿重复调用，请直接基于已有结果回答或换参数。]"
+                    )
+                    stats["duplicate_tool_calls_folded"] = stats.get("duplicate_tool_calls_folded", 0) + 1
+                    stats["changed"] = True
+                    last_tool_idx = idx
+                    continue
+                prev_tool_sig = sig
+                last_tool_idx = idx
+            else:
+                prev_tool_sig = None
+                last_tool_idx = idx
 
         # 3. assistant 的 tool_calls 参数：旧的折叠；最近的超大参数也设硬上限
         if recent_tool_start is not None:
@@ -371,8 +566,40 @@ class ContextGovernor:
             if changed_calls:
                 msg["tool_calls"] = new_calls
 
+        # 3.5 成本经济软线（仅 V2）：超软线时先收紧旧工具存根与早期 assistant 长文，不动用户消息
+        if (self.slim_v2 and self.soft_max_tokens > 0
+                and self._msgs_tokens(out, tools_tokens) > self.soft_max_tokens
+                and (not self.max_tokens or self.soft_max_tokens >= 4000)):
+            keep_from = tool_indices[-2] if len(tool_indices) >= 2 else (tool_indices[0] if tool_indices else len(out))
+            for idx in tool_indices:
+                if idx >= keep_from:
+                    continue
+                msg = out[idx]
+                content = msg.get("content")
+                if not isinstance(content, str) or len(content) <= 360:
+                    continue
+                cid = str(msg.get("tool_call_id") or "")
+                _mn, meta_args = call_meta.get(cid, (str(msg.get("name") or ""), "{}"))
+                folded = _fold_tool_output(
+                    content, str(msg.get("name") or _mn), 360,
+                    structured=True, call_args=meta_args, handle="")
+                if folded != content:
+                    msg["content"] = folded
+                    stats["tool_results_folded"] += 1
+            if self._msgs_tokens(out, tools_tokens) > self.soft_max_tokens:
+                user_idx = [i for i, m in enumerate(out)
+                            if isinstance(m, dict) and m.get("role") == "user"]
+                protect_from = user_idx[-2] if len(user_idx) >= 2 else (user_idx[0] if user_idx else len(out))
+                for idx in range(protect_from):
+                    msg = out[idx]
+                    if isinstance(msg, dict) and msg.get("role") == "assistant":
+                        c = msg.get("content")
+                        if isinstance(c, str) and len(c) > 600:
+                            msg["content"] = _truncate_text(c, 450, note=" · 历史要点软线")
+                            stats["messages_shrunk"] += 1
+
         # 4. 总量超预算：逐层收紧
-        if self._over_budget(out):
+        if self._over_budget(out, tools_tokens):
             # 4a. 所有工具结果再收紧一档（最近的保留稍多，其余压到短存根）
             for idx in tool_indices:
                 msg = out[idx]
@@ -414,7 +641,7 @@ class ContextGovernor:
 
         # 4c. 仍超预算：按完整用户轮丢弃最旧历史（保留 keep_recent_rounds 轮）
         dropped_indices: set[int] = set()
-        if self._over_budget(out):
+        if self._over_budget(out, tools_tokens):
             segments: list[list[int]] = []
             cur: list[int] = []
             for idx, msg in enumerate(out):
@@ -431,7 +658,7 @@ class ContextGovernor:
             if cur:
                 segments.append(cur)
             dropped_msgs = 0
-            while segments and len(segments) > self.keep_recent_rounds and self._over_budget(out):
+            while segments and len(segments) > self.keep_recent_rounds and self._over_budget(out, tools_tokens):
                 seg = segments.pop(0)
                 dropped_indices.update(seg)
                 dropped_msgs += len(seg)
@@ -456,14 +683,14 @@ class ContextGovernor:
 
         # 5. 最后兜底：逐条缩短（保护 system；最后一条 user 最后才动）
         shrunk_indices: set[int] = set()
-        if self._over_budget(out):
+        if self._over_budget(out, tools_tokens):
             last_user_idx = max(
                 (i for i, m in enumerate(out)
                  if isinstance(m, dict) and m.get("role") == "user"),
                 default=-1,
             )
             for _ in range(400):
-                if not self._over_budget(out):
+                if not self._over_budget(out, tools_tokens):
                     break
                 best_idx = -1
                 best_size = 0
@@ -506,11 +733,12 @@ class ContextGovernor:
         stats["final_tokens"] = final_tokens
         stats["saved_tokens"] = max(0, orig_tokens - final_tokens)
         stats["messages_out"] = len(out)
-        stats["over_budget"] = self._over_budget(out)
+        stats["over_budget"] = self._over_budget(out, tools_tokens)
         stats["changed"] = bool(
             stats["messages_dropped"] or stats["messages_shrunk"]
             or stats["tool_results_truncated"] or stats["tool_results_folded"]
-            or stats["tool_args_folded"] or final_chars != orig_chars
+            or stats["tool_args_folded"] or stats.get("duplicate_tool_calls_folded", 0)
+            or final_chars != orig_chars
             or len(out) != len(messages)
         )
         if not stats["changed"]:
@@ -522,7 +750,8 @@ def govern_messages(
     messages: list[dict[str, Any]],
     *,
     model_name: str = "",
+    tools: list[dict[str, Any]] | None = None,
     **kwargs: Any,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """便捷入口：新建治理器并处理一次出站消息。"""
-    return ContextGovernor(model_name=model_name, **kwargs).govern(messages)
+    return ContextGovernor(model_name=model_name, **kwargs).govern(messages, tools=tools)

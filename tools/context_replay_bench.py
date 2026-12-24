@@ -73,13 +73,23 @@ def messages_token_breakdown(messages: list[dict[str, Any]]) -> dict[str, int]:
 class RecordingScriptedModel(ScriptedModel):
     """脚本化模型 + 每次入参快照。"""
 
-    def __init__(self, responses: list[ModelResponse]) -> None:
+    def __init__(self, responses: list[ModelResponse], *, use_governor: bool | None = None) -> None:
         super().__init__(responses)
         self._script = list(responses)
         self.snapshots: list[dict[str, Any]] = []
+        self._governor = None
+        self._use_governor = (
+            os.environ.get("YOAI_REPLAY_GOVERN", "1").strip().lower() not in ("0", "off", "false", "no")
+            if use_governor is None else bool(use_governor)
+        )
+        if self._use_governor:
+            from yoai.context_governor import ContextGovernor
+            self._governor = ContextGovernor(model_name="deepseek")
 
     async def achat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None,
                     *, tier: str = "standard") -> ModelResponse:
+        if self._governor is not None:
+            messages, _gstats = self._governor.govern(messages, tools=tools)
         breakdown = messages_token_breakdown(messages)
         tools_chars = len(json.dumps(tools or [], ensure_ascii=False))
         tools_tokens = count_tokens(json.dumps(tools or [], ensure_ascii=False))
@@ -164,39 +174,49 @@ async def _run_agent_case(
     *,
     history_turns: int = 0,
     stub_specs: list[Any] | None = None,
-    prefill_seed: bool = True,
+    prefill_seed: bool = False,
 ) -> dict[str, Any]:
     from yoai.agent import YoAiAgent
     from yai_core.policy.allowlist import AllowlistPolicy
     from yai_core.types import ChatMessage
 
+    from yoai.conversation_actions import ConversationActions, ConversationMemory
+    from yai_core.memory import SqliteStore
+
     with tempfile.TemporaryDirectory(prefix="yoai_replay_") as tmp:
-        model = RecordingScriptedModel(script)
-        agent = YoAiAgent(
-            model=model,
-            data_dir=Path(tmp),
-            temporal_memory=False,
-            builtin_tools=False,
-            policy=AllowlistPolicy(allowed=[], mode="allow_all"),
-            extra_tool_specs=stub_specs or [],
-            knowledge=_NullKnowledge(),
-        )
-        # 测量该 agent 构建出来后在「无披露裁剪」与「有披露裁剪」下的真实可见 schema 规模
-        agent._apply_tool_filter(label if prefill_seed else user_input)
-        visible_tools_count = len(agent.core.registry.all())
+        store = SqliteStore(Path(tmp) / "replay_hist.db", scope="replay")
+        try:
+            memory = ConversationMemory(store, ConversationActions(Path(tmp)), "replay")
+            model = RecordingScriptedModel(script)
+            agent = YoAiAgent(
+                model=model,
+                data_dir=Path(tmp),
+                memory=memory,
+                change_context={"session_id": "replay"},
+                temporal_memory=False,
+                builtin_tools=False,
+                policy=AllowlistPolicy(allowed=[], mode="allow_all"),
+                extra_tool_specs=stub_specs or [],
+                knowledge=_NullKnowledge(),
+            )
+            # 测量该 agent 构建出来后在「无披露裁剪」与「有披露裁剪」下的真实可见 schema 规模
+            agent._apply_tool_filter(label if prefill_seed else user_input)
+            visible_tools_count = len(agent.core.registry.all())
 
-        if history_turns > 0:
-            for i in range(history_turns):
-                long_text = (
-                    f"第{i+1}轮报告：当前模块已经完成初步检查，测试结果通过，"
-                    "涉及文件改动包括配置更新、接口参数对齐、异常分支补充与日志字段补充。"
-                    "下一步建议继续核对边界条件并补充回归用例，确保发布后行为稳定。"
-                ) * 3
-                await agent.core.memory.append_history(ChatMessage(role="user", content=f"第{i+1}轮用户要求：检查模块 {i}"))
-                await agent.core.memory.append_history(ChatMessage(role="assistant", content=long_text))
+            if history_turns > 0:
+                for i in range(history_turns):
+                    long_text = (
+                        f"第{i+1}轮报告：当前模块已经完成初步检查，测试结果通过，"
+                        "涉及文件改动包括配置更新、接口参数对齐、异常分支补充与日志字段补充。"
+                        "下一步建议继续核对边界条件并补充回归用例，确保发布后行为稳定。"
+                    ) * 3
+                    await memory.append_history(ChatMessage(role="user", content=f"第{i+1}轮用户要求：检查模块 {i}"))
+                    await memory.append_history(ChatMessage(role="assistant", content=long_text))
 
-        async for _ in agent.astream(user_input):
-            pass
+            async for _ in agent.astream(user_input):
+                pass
+        finally:
+            store.close()
 
     per_call_prompt = [s["prompt_tokens"] for s in model.snapshots]
     final_snap = model.snapshots[-1] if model.snapshots else {}

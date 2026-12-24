@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -338,6 +339,10 @@ class YoAiAgent:
                 core_kwargs["context_max_chars"] = self._context_max_chars
             if "context_max_tokens" in _core_params:
                 core_kwargs["context_max_tokens"] = self._context_max_tokens
+            # Core 预算计入工具 schema 固定开销 + 瞬态块放尾部保护前缀缓存（显式 opt-in，签名守卫兼容旧 Core）
+            for _opt_key in ("count_tools_in_budget", "transient_at_tail"):
+                if _opt_key in _core_params and os.environ.get("YOAI_CORE_ECONOMIC_CTX", "1").strip().lower() not in ("0", "off", "false", "no"):
+                    core_kwargs[_opt_key] = True
             # 多步工具任务（建模/桌面操作）6 轮不够用：可显式传或 YOAI_MAX_ITERS 调大；未设保持 Core 默认。
             _iters = max_iters
             if _iters is None:
@@ -592,6 +597,15 @@ class YoAiAgent:
         _revert_spec = self._build_revert_file_change_spec()
         if _revert_spec is not None:
             specs.append(_revert_spec)
+        # 超长工具结果句柄回读（阶段 2.3.3，只读、按 session_id 校验归属）
+        try:
+            from yoai.tool_output_store import tool_result_slim_v2_enabled
+            if tool_result_slim_v2_enabled():
+                from yoai.tool_output_store import build_read_tool_output_spec
+                specs.append(build_read_tool_output_spec(lambda: self))
+        except Exception as exc:  # noqa: BLE001
+            import sys as _sys
+            print(f"[yoai] tool output handle spec failed: {exc}", file=_sys.stderr, flush=True)
         # 工具调用韧性（2026-12-21）：只读临时错误有限重试 + 失败修复提示。
         try:
             from yoai.tool_resilience import wrap_specs_resilient
@@ -693,8 +707,9 @@ class YoAiAgent:
             """列出当前会话可用的全部工具（名称+一句话描述）；渐进披露时标注是否已装载。
             不确定自己能做什么、或找不到想要的工具时先调用它，不要靠猜。"""
             from yoai.tool_resilience import tool_disclosure_enabled
+            from yoai.tool_router import tool_route_v2_enabled
             disclosure = (
-                tool_disclosure_enabled()
+                (tool_disclosure_enabled() or tool_route_v2_enabled())
                 and getattr(self, "tool_filter", None) is None
                 and not getattr(self, "_skill_whitelist", None)
             )
@@ -730,9 +745,30 @@ class YoAiAgent:
         """
         base = self.tool_filter(task) if self.tool_filter is not None else None
         skill = getattr(self, "_skill_whitelist", None)
-        # 只有「没有显式 tool_filter / skill 白名单」时才套渐进披露；
+        v2_on = False
+        # 只有「没有显式 tool_filter / skill 白名单」时才套工具路由/渐进披露；
         # 显式 filter 返回 None 仍按旧契约表示不限制（全量工具）。
-        if self.tool_filter is None and skill is None:
+        _is_scripted_model = False
+        try:
+            from yai_core import ScriptedModel as _CoreScripted
+            from yoai.demo_model import DemoModel as _DemoModel
+            _m_obj = getattr(self, "model", None)
+            # 精确类型判断：仅标准 Script/Demo 模型本身豁免；自定义 achat 子类（如回放测量模型）仍走路由
+            _is_scripted_model = type(_m_obj) in (_CoreScripted, _DemoModel)
+        except Exception:
+            _is_scripted_model = False
+        if self.tool_filter is None and skill is None and not _is_scripted_model:
+            try:
+                from yoai.tool_router import route_tool_names, tool_route_v2_enabled
+                v2_on = tool_route_v2_enabled()
+                if v2_on:
+                    v2_tools = set(route_tool_names(self, task))
+                    self._turn_auto_tools = v2_tools
+                    base = v2_tools | set(getattr(self, "_dynamic_tools", set()) or ())
+            except Exception as exc:  # noqa: BLE001 - 路由层异常退回旧逻辑
+                _log.warning("tool route v2 failed, fallback to legacy: %s", exc)
+                v2_on = False
+        if not v2_on and base is None and self.tool_filter is None and skill is None:
             try:
                 from yoai.tool_resilience import (
                     CORE_ALWAYS,
@@ -740,9 +776,6 @@ class YoAiAgent:
                     tool_disclosure_enabled,
                 )
                 if tool_disclosure_enabled():
-                    # 任务级预装载（2026-12-21）：按用户任务里的高置信关键词直接把
-                    # 隐藏工具装好，避免“find_tools→load_tools→目标工具”的多轮成本，
-                    # 也让相近常驻工具不再冒充未装载的目标工具。
                     auto_tools = set(auto_preload_names(self, task))
                     self._turn_auto_tools = auto_tools
                     base = (set(CORE_ALWAYS) | set(getattr(self, "_dynamic_tools", set()))
@@ -789,7 +822,10 @@ class YoAiAgent:
         _meta_specs: list[Any] = []
         try:
             from yoai.tool_resilience import CORE_ALWAYS, tool_disclosure_enabled
-            if tool_disclosure_enabled():
+            from yoai.tool_router import tool_route_v2_enabled
+            if tool_disclosure_enabled() or v2_on or (
+                self.tool_filter is None and skill is None and tool_route_v2_enabled()
+            ):
                 _all_names = {s.name for s in self._all_tool_specs}
                 _meta_specs = [
                     s for s in reg.all()
@@ -874,6 +910,8 @@ class YoAiAgent:
             else:
                 added.append(name)
             reg.register(spec)
+            # 用户显式安装的插件工具加入会话动态集合，避免后续路由重建把它们当未命中工具裁掉
+            self._dynamic_tools.add(name)
             self._plugin_tool_names[name] = owner or "plugin"
         # registry 缺失补回（例如 tool_filter 白名单外清掉、但白名单现已放开）
         active = self._active_whitelist
@@ -1190,6 +1228,8 @@ class YoAiAgent:
         core_iter = self.core.astream(core_task_text).__aiter__()
         core_task: asyncio.Task | None = None
         queue_task: asyncio.Task | None = None
+        tool_trace_items: list[dict[str, Any]] = []
+        pending_tool_calls: list[tuple[str, dict[str, Any]]] = []
         try:
             while True:
                 # 先清空已就绪的流式增量（实时性优先）
@@ -1213,8 +1253,43 @@ class YoAiAgent:
                     except StopAsyncIteration:
                         break
                     core_task = asyncio.create_task(core_iter.__anext__())
+                    if event.type == EventType.TOOL_CALL and isinstance(event.data, dict):
+                        pending_tool_calls.append((
+                            str(event.data.get("tool") or event.data.get("name") or ""),
+                            event.data.get("arguments") if isinstance(event.data.get("arguments"), dict) else {},
+                        ))
+                    elif event.type == EventType.TOOL_RESULT and isinstance(event.data, dict):
+                        _tname = str(event.data.get("tool") or "")
+                        _args: dict[str, Any] = {}
+                        for _pi, (_pn, _pa) in enumerate(pending_tool_calls):
+                            if _pn == _tname or len(pending_tool_calls) == 1:
+                                _args = _pa
+                                pending_tool_calls.pop(_pi)
+                                break
+                        _ok = bool(event.data.get("ok", True))
+                        _hint = ""
+                        _prev = str(event.data.get("preview") or event.data.get("error") or "")
+                        _urls = re.findall(r"https?://[^\s\"',]+", _prev)
+                        if not _ok:
+                            _hint = _prev[:45]
+                        elif _urls:
+                            _hint = _urls[0][:60]
+                        tool_trace_items.append({
+                            "tool": _tname, "arguments": _args, "ok": _ok, "hint": _hint,
+                        })
                     if event.type == EventType.DONE:
                         final_text = str((event.data or {}).get("final_text", ""))
+                        if tool_trace_items and final_text.strip():
+                            try:
+                                from pathlib import Path as _P
+                                from yoai.history_slim import save_tool_trace
+                                _mem = getattr(self.core, "memory", None)
+                                _act = getattr(_mem, "_actions", None)
+                                _t_dir = _P(_act.path).parent if hasattr(_act, "path") else _P(self._data_dir)
+                                _sid = str((self.change_context or {}).get("session_id") or "default")
+                                save_tool_trace(_t_dir, _sid, final_text, tool_trace_items)
+                            except Exception:  # noqa: BLE001 - 旁路索引失败不影响事件流
+                                pass
                     yield event
         finally:
             for t in (core_task, queue_task):

@@ -37,7 +37,8 @@ def test_tool_registration(tmp_path):
     # 工具合并（2026-12-21）：记忆只读 7→1（memory_query）、Skill 读取 3→1（skill）→ 37-6-2=29
     # 第二批安全合并：kb_search/kb_get→kb_query → 28
     # 第三批安全合并：kb写3→1（-2）、file_ro 2→1（-1）、task_plan写2→1（-1）→ 24
-    assert len(off.list_tools()) == 24
+    # 阶段 2C 新增只读句柄回读工具 read_tool_output → 25
+    assert len(off.list_tools()) == 25
     assert {"skill", "skill_run"}.issubset(set(off.list_tools()))
 
 

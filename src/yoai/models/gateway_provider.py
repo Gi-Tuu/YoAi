@@ -64,7 +64,8 @@ class GatewayModelProvider:
         self.model_name_hint: str = ""
         self._model_name_cache: str | None = None
 
-    def _govern_outbound(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _govern_outbound(self, messages: list[dict[str, Any]],
+                         tools: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         """模型调用前做工具输出/上下文预算治理；治理异常不阻断主调用。"""
         if not isinstance(messages, list) or not messages:
             self.last_governance = {}
@@ -78,7 +79,7 @@ class GatewayModelProvider:
                 except Exception:  # noqa: BLE001
                     model_name = ""
                 self._context_governor = ContextGovernor(model_name=model_name)
-            governed, stats = self._context_governor.govern(messages)
+            governed, stats = self._context_governor.govern(messages, tools=tools)
             self.last_governance = stats
             return governed
         except Exception:  # noqa: BLE001 - 治理失败不能拖垮模型请求
@@ -102,7 +103,7 @@ class GatewayModelProvider:
         self._attempt_error = None
         self.last_call_meta = {}
         self.last_governance = {}
-        messages = self._govern_outbound(messages)
+        messages = self._govern_outbound(messages, tools=tools)
         started = time.monotonic()
         tools_chars = 0
         if tools:

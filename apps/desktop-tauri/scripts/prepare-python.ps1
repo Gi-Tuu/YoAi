@@ -31,6 +31,12 @@ if (-not $CoreRoot) {
   }
 }
 if (-not $CoreRoot -or -not (Test-Path (Join-Path $CoreRoot "src\yai_core"))) {
+  # 兼容 YAI_CORE_SRC 指向 <Core>\src 的写法
+  if ($CoreRoot -and (Split-Path -Leaf $CoreRoot) -eq "src" -and (Test-Path (Join-Path (Split-Path -Parent $CoreRoot) "src\yai_core"))) {
+    $CoreRoot = Split-Path -Parent $CoreRoot
+  }
+}
+if (-not $CoreRoot -or -not (Test-Path (Join-Path $CoreRoot "src\yai_core"))) {
   throw "找不到 YAI Agent Core 源码。请设置 YAI_CORE_SRC 或传 -CoreRoot。"
 }
 if (-not $SitePackages) { $SitePackages = Join-Path $CoreRoot ".venv\Lib\site-packages" }

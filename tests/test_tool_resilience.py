@@ -8,6 +8,15 @@ from pathlib import Path
 
 import pytest
 
+
+import pytest as _pytest_for_v2_fixture
+
+
+@_pytest_for_v2_fixture.fixture(autouse=True)
+def _pin_legacy_disclosure_layer(monkeypatch):
+    """本文件专测 tool_resilience 渐进披露层；路由 V2 由 test_stage2_context_optimizations.py 覆盖。"""
+    monkeypatch.setenv("YOAI_TOOL_ROUTE_V2", "0")
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 

@@ -167,7 +167,16 @@ class ConversationMemory:
         return [(i, m) for i, m in enumerate(messages) if i not in hidden]
 
     def history(self) -> list[Any]:
-        messages = [message for _, message in self.history_with_indices()]
+        pairs = self.history_with_indices()
+        try:
+            from yoai.history_slim import history_slim_v2_enabled, load_tool_traces, slim_history_pairs
+            if history_slim_v2_enabled():
+                traces = load_tool_traces(self._actions.path.parent, self._session_id)
+                messages = slim_history_pairs(pairs, traces=traces)
+            else:
+                messages = [message for _, message in pairs]
+        except Exception:  # noqa: BLE001 - 历史瘦身异常绝不阻断模型读历史
+            messages = [message for _, message in pairs]
         compactions = self._compactions()
         if compactions:
             # 增量压缩的读视图：被压前缀已由 compact 区间隐藏，队首按顺序合成
@@ -241,7 +250,11 @@ class ConversationMemory:
 
         压缩后原始历史全部隐藏（hide_from=0, hide_until=len(full)），并 reset
         掉此前的摘要记录，读视图只剩「一份新摘要」。"""
-        visible = self.history()
+        # 手工压缩摘要输入取未瘦身的可见原文（含历史摘要区），避免二次有损压缩
+        visible = (
+            [self._summary_message(str(c.get("note") or "")) for c in self._compactions()]
+            + [m for _, m in self.history_with_indices()]
+        )
         if not any(getattr(m, "role", "") in ("user", "assistant")
                    and str(getattr(m, "content", "") or "").strip() for m in visible):
             return None
