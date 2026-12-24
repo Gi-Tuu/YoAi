@@ -92,6 +92,7 @@ class YoAiAgent:
         max_iters: int | None = None,   # 单轮工具循环上限；None=读 YOAI_MAX_ITERS，未设则用 Core 默认(6)
         budget: Any = None,             # yai_core.kernel.budget.Budget：任务级硬预算
         tool_timeout: float | None = None,  # 单工具超时（秒）；None 不限制
+        search_data_dir: str | Path | None = None,  # 搜索配置 search_config.json 所在根数据目录
     ) -> None:
         """组装个人上下文、Core 内核、工具注册与插件热加载。
 
@@ -113,6 +114,16 @@ class YoAiAgent:
         workspace_root: builtin_tools 的文件根目录，缺省 项目内 workspace/ 目录。"""
         data_dir = Path(data_dir) if data_dir else DEFAULT_DATA_DIR
         self._data_dir = data_dir
+        # 联网工具的 search_config.json 必须在宿主根数据目录，不能跟着会话记忆目录
+        # （聊天模式 data_dir=<root>/sessions/shared、项目模式=<root>/projects/<pid>/memory）
+        # 走，否则在设置页配好的 Tavily/Querit key 在会话里全部读不到、退回 keyless。
+        _env_data_dir = os.environ.get("YOAI_DATA_DIR", "").strip()
+        if search_data_dir is not None:
+            self._search_data_dir = Path(search_data_dir)
+        elif _env_data_dir:
+            self._search_data_dir = Path(_env_data_dir)
+        else:
+            self._search_data_dir = data_dir
         self.context = PersonalContext(data_dir / "context.json")
         self.goals = GoalManager(data_dir / "goals.json")
         from yoai.task_board import TaskBoardStore
@@ -449,7 +460,7 @@ class YoAiAgent:
         if builtin_tools:
             from yoai.tools_builtin import builtin_tool_specs, readonly_tool_specs
             specs = specs + builtin_tool_specs(workspace_root,
-                                             data_dir=getattr(self, "_data_dir", None))
+                                             data_dir=getattr(self, "_search_data_dir", None))
             # 只读挂载扩展目录（如宿主项目源码，供 AI 调试宿主自己）：
             # 仅 file_ro_inspect，路径必须落在白名单根内，无写类操作。
             if readonly_roots:

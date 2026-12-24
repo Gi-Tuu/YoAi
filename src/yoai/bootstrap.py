@@ -131,6 +131,8 @@ def agent_kwargs(data_dir=None, *, channel=None, auto_approve: bool = False) -> 
         kwargs["tool_timeout"] = float(_tool_timeout)
     if data_dir is not None and enable:
         kwargs["workspace_root"] = Path(data_dir) / "workspace"
+        # 搜索配置根目录显式下发，避免会话级 data_dir（sessions/shared、项目 memory）覆盖
+        kwargs["search_data_dir"] = Path(data_dir)
     # 只读挂载扩展目录（AI 调试宿主项目用）：YOAI_READONLY_ROOTS，路径分隔符
     # 用 os.pathsep（Windows 是分号）。默认不挂载，行为与旧版一致。
     readonly_raw = os.environ.get("YOAI_READONLY_ROOTS", "").strip()

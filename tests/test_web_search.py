@@ -417,3 +417,62 @@ def test_builtin_specs_search_uses_bound_data_dir(tmp_path, monkeypatch):
     result = specs["web_search"].handler(q="x", size=1)
     assert result == "ok"
     assert Path(seen["data_dir"]) == tmp_path / "data"
+
+
+def test_session_web_search_reads_root_search_config(tmp_path, monkeypatch):
+    """聊天/项目会话的 agent data_dir 在子目录时，联网工具仍读根目录 search_config.json。"""
+    import json
+    from yai_core import ModelResponse, ScriptedModel
+    from yoai.bootstrap import agent_kwargs
+    from yoai.session import SessionManager
+
+    monkeypatch.delenv("YOAI_DATA_DIR", raising=False)
+    root = tmp_path
+    (root / "search_config.json").write_text(json.dumps({
+        "tavily_enabled": True,
+        "tavily_api_key": "tvly-test-key",
+        "querit_api_key": "q-test-key",
+    }), encoding="utf-8")
+
+    seen_cfgs = []
+
+    def fake_tavily(q, size, cfg, timeout):
+        seen_cfgs.append(("tavily", cfg.get("tavily_api_key")))
+        return [{"title": f"Tavily {q}", "url": "https://example.com/tavily", "snippet": "t"}]
+
+    def fake_querit(q, size, cfg, timeout):
+        seen_cfgs.append(("querit", cfg.get("querit_api_key")))
+        return [{"title": f"Querit {q}", "url": "https://example.com/querit", "snippet": "q"}]
+
+    def fake_freeserp(q, size, cfg, timeout):
+        raise AssertionError("主源成功时不应回退到 freeserp")
+
+    sm = SessionManager(
+        root / "sessions",
+        model_factory=lambda: ScriptedModel([ModelResponse(content="ok")]),
+        agent_kwargs=agent_kwargs(root),
+        memory_dir_for_session=lambda s: root / "sessions" / "shared",
+    )
+    sm.create("chat")
+    agent = sm.current_agent()
+    assert Path(agent._data_dir) == root / "sessions" / "shared"
+    assert Path(agent._search_data_dir) == root
+
+    orig_run_search = ws.run_search
+
+    def traced_run_search(q, size=5, *, data_dir=None, **kw):
+        return orig_run_search(q, size, data_dir=data_dir,
+                               runner_map={"tavily": fake_tavily, "querit": fake_querit,
+                                           "freeserp": fake_freeserp}, **kw)
+
+    monkeypatch.setattr(ws, "run_search", traced_run_search)
+    # 闭包内部是 from yoai.web_search import search_tool_text，替换模块属性即可生效
+    specs = {s.name: s for s in agent._all_tool_specs}
+    raw = specs["web_search"].handler(q="蜜雪冰城 主题曲", size=3)
+    payload = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])
+
+    assert ("tavily", "tvly-test-key") in seen_cfgs
+    assert ("querit", "q-test-key") in seen_cfgs
+    assert set(payload["providers"]["succeeded"]) == {"querit", "tavily"}
+    assert payload["fallback_used"] is False
+    assert payload["ok"] is True

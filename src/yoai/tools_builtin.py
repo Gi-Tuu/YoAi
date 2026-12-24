@@ -30,9 +30,9 @@ WRITE_PREFIXES: tuple[str, ...] = ()
 def web_search(q: str, size: int = 5) -> str:
     """联网搜索（可配置多源聚合），返回带来源元信息的标题/链接/摘要 JSON。
 
-    q 是查询词；size 是结果条数（1-20）。默认使用 Tavily Keyless，可在设置里配置
-    SearXNG / Serper / Brave / Exa 等来源；结果会做 URL 去重、RRF 融合与轻量重排，
-    相关度过低时自动改写查询重试一次。适合查资料、找链接、核实事实。
+    q 是查询词；size 是结果条数（1-20）。优先使用设置中已配 key 的来源
+    （如 Tavily、Querit）聚合，freeserp 兜底；结果会做 URL 去重、RRF 融合与轻量重排，
+    相关度过低时自动改写查询重试。适合查资料、找链接、核实事实。
     """
     from yoai.web_search import search_tool_text
     return search_tool_text(q, size)
@@ -52,9 +52,9 @@ def _web_search_for(data_dir: Any):
     def web_search(q: str, size: int = 5) -> str:
         """联网搜索（多源聚合），返回带来源元信息的标题/链接/摘要 JSON。
 
-        q 是查询词；size 是结果条数（1-20）。默认使用 Tavily Keyless，可在设置里配置
-        SearXNG / Serper / Brave / Exa 等来源；结果会做 URL 去重、RRF 融合与轻量重排，
-        相关度过低时自动改写查询重试一次。适合查资料、找链接、核实事实。
+        q 是查询词；size 是结果条数（1-20）。优先使用设置中已配 key 的来源
+        （如 Tavily、Querit）并行检索聚合，freeserp 兜底；结果会做 URL 去重、RRF 融合
+        与轻量重排，相关度过低时自动改写查询重试。适合查资料、找链接、核实事实。
         """
         from yoai.web_search import search_tool_text
         return search_tool_text(q, size, data_dir=data_dir)
