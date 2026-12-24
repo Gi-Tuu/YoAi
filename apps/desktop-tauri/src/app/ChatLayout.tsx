@@ -130,6 +130,7 @@ export function ChatLayout(props: ChatLayoutProps) {
               onEdit={latest ? startEdit : undefined} onRetract={latest ? retract : undefined} onFeedback={recordFeedback} />;
             const think = thinking[i];
             return <HistoryRun key={`h${i}`} text={h.text} thinking={think} durationMs={think?.duration_ms} at={h.at}
+              runTrace={h.run_trace} isError={h.is_error}
               idx={h.idx} canRegenerate={!runList.length && i === lastAssistantIdx}
               onCopy={copyText} onShare={() => shareConversation(i)} onRegenerate={regenerate}
               onFeedback={recordFeedback} />;

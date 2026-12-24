@@ -92,7 +92,15 @@ function AtlasRail({viewport,book,dark,motion,enabled}:Pick<Props,"viewport"|"da
   const [only,filter]=useState(false);
   const [stops,setStops]=useState<Stop[]>([]);
   const [current,select]=useState("");
-  const [preview,peek]=useState<{row:Stop;y:number}|null>(null);
+  const [preview,peek]=useState<{row:Stop;y:number;headings?:HTMLElement[]}|null>(null);
+  const card=useRef<HTMLElement>(null);
+  const leave=useRef<number>();
+  function keep(){window.clearTimeout(leave.current)}
+  function hideSoon(){
+    keep();
+    leave.current=window.setTimeout(()=>peek(null),180);
+  }
+  useEffect(()=>()=>window.clearTimeout(leave.current),[]);
   const drag=useRef<Stop[]|null>(null);
   const rail=useRef<HTMLDivElement>(null);
   const drawer=useRef<HTMLElement>(null);
@@ -103,7 +111,7 @@ function AtlasRail({viewport,book,dark,motion,enabled}:Pick<Props,"viewport"|"da
     previousFocus.current=null;
   }
   function close(){
-    show(false);peek(null);
+    keep();show(false);peek(null);
   }
   function reveal(){
     if(enabled&&!drag.current&&viewport.current)show(true);
@@ -122,11 +130,11 @@ function AtlasRail({viewport,book,dark,motion,enabled}:Pick<Props,"viewport"|"da
       }
       if(e.key==="Escape"){
         if(open)dismiss();
-        else if(rail.current?.contains(document.activeElement))close();
+        else if(card.current?.contains(document.activeElement)||rail.current?.contains(document.activeElement))close();
       }
     }
     function outside(e:PointerEvent){
-      if(!drawer.current?.contains(e.target as Node))close();
+      if(!drawer.current?.contains(e.target as Node)&&!card.current?.contains(e.target as Node))close();
     }
     window.addEventListener("keydown",keys);
     window.addEventListener("pointerdown",outside,true);
@@ -184,26 +192,36 @@ function AtlasRail({viewport,book,dark,motion,enabled}:Pick<Props,"viewport"|"da
     const el=viewport.current;
     if(!el||drag.current)return;
     const top=node.getBoundingClientRect().top-el.getBoundingClientRect().top;
-    peek({row,y:Math.max(0,Math.min(el.clientHeight-98,top-37))});
+    keep();
+    // Default ticks represent questions. Never borrow headings from the next turn.
+    const answer=row.user?stops[stops.indexOf(row)+1]:row;
+    const titles=answer&&!answer.user?Array.from(answer.node.querySelectorAll<HTMLElement>(
+      ".final-answer .md-body :is(h1,h2,h3,h4)"
+    )):[];
+    const headings=titles.length>=3?titles:undefined;
+    const height=headings?Math.min(el.clientHeight-8,100+Math.min(240,headings.length*34)):98;
+    peek({row,headings,y:Math.max(0,Math.min(el.clientHeight-height,top-37))});
   }
   function choose(savedOnly:boolean){
     filter(savedOnly);
     const first=stops.find(r=>savedOnly?marked(r):r.user);
     peek(first?{row:first,y:38}:null);
   }
-  function jump(row:Stop){
+  function jump(row:Stop,heading?:HTMLElement){
     const el=viewport.current;
-    if(!el||!el.contains(row.node))return;
+    const target=heading??row.node;
+    if(!el||!el.contains(target))return;
     close();
     const animate=motion&&!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    el.scrollTo({top:row.top-14,behavior:animate?"smooth":"auto"});
-    if(animate)row.node.animate?.([{backgroundColor:"transparent"},{backgroundColor:"color-mix(in srgb,var(--accent) 13%,transparent)",offset:.6},{backgroundColor:"transparent"}],{duration:1400});
+    const top=heading?el.scrollTop+heading.getBoundingClientRect().top-el.getBoundingClientRect().top:row.top;
+    el.scrollTo({top:top-14,behavior:animate?"smooth":"auto"});
+    if(animate)target.animate?.([{backgroundColor:"transparent"},{backgroundColor:"color-mix(in srgb,var(--accent) 13%,transparent)",offset:.6},{backgroundColor:"transparent"}],{duration:1400});
   }
   return <>
     <OrbitScroll viewport={viewport} onDrag={onDrag}/>
     {/* Keep the ruler selector matched while settings cover the chat so lines never reflow. */}
     {list.length>0&&<div hidden={!enabled} className="atlas-ruler" ref={rail} role="navigation" aria-label="对话刻度"
-      data-motion={motion} data-dark={dark} onPointerLeave={()=>peek(null)}
+      data-motion={motion} data-dark={dark} onPointerLeave={hideSoon}
       onScroll={e=>{
         const tick=e.currentTarget.querySelector<HTMLButtonElement>(".atlas-tick:hover")??
           e.currentTarget.querySelector<HTMLButtonElement>(".atlas-tick:focus-visible");
@@ -211,6 +229,9 @@ function AtlasRail({viewport,book,dark,motion,enabled}:Pick<Props,"viewport"|"da
         if(tick&&row)hint(row,tick);else peek(null);
       }}
       onKeyDown={e=>{
+        if(e.key==="ArrowLeft"&&preview?.headings){
+          e.preventDefault();card.current?.querySelector("button")?.focus();return;
+        }
         const keys=["ArrowUp","ArrowDown","Home","End"];
         if(!keys.includes(e.key))return;
         e.preventDefault();
@@ -223,11 +244,17 @@ function AtlasRail({viewport,book,dark,motion,enabled}:Pick<Props,"viewport"|"da
         aria-label={[(marked(r)?"书签":""),r.user?"提问":"回答",i+1,r.text].join(" ").trim()}
         tabIndex={r===(active??list[0])?0:-1} aria-current={r===active?"true":undefined} data-marked={marked(r)}
         onPointerEnter={e=>hint(r,e.currentTarget)} onFocus={e=>hint(r,e.currentTarget)}
-        onBlur={()=>peek(null)} onClick={()=>jump(r)}/>)}
+        onBlur={e=>{if(!card.current?.contains(e.relatedTarget))hideSoon()}} onClick={()=>jump(r)}/>)}
     </div>}
-    {preview&&<aside className="chat-atlas-preview" style={{top:preview.y}}>
+    {preview&&<aside ref={card} key={preview.row.key} className="chat-atlas-preview" style={{top:preview.y}}
+      data-outline={!!preview.headings} onPointerEnter={keep} onPointerLeave={hideSoon}
+      onFocus={keep} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))hideSoon()}}>
       <small>{marked(preview.row)?"◆ ":""}{preview.row.user?"提问":"回答"}　{preview.row.time}</small>
       <span>{preview.row.text}</span>
+      {preview.headings&&<nav aria-label="回答目录">
+        {preview.headings.map((heading,i)=><button key={i} type="button" data-level={heading.tagName}
+          title={heading.textContent??""} onClick={()=>jump(preview.row,heading)}>{heading.textContent}</button>)}
+      </nav>}
     </aside>}
     {open&&<aside className="chat-atlas-tabs" ref={drawer} aria-label="筛选对话刻度">
       <button aria-pressed={!only} onClick={()=>choose(false)}>全部提问</button>

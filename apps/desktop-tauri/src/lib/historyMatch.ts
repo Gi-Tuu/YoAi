@@ -9,14 +9,27 @@ export function matchHistory(history: readonly {role:string; text:string; at?:st
     if (group) group.push(row);
     else groups.set(key, [row]);
   }
+  const used = new Set<ThinkingRecord>();
   let question = "";
   return history.map(row => {
     if (row.role === "user") {
       question = row.text.trim();
       return undefined;
     }
-    const matches = groups.get(question);
-    return matches && nearest(matches, row.at);
+    if (!question) return undefined;
+    let matches = groups.get(question);
+    if (!matches) {
+      for (const [k, rows] of groups) {
+        if (question.endsWith("\n用户请求：\n" + k) || k.endsWith("\n用户请求：\n" + question)) {
+          matches = rows;
+          break;
+        }
+      }
+    }
+    const available = (matches ?? []).filter((m) => !used.has(m));
+    const best = available.length ? nearest(available, row.at) : undefined;
+    if (best) used.add(best);
+    return best;
   });
 }
 
@@ -33,5 +46,5 @@ function nearest(matches: ThinkingRecord[], at?: string) {
     }
     return best;
   }
-  return matches[matches.length - 1];
+  return matches[0];
 }

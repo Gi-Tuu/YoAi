@@ -61,3 +61,31 @@ it("刻度随提问生成，悬停只预览单条，点击跳转",()=>{
   expect(view.container.querySelector(".chat-atlas-preview")).toBeNull();
   view.unmount();
 });
+
+it("提问刻度只展开同轮回答的目录，按下标题后仍可跳转",()=>{
+  const viewport=createRef<HTMLDivElement>();
+  const view=render(<ChatAtlas session="chapters" viewport={viewport} enabled dark motion={false} onError={vi.fn()}>
+    <div ref={viewport}>
+      <div className="user-turn"/><div className="user-turn"/>
+      <article className="chat-run"><div className="final-answer"><div className="md-body">
+        <h1>概览</h1><h2>过程</h2><h3>结论</h3>
+      </div></div></article>
+    </div>
+  </ChatAtlas>);
+  const ticks=view.container.querySelectorAll(".atlas-tick");
+  const scroll=vi.fn();
+  viewport.current!.scrollTo=scroll;
+  fireEvent.pointerEnter(ticks[0]!);
+  expect(screen.queryByLabelText("回答目录")).toBeNull();
+  fireEvent.pointerEnter(ticks[1]!);
+  const button=screen.getByRole("button",{name:"结论"});
+  const heading=view.container.querySelector("h3")!;
+  vi.spyOn(heading,"getBoundingClientRect").mockReturnValue({top:380} as DOMRect);
+  fireEvent.pointerLeave(view.container.querySelector(".atlas-ruler")!);
+  fireEvent.pointerEnter(button);
+  fireEvent.pointerDown(button);
+  fireEvent.click(button);
+  expect(scroll).toHaveBeenCalledWith({top:366,behavior:"auto"});
+  expect(screen.queryByLabelText("回答目录")).toBeNull();
+  view.unmount();
+});

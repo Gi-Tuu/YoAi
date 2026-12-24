@@ -46,34 +46,9 @@ function LinkPreview({href,title,children}:{href?:string;title?:string;children?
   </a>;
 }
 
-function Outline(){
-  const rail=useRef<HTMLElement>(null);
-  const [headings,setHeadings]=useState<HTMLElement[]>([]);
-  useLayoutEffect(()=>{
-    const body=rail.current?.nextElementSibling;
-    if(body)setHeadings(Array.from(body.querySelectorAll<HTMLElement>("h1,h2,h3,h4")));
-  },[]);
-  return <nav ref={rail} className="read-index" aria-label="回答目录">
-    {headings.length>=3&&<details onPointerEnter={e=>{if(e.pointerType==="mouse")e.currentTarget.open=true}}
-      onPointerLeave={e=>{if(!e.currentTarget.contains(document.activeElement))e.currentTarget.open=false}}
-      onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false}}
-      onKeyDown={e=>{
-      if(e.key==="Escape"){e.currentTarget.open=false;e.currentTarget.querySelector("summary")?.focus()}
-    }}>
-      <summary onClick={e=>{if(e.detail&&e.currentTarget.parentElement?.hasAttribute("open"))e.preventDefault()}} aria-label="展开回答目录">☰</summary>
-      <div>{headings.map((h,i)=><button key={i} title={h.textContent??""} data-level={h.tagName}
-        onClick={e=>{
-          e.currentTarget.closest("details")!.open=false;
-          h.scrollIntoView({block:"start",behavior:window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches?"instant":"smooth"});
-        }}>{h.textContent}</button>)}</div>
-    </details>}
-  </nav>;
-}
-
 export const Markdown = memo(function Markdown({ text,local=false }: { text: string;local?:boolean }) {
   return (
     <div className="reading">
-      {text.length>180&&<Outline key={text}/>}
       <div className="md-body">
       <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]}
         components={{

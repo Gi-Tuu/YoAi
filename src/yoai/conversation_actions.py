@@ -23,6 +23,10 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
+# 上下文清理写入的隐藏区间 note 前缀：只对模型隐藏，不在 UI 历史展示中隐藏。
+CONTEXT_CLEANUP_NOTE_PREFIX = "context_cleanup:"
+
+
 def content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
 
@@ -100,6 +104,27 @@ class ConversationActions:
                     hidden.update(range(start, end))
         return hidden
 
+    def hidden_indices_for_ui(self, session_id: str, total: int) -> set[int]:
+        """UI 历史展示视图的下标隐藏集合。
+
+        与 hidden_indices 的区别仅在于忽略 context_cleanup 系统清理区间：
+        网关报错/内部 nudge 不需要喂给模型，但用户仍应能在聊天界面看到报错。
+        用户手动撤回/编辑/重新生成产生的隐藏区间照常对 UI 生效。
+        """
+        hidden: set[int] = set()
+        with self._lock:
+            for record in self._records:
+                if record.get("session_id") != session_id:
+                    continue
+                note = str(record.get("note") or "")
+                if note.startswith(CONTEXT_CLEANUP_NOTE_PREFIX):
+                    continue
+                start = max(0, int(record.get("hide_from", -1)))
+                end = min(total, int(record.get("hide_until", -1)))
+                if 0 <= start < end:
+                    hidden.update(range(start, end))
+        return hidden
+
     def list(self, session_id: str) -> list[dict[str, Any]]:
         with self._lock:
             return [dict(r) for r in self._records if r.get("session_id") == session_id]
@@ -165,6 +190,36 @@ class ConversationMemory:
         messages = self.history_full()
         hidden = self._actions.hidden_indices(self._session_id, len(messages))
         return [(i, m) for i, m in enumerate(messages) if i not in hidden]
+
+    def ui_history_with_indices(self) -> list[tuple[int, Any]]:
+        """UI 聊天展示专用视图：忽略 context_cleanup 类模型隐藏区间，下标仍为原始序号。"""
+        messages = self.history_full()
+        hidden = self._actions.hidden_indices_for_ui(self._session_id, len(messages))
+        return [(i, m) for i, m in enumerate(messages) if i not in hidden]
+
+    def ensure_model_hidden(self, index: int, *, note: str) -> None:
+        """确保指定原始下标对模型不可见（已隐藏则不重复写记录）。"""
+        idx = int(index)
+        total = len(self.history_full())
+        if idx < 0 or idx >= total:
+            return
+        if idx in self._actions.hidden_indices(self._session_id, total):
+            return
+        target = self.history_full()[idx]
+        text = str(getattr(target, "content", "") or "")
+        self._actions.add(
+            session_id=self._session_id, kind="retract",
+            hide_from=idx, hide_until=idx + 1,
+            text_hash=content_hash(text), note=note,
+        )
+
+    async def append_ui_only_message(self, message: Any, *, note: str) -> int:
+        """追加一条只给 UI 展示、不进模型上下文的消息，返回原始下标。"""
+        await self._store.append_history(message)
+        self._history_cache = None
+        idx = len(self.history_full()) - 1
+        self.ensure_model_hidden(idx, note=note)
+        return idx
 
     def history(self) -> list[Any]:
         pairs = self.history_with_indices()

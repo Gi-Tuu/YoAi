@@ -5,8 +5,8 @@ import { FinalAnswer } from "../components/FinalAnswer";
 import { Markdown } from "../components/Markdown";
 import { MessageActions } from "../components/MessageActions";
 import { ProcessPanel, formatDuration } from "../components/ProcessPanel";
-import type { RunState } from "../hooks/useTaskStream";
-import type { ThinkingRecord } from "../types/ipc";
+import type { RunState, ProcEvent } from "../hooks/useTaskStream";
+import type { HistoryEntry, ThinkingRecord } from "../types/ipc";
 
 const clock = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit", minute: "2-digit", hourCycle: "h23",
@@ -43,15 +43,46 @@ export function UserMessage({ latest, text, at, idx, onCopy, onShare, onEdit, on
   </div>;
 }
 
-/** 历史消息：带可展开的 thinking 和用时（从 YoAi 侧持久化记录取回）。 */
-export function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate, onCopy, onShare, onRegenerate, onFeedback }: {
+/** 历史消息：优先按持久化 run_trace 回放完整执行过程与状态；老记录回退思考与用时。 */
+export function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate, onCopy, onShare, onRegenerate, onFeedback, runTrace, isError }: {
   text: string; thinking?: ThinkingRecord; durationMs?: number; at?: string; idx?: number; canRegenerate?: boolean;
   onCopy: (text: string) => void | Promise<boolean>; onShare: (text: string) => void;
   onRegenerate: (index: number, text: string) => void;
   onFeedback: (kind: string, text: string) => void;
+  runTrace?: HistoryEntry["run_trace"]; isError?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const duration = durationMs != null ? "用时 " + formatDuration(durationMs) : "";
+  if (runTrace) {
+    const events: ProcEvent[] = (runTrace.events ?? []).map((e) => ({
+      seq: e.seq, name: e.name, data: e.data ?? {}, at: e.at ?? 0,
+    }));
+    const hadError = events.some((e) =>
+      e.name === "error" || e.name === "permission_denied" || e.name === "budget_exceeded");
+    const st = runTrace.state || "done";
+    const badge = isError ? "失败" : (st === "done" && hadError ? "部分失败"
+      : ({ failed: "失败", cancelled: "已取消", timeout: "超时" } as Record<string, string>)[st] ?? "");
+    return (
+      <article className="chat-run history-run" data-latest={!!canRegenerate} data-history={idx}>
+        <header className="run-head">
+          <span className="who">YoAi</span><MessageTime at={at} />
+          {badge && <span className="state" data-state={badge === "失败" || badge === "部分失败" ? "failed" : st}>{badge}</span>}
+        </header>
+        <ProcessPanel events={events} thinking={thinking?.text ?? ""} live={false}
+                      elapsed={runTrace.duration_ms != null ? runTrace.duration_ms : durationMs} />
+        {events.filter((e) => e.name === "error" || e.name === "permission_denied" || e.name === "budget_exceeded")
+          .map((e) => (
+            <div key={`err-${e.seq}`} className="run-error">
+              ⚠️ {String(e.data.error ?? e.data.reason ?? e.data.message ?? "执行出错")}
+            </div>
+          ))}
+        <div className="final-answer"><Markdown text={text} /></div>
+        <MessageActions idx={idx} role="assistant" onCopy={() => onCopy(text)} onShare={() => onShare(text)}
+          onRegenerate={idx === undefined || !canRegenerate ? undefined : () => onRegenerate(idx, text)}
+          onFeedback={(kind) => onFeedback(kind, text)} />
+      </article>
+    );
+  }
   return (
     <article className="chat-run history-run" data-latest={!!canRegenerate} data-history={idx}>
       <header className="run-head"><span className="who">YoAi</span><MessageTime at={at} /></header>

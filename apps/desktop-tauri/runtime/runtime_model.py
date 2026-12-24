@@ -67,12 +67,36 @@ class RuntimeModelMixin:
         history: list[dict[str, Any]] = []
         try:
             memory = self.agent.core.memory
-            pairs = (memory.history_with_indices() if hasattr(memory, "history_with_indices")
-                     else list(enumerate(memory.history())))
-            messages = [m for _, m in pairs]
-            timestamps = self.sessions.history_timestamps(current.id, messages) if current else []
-            for pos, (index, message) in enumerate(pairs):
-                context.add(message)
+            model_pairs = (memory.history_with_indices() if hasattr(memory, "history_with_indices")
+                           else list(enumerate(memory.history())))
+            for _, m in model_pairs:
+                context.add(m)
+            # UI 展示视图忽略 context_cleanup 系统隐藏（仅模型侧隐藏报错，用户仍可见）；
+            # idx 仍是底层 store 原始下标，撤回/编辑/实时 run 去重均不受影响。
+            if hasattr(memory, "ui_history_with_indices"):
+                pairs = memory.ui_history_with_indices()
+            else:
+                pairs = model_pairs
+            full = memory.history_full() if hasattr(memory, "history_full") else [m for _, m in model_pairs]
+            timestamps = self.sessions.history_timestamps(current.id, full) if current else []
+            trace_map: dict[int, Any] = {}
+            if current is not None:
+                try:
+                    from yoai.run_trace_store import RunTraceStore, _parse_epoch, match_traces_to_history
+                    ts_store = getattr(self, "run_trace_store", None)
+                    if ts_store is None:
+                        from runtime_helpers import runtime_data_dir
+                        ts_store = RunTraceStore(runtime_data_dir())
+                    traces = ts_store.merged_traces(current.id)
+                    if traces:
+                        entries = []
+                        for i, m in enumerate(full):
+                            ep = _parse_epoch(timestamps[i]) if timestamps and i < len(timestamps) else None
+                            entries.append((str(getattr(m, "role", "") or ""), ep))
+                        trace_map = match_traces_to_history(traces, entries)
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"trace match failed: {exc}")
+            for index, message in pairs:
                 role = getattr(message, "role", "")
                 if role not in ("user", "assistant"):
                     continue
@@ -85,8 +109,17 @@ class RuntimeModelMixin:
                 if role == "assistant":
                     content = clean_final_text(str(content))
                 item = {"role": role, "text": str(content), "idx": index}
-                if timestamps and pos < len(timestamps):
-                    item["at"] = timestamps[pos]
+                if str(content).lstrip().startswith("[模型网关错误]"):
+                    item["is_error"] = True
+                if timestamps and 0 <= index < len(timestamps):
+                    item["at"] = timestamps[index]
+                tr = trace_map.get(index)
+                if tr is not None and role == "assistant":
+                    item["run_trace"] = {
+                        "state": str(tr.get("status") or "done"),
+                        "duration_ms": int(tr.get("duration_ms") or 0),
+                        "events": tr.get("events") or [],
+                    }
                 history.append(item)
         except Exception as exc:  # noqa: BLE001
             _log(f"history load failed: {exc}")

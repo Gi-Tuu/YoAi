@@ -61,6 +61,8 @@ class RuntimeAgentMixin:
         from yoai.knowledge import KnowledgeStore
         self.knowledge = KnowledgeStore(data_dir / "knowledge")
         self.file_changes = FileChangeStore(data_dir)
+        from yoai.run_trace_store import RunTraceStore
+        self.run_trace_store = RunTraceStore(data_dir)
         self.actions = ConversationActions(data_dir)
         self.attachments = data_dir / "attachments"
         from yoai.evolution import (

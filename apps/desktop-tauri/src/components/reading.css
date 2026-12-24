@@ -60,15 +60,6 @@
 .reading .read-table :is(td,th){min-width:5em;padding:.48em .86em;vertical-align:top}
 .read-table tr:last-child td{border:0}
 .read-table table:hover .column-lit,.read-table tbody tr:hover{background:color-mix(in srgb,var(--accent) 7%,transparent)}
-.read-index{position:sticky;top:32px;float:right;z-index:3;width:0;height:0}
-.read-index details{position:absolute;right:0;top:0}
-.read-index summary{list-style:none;cursor:pointer;width:28px;text-align:center;background:var(--surface);color:var(--dim);border:1px solid var(--rule);border-radius:9px;font:15px/28px var(--font);margin-left:auto;opacity:.32}
-.read-index details:is(:hover,[open],:focus-within) summary{opacity:1;color:var(--accent)}
-.read-index details>div{position:absolute;right:0;width:min(270px,46vw);max-height:38vh;overflow:auto;background:var(--surface);border:1px solid var(--rule);padding:6px;border-radius:12px;box-shadow:0 9px 32px #0002}
-.read-index button{display:block;text-align:left;width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:7px;border:0;background:none;color:var(--ink);font-size:13px}
-.read-index button:is([data-level=H3],[data-level=H4]){padding-left:20px}
-.read-index button:hover{color:var(--accent);background:var(--surface-2)}
-.read-index:has(details)+.md-body{padding-right:34px}
 @media(prefers-reduced-motion:no-preference){
  .reading .code-head button[data-copied=true]{color:#b93522;border:1px solid currentColor;animation:read-seal .34s ease-out}
  [data-theme=dark] .reading .code-head button[data-copied=true]{color:var(--accent);border:0;background:linear-gradient(112deg,transparent 40%,#ffeaca80,transparent 60%) 0 0/300% 100%;animation:read-spark .55s both}
@@ -84,4 +75,3 @@
 [data-theme=dark] .reading :is(.hljs-keyword,.hljs-selector-tag,.hljs-tag){color:#f39c79}
 [data-theme=dark] .reading :is(.hljs-string,.hljs-regexp,.hljs-attr){color:#a7ceae}
 [data-theme=dark] .reading :is(.hljs-number,.hljs-title,.hljs-literal,.hljs-built_in){color:#c2b6eb}
-.final-answer[data-revealing=true] .read-index{visibility:hidden}

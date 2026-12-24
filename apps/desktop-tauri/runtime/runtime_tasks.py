@@ -51,6 +51,72 @@ class RuntimeTaskMixin:
     # ---- 任务执行 ----
     _MAX_TASK_QUEUE = 20
 
+    async def _persist_ui_error(self, session_id: str, err_msg: str) -> None:
+        """把网关/模型报错持久化为「仅 UI 可见」的 assistant 行，供重启后历史回放。
+
+        - 模型侧：立即写 context_cleanup 隐藏记录，Core memory.history() 不会读到它；
+        - UI 侧：ui_history_with_indices() 忽略该类隐藏记录，重启后仍能显示报错气泡。
+        旁路操作，任何失败只记日志，不影响任务失败状态回报。
+        """
+        try:
+            if not session_id:
+                return
+            text = str(err_msg or "").strip()
+            if not text:
+                return
+            from yoai.conversation_actions import CONTEXT_CLEANUP_NOTE_PREFIX
+            from yoai.models.fail_closed import is_gateway_error_text
+            from yai_core.types import ChatMessage
+
+            display = text if is_gateway_error_text(text) else f"[模型网关错误] {text}"
+            agent = None
+            agent_for = getattr(getattr(self, "sessions", None), "agent_for", None)
+            if callable(agent_for):
+                try:
+                    agent = agent_for(session_id)
+                except Exception:  # noqa: BLE001
+                    agent = None
+            if agent is None:
+                agent = getattr(self, "agent", None)
+            mem = getattr(getattr(agent, "core", None), "memory", None)
+            note = CONTEXT_CLEANUP_NOTE_PREFIX + " hide gateway error (ui kept)"
+
+            target = mem
+            for _ in range(4):
+                if target is None or hasattr(target, "append_ui_only_message"):
+                    break
+                nxt = (getattr(target, "_inner", None) or getattr(target, "_memory", None)
+                       or getattr(target, "_wrapped", None))
+                if nxt is target:
+                    break
+                target = nxt
+
+            if target is not None and hasattr(target, "append_ui_only_message"):
+                full = target.history_full()
+                last = full[-1] if full else None
+                last_text = str(getattr(last, "content", "") or "") if last is not None else ""
+                if (last is not None and getattr(last, "role", "") == "assistant"
+                        and is_gateway_error_text(last_text)):
+                    target.ensure_model_hidden(len(full) - 1, note=note)
+                    return
+                await target.append_ui_only_message(
+                    ChatMessage(role="assistant", content=display), note=note)
+                return
+
+            # 兜底：未包装成 ConversationMemory 时直接写底层 store 并用 actions 隐藏
+            store = getattr(target, "_store", target) if target is not None else None
+            actions = getattr(self, "actions", None)
+            if store is None or actions is None:
+                return
+            await store.append_history(ChatMessage(role="assistant", content=display))
+            full = store.history()
+            idx = len(full) - 1
+            from yoai.conversation_actions import content_hash
+            actions.add(session_id=session_id, kind="retract", hide_from=idx,
+                        hide_until=idx + 1, text_hash=content_hash(display), note=note)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"persist ui error failed: {exc}")
+
     def _persist_task_queue(self) -> None:
         """把当前排队中的消息写盘（失败只记日志，不影响对话）。"""
         store = getattr(self, "_queue_store", None)
@@ -208,6 +274,7 @@ class RuntimeTaskMixin:
             keep_inflight = False   # 被关应用 / 进程退出打断时保留记录，下次启动提示
             run_status = "failed"
             run_final_text = ""
+            run_events: list[dict[str, Any]] = []
             run_model_calls = 0
             run_session_id = self._session_id()
             run_session_name = ""
@@ -326,6 +393,12 @@ class RuntimeTaskMixin:
                         name = getattr(ev.type, "value", str(ev.type))
                         data = dict(getattr(ev, "data", {}) or {})
                         seq = self.seq.for_run(task_id, run_id)
+                        if name not in ("delta", "thinking", "done") and len(run_events) < 120:
+                            from yoai.run_trace_store import trim_event_data
+                            run_events.append({
+                                "seq": seq, "name": name,
+                                "data": trim_event_data(data), "at": int(time.time() * 1000),
+                            })
                         if name == "error":
                             core_error.update(data)
                         if name == "tool_call":
@@ -572,10 +645,12 @@ class RuntimeTaskMixin:
                                 {"stage": "model" if done_status != "ok" else "gateway",
                                  "error": err_msg}))
                         _save_checkpoint("model_error", err_msg)
+                        await self._persist_ui_error(run_session_id, err_msg)
                         await self._push_checkpoints()
                         await self.send(status(task_id, run_id,
                                                self.seq.for_run(task_id, run_id),
                                                "failed", err_msg[:240]))
+                        await self._push_snapshot()
                     else:
                         await self.send(final(task_id, run_id, done_seq, text))
                         run_final_text = text
@@ -693,6 +768,24 @@ class RuntimeTaskMixin:
                         self.inflight.finish(run_id)
                     except Exception as exc:  # noqa: BLE001
                         _log(f"inflight finish failed: {exc}")
+                # 持久化本轮执行过程供重启后 ProcessPanel 回放（不进模型上下文）
+                trace_store = getattr(self, "run_trace_store", None)
+                if trace_store is not None and run_session_id:
+                    try:
+                        u_idx: int | None = None
+                        mem = getattr(getattr(getattr(self, "agent", None), "core", None), "memory", None)
+                        if mem is not None and hasattr(mem, "history_full"):
+                            full = mem.history_full()
+                            for i in range(len(full) - 1, -1, -1):
+                                if getattr(full[i], "role", "") == "user":
+                                    u_idx = i
+                                    break
+                        trace_store.append(
+                            session_id=run_session_id, run_id=run_id, status=run_status,
+                            duration_ms=max(0, int((time.monotonic() - run_started) * 1000)),
+                            events=run_events, user_input=user_input, user_index=u_idx)
+                    except Exception as exc:  # noqa: BLE001
+                        _log(f"run trace persist failed: {exc}")
             # 证据落盘（旁路，失败不影响任务结果；旧端 worker.py 语义）
             if collector is not None and self.evidence_store is not None:
                 try:

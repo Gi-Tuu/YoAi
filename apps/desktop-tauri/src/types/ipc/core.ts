@@ -84,11 +84,19 @@ export interface AttachmentInfo {
   truncated: boolean;
 }
 
+export interface HistoryRunTrace {
+  state?: string;               // done | failed | cancelled | timeout
+  duration_ms?: number;
+  events?: Array<{ seq: number; name: string; data: Record<string, unknown>; at?: number }>;
+}
+
 export interface HistoryEntry {
   role: string;
   text: string;
   at?: string;
   idx?: number;                 // 原始 Core 历史序号（撤回/编辑定位用）
+  is_error?: boolean;
+  run_trace?: HistoryRunTrace;
 }
 
 export interface JourneyEvent {
