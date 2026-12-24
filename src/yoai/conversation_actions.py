@@ -152,6 +152,7 @@ class ConversationMemory:
         # 一轮任务里 Core / 压缩检查 / 快照会多次读同一份历史；缓存原始列表，
         # 由本包装层的 append_history / clear 失效（所有写入都经过这里）。
         self._history_cache: list[Any] | None = None
+        self._fallback_skip_assistant = False   # 兜底识别 nudge user 后，紧邻的一条 assistant 也不落库
 
     def history_full(self) -> list[Any]:
         """未过滤的原始历史，供动作命令定位索引。"""
@@ -288,6 +289,42 @@ class ConversationMemory:
                 "summaries": len(self._compactions())}
 
     async def append_history(self, message: Any) -> None:
+        from yoai.history_persistence import (
+            clean_user_history_text, current_write_policy,
+            is_internal_nudge_text, with_updated_content,
+        )
+        role = str(getattr(message, "role", "") or "")
+        raw_text = getattr(message, "content", "")
+        text = raw_text if isinstance(raw_text, str) else str(raw_text or "")
+        policy = current_write_policy.get()
+
+        if role == "user":
+            if policy is not None and not policy.user_seen and policy.suppress_pair:
+                policy.user_seen = True
+                return
+            if self._fallback_skip_assistant:
+                # 上一次跳过的 nudge 没有配对 assistant 就迎来了新 user：取消悬挂标记，正常处理新消息
+                self._fallback_skip_assistant = False
+            if is_internal_nudge_text(text):
+                self._fallback_skip_assistant = True
+                return
+            new_text: str | None = None
+            if policy is not None and not policy.user_seen and policy.user_override is not None:
+                new_text = str(policy.user_override)
+            elif "【当前请求】" in text or text.startswith("【当前处于 Plan") or text.startswith("【当前处于 Goal"):
+                new_text = clean_user_history_text(text)
+            if policy is not None and not policy.user_seen:
+                policy.user_seen = True
+            if new_text is not None and new_text != text:
+                message = with_updated_content(message, new_text)
+        elif role == "assistant":
+            if policy is not None and policy.suppress_pair and policy.user_seen:
+                policy.user_seen = False  # 消费一次配对跳过，后续若再有流内消息不再无限吞
+                return
+            if self._fallback_skip_assistant:
+                self._fallback_skip_assistant = False
+                return
+
         await self._store.append_history(message)
         self._history_cache = None
 

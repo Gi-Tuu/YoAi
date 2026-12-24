@@ -256,9 +256,12 @@ class SchedulerHost:
 
     def agent_overrides(self) -> dict[str, Any]:
         """SessionManager 给专用会话建 agent 时合并的参数。"""
+        pol = self._policy_factory(allowed_set())
+        # 标记为严格白名单：发现目录（YoAiToolCatalog）与动态工具保留逻辑只放行 allowed 内工具
+        setattr(pol, "_yoai_strict_allowlist", True)
         overrides: dict[str, Any] = {
             "channel": self.channel,
-            "policy": self._policy_factory(allowed_set()),
+            "policy": pol,
         }
         store = self._get_file_store()
         if store is not None:

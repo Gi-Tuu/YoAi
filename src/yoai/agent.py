@@ -306,15 +306,15 @@ class YoAiAgent:
         max_iters: int | None, budget: Any, tool_timeout: float | None,
     ) -> None:
         """组装 Core 构造参数并创建 AgentCore 实例。"""
-        from yai_core.discovery import StaticCatalog
         # 审批通道与权限策略在构造时绑定（Core 的 loop 持有引用，事后换无效）。
-        # 同时留一份引用给子代理（subagent.py）：子代理继承同一策略与审批通道，
-        # 无权提权（只读档下同样只能调白名单内工具）。
+        # 同时留一份引用给子代理（subagent.py）：子代理继承同一策略与审批通道。
         self._channel = channel
         self._policy = policy
+        from yoai.tool_catalog import YoAiToolCatalog
+        self._tool_catalog = YoAiToolCatalog(self)
         core_kwargs: dict[str, Any] = {
             "outcome_verifier": verifier,
-            "discovery": StaticCatalog([]),   # 空目录：允许声明缺口，不动态加工具
+            "discovery": self._tool_catalog,   # 真实目录：request_capability 与路由缺口发现共用
             "model_timeout": resolved_timeout,
             "full_schema_budget": focus_budget,
             "context_compaction": compaction_value,
@@ -712,12 +712,13 @@ class YoAiAgent:
             )
             items = []
             for s in specs:
-                item = {"name": s.name, "description": (s.description or "").strip()}
+                first_line = " ".join((s.description or "").split()).split("\n")[0][:56]
+                item = {"name": s.name, "description": first_line}
                 if visible is not None:
                     item["loaded"] = s.name in visible
                     item["requires_load"] = s.name not in visible
                 items.append(item)
-            return json.dumps(items, ensure_ascii=False, indent=1)
+            return json.dumps(items, ensure_ascii=False, separators=(",", ":"))
 
         return build_spec(list_tools)
 
@@ -763,7 +764,25 @@ class YoAiAgent:
             target = self._all_tool_specs
         else:
             allowed = set(whitelist)
-            target = [s for s in self._all_tool_specs if s.name in allowed]
+            target = []
+            dynamic_names = set(getattr(self, "_dynamic_tools", set()) or ())
+            policy = getattr(self, "_policy", None)
+            strict_allowed = (
+                set(getattr(policy, "allowed") or set())
+                if getattr(policy, "_yoai_strict_allowlist", False) and hasattr(policy, "allowed")
+                else None
+            )
+            for s in self._all_tool_specs:
+                # 本轮通过 request_capability / load_tools 动态装载的工具在重建白名单时不被误清掉，
+                # 但仍不得突破无人值守严格白名单与 Skill 白名单。
+                in_dynamic = s.name in dynamic_names
+                if in_dynamic:
+                    if strict_allowed is not None and s.name not in strict_allowed:
+                        continue
+                    if skill is not None and s.name not in skill:
+                        continue
+                if s.name in allowed or in_dynamic:
+                    target.append(s)
         # 就地替换：先清后注册（ToolRegistry 无公开 clear，_tools 是其内部 dict）
         # 渐进披露模式下把 Core 自己注册的常驻 meta 工具（如 request_capability）
         # 一并保留；显式 tool_filter 白名单保持原有语义，不额外塞工具进去。
@@ -1149,8 +1168,16 @@ class YoAiAgent:
             _log.warning("task board context block failed: %s", exc, exc_info=True)
         if self._knowledge_context and getattr(self, "knowledge", None) is not None:
             try:
-                chars = int(os.environ.get("YOAI_KNOWLEDGE_CONTEXT_CHARS", "1400") or 1400)
-                block = self.knowledge.context_block(
+                # 空库短路：正式条目为空时直接零注入，不跑检索也不占上下文。
+                _empty_kb = False
+                _lister = getattr(self.knowledge, "list_entries", None)
+                if callable(_lister):
+                    try:
+                        _empty_kb = (len(_lister()) == 0)
+                    except Exception:  # noqa: BLE001
+                        _empty_kb = False
+                chars = int(os.environ.get("YOAI_KNOWLEDGE_CONTEXT_CHARS", "800") or 800)
+                block = "" if _empty_kb else self.knowledge.context_block(
                     getattr(self, "knowledge_scope", "global"), task, max_chars=max(200, chars))
                 if block:
                     prefix_blocks.append(block)

@@ -227,13 +227,13 @@ DISAMBIGUATION_HINTS: dict[str, str] = {
 
 
 def apply_disambiguation_hints(specs: list[Any]) -> list[Any]:
-    """给易混淆的内置工具描述追加一句区分提示（幂等，不改 Core 源码）。"""
+    """给易混淆的内置工具描述加上区分提示（幂等，放在首句，保证 Core 目录 summary 也能看到）。"""
     out: list[Any] = []
     for spec in specs:
         hint = DISAMBIGUATION_HINTS.get(str(getattr(spec, "name", "")))
         desc = str(getattr(spec, "description", "") or "")
         if hint and hint not in desc:
-            spec = replace(spec, description=(desc.rstrip() + "\n" + hint).strip())
+            spec = replace(spec, description=(hint.rstrip() + "\n" + desc.strip()).strip())
         out.append(spec)
     return out
 
@@ -252,7 +252,7 @@ PRELOAD_KEYWORDS: dict[str, tuple[str, ...]] = {
     "computer_inspect": ("显示器", "桌面", "前台窗口", "截屏", "屏幕信息"),
     "kb_query": ("知识库", "项目记忆", "部署约定"),
     "kb_write": ("记成一条项目知识", "写入知识库", "记下", "项目知识"),
-    "kb_delete": ("删除知识", "删掉知识", "删除一条知识"),
+    # kb_delete 属破坏性工具，不做关键词自动预装（仍在 list_tools/显式装载可见）
     "skill": ("技能列表", "已安装", "有哪些技能", "可用技能", "skill"),
     "skill_run": ("运行技能", "技能脚本"),
     "lsp": ("lsp", "语言服务器", "诊断错误", "类型错误", "hover", "跳转定义", "调用层级"),

@@ -298,7 +298,20 @@ class RuntimeTaskMixin:
                 kb_before: set[str] | None = None
                 core_error: dict[str, Any] = {}
 
-                async def _consume_impl(text_in: str) -> tuple[int, str, dict[str, Any], int]:
+                async def _iter_with_write_policy(text_in: str, write_policy: Any):
+                    """在同一 task 上下文里透传历史落库策略给 ConversationMemory.append_history。"""
+                    from yoai.history_persistence import current_write_policy
+                    tok = current_write_policy.set(write_policy)
+                    try:
+                        async for ev in agent.astream(text_in):
+                            yield ev
+                    finally:
+                        try:
+                            current_write_policy.reset(tok)
+                        except Exception:  # noqa: BLE001
+                            pass
+
+                async def _consume_impl(text_in: str, write_policy: Any = None) -> tuple[int, str, dict[str, Any], int]:
                     """跑一轮对话，返回 (工具收据数, 最终文本, DONE 事件数据, DONE 的 seq)。"""
                     from yoai.security import audit_security
                     receipts = 0
@@ -307,7 +320,7 @@ class RuntimeTaskMixin:
                     done_seq = self.seq.for_run(task_id, run_id)
                     nonlocal kb_before
                     core_error.clear()
-                    async for ev in agent.astream(text_in):
+                    async for ev in _iter_with_write_policy(text_in, write_policy):
                         name = getattr(ev.type, "value", str(ev.type))
                         data = dict(getattr(ev, "data", {}) or {})
                         seq = self.seq.for_run(task_id, run_id)
@@ -383,9 +396,15 @@ class RuntimeTaskMixin:
                 async def _consume(
                     text_in: str, purpose: str = "main_loop"
                 ) -> tuple[int, str, dict[str, Any], int]:
+                    from yoai.history_persistence import HistoryWritePolicy
+                    wp = (
+                        HistoryWritePolicy(user_override=user_input)
+                        if purpose == "main_loop"
+                        else HistoryWritePolicy(suppress_pair=True)
+                    )
                     _p_tok = current_purpose.set(purpose)
                     try:
-                        coro = _consume_impl(text_in)
+                        coro = _consume_impl(text_in, wp)
                         if deadline <= 0:
                             return await coro
                         remaining = deadline - time.monotonic()
@@ -416,104 +435,83 @@ class RuntimeTaskMixin:
                     )
 
                 turn_receipts = receipts
-                # 护栏（2026-12-09）：模型宣称"已完成"但本轮**没有任何工具收据** →
-                # 实际根本没做。真实案例：说"已把目标状态改成进行中"，状态其实没变，
-                # 下一轮它自查才发现。追问一次，让它真去调工具；做不到就如实说。
-                # Plan 模式本来就只读调研，不触发"没工具收据"追问。
-                # 模型网关已报错时不再叠追问，避免错误连发。
-                if (not _core_failed() and runtime_claim_guard_enabled()
-                        and self._current_agent_mode() != "plan"):
-                    from yoai.verification.unverified_claim import CLAIM_NUDGE, should_reask
-                    if should_reask(user_input, text, receipts):
-                        _log("claim guard: 宣称完成但无工具收据，追问一次")
-                        self.stream_text[run_id] = ""   # 第二轮的流式文本另记
-                        r2, t2, d2, s2 = await _consume(CLAIM_NUDGE, purpose="guard_claim")
-                        turn_receipts = r2
-                        if t2:
-                            text, done_data, done_seq = t2, (d2 or done_data), s2
-                            try:
-                                run_model_calls += max(
-                                    0, int((d2 or {}).get("model_calls", 0) or 0))
-                            except (TypeError, ValueError):
-                                pass
+                # 护栏合并收口（2026-12-24 阶段 1.1）：一条用户消息最多触发 1 次额外纠偏 run。
+                # 优先级：repair（验收硬失败）> self_check（高风险写后自检）> action / claim（0 收据只说不做）。
+                # 护栏 nudge 与其产出通过 HistoryWritePolicy(suppress_pair=True) 成对不写长期历史。
+                guard_kind = ""
+                guard_prompt: str | None = None
+                verification = (done_data or {}).get("verification")
+                mode_name = self._current_agent_mode()
 
-                # 空头行动承诺护栏（2026-12-24）：模型说“我重试一下/我去查一下/马上处理”
-                # 但本轮 0 工具执行。覆盖带上下文的长句承诺，不只匹配短句。
-                # 追问一次要求直接调工具或说明阻塞；仍只说不做时明示未执行，不拿承诺当结果。
-                if (not _core_failed() and turn_receipts == 0
-                        and runtime_action_guard_enabled()
-                        and self._current_agent_mode() != "plan"):
-                    from yoai.models.stall import (
-                        action_promise_prompt, honest_stall_text, is_stall_text,
-                    )
-                    if is_stall_text(text):
-                        _log("action guard: 回复含未执行的行动承诺，追问一次")
-                        self.stream_text[run_id] = ""
-                        ra, ta, da, sa = await _consume(action_promise_prompt(text), purpose="guard_action")
-                        turn_receipts = ra
-                        if ta:
-                            text, done_data, done_seq = ta, (da or done_data), sa
-                        try:
-                            run_model_calls += max(
-                                0, int((da or {}).get("model_calls", 0) or 0))
-                        except (TypeError, ValueError):
-                            pass
-                        if turn_receipts <= 0 and is_stall_text(text):
-                            text = honest_stall_text(text)
-
-                # 验收返工护栏（2026-12-21）：Core 在 DONE 上附 outcome_verifier 结论。
-                # verified_failure = 明确失败的工具收据/只读工具报错，不是模型自评。
-                # 不再直接把失败当最终答复：带上失败原因与收据，让模型核查并修复一次；
-                # 仍失败也照常收尾（只追问一次，不无限纠缠；Plan 模式只读调研不返工）。
-                did_repair = False
-                if (not _core_failed() and runtime_verify_repair_enabled()
-                        and self._current_agent_mode() != "plan"):
+                if (not guard_prompt and not _core_failed()
+                        and runtime_verify_repair_enabled() and mode_name != "plan"):
                     from yoai.verification.repair import repair_prompt, should_repair
-                    verification = (done_data or {}).get("verification")
                     if should_repair(verification):
-                        did_repair = True
-                        _log("verify repair: 验收 verified_failure，带失败原因返工一次")
-                        self.stream_text[run_id] = ""   # 第二轮的流式文本另记
-                        r3, t3, d3, s3 = await _consume(repair_prompt(verification), purpose="guard_repair")
-                        receipts += r3
-                        if t3:
-                            text, done_data, done_seq = t3, (d3 or done_data), s3
-                            try:
-                                run_model_calls += max(
-                                    0, int((d3 or {}).get("model_calls", 0) or 0))
-                            except (TypeError, ValueError):
-                                pass
+                        guard_kind = "repair"
+                        guard_prompt = repair_prompt(verification)
+                        _log("guard[repair]: 验收 verified_failure，合并护栏返工一次")
 
-                # 可验证自检（2026-12-21）：本轮做过高风险操作（写文件/shell/电脑操作/
-                # Blender/删记忆/MCP）时，收尾前强制模型先读真实状态或跑检查再汇报。
-                # 不是问「你觉得完成了吗」；自检轮没产生任何新工具收据会如实加注。
-                # 已经因 verified_failure 返工过、或 Plan 只读模式，不再叠加自检。
-                if (not did_repair and not _core_failed() and runtime_self_check_enabled()
-                        and self._current_agent_mode() != "plan"):
-                    from yoai.verification.self_check import (
-                        SELF_CHECK_CAVEAT, self_check_prompt, should_self_check)
+                if (not guard_prompt and not _core_failed()
+                        and runtime_self_check_enabled() and mode_name != "plan"):
+                    from yoai.verification.self_check import self_check_prompt, should_self_check
                     tools_used = list(self._run_tools.get(run_id) or [])
-                    verification = (done_data or {}).get("verification")
                     if should_self_check(
                         tools_used, text, verification,
-                        mode=self._current_agent_mode(), high_risk=_HIGH_RISK_TOOLS,
+                        mode=mode_name, high_risk=_HIGH_RISK_TOOLS,
                     ):
-                        _log("self-check: 高风险操作后触发收尾验证")
-                        self.stream_text[run_id] = ""   # 自检轮流式文本另记
-                        r4, t4, d4, s4 = await _consume(
-                            self_check_prompt(tools_used, high_risk=_HIGH_RISK_TOOLS),
-                            purpose="guard_selfcheck",
-                        )
-                        receipts += r4
-                        if t4:
-                            text, done_data, done_seq = t4, (d4 or done_data), s4
-                            try:
-                                run_model_calls += max(
-                                    0, int((d4 or {}).get("model_calls", 0) or 0))
-                            except (TypeError, ValueError):
-                                pass
-                            if r4 <= 0:
-                                text = (text.rstrip() + "\n\n" + SELF_CHECK_CAVEAT).strip()
+                        guard_kind = "self_check"
+                        guard_prompt = self_check_prompt(tools_used, high_risk=_HIGH_RISK_TOOLS)
+                        _log("guard[self_check]: 高风险操作后触发收尾验证")
+
+                if (not guard_prompt and not _core_failed()
+                        and turn_receipts == 0 and mode_name != "plan"):
+                    from yoai.models.stall import (
+                        action_promise_prompt, honest_stall_text,
+                        is_creative_user_request, is_stall_text,
+                    )
+                    action_hit = (
+                        runtime_action_guard_enabled()
+                        and is_stall_text(text)
+                        and not is_creative_user_request(user_input)
+                    )
+                    claim_hit = False
+                    if not action_hit and runtime_claim_guard_enabled():
+                        from yoai.verification.unverified_claim import should_reask
+                        claim_hit = should_reask(user_input, text, turn_receipts)
+                    if action_hit:
+                        guard_kind = "action"
+                        guard_prompt = action_promise_prompt(text)
+                        _log("guard[action]: 回复含未执行的行动承诺，追问一次")
+                    elif claim_hit:
+                        from yoai.verification.unverified_claim import CLAIM_NUDGE
+                        guard_kind = "claim"
+                        guard_prompt = CLAIM_NUDGE
+                        _log("guard[claim]: 宣称完成但无工具收据，追问一次")
+
+                if guard_prompt is not None and guard_kind:
+                    self.stream_text[run_id] = ""
+                    rg, tg, dg, sg = await _consume(guard_prompt, purpose=f"guard_{guard_kind}")
+                    try:
+                        run_model_calls += max(0, int((dg or {}).get("model_calls", 0) or 0))
+                    except (TypeError, ValueError):
+                        pass
+                    if guard_kind in ("self_check", "repair"):
+                        receipts += rg
+                        if tg:
+                            text, done_data, done_seq = tg, (dg or done_data), sg
+                        elif not (text or "").strip():
+                            text = tg or ""
+                        if guard_kind == "self_check" and rg <= 0:
+                            from yoai.verification.self_check import SELF_CHECK_CAVEAT
+                            text = (text.rstrip() + "\n\n" + SELF_CHECK_CAVEAT).strip()
+                    else:
+                        turn_receipts = rg
+                        if tg:
+                            text, done_data, done_seq = tg, (dg or done_data), sg
+                        if guard_kind == "action":
+                            from yoai.models.stall import honest_stall_text, is_stall_text
+                            if turn_receipts <= 0 and is_stall_text(text):
+                                text = honest_stall_text(text)
 
                 if done_data:
                     # thinking 与用时落盘（历史消息回放也能看到思考与用时）

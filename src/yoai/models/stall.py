@@ -44,6 +44,16 @@ _DONE_HINTS = (
     "已重试", "已经重试", "已查", "已经查", "已经检查", "已检查", "已完成", "已经执行",
 )
 
+# 创作/娱乐/陪伴类上下文：末尾若只是「我来讲/我唱/稍等」类过场话，不应误判为「必须调工具」。
+_GENERATIVE_CONTEXT_HINTS = (
+    "我唱", "唱给你", "给你唱", "讲故事", "讲个故事", "讲个笑话", "写首诗", "写一首歌",
+    "编个故事", "来段相声", "说段", "陪你聊", "安慰你", "角色扮演", "扮演一下", "给你讲",
+)
+_TOOL_ACTION_WORDS = re.compile(r"查|搜|检索|重试|重跑|运行|执行|调工具|调用工具|grep|shell")
+_CREATIVE_USER_RE = re.compile(
+    r"(唱|首歌|歌词|故事|笑话|写诗|写首|编个|相声|角色扮演|扮演|安慰|陪聊|夸我|哄我|画画|画一)"
+)
+
 
 def _is_commitment_sentence(sentence: str) -> bool:
     s = str(sentence or "").strip()
@@ -60,13 +70,27 @@ def is_stall_text(text: str) -> bool:
     if not value:
         return False
     if STALL_RE.match(value):
+        # 纯生成场景里单独的「稍等/让我看看」可能只是开场白，不进工具强纠偏
+        if any(h in value for h in _GENERATIVE_CONTEXT_HINTS) and not _TOOL_ACTION_WORDS.search(value):
+            return False
         return True
     # 按逗号/句号也切分：支持“刚才失败了，我马上再跑一次。”取最后短分句。
     clauses = [p.strip() for p in re.split(r"[，,。；;：:！？!?\n]+", value) if p.strip()]
     if not clauses:
         return False
     tail = clauses[-2:] if len(clauses[-1]) <= 3 and not _is_commitment_sentence(clauses[-1]) else clauses[-1:]
-    return any(_is_commitment_sentence(p) for p in tail)
+    hit = any(_is_commitment_sentence(p) for p in tail)
+    if hit and any(h in value for h in _GENERATIVE_CONTEXT_HINTS) and not _TOOL_ACTION_WORDS.search(tail[-1]):
+        return False
+    return hit
+
+
+def is_creative_user_request(user_text: str) -> bool:
+    """用户本轮明确要求唱歌/讲故事/写诗/扮演等纯生成内容时，不硬逼模型调工具。"""
+    s = str(user_text or "")
+    if not s or _TOOL_ACTION_WORDS.search(s):
+        return False
+    return bool(_CREATIVE_USER_RE.search(s))
 
 
 def action_promise_prompt(text: str) -> str:

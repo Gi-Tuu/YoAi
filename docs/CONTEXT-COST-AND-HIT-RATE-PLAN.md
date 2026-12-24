@@ -515,3 +515,21 @@
   - `fa85b1a42d87.db` 第 76 行：模型报告 `web_search` 不在列表、`request_capability` 返回未找到；第 80 行 assistant 为 `[模型网关错误]` JSON；全库 assistant 行共检出 9 条含 `[模型网关错误]`
 - 输入原文关联：`...\data\sessions\thinking\*.jsonl`（用户原文键名为 **`input`**，不是 `user_input`），按 `run_id` 与 `usage.jsonl` 关联可配 65/66 条
 - 离线分词与回放测量脚本参数：本机 Python314 自带 `tiktoken`，编码 `o200k_base`；`YoAiAgent` 离线构造须用 `yai_core.policy.AllowlistPolicy(mode="allow_all")`（或 smart 对应 policy，无 `auto_approve_tools` 参数）与隔离 `tempfile.TemporaryDirectory()` 数据目录。
+
+---
+
+## 阶段 0 / 阶段 1 实施与验收记录（2026-12-24）
+
+- **阶段 0（commit `be2c95c`）**：
+  - `src/yoai/models/call_ledger.py` 逐次出站账本（contextvar 隔离主循环/护栏/compaction/后台补标签/影子回放），`usage.jsonl` 写 `usage_source="call_ledger"`、`http_attempts`、`cached_tokens`/`reasoning_tokens` 与 `*_reported` 真实性标记；适配器修复非流式伪造 `cached_tokens: 0` 与流式丢 cache/reasoning 字段。
+  - `tools/context_replay_bench.py`（B1 离线回放）基线 `output/context_replay_baseline_stage0.json`；确认 Core 默认 `max_iters=6` 与 42 个工具 schema 约 5,220 tok、默认常驻 19 个工具约 2,301 tok 的现状。
+- **阶段 1（P0 快赢）**：
+  - **1.1 护栏合并**：`runtime_tasks.py` 四条独立护栏合并为单次选择执行（repair → self_check → action/claim），同一用户消息最多 1 次额外纠偏 run；`HistoryWritePolicy` 使主轮首个 user 只存干净原文（剥离知识/任务板/`【当前请求】`/Plan/Goal 包装），护栏 nudge 与配对 assistant 成对不写长期历史，另有字符串兜底。`stall.py` 增加创作/娱乐负样本排除与 `is_creative_user_request`；`session.py` 给普通聊天会话也注入真实 `change_context["session_id"]` 隔离任务板。
+  - **1.2 真实发现目录**：新增 `src/yoai/tool_catalog.py`（`YoAiToolCatalog`）替换 `StaticCatalog([])`，接通 `request_capability` 与 Core 路由缺口发现；遵守 `tool_filter` 白名单、`_yoai_strict_allowlist`（已在 scheduler/business host 标记）、`_skill_whitelist` 与子代理 `SUBAGENT_EXCLUDED_TOOLS` 边界；`kb_delete` 移出关键词自动预装且不经被动发现预装；`_apply_tool_filter` 重建保留合法 `_dynamic_tools`。
+  - **1.3 工具瘦身**：`list_tools` 改紧凑 JSON 且描述压成单行 ≤56 字；`DISAMBIGUATION_HINTS` 改为首行前置（`ToolRegistry.catalog()` 的 summary 也能看到区分句）；保留 `load_tools` 在 `CORE_ALWAYS` 以兼容既有契约。
+  - **1.4 存量清理与验证**：新增 `yoai/history_cleanup.py` 与 `tools/cleanup_history_context.py`（默认 dry-run 只读、写 `retract` 隐藏区间不改 SQLite 原表、`--restore` 备份还原、幂等）。
+    - 真实库全库原始共 9 条含 `[模型网关错误]` 的 assistant 行，其中 2 条此前已被既有隐藏区间覆盖；本次 dry-run 列出剩余 **7 条错误 assistant 行 + 1 条 nudge user 行**（含原计划核对到的 `1820e4c88670` nudge 行、`fa85b1a42d87` 错误行与 `957563a4afac` 的 `tool_use` 配对错误行）。
+    - 已对真实数据执行 `--apply`（写入前桌面端未运行；SQLite 原行数未变；`ConversationMemory.history_with_indices()` 复核无泄漏），备份目录：`%APPDATA%\com.yoai.desktop\data\backups\history_cleanup_20261224_205316`。
+  - **1.5 知识库**：确认显式「记住」窄触发自动入库（`auto=True`）原本已生效，补上密码/API Key/token 敏感信息过滤；`context_block` 加空库短路、默认注入上限 `1400 → 800` 字符。显式落库已由测试覆盖，`knowledge/graph.json` 待真实新会话产生事实后自然生成。
+- **测试结果**：新增 `tests/test_stage1_context_optimizations.py`（14 项）全过；全量 `tests/` **1082 passed / 9 skipped / 0 failed**；`apps/desktop-tauri/tests` 22 passed；`sync_runtime_copies.py` 已同步；改动已同步 4 处 `site-packages/yoai` 与安装版 runtime，并用 4 处打包自带 `python.exe` 完成 import 冒烟测试（需重启桌面端生效）。
+- **B1 对比诚实说明**：B1 直接驱动 `core.astream`，不走 `YoAiAgent.astream` 的知识块前缀与 runtime 护栏，所以 S1 首轮 prompt 仍约 2,945 tok（工具 schema 2,301 + system 643）——这正说明下一阶段（阶段 2：工具渐进披露精简核心集、system prompt 精简与历史滚动摘要）才是压降首轮固定开销的主战场。

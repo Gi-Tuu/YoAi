@@ -225,9 +225,24 @@ def _explicit_candidate(text: str, assistant_text: str, scope: str) -> dict[str,
             "reason": "用户要求记住上一轮内容，已生成待确认候选",
             "confidence": 0.62, "auto": False,
         }
+    if _looks_sensitive_secret(body):
+        return None  # 密码/密钥/令牌绝不写入自动知识候选
     kind = _infer_kind(body, explicit=True)
     return _candidate(body, scope=scope, kind=kind, source="auto-explicit",
                       reason="用户明确要求记住", confidence=0.95, auto=True, explicit=True)
+
+
+_SENSITIVE_SECRET_RE = re.compile(
+    r"(密码|口令|api[_\s-]?key|access[_\s-]?token|refresh[_\s-]?token|secret|私钥|密钥)"
+    r"\s*[:：是为=]?\s*[A-Za-z0-9_\-@#*]{4,}",
+    re.IGNORECASE,
+)
+_SK_TOKEN_RE = re.compile(r"\b(sk-[A-Za-z0-9]{14,}|ghp_[A-Za-z0-9]{14,}|xox[baprs]-[A-Za-z0-9-]{12,})\b")
+
+
+def _looks_sensitive_secret(text: str) -> bool:
+    s = str(text or "")
+    return bool(_SENSITIVE_SECRET_RE.search(s) or _SK_TOKEN_RE.search(s))
 
 
 def _segments(text: str) -> list[str]:

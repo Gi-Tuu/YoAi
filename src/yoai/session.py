@@ -230,6 +230,10 @@ class SessionManager:
                 override = self._agent_kwargs_for_session(session)
                 if override:
                     kwargs.update(override)
+            # 统一给每条会话注入真实 session_id（普通聊天也隔离任务工作台，避免共用 "default" 串台）
+            _cc = dict(kwargs.get("change_context") or {})
+            _cc["session_id"] = session.id
+            kwargs["change_context"] = _cc
             memory_dir = self.shared_context_dir
             if self._memory_dir_for_session is not None:
                 memory_dir = self._memory_dir_for_session(session) or memory_dir
