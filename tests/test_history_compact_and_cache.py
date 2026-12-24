@@ -179,3 +179,50 @@ def test_old_summary_keeps_facts_over_boilerplate() -> None:
     assert "周日下午 3 点" in s
     assert "PostgreSQL 16.4" in s
     assert len(s) <= 240
+
+
+def test_clean_outbound_tools_strips_empty_defaults_only() -> None:
+    """出站 tools 只去非必填的空 default，保留数值默认值且不修改原 schema。"""
+    from copy import deepcopy
+
+    from yoai.models.gateway_provider import clean_outbound_tools
+
+    tools = [{
+        "type": "function",
+        "function": {
+            "name": "demo",
+            "description": "demo",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "q": {"type": "string"},
+                    "tag": {"type": "string", "default": ""},
+                    "topics": {"type": ["array", "null"], "default": None},
+                    "limit": {"type": "integer", "default": 10},
+                    "mode": {"type": "string", "default": "facts"},
+                },
+                "required": ["q"],
+            },
+        },
+    }]
+    orig = deepcopy(tools)
+    cleaned = clean_outbound_tools(tools)
+    props = cleaned[0]["function"]["parameters"]["properties"]
+    assert "default" not in props["tag"]
+    assert "default" not in props["topics"]
+    assert props["limit"]["default"] == 10
+    assert props["mode"]["default"] == "facts"
+    assert tools == orig  # 原对象未被修改
+
+
+def test_summary_number_fallback_preserves_unpicked_numbers() -> None:
+    """摘要超出单句预算时，遗漏的端口号/版本号等数值仍兜底保留且总长度受控。"""
+    text = (
+        "方案总体结论：采用分阶段灰度发布，先内部验证再全量放开，整体推进保持稳健节奏。\n"
+        "第一条说明：各小组按既定时间表完成联调，遇到问题先在群里同步沟通，不要阻塞他人进度。\n"
+        "第二条说明：文档统一归档到共享目录并指定负责人跟进，每周五同步一次进度与风险清单。\n"
+        "服务监听端口定为 54321，接口版本锁定 v2.7.3，单实例内存上限 8192MB。"
+    )
+    s = _summarize_old_assistant(text, 120)
+    assert len(s) <= 120
+    assert "54321" in s and "2.7.3" in s

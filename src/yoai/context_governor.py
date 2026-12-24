@@ -61,6 +61,11 @@ _SUMMARY_FILLER_HINTS = (
     "只关注表面", "后续可以根据", "如果有其他问题", "希望对你有帮助",
 )
 _SUMMARY_VERSION_RE = re.compile(r"\d+\.\d+(?:\.\d+)?")
+_SUMMARY_NUM_TOKEN_RE = re.compile(
+    r"(?<![第\d.])\d{1,2}:\d{2}(?::\d{2})?"
+    r"|(?<![第\d.])\d+\.\d+(?:\.\d+)?"
+    r"|(?<![第\d.])\d[\d,]{1,}(?:%|元|个|台|人|次|天|小时|分钟|GB|MB|KB)?"
+)
 _SUMMARY_IDENT_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_.-]{3,}\b")
 _SUMMARY_PATH_RE = re.compile(
     r"(https?://|[A-Za-z]:\\|[\w.-]+\.(?:py|ts|tsx|js|mjs|json|md|exe|db|toml|yaml|yml|txt)\b)"
@@ -150,26 +155,56 @@ def _summarize_old_assistant(text: str, max_chars: int = 240) -> str:
         scored.append((-score, idx, len(s)))
 
     scored.sort()
-    chosen_idx: list[int] = []
-    used = 0
-    sep_cost = 1
-    for _neg, idx, ln in scored:
-        cost = ln + (sep_cost if chosen_idx else 0)
-        if used + cost > avail_full:
-            if not chosen_idx:
-                # 第一句太长放不下：取首段硬截保底
-                return sents[0][: max(20, avail_full)] + _SUMMARY_TAG
-            continue
-        chosen_idx.append(idx)
-        used += cost
 
-    if not chosen_idx:
-        return sents[0][: max(20, avail_full)] + _SUMMARY_TAG
-    chosen_idx.sort()
-    body = "；".join(sents[i] for i in chosen_idx)
-    if len(body) > avail_full:
-        body = body[:avail_full]
-    return body + _SUMMARY_TAG
+    def _pick(avail: int) -> str:
+        avail = max(20, int(avail))
+        chosen: list[int] = []
+        used = 0
+        for _neg, idx, ln in scored:
+            cost = ln + (1 if chosen else 0)
+            if used + cost > avail:
+                if not chosen:
+                    return sents[0][: max(20, avail)]
+                continue
+            chosen.append(idx)
+            used += cost
+        if not chosen:
+            return sents[0][: max(20, avail)]
+        chosen.sort()
+        return "；".join(sents[i] for i in chosen)
+
+    def _missing_nums(body: str) -> list[str]:
+        # 只提取版本/小数、时间、>=2 位数字（排除“第 3”这类序号），未出现在已选摘要中的才兜底
+        nums: list[str] = []
+        body_norm = body.replace(",", "")
+        for m in _SUMMARY_NUM_TOKEN_RE.finditer(text):
+            tok = m.group(0).rstrip(".,，。")
+            norm = tok.replace(",", "")
+            if len(norm) < 2 or norm in body_norm or tok in nums:
+                continue
+            nums.append(tok)
+            if len(",".join(nums)) >= 40:
+                break
+        return nums
+
+    body = _pick(avail_full)
+    missing = _missing_nums(body)
+    if missing:
+        tail = "；其他数值:" + ",".join(missing)
+        if len(body) + len(tail) > avail_full:
+            body = _pick(max(40, avail_full - len(tail)))
+            missing = _missing_nums(body)
+            tail = ("；其他数值:" + ",".join(missing)) if missing else ""
+        # 严格保证加 tag 后不超 limit
+        room = avail_full - len(body)
+        if tail and room >= 8:
+            tail = tail[:room]
+        else:
+            tail = ""
+    else:
+        tail = ""
+    final_body = body[:avail_full] + tail
+    return final_body + _SUMMARY_TAG
 
 
 def estimate_tokens(text: str) -> int:

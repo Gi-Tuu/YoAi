@@ -13,14 +13,16 @@ from yoai.tools_shell import shell_tool_specs
 
 
 def test_os_env_card_windows_vs_posix() -> None:
+    # 状态卡保持精简（<=130 字符），只放 OS 与语言习惯信号；详细规则契约由 shell_run description 保证
     win = os_env_card("nt", "win32")
-    assert "Windows" in win and "shell=False" in win
-    assert "file_list" in win and "cmd /c dir" in win and "PowerShell" in win
+    assert len(win) <= 130
+    assert "Windows" in win and "非 Linux" in win and "PowerShell" in win
+    assert "file_list" in win and "shell_run" in win
 
     mac = os_env_card("posix", "darwin")
-    assert "macOS" in mac and "sh -c" in mac and "file_list" in mac
+    assert len(mac) <= 130 and "macOS" in mac and "file_list" in mac
     lin = os_env_card("posix", "linux")
-    assert "Linux" in lin and "shell=False" in lin
+    assert len(lin) <= 130 and "Linux" in lin and "POSIX" in lin
 
 
 import pytest
@@ -51,6 +53,8 @@ def test_shell_run_schema_exposes_os_rules_and_param_examples(tmp_path, monkeypa
     spec = shell_tool_specs(tmp_path)[0]
     assert "Windows" in spec.description
     assert "file_list" in spec.description
+    # os_env 状态卡不再重复承载详细规则后，详细禁令必须完整留在 shell_run 顶层描述中
+    assert "ls" in spec.description and "管道" in spec.description
     cmd_schema = spec.llm_schema()["function"]["parameters"]["properties"]["command"]
     desc = cmd_schema.get("description") or ""
     assert "cmd /c dir" in desc and "Get-ChildItem" in desc

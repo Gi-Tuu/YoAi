@@ -743,8 +743,7 @@ class YoAiAgent:
         from yai_core import build_spec
 
         def list_tools() -> str:
-            """列出当前会话可用的全部工具（名称+一句话描述）；渐进披露时标注是否已装载。
-            不确定自己能做什么、或找不到想要的工具时先调用它，不要靠猜。"""
+            """列出当前会话可用工具（名称+简介，标注是否已装载）；不确定能用什么时先查，不要猜。"""
             from yoai.tool_resilience import tool_disclosure_enabled
             from yoai.tool_router import tool_route_v2_enabled
             disclosure = (

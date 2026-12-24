@@ -69,10 +69,9 @@ class PersonalCapabilities:
     def memory_query(self, mode: str = "facts", key: str = "", tag: str = "",
                      topic: str = "", start: str = "", end: str = "",
                      limit: int = 10) -> Any:
-        """查询长期记忆（只读统一入口）。mode 取：
-        facts=全部个人事实；fact=按 key 取一条事实；fact_tag=按 tag 聚合相关事件；
-        events=按 start/end（ISO 8601）列事件；recent=最近 limit 条事件（默认 10，最多 50）；
-        related=按 topic 找相关事件；summary=汇总 topic 的事件数量；topics=列出全部主题。"""
+        """只读查询长期记忆（个人事实/事件）。mode：facts=全部事实；fact=按key取；fact_tag=按tag聚合；
+        events=按start/end(ISO)列事件；recent=最近limit条(默认10,上限50)；related=按topic找相关；
+        summary=topic事件计数；topics=全部主题。"""
         m = str(mode or "facts").strip().lower()
         if m in ("facts", "list_facts"):
             return self.list_facts()
@@ -179,8 +178,7 @@ class PersonalCapabilities:
         self, what: str, event_time: str = "", tag: str = "",
         topics: list[str] | None = None, speaker: str = "user",
     ) -> str:
-        """记住一件带发生时间的事。event_time 用 ISO 8601；topics 填细粒度主题便于跨会话聚合；
-        speaker 填 user 或 assistant（助手给出的资源/结论也要记）。"""
+        """记住一件发生的事。event_time 用 ISO 8601；topics 填细粒度主题；speaker 填 user 或 assistant。"""
         if self._tmem is None:
             return "时间记忆未启用"
         return self._tmem.remember_event(

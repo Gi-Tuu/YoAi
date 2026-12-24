@@ -33,6 +33,54 @@ from yoai.models.call_ledger import (
 from yoai.models.stall import STALL_NUDGE, is_stall_text
 
 
+def clean_outbound_tools(tools: Any) -> Any:
+    """出站 tool schema 清洗：去掉非必填参数里无信息量的空默认值（``""`` / ``None``）。
+
+    纯函数、不修改 registry 原对象；执行侧函数签名默认值不变，数值/布尔/非空字符串
+    默认值保留以便模型判断参数含义。输出确定性，不影响前缀缓存稳定。
+    """
+    if not isinstance(tools, list) or not tools:
+        return tools
+    out: list[Any] = []
+    changed_any = False
+    for t in tools:
+        if not isinstance(t, dict):
+            out.append(t)
+            continue
+        fn = t.get("function")
+        params = fn.get("parameters") if isinstance(fn, dict) else None
+        props = params.get("properties") if isinstance(params, dict) else None
+        if not isinstance(props, dict) or not props:
+            out.append(t)
+            continue
+        req = set(params.get("required") or [])
+        new_props: dict[str, Any] = {}
+        touched = False
+        for pname, spec in props.items():
+            if (
+                isinstance(spec, dict)
+                and pname not in req
+                and "default" in spec
+                and (spec["default"] is None or spec["default"] == "")
+            ):
+                new_props[pname] = {k: v for k, v in spec.items() if k != "default"}
+                touched = True
+            else:
+                new_props[pname] = spec
+        if touched:
+            changed_any = True
+            out.append({
+                **t,
+                "function": {
+                    **fn,
+                    "parameters": {**params, "properties": new_props},
+                },
+            })
+        else:
+            out.append(t)
+    return out if changed_any else tools
+
+
 class GatewayModelProvider:
     """把 PeerAdapter 包装成 Core ModelProvider（工具模式优先，纯文本降级）。"""
 
@@ -103,6 +151,7 @@ class GatewayModelProvider:
         self._attempt_error = None
         self.last_call_meta = {}
         self.last_governance = {}
+        tools = clean_outbound_tools(tools)
         messages = self._govern_outbound(messages, tools=tools)
         started = time.monotonic()
         tools_chars = 0
