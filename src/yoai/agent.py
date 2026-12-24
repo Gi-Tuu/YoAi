@@ -400,6 +400,12 @@ class YoAiAgent:
             install_focus_guard(self.core)
         except Exception as exc:  # noqa: BLE001 - 护栏失败不影响主体
             _log.debug("focus guard install failed: %s", exc)
+        # OS 与命令语言前置环境卡：固定瞬态块注入尾部，不进持久化历史、不破坏前缀缓存
+        try:
+            from yoai.os_env_prompt import install_os_env_provider
+            install_os_env_provider(self)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _init_managers(
         self, data_dir: Path, mcp_manager: Any, skill_store: Any, extra_tool_specs: Any,

@@ -37,7 +37,9 @@ LIGHT_CORE: tuple[str, ...] = (
     "now", "find_tools", "list_tools", "load_tools", "request_capability",
 )
 
-# 非闲聊任务常驻的内部协同小工具（Core/YoAi 钩子与系统提示词会直接引用，隐藏会导致模型调不到）
+# 非闲聊任务常驻的内部协同小工具（Core/YoAi 钩子与系统提示词会直接引用，隐藏会导致模型调不到）。
+# 注意：remember_fact / remember_event 必须保持可见，记忆写入门禁才能在模型误调时返回规范的
+# 「未写入长期记忆」拒绝收据，而不是报“工具不存在”导致整轮验收状态异常。
 TASK_COORD_TOOLS: tuple[str, ...] = (
     "memory_query", "remember_fact", "remember_event",
 )
@@ -361,6 +363,14 @@ _NEG_WRITE_TOOLS = frozenset({"file_patch", "patch_text", "file_create", "proj_p
 _NEG_TEST_TOOLS = frozenset({"run_tests"})
 
 
+# 弱匹配兜底通用停用词：这些词出现在大量工具描述里，不能作为领域相关性的判据。
+_WEAK_MATCH_STOP_TOKENS = frozenset({
+    "文件", "文件夹", "目录", "路径", "命令", "终端", "执行", "运行", "查看", "看看", "列出",
+    "内容", "工具", "系统", "当前", "相关", "数据", "修改", "删除", "创建",
+    "操作", "处理", "使用", "返回", "支持", "如果", "需要",
+})
+
+
 def score_task_tools(task: str, agent: Any = None) -> tuple[dict[str, float], dict[str, Any]]:
     """对候选工具打分；返回 (分数表, 诊断信息)。仅打分本地已编译工具池里的真实工具名。"""
     text = _clean_task_text(task)
@@ -430,10 +440,15 @@ def score_task_tools(task: str, agent: Any = None) -> tuple[dict[str, float], di
         if len(name) >= 4 and name.lower() in low_text and name not in NEVER_PRELOAD:
             scores[name] = max(scores.get(name, 0.0), 8.0)
 
-    # 未命中专门规则的宿主/插件工具：描述子串弱匹配兜底（不在闲聊与否定拒绝目标上触发）
+    # 未命中专门规则的宿主/插件工具：描述子串弱匹配兜底（不在闲聊与否定拒绝目标上触发）。
+    # 排除“文件/命令/查看”等跨工具通用高频词后再统计 >=3 个有效重叠词：
+    # 既保住靠领域词（如“正文/抓取”）的变体说法召回，又避免仅凭“文件+命令+查看”卡线挤进预载。
     if specs and not is_light_smalltalk(text) and len(text) >= 6:
         from yoai.tool_resilience import _tokenize
-        q_tokens = set(t for t in _tokenize(text) if len(t) >= 2)
+        q_tokens = {
+            t for t in _tokenize(text)
+            if len(t) >= 2 and t.lower() not in _WEAK_MATCH_STOP_TOKENS
+        }
         for s in specs:
             name = str(getattr(s, "name", "") or "")
             if not name or name in scores or name in NEVER_PRELOAD:

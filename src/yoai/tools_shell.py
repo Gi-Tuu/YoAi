@@ -101,6 +101,7 @@ def shell_tool_specs(root: str | Path) -> list[Any]:
         """
         import json
 
+
         timeout = max(1, min(60, int(timeout)))
         max_chars = max(500, min(30000, int(max_chars)))
         try:
@@ -145,7 +146,39 @@ def shell_tool_specs(root: str | Path) -> list[Any]:
                 payload["hint"] = hint
         return json.dumps(payload, ensure_ascii=False)
 
-    return [build_spec(shell_run)]
+    spec = build_spec(shell_run)
+    short_desc, cmd_desc = _model_visible_shell_texts()
+    from dataclasses import replace as _dc_replace
+    schema = dict(spec.input_schema)
+    props = {k: dict(v) for k, v in (schema.get("properties") or {}).items()}
+    if "command" in props:
+        props["command"]["description"] = cmd_desc
+    schema["properties"] = props
+    spec = _dc_replace(spec, description=short_desc, input_schema=schema)
+    return [spec]
+
+
+def _model_visible_shell_texts(is_nt: bool | None = None) -> tuple[str, str]:
+    """返回模型真正可见的顶层 description 与 command 参数 description。
+
+    注意 `build_spec` 只取 docstring 第一段且默认不写参数 description，因此把 OS
+    命令语言规则与示例直接放进这两个字段，保证模型生成命令前就能看到。
+    """
+    nt = (os.name == "nt") if is_nt is None else bool(is_nt)
+    if nt:
+        return (
+            "在沙箱目录执行外部程序命令（Windows 非 shell 直跑：不能用 ls/dir/pwd 别名，"
+            "不支持裸管道|/重定向>/&&）。列目录/读文件优先用免审批 file_list/file_read。",
+            "可执行文件+参数。Windows 示例：'cmd /c dir'、"
+            "'powershell -NoProfile -Command \"Get-ChildItem -Force\"'、'python script.py'。"
+            "勿写裸 'ls -la' 或裸 && / |；列目录/读文件优先改用 file_list/file_read。",
+        )
+    return (
+        "在沙箱目录执行外部程序命令（非 shell 直跑 argv，不支持裸管道|/重定向>/&&）。"
+        "列目录/读文件优先用免审批 file_list/file_read；需 shell 语法用 'sh -c ...'。",
+        "可执行文件+参数。示例：'python3 script.py' 或 'sh -c \"ls -la\"'（注意引号配对）。"
+        "列目录/读文件优先改用 file_list/file_read。",
+    )
 
 
 def open_url(url: str) -> str:

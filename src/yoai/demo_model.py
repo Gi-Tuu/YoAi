@@ -40,11 +40,23 @@ class DemoModel:
             if msg.get("role") == "user":
                 content = msg.get("content", "")
                 user_text = content if isinstance(content, str) else self._flatten(content)
+                # Core 开启 transient_at_tail 时会把 <runtime_state> 瞬态状态快照拼在消息末尾，
+                # 关键词意图识别只应看真实用户输入，避免跨行/状态文本干扰正则。
+                user_text = re.sub(
+                    r"\s*<runtime_state>.*</runtime_state>\s*$", "", user_text, flags=re.DOTALL
+                ).strip()
                 break
 
         # 已有工具结果 → 进入收尾：基于工具返回值给最终答复。
-        if messages and messages[-1].get("role") == "tool":
-            tool_content = str(messages[-1].get("content", ""))
+        # 注意 Core 开启 transient_at_tail 时会把瞬态 runtime_state system 块放在末尾，
+        # 因此从尾部往前找第一条非 system 消息判断，避免被瞬态提示挡住而重复调工具。
+        last_dialog: dict[str, Any] = {}
+        for msg in reversed(messages):
+            if msg.get("role") != "system":
+                last_dialog = msg
+                break
+        if last_dialog.get("role") == "tool":
+            tool_content = str(last_dialog.get("content", ""))
             return ModelResponse(content=self._summarize(tool_content))
 
         # 否则按意图发起一次工具调用。
