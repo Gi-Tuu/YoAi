@@ -42,7 +42,6 @@ export interface ComposerPanelProps {
   onDragLeave: React.DragEventHandler<HTMLDivElement>;
   onDrop: React.DragEventHandler<HTMLDivElement>;
   onPickAttachment: () => void;
-  onShareConversation: () => void;
   onOpenCommandPalette: () => void;
   onComposerChange: (text: string, activeAttachmentIds: string[]) => void;
   onFiles: (files: File[]) => void;
@@ -56,7 +55,7 @@ export function ComposerPanel({
   queueBurst, percent, contextLabel, contextBarRef, modelMenuOpen, setModelMenuOpen, modelOptions, snap,
   agentMode, agentModes, permission, composerRef, attachments, commandMatches, commandTabPulling, commandPulse,
   setQueueSlot, showJumpBottom, setErr, onDragOver, onDragLeave, onDrop, onPickAttachment,
-  onShareConversation, onOpenCommandPalette, onComposerChange, onFiles, onSend, onCancel, onScrollToBottom,
+  onOpenCommandPalette, onComposerChange, onFiles, onSend, onCancel, onScrollToBottom,
 }: ComposerPanelProps) {
   const currentModeInfo = agentModes.find((m) => m.id === agentMode) ?? agentModes[0];
   return (
@@ -69,8 +68,6 @@ export function ComposerPanel({
         <div className="composer-tabs" role="group" aria-label="输入区工具">
           <button type="button" className="composer-tab" title="添加附件"
                   onClick={() => void onPickAttachment()} aria-label="＋ 附件"><Glyph name="attachment"/><span>＋ 附件</span></button>
-          <button type="button" className="composer-tab" title="导出当前会话"
-                  onClick={onShareConversation} aria-label="分享会话"><Glyph name="share"/><span>分享会话</span></button>
           <button type="button" className={`composer-tab${commandTabPulling ? " is-pulling" : ""}`}
                   title="斜杠指令（也可直接在输入框打 /）"
                   aria-expanded={commandMatches.length > 0} onClick={onOpenCommandPalette} aria-label="指令 /"><Glyph name="command"/><span>指令 /</span></button>

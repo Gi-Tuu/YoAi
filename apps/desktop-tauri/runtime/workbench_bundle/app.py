@@ -5,7 +5,7 @@
   · 本地 HTTP 服务（127.0.0.1 随机端口）提供 UI 与数据接口；
   · pywebview 窗口加载这个服务 → 单窗口；
   · 流量监控：直接复用 tools/traffic-monitor/traffic_monitor.py 里的取数逻辑（不改它）；
-  · 便利贴：iframe 嵌入它自己的服务（127.0.0.1:8787），由工作台按需拉起。
+  · 便利贴：iframe 嵌入它自己的服务（独立本机端口），由工作台按需拉起。
 """
 import ctypes
 import ctypes.wintypes
@@ -19,7 +19,6 @@ import subprocess
 import sys
 import threading
 import time
-import webbrowser
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,6 +27,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import webview
+from notes_host import NotesHost
 
 FROZEN = getattr(sys, "frozen", False)
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -41,14 +41,9 @@ TRAFFIC_MODULE = RES_DIR / "tools" / "traffic-monitor" / "traffic_monitor.py"
 if not TRAFFIC_MODULE.exists():
     TRAFFIC_MODULE = APP_DIR / "tools" / "traffic-monitor" / "traffic_monitor.py"
 
-QUOTA_DIR = RES_DIR / "tools" / "wb-quota" / "dist" / "cli"
-if not QUOTA_DIR.exists():
-    QUOTA_DIR = APP_DIR / "tools" / "wb-quota" / "dist" / "cli"
-
 WECHAT_DIR = Path(os.environ.get("WECHAT_NOTICE_DIR") or r"D:\Codex-Projects\wechat-notice")
-WECHAT_PY = WECHAT_DIR / ".venv" / "Scripts" / "pythonw.exe"
-WECHAT_PORT = 8787
-WECHAT_URL = "http://127.0.0.1:%d/" % WECHAT_PORT
+NOTES = NotesHost(WECHAT_DIR)
+
 
 YAI_DIR = Path(os.environ.get("YAI_ROOT", r"E:\Competition\YAI Agent Core"))
 YAI_PY = YAI_DIR / ".venv" / "Scripts" / "python.exe"
@@ -64,88 +59,6 @@ HTTP_PORT = 0
 #: 工作台把当前地址写在这里，助手每次调用都读它——端口每轮都变，不能只靠启动时的环境变量。
 WB_URL_FILE = DATA_DIR / "wb-url.txt"
 UI_STATE = DATA_DIR / "ui-state.json"
-
-
-#: 额度页「打开用量页」：只允许这几个固定地址，前端只传名字。
-OPEN_LINKS = {
-    "qoder": "https://qoder.com/account/usage?client=qoder&sourceType=IDE",
-    "trae": "https://www.trae.cn/dashboard",
-}
-
-#: Qoder 的额度只能在它自己的网页里读：主页面的 WebView2 里藏一个 qoder.com 窗口，
-#: 登录态留在浏览器内核里，工作台只读它返回的 JSON——不导出、不落盘任何 cookie。
-QODER_URL = "https://qoder.com/account/usage"
-QODER_API = "/api/v2/me/usages/big_model_credits"
-QODER_WIN = None
-
-
-def _qoder_js(win, js: str, tries: int = 40):
-    """隐藏窗口没就绪前 evaluate_js 会抛，等它起来再算。"""
-    last = None
-    for _ in range(tries):
-        try:
-            return win.evaluate_js(js)
-        except Exception as exc:  # noqa: BLE001
-            last = exc
-            time.sleep(0.25)
-    raise RuntimeError(str(last)[:120])
-
-
-def qoder_payload() -> dict:
-    """在隐藏的 qoder 窗口里跑一次 fetch，把资源包额度换算成跟 WorkBuddy 一样的形状。"""
-    win = QODER_WIN
-    if win is None:
-        return {"error": "Qoder 窗口没起来"}
-    try:
-        try:
-            url = win.get_current_url() or ""
-        except Exception:  # noqa: BLE001
-            url = ""
-        if "qoder.com" not in url:
-            win.load_url(QODER_URL)
-            for _ in range(60):
-                time.sleep(0.25)
-                try:
-                    if "qoder.com" in (win.get_current_url() or ""):
-                        break
-                except Exception:  # noqa: BLE001
-                    pass
-        _qoder_js(win,
-                  "window.__qz=null;fetch(%r,{credentials:'include'})"
-                  ".then(function(r){return r.text()}).then(function(t){window.__qz=t})"
-                  ".catch(function(e){window.__qz='ERR '+e});" % QODER_API)
-        raw = None
-        for _ in range(60):
-            time.sleep(0.25)
-            raw = _qoder_js(win, "window.__qz")
-            if raw:
-                break
-        if not raw:
-            return {"error": "Qoder 15 秒内没有回话"}
-    except Exception as exc:  # noqa: BLE001
-        return {"error": "读 Qoder 失败：%s" % str(exc)[:160]}
-
-    try:
-        d = json.loads(raw)
-    except ValueError:
-        return {"error": "Qoder 返回的不是 JSON"}
-    if d.get("errorCode") == "Unauthorized":
-        return {"need_login": True, "error": "没登录"}
-
-    pkg = d.get("resource_package_quota") or {}
-    q = pkg.get("quota_summary") or {}
-    rows = []
-    for x in (pkg.get("quota_detail") or []):
-        ms = x.get("expires_at") or 0
-        expire = time.strftime("%Y-%m-%d %H:%M", time.localtime(ms / 1000)) if ms else ""
-        rows.append({
-            "total": x.get("limit_value"), "used": x.get("used_value"),
-            "remain": x.get("remaining_value"), "expire": expire,
-            "status": 0 if str(x.get("status")) == "ACTIVE" else 3,
-        })
-    return {"total": q.get("limit_value"), "used": q.get("used_value"),
-            "remain": q.get("remaining_value"), "pct": q.get("usage_percentage"),
-            "packages": rows}
 
 
 #: Claude Code 的宿主：走 DeepSeek 的 Anthropic 兼容端点，headless + stream-json。
@@ -1409,25 +1322,6 @@ def port_open(port: int, host: str = "127.0.0.1") -> bool:
         return s.connect_ex((host, port)) == 0
 
 
-def ensure_wechat():
-    if port_open(WECHAT_PORT):
-        return True
-    if not WECHAT_PY.exists():
-        return False
-    flags = 0x08000000 if os.name == "nt" else 0
-    try:
-        subprocess.Popen([str(WECHAT_PY), "-m", "wn", "serve", "--lan"], cwd=str(WECHAT_DIR),
-                         creationflags=flags,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError:
-        return False
-    for _ in range(24):
-        if port_open(WECHAT_PORT):
-            return True
-        time.sleep(0.5)
-    return False
-
-
 YAI_START_LOCK = threading.Lock()
 
 # ---------- YAI 的 LLM 配置（在工作台里改，不再手写 .env） ----------
@@ -1897,57 +1791,11 @@ def avatar_bytes(url: str):
     return ctype, data
 
 
-_QUOTA_CACHE = {"at": 0.0, "data": None}
-QUOTA_CACHE_SECONDS = 60
-_QODER_CACHE = {"at": 0.0, "data": None}
-QODER_CACHE_SECONDS = 45
-
-
-def qoder_cached(force: bool = False) -> dict:
-    now = time.time()
-    if not force and _QODER_CACHE["data"] and now - _QODER_CACHE["at"] < QODER_CACHE_SECONDS:
-        return dict(_QODER_CACHE["data"])
-    d = qoder_payload()
-    _QODER_CACHE["data"] = d
-    _QODER_CACHE["at"] = time.time()
-    return dict(d)
-
-
-def quota_payload(force: bool = False, with_qoder: bool = False) -> dict:
-    """跑 wb-quota 的 CLI 拿两家额度（WorkBuddy 走本地管道、MiniMax 走自己的 key）。"""
-    now = time.time()
-    if not force and _QUOTA_CACHE["data"] and now - _QUOTA_CACHE["at"] < QUOTA_CACHE_SECONDS:
-        d = dict(_QUOTA_CACHE["data"]); d["cached"] = True
-        if with_qoder:
-            d["qoder"] = qoder_cached(force)
-        return d
-    dll = QUOTA_DIR / "WbQuota.Cli.dll"
-    if not dll.exists():
-        return {"error": "找不到额度 CLI：%s" % dll}
-    host = shutil.which("dotnet") or r"D:\soft\dotnet\dotnet.exe"
-    try:
-        r = subprocess.run([host, str(dll), "--json"], capture_output=True, timeout=30,
-                           creationflags=0x08000000 if os.name == "nt" else 0)
-        out = (r.stdout or b"").decode("utf-8", "replace").strip()
-        if not out:
-            err = (r.stderr or b"").decode("utf-8", "replace").strip()
-            return {"error": err[:200] or "额度 CLI 没有输出"}
-        d = json.loads(out)
-    except Exception as exc:  # noqa: BLE001
-        return {"error": str(exc)[:200]}
-    _QUOTA_CACHE["data"] = d; _QUOTA_CACHE["at"] = time.time()
-    d = dict(d); d["cached"] = False
-    if with_qoder:
-        d["qoder"] = qoder_cached(force)
-    return d
-
-
 def notes_stats() -> dict:
-    if not port_open(WECHAT_PORT):
+    if not NOTES.endpoint()["running"]:
         return {"running": False}
     try:
-        with urlopen("http://127.0.0.1:%d/api/stats" % WECHAT_PORT, timeout=4) as r:
-            d = json.loads(r.read().decode("utf-8"))
+        d = NOTES.read("/api/stats")
         return {"running": True, "total": d.get("total"), "todo": d.get("todo"),
                 "incomplete": d.get("incomplete"), "done": d.get("done"),
                 "expired": d.get("expired")}
@@ -2497,27 +2345,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(cc_run(task, cwd, resume))
             except Exception as exc:  # noqa: BLE001
                 return self._json({"error": str(exc)[:200]}, 500)
-        if path == "/api/qoder/login":
-            if QODER_WIN is None:
-                return self._json({"ok": False, "error": "Qoder 窗口没起来"}, 500)
-            try:
-                QODER_WIN.show()
-                QODER_WIN.load_url(QODER_URL)
-                return self._json({"ok": True})
-            except Exception as exc:  # noqa: BLE001
-                return self._json({"ok": False, "error": str(exc)[:160]}, 500)
-        if path == "/api/open":
-            try:
-                length = int(self.headers.get("Content-Length") or 0)
-                body = self.rfile.read(length) if length else b"{}"
-                name = (json.loads(body.decode("utf-8") or "{}").get("name") or "").strip()
-                url = OPEN_LINKS.get(name)
-                if not url:
-                    return self._json({"ok": False, "error": "未知入口：%s" % name}, 400)
-                opened = webbrowser.open(url)
-                return self._json({"ok": bool(opened), "url": url})
-            except Exception as exc:  # noqa: BLE001
-                return self._json({"ok": False, "error": str(exc)[:160]}, 500)
         if path == "/api/agent/stop":
             return self._json({"stopped": stop_yai()})
         if path.startswith("/api/yai/profiles/"):
@@ -2727,8 +2554,6 @@ class Handler(BaseHTTPRequestHandler):
                                    "refresh": cfg.get("refresh") or 300})
             except Exception as exc:  # noqa: BLE001
                 return self._json({"error": str(exc)[:200]}, 500)
-        if path == "/api/quota":
-            return self._json(quota_payload(force=force, with_qoder="qoder=1" in query))
         if path == "/api/cc/state":
             st = ui_state()
             if not CC_CWD["path"] and st.get("cc_cwd"):
@@ -2827,8 +2652,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(notes_stats())
         if path == "/api/notes/posts":
             try:
-                with urlopen(WECHAT_URL.rstrip("/") + "/api/posts", timeout=20) as r:
-                    posts = json.loads(r.read().decode("utf-8"))
+                posts = NOTES.read("/api/posts")
                 out = [{"id": p.get("id"), "title": p.get("title"),
                         "label": p.get("label") or p.get("category"),
                         "status": p.get("status"), "needs_action": bool(p.get("needs_action")),
@@ -2838,9 +2662,9 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 return self._json({"error": str(exc)[:160]})
         if path == "/api/notes/start":
-            return self._json({"running": ensure_wechat(), "url": WECHAT_URL})
+            return self._json(NOTES.endpoint(start=True))
         if path == "/api/notes/url":
-            return self._json({"url": WECHAT_URL, "running": port_open(WECHAT_PORT)})
+            return self._json({"protocol": "yoai-notes-v1", **NOTES.endpoint()})
         if path == "/api/agent/vault":
             try:
                 return self._json(yai_request("/workbench/vault", timeout=10))
@@ -2885,7 +2709,7 @@ def free_port() -> int:
 
 
 def main() -> None:
-    global HTTP_PORT, QODER_WIN
+    global HTTP_PORT
     port = free_port()
     HTTP_PORT = port
     try:
@@ -2909,9 +2733,6 @@ def main() -> None:
         except Exception:  # noqa: BLE001
             pass
     win.events.closed += _bye
-    # 藏着不动：登录与取数都在这层 WebView2 里，cookie 不离开浏览器
-    QODER_WIN = webview.create_window("Qoder 额度", QODER_URL, hidden=True,
-                                      width=1024, height=760)
     webview.start(debug=False)
 
 

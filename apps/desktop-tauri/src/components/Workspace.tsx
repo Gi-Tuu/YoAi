@@ -1,10 +1,10 @@
 import { ModalConfirm } from "./Dialog";
-import { Calm, EdgeTools } from "../app/DisplayMode";
+import { Calm, DockActivity, EdgeTools } from "../app/DisplayMode";
 import { DeskMark } from "./DeskMark";
 import type { DeliveryCommand } from "./FileChanges";
 import { createPortal } from "react-dom";
 import { QueueContext, QueueList } from "./Queue";
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PointerEvent, ReactNode } from "react";
 import { nativePanels, popOut, useDetached } from "../lib/panels";
 import "./Workspace.css";
@@ -20,10 +20,11 @@ export interface Card {
   id: string; title: string; panelTitle?: string; count?: number;
   icon?: string; width?: number; height?: number; body: ReactNode;
   /** 不在右侧图版栏单独占格（由「工具」小窗里的入口打开）。 */
+  toolHint?: string;
+  tabs?: [Card,...Card[]];
   dockHidden?: boolean;
 }
-const OpenCardContext = createContext<(id: string) => void>(() => {});
-export const useOpenCard = () => useContext(OpenCardContext);
+
 const key = "yoai.workspace.v1";
 const clamp = (n: number, max: number, min = 0) => Math.min(max, Math.max(min, n));
 const gap = 10;
@@ -83,6 +84,30 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
   const detached = useDetached();
   const [presets,store]=useState(layouts);
   const calm=useContext(Calm);
+  const change=useContext(DockActivity).at(-1)?.fileChanges.at(-1)?.id;
+  const previousChange=useRef(change);
+  const [arrival,arrive]=useState("");
+  useEffect(()=>{
+    if(previousChange.current===change)return;
+    previousChange.current=change;
+    arrive(change||"");
+    const timer=window.setTimeout(()=>arrive(""),1200);
+    return ()=>clearTimeout(timer);
+  },[change]);
+  const [pins,setPins]=useState<Record<string,string[]>>(()=>{
+    try{
+      const stored=JSON.parse(localStorage.getItem("yoai.toolbox.pins")||"{}");
+      if(stored&&typeof stored==="object"&&["calm","pro"].every(k=>stored[k]===undefined||Array.isArray(stored[k])))return stored;
+    }catch{/* 使用默认工具 */}
+    return {};
+  });
+  const mode=calm?"calm":"pro";
+  const shortcuts=pins[mode]??(calm?[]:["browser","terminal"]);
+  function toggleTool(id:string){
+    const next={...pins,[mode]:shortcuts.includes(id)?shortcuts.filter(item=>item!==id):[...shortcuts,id]};
+    setPins(next);
+    try{localStorage.setItem("yoai.toolbox.pins",JSON.stringify(next))}catch{/* 仅本次生效 */}
+  }
   const [locked,lock]=useState(false);
   const [near,approach]=useState(false);
   const leaveTimer=useRef<number>();
@@ -151,7 +176,11 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
   const queueCard=cards.find(c=>c.id==="queue");
   const local = panels.filter(p=>!detached.includes(p.id) && (p.id!=="queue" || count>0));
   const visible = hidden ? [] : local;
+  const [tabIds,setTabs]=useState<Record<string,string>>({});
+  const groupTab=(id:string)=>tabIds[id]??(id==="fileHub"?"files":"facts");
   function detach(p:Panel) {
+    const tabs=cards.find(c=>c.id===p.id)?.tabs;
+    if(tabs)p=initial(tabs.find(t=>t.id===groupTab(p.id))??tabs[0]);
     clear(); setPreview(""); setHint(undefined); setFailure("");
     if(!detached.includes(p.id)) pin(p);
     void popOut(p.id,{width:p.width,height:p.height}).catch(e=>setFailure("无法打开独立窗口 · "+String(e)));
@@ -169,7 +198,8 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
   const [adjusting,setAdjusting] = useState(false);
   const share = (fraction: number) => clamp(Math.round(W * fraction), W - 380, 284);
   const reserved = split ? share(moving?.split || split.split!) : 0;
-  const filesOpen = visible.some(p => p.id === "files") || preview === "files" || moving?.id === "files";
+  const filesOpen = [preview,moving?.id,...visible.map(p=>p.id)].some(id=>id==="files"||
+    (id==="fileHub"&&groupTab(id)==="files"&&!detached.includes("files")));
   useEffect(() => onFilesOpen?.(filesOpen), [filesOpen, onFilesOpen]);
   useEffect(() => {
     if (adjusting) return;
@@ -264,7 +294,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     clear(); skipClick.current = false;
     drag.current = { pointer:e.pointerId, x:e.clientX, y:e.clientY, original:p,
       start:fit(p), edge, fromTile };
-    const handle=p.id==="delivery"&&fromTile?root.current:e.currentTarget;
+    const handle=p.id==="delivery"&&fromTile&&!(e.currentTarget as Element)?.closest?.(".memory-tabs")?root.current:e.currentTarget;
     handle?.setPointerCapture(e.pointerId);
   }
   useLayoutEffect(()=>{
@@ -281,7 +311,8 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     function read(){
       const c=cards.find(c=>c.id==="reader");
       if(!c)return;
-      const file=visible.find(p=>p.id==="files");
+      const file=visible.find(p=>p.id==="files")??visible.find(p=>p.id==="fileHub");
+
       const p=initial(c);
       if(file)p.left=Math.max(0,fit(file).left-p.width-10);
       if(detached.includes("reader"))detach(p);
@@ -342,7 +373,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     if (!g || g.pointer!==e.pointerId) return;
     drag.current=null;
     if (!g.next) {
-      if(!cancel&&g.fromTile&&g.original.id==="delivery")pin(g.original);
+      if(!cancel&&g.fromTile&&g.original.id==="delivery"&&!(e.target as Element).closest?.(".memory-tabs"))pin(g.original);
       return;
     }
     skipClick.current=true;
@@ -406,8 +437,62 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     }
     pin({...p,max:false,split:exit?undefined:others[0]?.split??.46,slot:exit?undefined:p.slot});
   }
-  const dockVisible=!calm||locked||near||!!moving||!!preview||menu||adjusting;
-  return <OpenCardContext.Provider value={openCard}>
+  function toolbox(parent:Panel){
+    return <div className="desk-tools" onClick={e=>e.stopPropagation()}>
+      {cards.filter(c=>c.toolHint).map(c=>{
+        const pinned=shortcuts.includes(c.id);
+        const toggle=()=>toggleTool(c.id);
+        return <div key={c.id} data-pinned={pinned}>
+          <button title={c.toolHint+" · 拖动分屏或独立使用 · 右键固定或取消"}
+            onContextMenu={e=>{e.preventDefault();toggle()}}
+            onPointerDown={e=>{
+              if(e.button!==0)return;
+              pin(parent);
+              if(!detached.includes(c.id))start(e,local.find(p=>p.id===c.id)??initial(c),"",true);
+            }}
+            onClick={e=>{selectTool(c,e.shiftKey);if(!e.shiftKey&&!detached.includes(c.id)&&!parent.split)close(parent.id)}}>
+            <DeskMark id={c.id}/>{c.title}
+          </button>
+          <button aria-label={"固定"+c.title} aria-pressed={pinned} title={pinned?"取消固定":"固定到右侧"} onClick={toggle}><DeskMark compact id="pin"/></button>
+        </div>
+      })}
+    </div>;
+  }
+  function tabBody(tabs:[Card,...Card[]],parent:Panel){
+    const current=tabs.find(t=>t.id===groupTab(parent.id))??tabs[0];
+    const separate=(id:string)=>detached.includes(id)||local.some(p=>p.id===id);
+    const opened=separate(current.id);
+    return <>
+      <div className="memory-tabs" onClick={e=>e.stopPropagation()}>
+        {tabs.map(t=><button key={t.id} aria-pressed={current===t} data-open={separate(t.id)}
+          title={t.title+" · "+(separate(t.id)?placement(t.id):"双击或拖出为浮窗，Shift + 单击分屏，拖出应用独立显示")}
+          onPointerDown={e=>{
+            if(e.button!==0)return;
+            pin(parent);
+            if(!detached.includes(t.id))start(e,local.find(p=>p.id===t.id)??initial(t),"",true);
+          }}
+          onClick={e=>{
+            setTabs(old=>({...old,[parent.id]:t.id}));
+            if(e.shiftKey)selectTool(t,true);
+          }}
+          onDoubleClick={e=>{
+            if(e.shiftKey)return;
+            if(separate(t.id)){selectTool(t);return}
+            const p=initial(t),box=fit(parent);
+            pin({...p,left:Math.max(0,box.left-p.width-10),top:box.top});
+          }}>{t.title}</button>)}
+      </div>
+      <div className={current.icon&&!opened?"file-tab-content":"side-card-body"} key={current.id} tabIndex={0}>
+        {opened?<div className="memory-location" onClick={e=>e.stopPropagation()}>
+          <span>{current.title} · {placement(current.id)}</span>
+          <button onClick={()=>selectTool(current)}>定位窗口</button>
+          {!detached.includes(current.id)&&<button onClick={()=>close(current.id)}>收回页签</button>}
+        </div>:<>{current.icon&&toolNotice&&<div className="tool-notice">{toolNotice}</div>}{current.body}</>}
+      </div>
+    </>;
+  }
+  const dockVisible=!calm||!!arrival||locked||near||!!moving||!!preview||menu||adjusting;
+  return <>
   <aside ref={root} className="workspace" aria-label="会话资料与工具"
     onPointerOver={e=>{
       if(!calm||!(e.target instanceof Element)||!e.target.closest(".edge-grip,.ws-dock"))return;
@@ -441,7 +526,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
         const index=e.key==="Home"?0:e.key==="End"?buttons.length-1:(i+(e.key==="ArrowUp"?-1:1)+buttons.length)%buttons.length;
         buttons[index]?.focus();
       }} data-visible={dockVisible} data-drop={target==="return"}>
-      {cards.filter(c => !c.dockHidden).map(c => {
+      {cards.filter(c => c.toolHint?shortcuts.includes(c.id):!c.dockHidden).map(c => {
         const external = detached.includes(c.id);
         const active = visible.find(p=>p.id===c.id);
         const present=external||local.some(p=>p.id===c.id);
@@ -451,6 +536,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
           setHint({title:caption,y:rect.top-root.current!.getBoundingClientRect().top+rect.height/2});
         };
         return <button key={c.id} data-docked={rows.some(row=>row.id===c.id)} data-tile={c.id} data-external={external} aria-expanded={external || !!active || preview===c.id}
+          onContextMenu={e=>{if(c.toolHint){e.preventDefault();toggleTool(c.id)}}}
           title={external?c.title+" · 显示独立窗口":c.title+" · Shift + 单击切换分屏 · 拖出应用可独立使用"} aria-label={c.title}
           onFocus={e=>{if(e.currentTarget.matches(":focus-visible"))describe(e.currentTarget)}}
           onBlur={()=>setHint(undefined)}
@@ -465,12 +551,13 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
           onPointerDown={e=>{if(!external)start(e,active??initial(c),"",true);}}
           onClick={e=>selectTool(c,e.shiftKey)}>
           <span aria-hidden="true"><DeskMark compact id={c.id}/></span><span>{c.title}</span>
+          {arrival&&c.id==="fileHub"&&<i className="file-arrival" key={arrival} aria-hidden="true"/>}
           {!!c.count && <small>{c.count}</small>}
         </button>;
       })}
       <button className="layout-toggle" aria-label="工作区布局" aria-expanded={menu} title="工作区布局" onClick={()=>{clear();setPreview("");setHint(undefined);showMenu(!menu)}}><DeskMark compact id="layout"/></button>
-      <button title="隐藏或恢复全部 · Ctrl+Shift+空格" aria-label={hidden?"恢复窗口":"隐藏窗口"} onClick={toggle} disabled={!local.length&&!hidden}><DeskMark compact id={hidden?"show":"hide"}/></button>
-      <button title="重置布局，收起工作区内的窗口" disabled={!local.length} aria-label="重置布局" onClick={()=>{clear();setPanels(panels.filter(p=>detached.includes(p.id)));setPreview("");setHidden(false);}}><DeskMark compact id="reset"/></button>
+      {(local.length>0||hidden)&&<button title="隐藏或恢复全部 · Ctrl+Shift+空格" aria-label={hidden?"恢复窗口":"隐藏窗口"} onClick={toggle} disabled={!local.length&&!hidden}><DeskMark compact id={hidden?"show":"hide"}/></button>}
+
     </div>
     {removing&&createPortal(<ModalConfirm title="移除布局" text={"移除已保存的「"+removing.name+"」？当前窗口和排列保持不变。"}
       okLabel="确认移除" onCancel={()=>remove(null)}
@@ -484,6 +571,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
       </section>}
       <strong>工作区布局</strong>
       <small className="ws-shortcut">Shift + 单击工具可切换分屏</small>
+      <button title="重置布局，收起工作区内的窗口" disabled={!local.length} aria-label="重置布局" onClick={()=>{showMenu(false);clear();setPanels(panels.filter(p=>detached.includes(p.id)));setPreview("");setHidden(false);}}><DeskMark compact id="reset"/> 重置布局</button>
       <button onClick={()=>preset(["files","terminal"])}>开发 <small>文件 / 终端</small></button>
       <button onClick={()=>preset(["browser"])}>调研 <small>浏览器</small></button>
       <button onClick={()=>preset(["files"])}>写作 <small>文件与预览</small></button>
@@ -537,13 +625,14 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
             onDoubleClick={e=>{if(!(e.target as Element).closest("button")) maximize();}}>
             <strong><DeskMark id={c.id}/>{c.panelTitle??c.title} {c.count ?? ""}</strong>
             <div onClick={e=>e.stopPropagation()} className="ws-buttons">
-              {nativePanels && <button title="独立到桌面" onClick={()=>detach(p)}><DeskMark compact id="pop"/></button>}
+          <button type="button" className="panel-orb" aria-label="窗口操作" title="窗口操作" onClick={e=>e.currentTarget.focus()}/>
+              {nativePanels && <button title={c.tabs?"将当前页签独立到桌面":"独立到桌面"} onClick={()=>detach(p)}><DeskMark compact id="pop"/></button>}
               {(docked || stack.length<capacity) && <button title={docked?"退出分屏":"右侧分屏"} onClick={()=>pin({...p,max:false,slot:docked?undefined:p.slot,split:docked?undefined:split?.split??.46})}><DeskMark compact id={docked?"unsplit":"split"}/></button>}
               <button title={p.max?"还原":"放大"} onClick={maximize}><DeskMark compact id={p.max?"restore":"maximize"}/></button>
               <button aria-label={"收起"+c.title} title="收起" onClick={()=>close(p.id)}><DeskMark compact id="close"/></button>
             </div>
           </header>
-          {c.icon ? <>{toolNotice && <div className="tool-notice">{toolNotice}</div>}{c.body}</> :
+          {c.id==="tools"?toolbox(p):c.tabs ? tabBody(c.tabs,p) : c.icon ? <>{toolNotice && <div className="tool-notice">{toolNotice}</div>}{c.body}</> :
             <div className="side-card-body" tabIndex={0}>{c.body}</div>}
         </div>
         {!p.max && (docked?["w"]:directions).map(edge=><div key={edge} className={"ws-grip "+edge}
@@ -551,5 +640,5 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
       </section>;
     })}
   </aside>
-  </OpenCardContext.Provider>;
+  </>;
 }

@@ -25,7 +25,7 @@ const MCP_PLACEHOLDER = `{
 
 const prefix=(name:string)=>"mcp__"+(name.replace(/[^A-Za-z0-9_-]/gu,"_").replace(/^_+|_+$/g,"")||"x")+"__";
 
-export function McpPage() {
+export function McpPage({pin}:{pin?:React.ReactNode}) {
   const [status, setStatus] = useState<McpStateMsg["status"] | null>(null);
   const config = useConfigDraft("mcp", "{\n  \"servers\": []\n}");
   const [notice, setNotice] = useState("");
@@ -75,7 +75,7 @@ export function McpPage() {
     <div className="mcp-page extension-page">
       <header className="boundary-head">
         <div>
-          <h2>MCP 扩展</h2>
+          <div className="settings-title">{pin}<h2>MCP 扩展</h2></div>
           <p>连接外部工具，配置仅保存在本机</p>
         </div>
         <PageRefresh source="mcp" />

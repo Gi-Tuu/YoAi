@@ -7,7 +7,7 @@ const leaves=[
   "M121 129C130 104 148 102 159 111C147 115 154 128 126 125Q135 117 146 116Q131 116 121 129Z"
 ];
 
-export function AboutMark({dark,motion,version}:{dark:boolean;motion:boolean;version:string}){
+export function AboutMark({dark,motion,version,pin}:{pin?:React.ReactNode;dark:boolean;motion:boolean;version:string}){
   const [round,replay]=useState(0);
   const id=useId().replace(/:/g,"");
   return <header className="about-scene" data-motion={motion}>
@@ -44,6 +44,6 @@ export function AboutMark({dark,motion,version}:{dark:boolean;motion:boolean;ver
         <g className="mark-motes">{Array.from({length:18},(_,i)=><g key={i} transform={"rotate("+i*137+" 100 100)"}><circle cx="100" cy="24" r={.85+i%4*.42} style={{animationDelay:(.85+i*.024)+"s"}}/></g>)}</g>
       </svg>
     </button>
-    <div className="about-brand"><h1>YoAi</h1><span>Desktop · {version?"v"+version:"版本读取中"}</span><p>个人智能体工作台</p></div>
+    <div className="about-brand"><div className="settings-title">{pin}<h1>YoAi</h1></div><span>Desktop · {version?"v"+version:"版本读取中"}</span><p>个人智能体工作台</p></div>
   </header>;
 }

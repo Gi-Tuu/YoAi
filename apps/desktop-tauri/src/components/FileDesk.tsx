@@ -58,7 +58,7 @@ export function Preview({doc,close,standalone=true}:{doc:ReadView;close?:()=>voi
 
 export function Reader(){
   const [doc]=usePanelField<ReadView|null>("reader","document",null);
-  return doc?<Preview key={doc.path} doc={doc}/>:null;
+  return doc?<Preview key={doc.path} doc={doc}/>:<p className="reader-empty">在「查看文件」中选择文件，即可在这里预览。</p>;
 }
 
 function glyph(name:string){
@@ -80,6 +80,7 @@ export function FileDesk({ready,report,session}:{session:string;ready:boolean;re
   const [error,fail]=useState("");
   const [focus,zen]=useState(false);
   const [doc,preview]=usePanelField<ReadView|null>("files","content",null);
+  const [,stagePreview]=usePanelField<ReadView|null>("reader","document",null);
   const [,remember]=usePanelField("files","drag",{token:"",root:"",path:""});
   const request=useRef({path:"",pop:false});
   const crumbs=path.split("/").filter(Boolean);
@@ -99,6 +100,7 @@ export function FileDesk({ready,report,session}:{session:string;ready:boolean;re
       const next={path:m.path,text:m.content,truncated:m.truncated};
       loading("");fail("");preview(next);
       if(request.current.pop)showReader(next);
+      else stagePreview(next);
       request.current={path:"",pop:false};
     }
   }),[base.root]);

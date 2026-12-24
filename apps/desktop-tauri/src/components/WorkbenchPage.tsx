@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
-export type WorkbenchView = "traffic" | "notes" | "quota" | "keys" | "memos";
+export type WorkbenchView = "traffic" | "notes" | "keys" | "memos";
 
 let workbenchBasePromise: Promise<string> | null = null;
 function loadWorkbenchBase(): Promise<string> {
@@ -17,7 +17,6 @@ function loadWorkbenchBase(): Promise<string> {
 const LABELS: Record<WorkbenchView, string> = {
   traffic: "流量",
   notes: "便利贴",
-  quota: "额度",
   keys: "钥匙",
   memos: "备忘",
 };
@@ -41,6 +40,8 @@ export function WorkbenchEmbed({ view, dark }: { view: WorkbenchView; dark: bool
   }, []);
 
   const theme = dark ? "dark" : "light";
+  // Keep the document and unsaved input alive across theme changes.
+  const initialTheme = useRef(theme);
   const pushTheme = () => {
     frameRef.current?.contentWindow?.postMessage({ type: "yoai-theme", theme }, "*");
   };
@@ -49,14 +50,14 @@ export function WorkbenchEmbed({ view, dark }: { view: WorkbenchView; dark: bool
     if (base) pushTheme();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [base, dark]);
-  const src = base ? `${base}/embed?theme=${theme}&view=${view}#/${view}` : "";
+  const src = base ? `${base}/embed?theme=${initialTheme.current}&view=${view}#/${view}` : "";
 
   return (
     <div className="workbench-embed" aria-label={`私人工作台 · ${LABELS[view]}`}>
       {error ? (
         <div className="workbench-state error" role="alert">{error}</div>
       ) : !base ? (
-        <div className="workbench-state">正在打开私人工作台…</div>
+        <div className="workbench-state">正在打开{LABELS[view]}…</div>
       ) : (
         <iframe key={view} ref={frameRef} className="workbench-frame"
                 title={`私人工作台 · ${LABELS[view]}`} src={src} onLoad={pushTheme} />

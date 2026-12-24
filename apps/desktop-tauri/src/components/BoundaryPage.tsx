@@ -74,7 +74,7 @@ function ProfileSection({ profiles, pct }: { profiles: NodeProfile[]; pct: (v: n
   );
 }
 
-export function BoundaryPage() {
+export function BoundaryPage({pin}:{pin?:React.ReactNode}) {
   const [report, setReport] = useState<BoundaryStateMsg["report"] | null>(null);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState("");
@@ -116,7 +116,7 @@ export function BoundaryPage() {
     <div className="boundary-page evo-view">
       <header className="boundary-head">
         <div>
-          <h2>能力边界看板</h2>
+          <div className="settings-title">{pin}<h2>能力边界看板</h2></div>
           <p>近 {report?.window_days ?? 30} 天的执行记录与反馈 · 候选不会自动生效</p>
         </div>
         <PageRefresh source="boundary" />

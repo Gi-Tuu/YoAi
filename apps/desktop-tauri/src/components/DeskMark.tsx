@@ -1,6 +1,7 @@
 const paths:Record<string,string>={
   facts:"M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2q0-4 8-4t8 4v2",
   goals:"M3 20l7-13 4 7 2-4 5 10zM10 7V2h6l-2 2 2 2h-6",
+  memoryHub:"M3 9l9-5 9 5-9 5zM3 13l9 5 9-5M3 17l9 5 9-5",
   memory:"M12 3Q13 11 21 12Q13 13 12 21Q11 13 3 12Q11 11 12 3ZM19 3v4M17 5h4",
   tools:"M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 17h6M17 14v6",
   layout:"M3 4h18v16H3zM13 4v16M13 12h8",
@@ -18,6 +19,11 @@ const paths:Record<string,string>={
   pin:"M8 4h8M9 4v6l-4 5h14l-4-5V4M12 15v6",
   browser:"M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18Z",
   terminal:"M3 5h18v14H3zM7 9l3 3-3 3m6 0h4",
+  "wb-notes":"M5 3h14v13l-5 5H5zM9 9h6M9 13h4",
+  "wb-memos":"M4 20l1-5L17 3l4 4L9 19zM14 6l4 4",
+  "wb-keys":"M10 14a6 6 0 1 1 4-4L4 20H2v-3z",
+  "wb-traffic":"M7 20V4L3 8M7 4l4 4M17 4v16l4-4m-4 4-4-4",
+  fileHub:"M2 7V5h8l2 2h10v12H2zM2 10h20",
   files:"M2 7V5h8l2 2h10v12H2zM2 10h20",
   reader:"M3 5q5-2 9 1 4-3 9-1v14q-5-2-9 1-4-3-9-1zM12 6v14",
 };

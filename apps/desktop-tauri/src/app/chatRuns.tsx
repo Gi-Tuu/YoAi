@@ -26,14 +26,14 @@ export function MessageTime({ at }: { at?: string | number }) {
                title={exact}>{prefix}{clock.format(date)}</time>;
 }
 
-export function UserMessage({ text, at, idx, onCopy, onShare, onEdit, onRetract, onFeedback }: {
-  text: string; at?: string | number; idx?: number;
+export function UserMessage({ latest, text, at, idx, onCopy, onShare, onEdit, onRetract, onFeedback }: {
+  latest?: boolean; text: string; at?: string | number; idx?: number;
   onCopy: (text: string) => void | Promise<boolean>; onShare: (text: string) => void;
   onEdit?: (index: number, text: string) => void;
   onRetract?: (index: number) => void;
   onFeedback: (kind: string, text: string) => void;
 }) {
-  return <div className="user-turn" data-history={idx}>
+  return <div className="user-turn" data-latest={!!latest} data-history={idx}>
     <MessageTime at={at} />
     <div className="user-msg">{text}</div>
     <MessageActions idx={idx} role="user" onCopy={() => onCopy(text)} onShare={() => onShare(text)}
@@ -53,7 +53,7 @@ export function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate,
   const [open, setOpen] = useState(false);
   const duration = durationMs != null ? "用时 " + formatDuration(durationMs) : "";
   return (
-    <article className="chat-run history-run" data-history={idx}>
+    <article className="chat-run history-run" data-latest={!!canRegenerate} data-history={idx}>
       <header className="run-head"><span className="who">YoAi</span><MessageTime at={at} /></header>
       {(durationMs != null || thinking?.text?.trim()) && (
         <div className="history-think">
@@ -90,13 +90,13 @@ export function ChatRun({ assistantIndex, run, revealing, finish, follow, canReg
     : ({ queued: "排队中", running: "处理中", failed: "失败", cancelled: "已取消" } as Record<string, string>)[run.state] ?? run.state;
 
   return (
-    <article data-memory-run={run.runId} className="chat-run" data-history={run.historyIndex == null ? undefined : assistantIndex}>
+    <article data-latest={!!canRegenerate} data-memory-run={run.runId} className="chat-run" data-history={run.historyIndex == null ? undefined : assistantIndex}>
       <header className="run-head">
         <span className="who">YoAi</span>
+        <MessageTime at={run.endedAt ?? run.startedAt} />
         {(run.state !== "done" || hadError) && <span className="state" data-state={hadError && run.state === "done" ? "failed" : run.state}>
           {stateText}
         </span>}
-        <MessageTime at={run.endedAt ?? run.startedAt} />
         {run.evidenceRecorded && (
           <span className="evidence-mark" title={`本轮已计入证据（${run.evidenceId}）`}>证据✓</span>
         )}

@@ -32,10 +32,10 @@ describe("右侧工具方格", () => {
     render(<ToolDock runs={new Map([["r1", doneRun]])} ready onRunCommand={onRunCommand} />);
     expect(tile("浏览器")).toBeTruthy();
     expect(tile("终端")).toBeTruthy();
-    expect(tile("查看文件")).toBeTruthy();
+    expect(tile("文件")).toBeTruthy();
 
     const terminalTile = tile("终端");
-    expect(terminalTile.parentElement).toBe(tile("个人事实").parentElement);
+    expect(terminalTile.parentElement).toBe(tile("记忆").parentElement);
     fireEvent.pointerEnter(terminalTile);
     const preview = await screen.findByRole("region", { name: "终端" });
     fireEvent.pointerLeave(preview);
@@ -76,7 +76,7 @@ describe("右侧工具方格", () => {
     const readSpy = vi.spyOn(ipc, "readFile").mockResolvedValue();
     render(<ToolDock runs={new Map()} ready onRunCommand={() => "r1"} />);
 
-    fireEvent.click(tile("查看文件"));
+    fireEvent.click(tile("文件"));
     await waitFor(() => expect(listSpy).toHaveBeenCalledWith(""));
 
     const tree: FileTreeMsg = {
@@ -143,6 +143,7 @@ it("分屏恢复、临时清场不卸载浏览器、重置清除布局", () => {
   mounted.unmount();
   render(dock);
   expect(screen.getByTitle("退出分屏")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("工作区布局"));
   fireEvent.click(screen.getByLabelText("重置布局"));
   expect(screen.queryByRole("region",{name:"内置浏览器"})).toBeNull();
   expect(localStorage.getItem("yoai.workspace.v1")).toBe("[]");
@@ -258,4 +259,19 @@ it("布局写入失败时说明真实原因",()=>{
   fireEvent.click(screen.getByText("保存"));
   expect(screen.getByRole("alert").textContent).toContain("无法保存布局");
   expect(screen.queryByText(/无法打开独立窗口/)).toBeNull();
+});
+
+it("工具箱可固定、取消固定和打开工具",()=>{
+  render(<ToolDock runs={new Map()} ready={false} onRunCommand={()=>""}/>);
+  expect(screen.queryByLabelText("隐藏窗口")).toBeNull();
+  fireEvent.click(tile("工具箱"));
+  expect(screen.queryByText("额度")).toBeNull();
+  const button=screen.getByLabelText("固定便利贴");
+  fireEvent.click(button);
+  expect(document.querySelector('[data-tile="wb-notes"]')).toBeTruthy();
+  fireEvent.click(button);
+  expect(document.querySelector('[data-tile="wb-notes"]')).toBeNull();
+  fireEvent.click(document.querySelector('.desk-tools button[title^="运行命令"]')!);
+  expect(screen.getByRole("region",{name:"终端"})).toBeTruthy();
+  localStorage.removeItem("yoai.toolbox.pins");
 });

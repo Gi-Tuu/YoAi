@@ -3,6 +3,9 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { SettingsPage } from "../src/components/SettingsPage";
 
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => {}) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+
 function setup(extra: Partial<Parameters<typeof SettingsPage>[0]> = {}) {
   const onClose = vi.fn();
   const onTogglePin = vi.fn();
@@ -19,25 +22,18 @@ function setup(extra: Partial<Parameters<typeof SettingsPage>[0]> = {}) {
 afterEach(() => {cleanup();localStorage.clear()});
 
 describe("设置中心", () => {
-  it("本地建议可定位动效，无需修改当前设置",()=>{
-    const onMotion=vi.fn();
-    setup({onMotion});
-    fireEvent.click(screen.getByRole("button",{name:"与阿序商量"}));
-    fireEvent.click(screen.getByText("让界面流畅一点"));
-    fireEvent.click(screen.getByRole("button",{name:/对话动效/}));
-    expect(document.querySelector(".setting-located")?.textContent).toContain("对话动效");
-    expect(onMotion).not.toHaveBeenCalled();
-  });
   it("五个主分类，搜索自然语言后定位并可恢复动效",()=>{
     const onMotion=vi.fn();
     setup({motion:false,onMotion});
+    expect(screen.queryByRole("button",{name:"与阿序商量"})).toBeNull();
     expect(document.querySelectorAll(".settings-nav-item")).toHaveLength(5);
     fireEvent.change(screen.getByLabelText("搜索设置"),{target:{value:"有点卡"}});
     fireEvent.click(screen.getByText("对话动效"));
     expect(document.querySelector(".setting-located")?.textContent).toContain("对话动效");
     fireEvent.click(screen.getByRole("button",{name:"恢复默认：对话动效"}));
     expect(onMotion).toHaveBeenCalledWith(true);
-    expect(document.querySelector(".settings-recent")?.textContent).toContain("外观与动效");
+    expect(screen.queryByText("最近访问")).toBeNull();
+    expect(localStorage.getItem("yoai-settings-recent-v1")).toBeNull();
   });
   it.each([["太亮了","主题"],["花了多少钱","用量与成本"],["换个脑子","供应商与模型配置"],["别让它乱动电脑","当前会话权限档位"]])("搜索 %s", (value,title)=>{
     setup();
@@ -48,7 +44,9 @@ describe("设置中心", () => {
     setup();
     expect(screen.getByText("开机自启（托盘后台）")).toBeTruthy();
     fireEvent.click(screen.getByText("模型与用量"));
-    expect(screen.getByText("当前模型")).toBeTruthy();
+    expect(screen.queryByText("当前模型")).toBeNull();
+    const heading=screen.getByRole("heading",{name:"模型与用量"});
+    expect(heading.parentElement?.nextElementSibling?.textContent).toBe("demo");
   });
 
   it("搜索跨分类过滤设置项", () => {
@@ -61,7 +59,7 @@ describe("设置中心", () => {
 
   it("点击返回与按 Esc 都会关闭设置", () => {
     const { onClose } = setup();
-    fireEvent.click(screen.getByText("← 返回应用"));
+    fireEvent.click(screen.getByRole("button",{name:"返回应用"}));
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(2);
   });
@@ -72,6 +70,7 @@ describe("设置中心", () => {
     expect(pin.getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(pin);
     expect(onTogglePin).toHaveBeenCalledWith("model");
+    fireEvent.click(screen.getByText(/添加入口/));
     fireEvent.click(screen.getByLabelText("固定星球"));
     expect(onTogglePin).toHaveBeenCalledWith("galaxy");
     expect(screen.queryByRole("button",{name:"固定对话"})).toBeNull();
@@ -183,4 +182,93 @@ it("搜索源仍能用供应商名定位，详情页不重复列出入口",()=>{
   fireEvent.click(screen.getByText("联网搜索"));
   expect(screen.getByText("搜索设置仅在桌面端可用。")).toBeTruthy();
   expect(screen.queryByText("在下方配置")).toBeNull();
+});
+
+it("从主界面直达详情时 Esc 直接回到应用",async ()=>{
+  const {onClose}=setup({initialTarget:"usage"});
+  expect(screen.getByRole("button",{name:"用量与成本"}).getAttribute("aria-current")).toBe("page");
+  fireEvent.keyDown(window,{key:"Escape"});
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("从设置搜索进入详情再返回时恢复查询和滚动位置",()=>{
+  const {onClose}=setup();
+  const input=screen.getByLabelText("搜索设置") as HTMLInputElement;
+  fireEvent.change(input,{target:{value:"花了多少钱"}});
+  document.querySelector("main.settings-content")!.scrollTop=87;
+  fireEvent.click(screen.getByText("用量与成本"));
+  fireEvent.click(screen.getByText("← 搜索结果"));
+  expect(input.value).toBe("花了多少钱");
+  expect(document.querySelector("main.settings-content")!.scrollTop).toBe(87);
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it("模型配置和用量在同一页切换，Esc 直接关闭",()=>{
+  const {onClose}=setup();
+  fireEvent.click(screen.getByText("模型与用量"));
+  const page=document.querySelector("main.settings-content");
+  fireEvent.click(screen.getByRole("button",{name:"用量与成本"}));
+  expect(document.querySelector("main.settings-content")).toBe(page);
+  expect(document.querySelector("main.settings-detail")).toBeNull();
+  fireEvent.keyDown(window,{key:"Escape"});
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("工具与扩展原地切换并分别固定",()=>{
+  const {onTogglePin,onClose}=setup({initialTarget:"skill"});
+  const page=document.querySelector("main.settings-content");
+  for(const [title,label,id] of [["技能包","技能","skill"],["MCP 扩展","MCP","mcp"],["联网搜索","联网搜索","webSearch"],["技能包","技能","skill"]]){
+    const tab=screen.getByRole("button",{name:title});
+    if(id!=="skill"||onTogglePin.mock.calls.length)fireEvent.click(tab);
+    expect(tab.getAttribute("aria-current")).toBe("page");
+    expect(document.querySelector("main.settings-content")).toBe(page);
+    expect(document.querySelectorAll(".extension-panel:not([hidden])")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button",{name:"固定"+label}));
+    expect(onTogglePin).toHaveBeenLastCalledWith(id);
+  }
+  expect(document.querySelectorAll(".extension-panel")).toHaveLength(3);
+  fireEvent.keyDown(window,{key:"Escape"});
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("进化管理从固定入口和搜索进入后原地切换，保留记录面板",()=>{
+  const {onTogglePin}=setup({initialTarget:"meta"});
+  const page=document.querySelector("main.settings-content");
+  const tab=(name:string)=>screen.getByRole("button",{name});
+  expect(tab("元策略").getAttribute("aria-current")).toBe("page");
+  fireEvent.click(tab("固定元策略"));
+  expect(onTogglePin).toHaveBeenCalledWith("meta");
+  fireEvent.click(tab("进化记录"));
+  const journal=document.querySelector(".evolution-journal");
+  expect(journal).toBeTruthy();
+  fireEvent.click(tab("能力边界"));
+  expect(document.querySelector("main.settings-content")).toBe(page);
+  expect(journal?.closest("[hidden]")).toBeTruthy();
+  fireEvent.click(tab("进化记录"));
+  expect(document.querySelector(".evolution-journal")).toBe(journal);
+  fireEvent.change(screen.getByLabelText("搜索设置"),{target:{value:"能力边界"}});
+  fireEvent.click(screen.getByText("能力边界"));
+  expect(tab("能力边界").getAttribute("aria-current")).toBe("page");
+});
+
+it.each([["general","外观与动效","使用习惯"],["permissions","数据与隐私","权限与安全"]] as const)(
+  "%s 的页签切换复用页面和标题", (initialTarget,next,first)=>{
+    setup({initialTarget});
+    const page=document.querySelector("main.settings-content");
+    const heading=screen.getByRole("heading",{level:1});
+    for(const name of [next,first]){
+      const tab=screen.getByRole("button",{name});
+      fireEvent.click(tab);
+      expect(tab.getAttribute("aria-current")).toBe("page");
+      expect(document.querySelector("main.settings-content")).toBe(page);
+      expect(screen.getByRole("heading",{level:1})).toBe(heading);
+    }
+  }
+);
+it("版本更新保留搜索定位，在关于页直接操作",()=>{
+  setup();
+  expect(screen.queryByRole("button",{name:"版本更新"})).toBeNull();
+  fireEvent.change(screen.getByLabelText("搜索设置"),{target:{value:"版本更新"}});
+  fireEvent.click(screen.getByText("自动更新"));
+  expect(screen.getByRole("button",{name:"检查更新"})).toBeTruthy();
 });

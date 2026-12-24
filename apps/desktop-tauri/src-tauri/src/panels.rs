@@ -16,7 +16,6 @@ fn title(id: &str) -> Result<&'static str, String> {
         "tools" => Ok("工具"),
         "wb-traffic" => Ok("流量"),
         "wb-notes" => Ok("便利贴"),
-        "wb-quota" => Ok("额度"),
         "wb-keys" => Ok("钥匙"),
         "wb-memos" => Ok("备忘"),
         _ => Err("未知工具窗口".into()),

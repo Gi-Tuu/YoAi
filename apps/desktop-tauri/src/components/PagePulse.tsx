@@ -3,12 +3,12 @@ import { ipc } from "../lib/ipc";
 import type { RuntimeMsg } from "../types/ipc";
 
 const signals = {
-  workHome: [], agentHome: [], goals: [], project: [], chat: [], comms: ["chat.state"], galaxy: ["archive.state"], boundary: ["boundary.state"],
+  workHome: [], goals: [], project: [], chat: [], comms: ["chat.state"], galaxy: ["archive.state"], boundary: ["boundary.state"],
   usage: ["usage.state"],
   mcp: ["mcp.state", "mcp.config"], skill: ["skill.state", "skill.config", "skill.market.state"],
   meta: ["rsi.meta.state"], schedule: ["schedule.state"], business: ["business.state"], model: ["model.config"],
   knowledge: ["knowledge.state"],
-  traffic: [], notes: [], quota: [], keys: [], memos: [],
+  traffic: [], notes: [], keys: [], memos: [],
 };
 export type PageId = keyof typeof signals;
 

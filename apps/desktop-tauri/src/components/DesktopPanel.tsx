@@ -81,6 +81,7 @@ export function DesktopPanel({card,onFilesOpen,notice}:{
         onDoubleClick={e=>{if(!(e.target as Element).closest("button")) void win.toggleMaximize().catch(report);}}>
         <strong><DeskMark id={card.id}/>{over?"松开吸附到工作台":card.title} {card.count??""}</strong>
         <div className="ws-buttons">
+          <button type="button" className="panel-orb" aria-label="窗口操作" title="窗口操作" onClick={e=>e.currentTarget.focus()}/>
           <button title="吸附回工作台" onClick={dock}><DeskMark compact id="dock"/></button>
           <button title="置顶" aria-pressed={top} onClick={()=>void win.setAlwaysOnTop(!top).then(()=>setTop(!top)).catch(report)}><DeskMark compact id="pin"/></button>
           <button title="最小化" onClick={()=>void win.minimize().catch(report)}><DeskMark compact id="minimize"/></button>

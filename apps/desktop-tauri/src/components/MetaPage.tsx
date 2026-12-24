@@ -25,7 +25,7 @@ function date(v:unknown){
   return isNaN(+d)?"":d.toLocaleDateString("zh-CN");
 }
 
-export function MetaPage() {
+export function MetaPage({pin}:{pin?:React.ReactNode}) {
   const [status, setStatus] = useState<RsiMetaStateMsg["status"] | null>(null);
   const [notice, setNotice] = useState("");
 
@@ -57,7 +57,7 @@ export function MetaPage() {
     <div className="mcp-page evo-view">
       <header className="boundary-head">
         <div>
-          <h2>元策略</h2>
+          <div className="settings-title">{pin}<h2>元策略</h2></div>
           <p>新规则需经你批准后才会生效</p>
         </div>
         <PageRefresh source="meta" />

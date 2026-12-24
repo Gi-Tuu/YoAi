@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useEffect } from "react";
 import { matchHistory } from "../lib/historyMatch";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { createPortal } from "react-dom";
@@ -93,6 +93,27 @@ export function ChatLayout(props: ChatLayoutProps) {
   const liveOffset = (i: number) => history.length + runList.slice(0, i).reduce(
     (n, r) => n + (r.finalText && r.state === "done" ? 2 : 1), 0);
 
+  useEffect(()=>{
+    const log=chatScrollRef.current;
+    const shell=log?.closest<HTMLElement>(".app-shell");
+    if(!log||!shell||settingsOpen||finding)return;
+    let last=0,travel=0,timeout=0;
+    const reset=()=>{delete shell.dataset.reading;travel=0;clearTimeout(timeout)};
+    function read(e:WheelEvent){
+      if(!log||!shell||shell.dataset.calm!=="true"||e.ctrlKey||log.scrollHeight<log.clientHeight*1.6)return;
+      const now=performance.now();
+      if(now-last>750)travel=0;
+      last=now;
+      travel+=Math.abs(e.deltaY)*(e.deltaMode?16:1);
+      if(log.scrollTop+log.clientHeight>=log.scrollHeight-3&&e.deltaY>0){reset();return}
+      if(travel>240)shell.dataset.reading="true";
+      clearTimeout(timeout);timeout=window.setTimeout(reset,6000);
+    }
+    log.addEventListener("wheel",read,{passive:true});
+    shell.addEventListener("pointerdown",reset);
+    shell.addEventListener("keydown",reset);
+    return ()=>{reset();log.removeEventListener("wheel",read);shell.removeEventListener("pointerdown",reset);shell.removeEventListener("keydown",reset)};
+  },[chatScrollRef,settingsOpen,finding,snap?.current_id]);
   return (
     <main className="chat-layout">
       <div className="chat-col">
@@ -104,7 +125,7 @@ export function ChatLayout(props: ChatLayoutProps) {
           {/* 历史消息（当前会话持久化历史） */}
           {history.map((h, i) => {
             const latest = !runList.length && h === lastUser && h.idx !== undefined;
-            if (h.role === "user") return <UserMessage key={`h${i}`} text={h.text} at={h.at}
+            if (h.role === "user") return <UserMessage latest={!runList.length && h===lastUser} key={`h${i}`} text={h.text} at={h.at}
               idx={h.idx} onCopy={copyText} onShare={() => shareConversation(i)}
               onEdit={latest ? startEdit : undefined} onRetract={latest ? retract : undefined} onFeedback={recordFeedback} />;
             const think = thinking[i];
@@ -142,7 +163,7 @@ export function ChatLayout(props: ChatLayoutProps) {
           </details>}
           {runList.map((run, ri) => (
             <div key={run.runId} data-turn={run.runId}>
-              <UserMessage text={run.input} at={run.startedAt} idx={run.historyIndex}
+              <UserMessage latest={ri===runList.length-1} text={run.input} at={run.startedAt} idx={run.historyIndex}
                 onCopy={copyText} onShare={() => shareConversation(liveOffset(ri))}
                 onEdit={run === runList[runList.length - 1] && !working && run.historyIndex !== undefined ? startEdit : undefined}
                 onRetract={run === runList[runList.length - 1] && !working ? retract : undefined}

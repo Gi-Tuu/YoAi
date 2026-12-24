@@ -93,7 +93,7 @@ function Comparison({item,parent,locate}:{item:ReturnType<typeof describe>;paren
   </div>;
 }
 
-export function EvolutionJournal({open,onLocate}:{open:(target:"meta"|"boundary")=>void;onLocate?:(id:string)=>void}){
+export function EvolutionJournal({onLocate}:{onLocate?:(id:string)=>void}){
   const [nodes,setNodes]=useState<Node[]|null>(null);
   const [error,setError]=useState("");
   const [state,setState]=useState("");
@@ -134,8 +134,6 @@ export function EvolutionJournal({open,onLocate}:{open:(target:"meta"|"boundary"
   function reset(){select("");setLimit(24)}
   return <div className="evolution-journal">
     <div className="journal-links">
-      <button onClick={()=>open("meta")}>元策略 ↗</button>
-      <button onClick={()=>open("boundary")}>能力边界 ↗</button>
       <button disabled={phase==="refresh:wait"} onClick={refresh}><DeskAction phase={phase} name="refresh"/>刷新</button>
     </div>
     {error&&<p role="alert">{error}</p>}

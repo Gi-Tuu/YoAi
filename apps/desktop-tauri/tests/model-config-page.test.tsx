@@ -30,18 +30,21 @@ async function openModelPage() {
   });
   fireEvent.click(screen.getByRole("button",{name:"设置"}));
   fireEvent.click(screen.getByText("模型与用量"));
-  fireEvent.click(screen.getByText("打开模型配置 →"));
+  expect(screen.queryByText("打开模型配置 →")).toBeNull();
   fireEvent.click(screen.getByText("高级配置 · 调度与监测"));
 }
 
 describe("模型配置页", () => {
   beforeEach(() => { listeners.clear(); sent.length = 0; localStorage.clear(); });
 
-  it("设置内可以直接固定模型，Esc 先返回分类再关闭设置",async()=>{
+  it("设置内可以直接固定模型，Esc 直接关闭设置",async()=>{
     await openModelPage();
-    fireEvent.click(screen.getByText("固定到侧边栏"));
-    fireEvent.keyDown(window,{key:"Escape"});
-    expect(screen.getByText("当前模型")).toBeTruthy();
+    const pin=screen.getByRole("button",{name:"固定模型"});
+    expect(pin.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(pin);
+    expect(pin.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button",{name:"用量与成本"}));
+    expect(screen.getByRole("button",{name:"固定用量"}).getAttribute("aria-pressed")).toBe("false");
     fireEvent.keyDown(window,{key:"Escape"});
     expect(screen.queryByRole("dialog",{name:"设置"})).toBeNull();
     expect(document.querySelector('.toc [data-page="model"]')).toBeTruthy();
@@ -51,12 +54,15 @@ describe("模型配置页", () => {
     await openModelPage();
     const field=screen.getByPlaceholderText("your-model-name") as HTMLInputElement;
     fireEvent.change(field,{target:{value:"my-local-draft"}});
-    fireEvent.click(screen.getByText("← 返回应用"));
+    fireEvent.click(screen.getByRole("button",{name:"用量与成本"}));
+    fireEvent.click(screen.getByRole("button",{name:"模型配置"}));
+    expect(screen.getByPlaceholderText("your-model-name")).toBe(field);
+    fireEvent.click(screen.getByRole("button",{name:"返回应用"}));
     fireEvent.click(screen.getByText("继续编辑"));
     expect(field.value).toBe("my-local-draft");
     fireEvent.keyDown(window,{key:"Escape"});
     fireEvent.click(screen.getByText("放弃修改并离开"));
-    expect(screen.getByText("当前模型")).toBeTruthy();
+    expect(screen.queryByRole("dialog",{name:"设置"})).toBeNull();
   });
 
   it("model.config 消息填充表单，key 显示脱敏串", async () => {

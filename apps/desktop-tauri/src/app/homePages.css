@@ -1,7 +1,7 @@
 .home-page{flex:1;min-height:0;overflow:auto;--jade:#38685b;color:var(--ink);background:radial-gradient(ellipse at 82% 0%,#76a28c13,transparent 48%)}
 .home-page[data-night=true]{--jade:#edb58b;background:radial-gradient(ellipse at 76% 0%,#dd925315,transparent 48%)}
 .home-inner{max-width:846px;margin:auto;padding:clamp(48px,7vh,86px) clamp(20px,4vw,56px) 80px}
-.home-inner header,.home-inner h2,.home-metrics,.home-inner nav{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.home-inner header,.home-inner h2,.home-inner nav{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .home-inner h1{font:600 32px/1.4 var(--font-title);letter-spacing:.04em;margin:4px 0 0}
 .home-inner h2{font:600 18px var(--font-title);margin:32px 0 8px;color:var(--jade)}
 .home-inner button,.home-inner summary{cursor:pointer;background:none;color:var(--dim);border:0;padding:7px 0;font:14px var(--font)}
@@ -18,16 +18,13 @@
 .home-row>small{color:var(--jade);font-variant-numeric:tabular-nums}
 .home-row span small{margin-top:4px}
 .home-inner section:first-of-type .home-row>small{color:var(--accent)}
-.home-metrics{justify-content:flex-start;gap:24px;padding:13px 0}
-.home-metrics b{color:var(--jade);margin-left:6px;font:500 19px var(--font-title)}
-.home-inner details{margin-top:26px}
-.home-scene{position:relative;margin-top:14px;isolation:isolate}
-.home-scene svg{width:100%;display:block;mask-image:linear-gradient(90deg,transparent,black 12% 88%,transparent)}
+.home-scene{container-type:inline-size;position:relative;margin-top:14px;isolation:isolate}
+.home-scene svg{width:100%;min-height:220px;display:block;mask-image:linear-gradient(90deg,transparent,black 12% 88%,transparent)}
 .home-scene[data-night=true]{background:radial-gradient(ellipse at center,#d2855422,transparent 70%)}
 .home-scene .home-star{filter:drop-shadow(0 0 14px #ed9e55)}
 .home-scene button{position:absolute;padding:5px 11px;border-radius:18px;background:color-mix(in srgb,var(--bg) 91%,transparent);border:1px solid var(--rule);color:var(--ink);box-shadow:0 4px 14px #0001;transition:transform .22s}
 .home-scene button:hover{transform:translateY(-3px);border-color:var(--jade)}
-.root-label{left:16%;bottom:12%}.limb-label{left:55%;top:38%}.bud-label{right:8%;top:4%}
+.root-label{left:12%;bottom:9%}.limb-label{right:5%;top:43%}.bud-label{right:8%;top:4%}
 @media(prefers-reduced-motion:no-preference){
 .home-scene[data-motion=true] .home-moon{animation:atlasOrbit linear infinite}
 .home-scene[data-motion=true] .home-leaves{transform-box:fill-box;transform-origin:bottom;animation:atlasBreeze 6s ease-in-out alternate infinite}
@@ -35,7 +32,32 @@
 @keyframes atlasOrbit{to{offset-distance:100%}}
 }
 
-.core-label{left:8%;top:15%}
-.home-scene[data-night=true] .core-label{left:43%;top:62%}
-.home-scene[data-night=true] .limb-label{left:68%;top:37%}
+.core-label{left:6%;top:12%}
+.home-scene[data-night=true] .core-label{left:50%;top:70%}
+.home-scene[data-night=true] .limb-label{right:5%;top:36%}
 @media(max-width:740px){.home-scene button{padding:3px 6px;font-size:12px}.home-row>small{font-size:12px}.home-inner .home-row{grid-template-columns:68px 1fr 14px}}
+
+.home-scene button:has(b) {
+  display:grid;grid-template-columns:auto auto;align-items:center;text-align:left;
+  column-gap:12px;padding:7px 12px;border-radius:14px;
+  background:color-mix(in srgb,var(--bg) 94%,transparent);
+}
+.home-scene button span {font:600 14px/1.35 var(--font)}
+.home-scene button small {grid-column:1;font:11px/1.45 var(--font);color:var(--dim)}
+.home-scene button b {
+  grid-area:1/2/3/3;color:var(--jade);font:600 20px/1 var(--font-title);
+  font-variant-numeric:tabular-nums;
+}
+.home-scene[data-night=true] button b {text-shadow:0 0 13px #ffad6270}
+.home-scene[data-night=false] button b {border-bottom:2px solid var(--accent);padding-bottom:3px}
+@media(prefers-reduced-motion:no-preference) {
+  .home-scene[data-motion=true] button b {animation:home-count-in .36s ease-out}
+  @keyframes home-count-in {from{opacity:0;transform:translateY(4px)}}
+}
+@container(max-width:450px){
+  .home-scene button:has(b){column-gap:6px;padding:6px 8px}
+  .home-scene button b{font-size:16px}
+  .home-scene .root-label{left:1%;bottom:6%}
+  .home-scene[data-night=true] .core-label{left:1%;top:8%}
+  .home-scene .bud-label{right:1%}
+}

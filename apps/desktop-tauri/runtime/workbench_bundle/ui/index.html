@@ -173,7 +173,7 @@
     transition:color .16s var(--ease)}
   .lnk:hover{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
 
-  /* ---------- 额度：app 网格 ---------- */
+  /* ---------- 钥匙分组网格 ---------- */
   .appgrid{display:flex;flex-wrap:wrap;gap:26px 22px;margin-top:24px}
   .app{background:none;border:0;padding:0;font:inherit;color:var(--dim);cursor:pointer;
     display:flex;flex-direction:column;align-items:center;gap:9px;width:78px;
@@ -187,22 +187,10 @@
     -webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;
     -webkit-mask-position:center;mask-position:center;
     transition:opacity .18s var(--ease)}
-  .app .rings{position:absolute;inset:1px;width:64px;height:64px;opacity:0;
-    transition:opacity .18s var(--ease)}
   .app:hover .tile,.app:focus-visible .tile{border-color:var(--brick);transform:translateY(-2px)}
   .app:hover .ic,.app:focus-visible .ic{opacity:0}
-  .app:hover .rings,.app:focus-visible .rings{opacity:1}
   .app b{font-weight:400;font-size:11.5px;letter-spacing:.04em;white-space:nowrap}
   .app:hover b,.app:focus-visible b{color:var(--ink)}
-  .rings circle{fill:none;stroke-linecap:round}
-  .rings .track{stroke:var(--rule);stroke-width:3}
-  .rings .fill{stroke-width:3;transition:stroke-dasharray .3s var(--ease)}
-  .rings .inner{stroke:var(--brick);stroke-width:1;opacity:.4;stroke-dasharray:2 3}
-  .rings .solid{stroke-width:2;opacity:.55}
-  .qhead{display:flex;align-items:baseline;gap:12px;margin-top:4px;padding-bottom:10px;
-    border-bottom:1px solid var(--rule)}
-  .qhead span{font-family:var(--song);font-size:14px;color:var(--dim);letter-spacing:.08em}
-
   /* ---------- 星球滚动条 ---------- */
   .psb{position:fixed;width:16px;pointer-events:auto;touch-action:none;user-select:none;
     z-index:60;opacity:1;cursor:grab;transition:opacity .3s var(--ease)}
@@ -307,11 +295,6 @@
   .li .t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .li .r{font-family:var(--num);font-size:12px;color:var(--dim);flex:0 0 auto}
   .li .r.hot{color:var(--brick)}
-
-  /* ---------- 额度条 ---------- */
-  .meter{height:1px;background:var(--rule);margin:6px 0 0;position:relative}
-  .meter i{position:absolute;left:0;top:-1px;height:2px;background:var(--dim)}
-  .meter i.low{background:var(--warn)}
 
   /* ---------- 钥匙 ---------- */
   .ktools{display:flex;align-items:center;gap:14px;margin-top:16px;padding:0 0 10px;
@@ -734,10 +717,9 @@
     <div class="nv" data-v="agent"><s>02</s>助手</div>
     <div class="nv" data-v="traffic"><s>03</s>流量</div>
     <div class="nv" data-v="notes"><s>04</s>便利贴<span class="badge" id="navTodo"></span></div>
-    <div class="nv" data-v="quota"><s>05</s>额度</div>
-    <div class="nv" data-v="keys"><s>06</s>钥匙</div>
-    <div class="nv" data-v="memos"><s>07</s>备忘</div>
-    <div class="nv" data-v="legs"><s>08</s>免费池</div>
+    <div class="nv" data-v="keys"><s>05</s>钥匙</div>
+    <div class="nv" data-v="memos"><s>06</s>备忘</div>
+    <div class="nv" data-v="legs"><s>07</s>免费池</div>
   </nav>
   <div class="railfoot"><button class="themebtn" id="themeBtn">墨色</button><br>v1.0<br><span id="clock"></span></div>
 </aside>
@@ -760,16 +742,10 @@
     <div id="homeLegacy" hidden>
     <div class="figs stagger" id="homeFigs"></div>
 
-    <div class="two">
       <div class="sec">
         <h2>待处理 <span id="homeTodoCount">—</span></h2>
         <div id="homeTodo"><div class="loading">读取中…</div></div>
       </div>
-      <div class="sec">
-        <h2>额度 <span>两家</span></h2>
-        <div id="homeQuota"><div class="loading">读取中…</div></div>
-      </div>
-    </div>
 
     <div class="sec">
       <h2>流量 <span>四仓 · 近十四日</span></h2>
@@ -791,8 +767,9 @@
   <section class="view hide" id="v-traffic">
     <header class="ph">
       <div class="k">流量</div>
-      <h1>四仓 · 近十四天</h1>
+      <h1>近 14 天</h1>
       <div class="meta" id="tMeta">—</div>
+      <button class="btn refresh-view">刷新</button>
     </header>
 
     <div class="tabs" id="repoTabs" style="margin-top:14px"></div>
@@ -848,22 +825,9 @@
 
   <!-- ================= 便利贴 ================= -->
   <section class="view hide" id="v-notes">
-    <div class="fold">
-      <div class="fh"><b>外挂折页</b>微信通知面板 · 由 wechat-notice 自己渲染
-        <span class="fb">127.0.0.1:8787</span></div>
-      <div id="notesLoading" style="padding:20px 12px" class="loading">正在启动便利贴服务…</div>
-    </div>
-  </section>
-
-  <!-- ================= 额度 ================= -->
-  <section class="view hide" id="v-quota">
-    <header class="ph">
-      <div class="k">额度</div>
-      <h1 id="qTitle">五家额度</h1>
-      <div class="meta" id="qMeta">—</div>
-    </header>
-    <div id="quotaApps" class="appgrid"></div>
-    <div id="quotaGrid" style="display:none"></div>
+    <div id="notesStatus" role="status">正在打开便利贴…</div>
+    <button class="btn" id="notesRetry" hidden>重试</button>
+    <div class="fold" hidden></div>
   </section>
 
   <!-- ================= 助手 ================= -->
@@ -904,16 +868,16 @@
       <div class="meta" id="keyMeta">—</div>
     </header>
     <div class="ktools">
-      <input class="kinp" id="keySearch" placeholder="搜名字 / 服务 / 备注" spellcheck="false">
+      <input class="kinp" id="keySearch" aria-label="搜索密钥" placeholder="搜名字 / 服务 / 备注" spellcheck="false">
       <span class="kcount" id="keyCount"></span>
       <button class="btn" id="keyAdd">添加</button>
     </div>
-    <div class="note" id="keyNote">整库用 Windows 账户加密，只在这台机器 + 当前账户能解开；换机或重装系统读不出。</div>
+    <div class="note" id="keyNote">仅当前 Windows 账户可解密，换机或重装系统前请备份密钥。</div>
     <form class="kform" id="keyForm" hidden>
       <div class="kf">
         <label class="fld">名称<input class="inp" id="kfName" maxlength="60" placeholder="DeepSeek 官方"></label>
         <label class="fld">服务 / 分组<input class="inp" id="kfService" list="keySvc" maxlength="40" placeholder="DeepSeek"></label>
-        <label class="fld full">Key<input class="inp" id="kfKey" maxlength="400" autocomplete="off" spellcheck="false" placeholder="sk-…"></label>
+        <label class="fld full">Key<input class="inp" id="kfKey" type="password" maxlength="400" autocomplete="off" spellcheck="false" placeholder="sk-…"></label>
         <label class="fld full">备注<input class="inp" id="kfNote" maxlength="200" placeholder="用途、额度、到期日…"></label>
       </div>
       <datalist id="keySvc"></datalist>
@@ -934,7 +898,7 @@
       <div class="meta" id="memoMeta">—</div>
     </header>
     <div class="ktools">
-      <input class="kinp" id="memoSearch" placeholder="搜标题 / 正文 / 标签" spellcheck="false">
+      <input class="kinp" id="memoSearch" aria-label="搜索备忘" placeholder="搜标题 / 正文 / 标签" spellcheck="false">
       <span class="mseg" id="memoTags"></span>
       <span class="kcount" id="memoCount"></span>
       <button class="btn" id="memoImport">导入</button>
@@ -945,7 +909,7 @@
     <div class="mread" id="memoRead" hidden></div>
     <form class="mform" id="memoForm" hidden>
       <div class="mf">
-        <label class="fld">标题<input class="inp" id="mfTitle" maxlength="80" placeholder="翻案工单 / 代码审查提示词"></label>
+        <label class="fld">标题<input class="inp" id="mfTitle" maxlength="80" placeholder="备忘标题"></label>
         <label class="fld">标签<input class="inp" id="mfTags" list="memoTagList" maxlength="40" placeholder="计划"></label>
         <label class="fld full">正文（表格、代码块、# 标题都会渲染）
           <textarea class="inp" id="mfBody" rows="10" spellcheck="false"></textarea></label>
@@ -1058,12 +1022,11 @@
 const $ = s => document.querySelector(s);
 const state = { view:'home', traffic:null, repo:0, metric:'views', range:'0' };
 const TITLES = {
-  home:['概览','今日账目'], traffic:['流量','四仓 · 近十四天'],
-  notes:['便利贴','外挂折页'], quota:['额度','两家套餐'], agent:['助手','问一句'],
+  home:['概览','今日账目'], traffic:['流量','近 14 天'],
+  notes:['便利贴','外挂折页'], agent:['助手','问一句'],
   keys:['钥匙','API 钥匙'], memos:['备忘','备忘录'], legs:['免费池','免费腿']
 };
 const RANGE_DAYS = { '0':0, '30':30, '90':90, '180':180, '365':365 };
-const clamp = v => Math.max(0, Math.min(100, Number(v) || 0));
 
 /* ---------- 日期 ---------- */
 function tick(){
@@ -1105,7 +1068,6 @@ function go(v){
   else galEnd.show(false);
   if (v === 'traffic') loadTraffic();
   if (v === 'notes') openNotes();
-  if (v === 'quota') loadQuota();
   if (v === 'keys') loadKeys();
   if (v === 'memos') loadMemos();
   if (v === 'legs') loadLegs();
@@ -1116,7 +1078,6 @@ function go(v){
 function loadHome(){
   loadHomeTraffic();
   loadHomeNotes();
-  loadHomeQuota();
   loadHomeAgent();
   setTimeout(() => homeMap.init(), 60);
   [600, 1400, 2600, 3800, 5200].forEach(t => setTimeout(() => homeMap.build(), t));
@@ -1135,11 +1096,10 @@ async function loadHomeAgent(){
   }
 }
 
-let homeTodoN = null, homeQuotaP = null;
+let homeTodoN = null;
 function refreshHomeHead(){
   const parts = [];
   if (homeTodoN !== null) parts.push(homeTodoN + ' 件待办');
-  if (homeQuotaP !== null) parts.push('周额度剩 ' + homeQuotaP + '%');
   $('#homeHead').textContent = parts.length ? parts.join('，') : '今天';
 }
 
@@ -1153,8 +1113,7 @@ async function loadHomeTraffic(){
     $('#homeFigs').innerHTML =
       '<div><div class="n">' + v.toLocaleString() + '<em>次</em></div><div class="k">十四日浏览</div></div>' +
       '<div><div class="n">' + c.toLocaleString() + '<em>次</em></div><div class="k">十四日克隆</div></div>' +
-      '<div><div class="n" id="homeTodoNum">—<em>件</em></div><div class="k">待办</div></div>' +
-      '<div><div class="n" id="homeQuotaNum">—<em>%</em></div><div class="k">周额度剩余</div></div>';
+      '<div><div class="n" id="homeTodoNum">—<em>件</em></div><div class="k">待办</div></div>';
     $('#homeRepos').innerHTML = repos.map(r => {
       const vw = (r.views || {}).total ?? 0, cl = (r.clones || {}).total ?? 0;
       return '<div class="row"><span class="t">' + r.name + '</span><span class="lead"></span>' +
@@ -1163,7 +1122,6 @@ async function loadHomeTraffic(){
     $('#homeMeta').textContent = '更新于 ' + d.at;
     $('#tMeta').textContent = '更新于 ' + d.at;
     if (homeTodoN !== null && $('#homeTodoNum')) $('#homeTodoNum').innerHTML = homeTodoN + '<em>件</em>';
-    if (homeQuotaP !== null && $('#homeQuotaNum')) $('#homeQuotaNum').innerHTML = homeQuotaP + '<em>%</em>';
   }catch(e){
     $('#homeFigs').innerHTML = '<div><div class="n">—</div><div class="k">读取失败</div></div>';
     $('#homeRepos').innerHTML = '<div class="err">' + String(e).slice(0,120) + '</div>';
@@ -1205,30 +1163,6 @@ async function loadHomeNotes(){
   }
 }
 
-async function loadHomeQuota(){
-  try{
-    const d = await fetch('/api/quota').then(r => r.json());
-    const mm = d.minimax || {}, wb = d.workbuddy || {};
-    if (!mm.error){
-      homeQuotaP = clamp(mm.weeklyRemain);
-      if ($('#homeQuotaNum')) $('#homeQuotaNum').innerHTML = homeQuotaP + '<em>%</em>';
-    }
-    const rows = [];
-    if (!mm.error){
-      rows.push('<div class="row"><span class="t">MiniMax 本窗口</span><span class="lead"></span><span class="v">' + clamp(mm.intervalRemain) + '%</span></div>');
-      rows.push('<div class="meter"><i style="width:' + clamp(mm.intervalRemain) + '%"></i></div>');
-      rows.push('<div class="row" style="padding-top:9px"><span class="t">MiniMax 本周</span><span class="lead"></span><span class="v">' + clamp(mm.weeklyRemain) + '%</span></div>');
-      rows.push('<div class="meter"><i class="low" style="width:' + clamp(mm.weeklyRemain) + '%"></i></div>');
-    }
-    rows.push('<div class="row" style="padding-top:9px"><span class="t">WorkBuddy</span><span class="lead"></span><span class="v">' +
-              (wb.error ? '未运行' : Math.round(Number(wb.remain ?? 0)).toLocaleString() + ' / ' + Math.round(Number(wb.total ?? 0)).toLocaleString()) + '</span></div>');
-    $('#homeQuota').innerHTML = rows.join('');
-    refreshHomeHead();
-  }catch(e){
-    $('#homeQuota').innerHTML = '<div class="err">读不到</div>';
-  }
-}
-
 /* ---------- 流量 ---------- */
 async function loadTraffic(force = false){
   if (state.traffic && !force) return renderTraffic();
@@ -1249,8 +1183,8 @@ async function loadTraffic(force = false){
 function renderTraffic(){
   const d = state.traffic; if (!d) return;
   $('#repoTabs').innerHTML = d.repos.map((r,i) =>
-    '<div class="tab ' + (i === state.repo ? 'on' : '') + '" data-i="' + i + '">' +
-    (r.name.split('/')[1] || r.name) + '</div>').join('');
+    '<button class="tab ' + (i === state.repo ? 'on' : '') + '" data-i="' + i + '">' +
+    esc(r.name.split('/')[1] || r.name) + '</button>').join('');
   document.querySelectorAll('#repoTabs .tab').forEach(t => t.onclick = () => {
     state.repo = +t.dataset.i; renderTraffic();
     const sb = $('#starBox');
@@ -1612,226 +1546,51 @@ restartAutoRefresh();
 
 let notesFrame = null;
 async function openNotes(){
-  if (notesFrame) return;
-  try{
-    const d = await fetch('/api/notes/start').then(r => r.json());
-    if (!d.running){
-      $('#notesLoading').textContent = '便利贴服务没起来，请检查微信通知服务';
+  const status = $('#notesStatus'), retry = $('#notesRetry'), box = $('#v-notes .fold');
+  retry.hidden = true;
+  status.hidden = false;
+  status.textContent = '正在打开便利贴…';
+  box.hidden = true;
+  try {
+    const info = await fetch('/api/notes/url', {cache:'no-store'}).then(r => r.json());
+    if (info.protocol !== 'yoai-notes-v1') {
+      status.textContent = '便利贴服务已更新，请从托盘退出 YoAi 后重新打开。';
       return;
     }
-    const box = document.querySelector('#v-notes .fold');
-    $('#notesLoading').remove();
-    notesFrame = document.createElement('iframe');
-    notesFrame.src = d.url; box.appendChild(notesFrame);
-  }catch(e){
-    $('#notesLoading').textContent = '启动失败：' + e;
+    const d = info.running ? info : await fetch('/api/notes/start',{cache:'no-store'}).then(r=>r.json());
+    if (!d.running || !/^http:\/\/127\.0\.0\.1:\d+\/$/.test(d.url)) throw Error();
+    const verified = await fetch('/api/notes/url', {cache:'no-store'}).then(r=>r.json());
+    if (verified.protocol !== info.protocol || !verified.running || verified.url !== d.url) throw Error();
+    if (!notesFrame || new URL(notesFrame.src).origin !== new URL(d.url).origin) {
+      notesFrame = document.createElement('iframe');
+      notesFrame.title = '便利贴';
+      notesFrame.src = d.url + '?theme=' + document.documentElement.dataset.theme;
+      notesFrame.onload = () => syncNotesTheme(document.documentElement.dataset.theme);
+      box.replaceChildren(notesFrame);
+    }
+    box.hidden = false;
+    status.hidden = true;
+  } catch {
+    status.textContent = '便利贴启动或身份校验失败，请检查本地通知服务。';
+    retry.hidden = false;
   }
 }
+$('#notesRetry').onclick = openNotes;
 
-/* 积分明细：同一天到期的包合并成一行，按到期日升序 */
-function creditBlock(wb){
-  const rows = (wb.credits || []).filter(r => r.status === 0 && Number(r.remain) > 0);
-  if (!rows.length) return wb.creditsError
-    ? '<div class="note">积分明细读取失败：' + esc(String(wb.creditsError).slice(0, 120)) + '</div>'
-    : '';
-  const by = new Map();
-  for (const r of rows){
-    const key = String(r.expire || '').slice(0, 10);
-    const cur = by.get(key) || { key, remain: 0, packs: 0 };
-    cur.remain += Number(r.remain) || 0;
-    cur.packs += 1;
-    by.set(key, cur);
-  }
-  const days = [...by.values()].sort((a, b) => (a.key || '9999').localeCompare(b.key || '9999'));
-  const today = new Date(new Date().toDateString());
-  const fmtKey = key => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return '上游没给到期日';
-    const d = new Date(key + 'T00:00:00');
-    const p = x => String(x).padStart(2, '0');
-    const md = p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' 周' + '日一二三四五六'[d.getDay()];
-    return d.getFullYear() === today.getFullYear() ? md : key;
+
+
+document.querySelectorAll('.refresh-view').forEach(button => {
+  button.onclick = async () => {
+    button.disabled = true;
+    button.textContent = '刷新中…';
+    try {
+      if (button.closest('#v-traffic')) await loadTraffic(true);
+    } finally {
+      button.disabled = false;
+      button.textContent = '刷新';
+    }
   };
-  const list = days.map(x => {
-    const to = /^\d{4}-\d{2}-\d{2}$/.test(x.key)
-      ? Math.round((new Date(x.key + 'T00:00:00') - today) / 86400000) : 999;
-    const n = Math.round(x.remain * 10) / 10;
-    return '<div class="row"><span class="t">' + fmtKey(x.key) + '</span><span class="lead"></span>' +
-      '<span class="v' + (to <= 3 ? ' hot' : '') + '">' + n.toLocaleString() + ' 分' +
-      '<span style="color:var(--weak)"> · ' + x.packs + ' 包</span></span></div>';
-  }).join('');
-  const sum = Math.round(rows.reduce((a, r) => a + (Number(r.remain) || 0), 0));
-  return '<details><summary>积分明细　' + rows.length + ' 包 · ' + days.length + ' 个到期日 · 合计 ' +
-    sum.toLocaleString() + ' 分</summary>' +
-    '<div style="margin-top:6px">' + list + '</div>' +
-    '<div class="note">同一天到期的包已合并；块红＝3 天内到期。</div></details>';
-}
-
-const QUOTA_APPS = [
-  { key: 'workbuddy', name: 'WorkBuddy' },
-  { key: 'minimax',   name: 'MiniMax' },
-  { key: 'deepseek',  name: 'DeepSeek' },
-  { key: 'qoder',     name: 'Qoder' },
-  { key: 'trae',      name: 'TraeCode CN' },
-];
-let quotaDetail = {};
-
-/* 到期日是不是在 days 天以内（含今天） */
-function withinDays(expire, days){
-  const s = String(expire || '').slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
-  const today = new Date(new Date().toDateString());
-  return Math.round((new Date(s + 'T00:00:00') - today) / 86400000) <= days;
-}
-
-function soonShare(rows){
-  const live = (rows || []).filter(r => r.status === 0 && Number(r.remain) > 0);
-  const all = live.reduce((a, r) => a + Number(r.remain), 0);
-  const soon = live.filter(r => withinDays(r.expire, 3)).reduce((a, r) => a + Number(r.remain), 0);
-  return { total: all, soon, pct: all ? soon / all * 100 : 0 };
-}
-
-/* 悬停时顶替 logo 的同心环：外环=剩余比例，环色分临期/非临期；内环是虚线衬底 */
-function ringSvg(pct, soon, hasData){
-  const r = 25, c = 2 * Math.PI * r;
-  const v = pct == null ? 0 : Math.max(0, Math.min(100, pct));
-  const col = hasData ? (soon ? 'var(--warn)' : 'var(--ok)') : 'var(--weak)';
-  const dash = hasData && pct != null ? (v / 100 * c) : 0;
-  const full = hasData && pct == null;   // 只有绝对余额、没有比例的那种
-  return '<svg class="rings" viewBox="0 0 64 64" aria-hidden="true">' +
-    '<circle class="track" cx="32" cy="32" r="' + r + '"/>' +
-    (dash ? '<circle class="fill" cx="32" cy="32" r="' + r + '" stroke="' + col +
-            '" stroke-dasharray="' + dash + ' ' + c + '" transform="rotate(-90 32 32)"/>' : '') +
-    (full ? '<circle class="solid" cx="32" cy="32" r="' + r + '" stroke="var(--dim)"/>' : '') +
-    '<circle class="inner" cx="32" cy="32" r="16"/></svg>';
-}
-
-function showQuotaList(){
-  state.quotaApp = null;
-  $('#quotaApps').style.display = 'flex';
-  $('#quotaGrid').style.display = 'none';
-  $('#quotaGrid').innerHTML = '';
-  $('#qTitle').textContent = '五家额度';
-}
-
-function showQuotaApp(key){
-  const name = (QUOTA_APPS.find(a => a.key === key) || {}).name || key;
-  state.quotaApp = key;
-  $('#quotaApps').style.display = 'none';
-  $('#quotaGrid').style.display = 'block';
-  $('#quotaGrid').innerHTML =
-    '<div class="qhead"><button class="lnk" data-qback="1">← 返回</button><span>' + esc(name) + '</span></div>' +
-    (quotaDetail[key] || '<div class="note">没有数据</div>');
-  $('#qTitle').textContent = name;
-}
-
-async function loadQuota(force = false){
-  if (!$('#quotaApps').querySelector('.app')) {
-    $('#quotaApps').innerHTML = '<div class="loading">正在读取额度…</div>';
-  }
-  let d;
-  const qs = '?qoder=1' + (force ? '&force=1' : '');
-  try { d = await fetch('/api/quota' + qs).then(r => r.json()); }
-  catch(e){ $('#quotaApps').innerHTML = '<div class="err">读取失败</div>'; return; }
-  if (d.error){ $('#quotaApps').innerHTML = '<div class="err">' + esc(String(d.error)) + '</div>'; return; }
-  const wb = d.workbuddy || {}, mm = d.minimax || {};
-  $('#qMeta').textContent = (d.cached ? '缓存 ' : '更新于 ') + (d.at || '');
-
-  const stat = (val, em, cap, pct, low) =>
-    '<div><div style="font-family:var(--num);font-size:42px;line-height:.95;letter-spacing:-.02em">' + val +
-    '<em style="font-style:normal;font-family:var(--sans);font-size:13px;color:var(--brick);margin-left:5px">' +
-    em + '</em></div>' +
-    '<div style="font-size:10.5px;color:var(--dim);letter-spacing:.16em;margin-top:11px">' + cap + '</div>' +
-    (pct === null ? '' : '<div class="meter" style="margin-top:12px"><i class="' + (low ? 'low' : '') +
-      '" style="width:' + pct + '%"></i></div>') + '</div>';
-
-  const wbBlock = wb.error
-    ? '<div class="sec"><h2>WorkBuddy <span>未运行</span></h2>' +
-      '<div class="note">没读到本地管道。WorkBuddy 客户端不启动，额度就取不到；启动后再点刷新。</div></div>'
-    : (() => {
-        const ratio = wb.total ? clamp(wb.remain / wb.total * 100) : 0;
-        return '<div class="sec"><h2>WorkBuddy <span>' + (wb.plan || '—') + (wb.paid ? ' · 付费' : '') + '</span></h2>' +
-          '<div style="margin-top:16px">' +
-            stat(Math.round(Number(wb.remain)).toLocaleString(), '/ ' + Math.round(Number(wb.total)).toLocaleString(),
-                 '剩余 · 已用 ' + Math.round(Number(wb.used)).toLocaleString(), ratio, ratio < 25) +
-          '</div>' + creditBlock(wb) + '</div>';
-      })();
-
-  const mmBlock = mm.error
-    ? '<div class="sec"><h2>MiniMax <span>读取失败</span></h2><div class="note">' + mm.error + '</div></div>'
-    : (() => {
-        const a = clamp(mm.intervalRemain), b = clamp(mm.weeklyRemain);
-        return '<div class="sec"><h2>MiniMax 编程套餐 <span>' + (mm.model || '—') + '</span></h2>' +
-          '<div class="two" style="margin-top:16px">' +
-            stat(a, '%', '本窗口剩余 · 到期 ' + fmtDay(mm.intervalEndsAt), a, a < 25) +
-            stat(b, '%', '本周剩余 · 到期 ' + fmtDay(mm.weeklyEndsAt), b, b < 25) +
-          '</div>' +
-          '<div class="note">窗口按 5 小时滚动重置，本周额度按 7 天滚动；两条互不影响。</div></div>';
-      })();
-
-  const ds = d.deepseek || {};
-  const dsBlock = ds.error
-    ? '<div class="sec"><h2>DeepSeek <span>未配置</span></h2>' +
-      '<div class="note">' + esc(String(ds.error).slice(0, 170)) + '</div></div>'
-    : (() => {
-        const l = (ds.lines || [])[0] || {};
-        const sym = l.currency === 'USD' ? '$' : '¥';
-        const n = v => Number(v || 0).toFixed(2);
-        return '<div class="sec"><h2>DeepSeek 开放平台 <span>' + (ds.available ? '可用' : '余额不足') + '</span></h2>' +
-          '<div style="margin-top:16px">' +
-            stat(sym + n(l.total), '', '余额 · 赠金 ' + sym + n(l.granted) + ' ／ 充值 ' + sym + n(l.topped),
-                 null, !ds.available) +
-          '</div>' +
-          '<div class="note">官方接口只返回余额合计（赠金是「未过期」那部分），没有逐笔到期日。</div></div>';
-      })();
-
-  const q = d.qoder || {};
-  const qBlock = q.need_login
-    ? '<div class="sec"><h2>Qoder <span>未登录</span></h2>' +
-      '<div class="note">额度只能在 Qoder 自己的网页里读。登录一次，之后工作台就能取到。' +
-      '<button class="lnk" data-qlogin="1" style="margin-left:10px">登录 Qoder</button>' +
-      '<button class="lnk" data-qrefresh="1" style="margin-left:14px">已登录，刷新</button></div></div>'
-    : q.error
-      ? '<div class="sec"><h2>Qoder <span>读取失败</span></h2>' +
-        '<div class="note">' + esc(String(q.error).slice(0, 170)) + '</div></div>'
-      : (() => {
-          const ratio = q.total ? clamp(q.remain / q.total * 100) : 0;
-          return '<div class="sec"><h2>Qoder <span>免费版 · 资源包</span></h2>' +
-            '<div style="margin-top:16px">' +
-              stat(Math.round(Number(q.remain)).toLocaleString(),
-                   '/ ' + Math.round(Number(q.total)).toLocaleString(),
-                   '剩余 · 已用 ' + Math.round(Number(q.used)).toLocaleString(), ratio, ratio < 25) +
-            '</div>' + creditBlock({ credits: q.packages }) + '</div>';
-        })();
-
-  quotaDetail = {
-    workbuddy: wbBlock,
-    minimax: mmBlock,
-    deepseek: dsBlock,
-    qoder: qBlock,
-    trae: '<div class="sec"><h2>TraeCode CN <span>去官网看</span></h2>' +
-          '<div class="note">Trae 的接口有风控，工作台读不到；点下面去它自己的用量页。</div>' +
-          '<button class="lnk" data-open="trae" style="margin-top:10px">打开用量页</button></div>',
-  };
-
-  const wbOk = !wb.error, mmOk = !mm.error, dsOk = !(d.deepseek || {}).error;
-  const qOk = !q.error && !q.need_login;
-  const wbSoon = wbOk && soonShare(wb.credits).soon > 0;
-  const qSoon = qOk && soonShare(q.packages).soon > 0;
-  const metas = {
-    workbuddy: { pct: (wbOk && wb.total) ? wb.remain / wb.total * 100 : null, soon: wbSoon, data: wbOk },
-    minimax:   { pct: mmOk ? Math.min(clamp(mm.intervalRemain), clamp(mm.weeklyRemain)) : null, soon: false, data: mmOk },
-    deepseek:  { pct: null, soon: false, data: dsOk },
-    qoder:     { pct: (qOk && q.total) ? q.remain / q.total * 100 : null, soon: qSoon, data: qOk },
-    trae:      { pct: null, soon: false, data: false },
-  };
-  $('#quotaApps').innerHTML = QUOTA_APPS.map(a => {
-    const m = metas[a.key];
-    return '<button class="app" data-app="' + a.key + '" title="' + a.name + '">' +
-      '<span class="tile"><i class="ic" style="--icon:url(icons/' + a.key + '.png)"></i>' +
-      ringSvg(m.pct, m.soon, m.data) + '</span><b>' + a.name + '</b></button>';
-  }).join('');
-  if (state.quotaApp) showQuotaApp(state.quotaApp); else showQuotaList();
-}
+});
 
 /* ---------- 附件 ---------- */
 let attachments = [];
@@ -2698,7 +2457,7 @@ const homeMap = (() => {
       const k = (d.querySelector('.k') || {}).textContent;
       const v = (d.querySelector('.n') || {}).textContent;
       if (k && v) out.push({ k: k.trim(), v: v.replace(/\s+/g, ' ').trim(),
-                             s: '近十四日', go: k.indexOf('额度') >= 0 ? 'quota' : 'traffic' });
+                             s: '近十四日', go: 'traffic' });
     });
     document.querySelectorAll('#homeRepos .row').forEach(r => {
       const k = (r.querySelector('.t') || {}).textContent;
@@ -3389,7 +3148,7 @@ function renderKeys(){
   const match = x => [x.name, x.service, x.note, x.key]
     .some(v => String(v || '').toLowerCase().includes(q));
   const hit = q ? keyItems.filter(match) : keyItems;
-  $('#keyCount').textContent = q ? (hit.length + ' / ' + keyItems.length + ' 把') : (keyItems.length + ' 把');
+  $('#keyCount').textContent = q ? hit.length + ' / ' + keyItems.length : '';
 
   if (q){
     apps.style.display = 'none';
@@ -3632,8 +3391,8 @@ function renderMemos(){
   $('#memoTagList').innerHTML = tags.map(t => '<option value="' + esc(t) + '"></option>').join('');
   const hit = memoFiltered();
   const q = ($('#memoSearch').value || '').trim();
-  $('#memoMeta').textContent = memoItems.length + ' 条 · 明文存 data/memos';
-  $('#memoCount').textContent = hit.length + (q || memoTag ? ' / ' + memoItems.length : '') + ' 条';
+  $('#memoMeta').textContent = memoItems.length + ' 条 · 本地明文保存';
+  $('#memoCount').textContent = q || memoTag ? hit.length + ' / ' + memoItems.length : '';
   const list = $('#memoList');
   if (!memoItems.length){
     list.innerHTML = '<div class="kempty">还没有备忘。点右上「新建」写一条，或「导入」把散在别处的 txt 收进来。</div>';
@@ -4656,7 +4415,12 @@ document.addEventListener('keydown', e => {
 /* ---------- 主题 ---------- *//* ---------- 主题 ---------- */
 const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
+function syncNotesTheme(theme){
+  if (notesFrame?.contentWindow)
+    notesFrame.contentWindow.postMessage({type:'yoai-theme',theme},new URL(notesFrame.src).origin);
+}
 function applyTheme(t, persist){
+  syncNotesTheme(t);
   document.documentElement.dataset.theme = t;
   $('#themeBtn').textContent = t === 'dark' ? '纸色' : '墨色';
   if (persist){
@@ -4670,38 +4434,11 @@ function applyTheme(t, persist){
 $('#themeBtn').onclick = () =>
   applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark', true);
 
-/* 额度页「打开用量页」：名字交给后端换算成固定地址，前端不传 URL */
-document.addEventListener('click', e => {
-  const app = e.target.closest('[data-app]');
-  if (app){ showQuotaApp(app.dataset.app); return; }
-  if (e.target.closest('[data-qback]')){ showQuotaList(); return; }
-  if (e.target.closest('[data-qrefresh]')){ loadQuota(true); return; }
-  const login = e.target.closest('[data-qlogin]');
-  if (login){
-    login.textContent = '打开中…';
-    fetch('/api/qoder/login', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})
-      .then(r => r.json())
-      .then(d => { login.textContent = d.ok ? '已打开 · 登录后点刷新' : '打不开：' + String(d.error || '').slice(0, 16); })
-      .catch(() => { login.textContent = '打不开'; });
-    return;
-  }
-  const btn = e.target.closest('[data-open]');
-  if (!btn) return;
-  const old = btn.textContent;
-  btn.textContent = '打开中…';
-  fetch('/api/open', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({ name: btn.dataset.open })
-  }).then(r => r.json()).then(d => {
-    btn.textContent = d.ok ? old : '打不开：' + String(d.error || '').slice(0, 18);
-    if (d.ok) setTimeout(() => { btn.textContent = old; }, 1500);
-  }).catch(() => { btn.textContent = '打不开'; });
-});
-
 setTimeout(() => { PSB.init(); PSB.refresh(document.querySelector('.view:not(.hide)')); }, 900);
 setTimeout(() => { if (!window.__YOAI_EMBED__) loadUpdate(false); }, 1500);
 
 (async () => {
+  if (window.__YOAI_EMBED__) return;
   let t = '';
   try { t = (await fetch('/api/theme').then(r => r.json())).theme || ''; } catch(e){}
   if (!t) t = 'dark';   // 默认墨色；纸色一键切，选择记在本机

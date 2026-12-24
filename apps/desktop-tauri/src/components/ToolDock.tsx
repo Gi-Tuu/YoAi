@@ -15,9 +15,10 @@ import { QueueList } from "./Queue";
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { panelId, answerFromPanel, usePanelField } from "../lib/panels";
+import { DeskMark } from "./DeskMark";
+import { popOut, panelId, answerFromPanel, usePanelField } from "../lib/panels";
 import { SideCards } from "./SideCards";
-import { useOpenCard } from "./Workspace";
+
 import { WorkbenchEmbed, type WorkbenchView } from "./WorkbenchPage";
 import { ipc } from "../lib/ipc";
 import type { RuntimeMsg, SnapshotMsg } from "../types/ipc";
@@ -39,26 +40,11 @@ interface Props {
 }
 
 const WORKBENCH_TOOLS: { id: string; view: WorkbenchView; title: string; hint: string; icon: string; width: number; height: number }[] = [
-  { id: "wb-traffic", view: "traffic", title: "流量", hint: "四仓流量监控", icon: "⇅", width: 460, height: 500 },
+  { id: "wb-traffic", view: "traffic", title: "流量", hint: "仓库访问与克隆", icon: "⇅", width: 460, height: 500 },
   { id: "wb-notes", view: "notes", title: "便利贴", hint: "待办与提醒", icon: "▤", width: 460, height: 540 },
-  { id: "wb-quota", view: "quota", title: "额度", hint: "套餐剩余额度", icon: "◔", width: 420, height: 430 },
-  { id: "wb-keys", view: "keys", title: "钥匙", hint: "API 钥匙库", icon: "⚿", width: 460, height: 520 },
-  { id: "wb-memos", view: "memos", title: "备忘", hint: "随手记下的备忘", icon: "✎", width: 440, height: 520 },
+  { id: "wb-keys", view: "keys", title: "钥匙", hint: "管理 API 密钥", icon: "⚿", width: 460, height: 520 },
+  { id: "wb-memos", view: "memos", title: "备忘", hint: "速记与标签", icon: "✎", width: 440, height: 520 },
 ];
-
-function ToolsLauncher() {
-  const openCard = useOpenCard();
-  return <div className="tool-launcher">
-    <div className="tool-launcher-head">工作工具</div>
-    {WORKBENCH_TOOLS.map(tool => (
-      <button key={tool.id} type="button" className="tool-launcher-item" onClick={() => openCard(tool.id)}>
-        <span className="tool-launcher-icon" aria-hidden="true">{tool.icon}</span>
-        <span className="tool-launcher-text"><strong>{tool.title}</strong><small>{tool.hint}</small></span>
-        <span className="tool-launcher-arrow" aria-hidden="true">↗</span>
-      </button>
-    ))}
-  </div>;
-}
 
 const TERMINAL_HINT = "请在当前工作区用 shell_run 执行下面这条命令，并把命令输出原样报告（不要改写）：\n";
 
@@ -146,15 +132,15 @@ export function ToolDock({ onGoals, snap = null, runs, ready, onRunCommand, onEr
   const toolCards = [
     { id:"delivery",title:"产物与改动",icon:"▤",width:448,height:430,dockHidden:true,body:<DeliveryPanel/> },
     { id:"queue",title:"待发送队列",icon:"≡",width:368,height:265,dockHidden:true,body:<QueueList/> },
-    { id: "tools", title: "工具", panelTitle: "工具", icon: "⚒", width: 286, height: 332, body: <ToolsLauncher /> },
+    { id: "tools", title: "工具箱", icon: "⚒", width: 326, height: 310, body: <></> },
     ...WORKBENCH_TOOLS.map(tool => ({
-      id: tool.id, title: tool.title, icon: tool.icon, width: tool.width, height: tool.height,
+      id: tool.id, title: tool.title, toolHint:tool.hint, icon: tool.icon, width: tool.width, height: tool.height,
       dockHidden: true, body: <WorkbenchEmbed view={tool.view} dark={dark} />,
     })),
-    { id: "browser", title: "浏览器", panelTitle: "内置浏览器", icon: "◎", width: 560, height: 460, body: (
+    { id: "browser", toolHint:"内置浏览器", title: "浏览器", panelTitle: "内置浏览器", icon: "◎", width: 560, height: 460, body: (
       <BrowserDesk report={setNotice}/>
     ) },
-    { id: "terminal", title: "终端", icon: "›_", width: 432, height: 348, body: (
+    { id: "terminal", toolHint:"运行命令", title: "终端", icon: "›_", width: 432, height: 348, body: (
       <div className="tool-terminal">
         <div className="tool-urlbar">
           <span className="cmd-mark">❯</span><input ref={commandInput} value={command} onChange={e=>editCommand(e.target.value)}
@@ -202,7 +188,13 @@ export function ToolDock({ onGoals, snap = null, runs, ready, onRunCommand, onEr
       </div>
     ) },
     { id:"reader", title:"文件预览", icon:"▧", width:480,height:440,dockHidden:true,body:<Reader/> },
-    { id:"files", title:"查看文件", icon:"▤",width:520,height:460,body:<FileDesk session={snap?.current_id??""} key={snap?.current_id} ready={ready&&filesOpen} report={setNotice}/> },
+    { id:"files", dockHidden:true, title:"查看文件", icon:"▤",width:520,height:460,body:<FileDesk session={snap?.current_id??""} key={snap?.current_id} ready={ready&&filesOpen} report={setNotice}/> },
   ];
-  return <SideCards onGoals={onGoals} snap={snap} extraCards={toolCards} onFilesOpen={setFilesOpen} toolNotice={notice} />;
+  const find=(id:string)=>toolCards.find(c=>c.id===id)!;
+  if(panelId==="tools"){
+    find("tools").body=<div className="desk-tools">{toolCards.filter(c=>"toolHint" in c).map(c=>
+      <div key={c.id}><button onClick={()=>void popOut(c.id,{width:c.width,height:c.height}).catch(e=>setNotice(String(e)))}><DeskMark id={c.id}/>{c.title}</button></div>
+    )}</div>;
+  }
+  return <SideCards onGoals={onGoals} snap={snap} extraCards={[{id:"fileHub",title:"文件",body:null,width:540,height:496,tabs:[find("files"),find("reader"),find("delivery")]},...toolCards]} onFilesOpen={setFilesOpen} toolNotice={notice} />;
 }

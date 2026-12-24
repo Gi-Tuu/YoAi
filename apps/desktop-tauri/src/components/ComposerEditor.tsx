@@ -19,6 +19,7 @@ export interface ComposerEditorHandle {
   /** 在当前光标/上次光标处插入附件胶囊。 */
   insertAttachment: (attachment: AttachmentInfo) => void;
   /** 整体替换输入内容并聚焦到末尾（斜杠指令/示例等）。 */
+  toggleSlash: () => void;
   setTextAndFocus: (text: string) => void;
   /** 清空编辑器（不触发 onChange，由调用方统一重置状态）。 */
   clear: () => void;
@@ -264,10 +265,28 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
     useImperativeHandle(ref, () => ({
       insertText,
       insertAttachment,
+      toggleSlash(){
+        const editor=editorRef.current;
+        if(!editor)return;
+        const first=editor.firstChild;
+        if(first instanceof Text&&first.data.startsWith("/")){
+          first.deleteData(0,1);
+          if(!first.length)first.remove();
+        }else{
+          if(editor.childNodes.length===1&&first instanceof HTMLBRElement)first.remove();
+          editor.prepend(document.createTextNode("/"));
+        }
+        focusEditor();
+        const range=document.createRange();
+        range.selectNodeContents(editor);
+        range.collapse(false);
+        placeCaret(range);
+        notifyChange();
+      },
       setTextAndFocus,
       clear,
       focus: focusEditor,
-    }), [insertText, insertAttachment, setTextAndFocus, clear, focusEditor]);
+    }), [insertText, insertAttachment, setTextAndFocus, clear, focusEditor, placeCaret, notifyChange]);
 
     const onClick = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
       const target = event.target as HTMLElement | null;

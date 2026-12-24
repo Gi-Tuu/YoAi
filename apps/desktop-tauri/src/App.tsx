@@ -25,7 +25,7 @@ import { shrinkWindow, restoreWindow } from "./lib/capsuleWindow";
 import { Capsule } from "./components/Capsule";
 import { WindowControls } from "./components/WindowControls";
 import { InkSun } from "./components/InkSun";
-import { SettingsPage } from "./components/SettingsPage";
+import { SettingsGear, SettingsPage } from "./components/SettingsPage";
 import { useMemoryFlight } from "./components/memoryFlight";
 import { matchSlashCommands } from "./lib/commands";
 import { ShareStudio } from "./components/ShareStudio";
@@ -264,7 +264,7 @@ export default function App() {
     setCommandTabPulling(true);
     if (commandPullTimerRef.current) clearTimeout(commandPullTimerRef.current);
     commandPullTimerRef.current = setTimeout(() => setCommandTabPulling(false), 360);
-    composerRef.current?.setTextAndFocus("/");
+    composerRef.current?.toggleSlash();
   }, []);
   useEffect(() => () => {
     if (commandPullTimerRef.current) clearTimeout(commandPullTimerRef.current);
@@ -590,12 +590,41 @@ export default function App() {
     if (page !== next) pulse(next, source);
     setPage(next);
   };
+  const [shareTarget,setShareTarget]=useState<string|null>(null);
+  useEffect(()=>{
+    if(!shareTarget)return;
+    if(snap?.current_id===shareTarget){
+      setShareTarget(null);
+      shareConversation();
+      return;
+    }
+    const timer=setTimeout(()=>{
+      setShareTarget(null);
+      setToast("会话未加载完成，请重新选择分享");
+    },10000);
+    return ()=>clearTimeout(timer);
+  },[shareTarget,snap?.current_id]);
+
   const enterSession = (id: string, source?: HTMLElement, request = () => ipc.switchSession(id)) => {
+    setShareTarget(null);
     if (id === snap?.current_id) { navigate("chat", source); return; }
     const abort = pulse("chat", source?.isConnected ? source : undefined, id, snap?.current_id);
     setPage("chat");
     void request().catch(error => { abort(); setErr(String(error)); });
   };
+
+  function shareSession(id:string,source:HTMLElement){
+    if(id===snap?.current_id){setShareTarget(null);shareConversation();return}
+    if(working||pending.length){
+      setToast("当前还有任务或待发送消息，请处理后再分享其他会话");
+      return;
+    }
+    enterSession(id,source,()=>ipc.switchSession(id).catch(error=>{
+      setShareTarget(target=>target===id?null:target);
+      throw error;
+    }));
+    setShareTarget(id);
+  }
 
   const sessionLabel = useCallback((s: { name: string; created_at?: string }) => {
     if (!s.created_at) return s.name;
@@ -688,6 +717,7 @@ export default function App() {
   const [finding,find]=useState(false);
   const [jump,jumpTo]=useState<Extract<SearchAction,{kind:"chat"}>|null>(null);
   const [tool,launch]=useState("");
+  const settingsGuard=useRef<((run:()=>void)=>void)|null>(null);
   const [settingsKey,rekey]=useState(0);
   useEffect(()=>{
     function key(event:KeyboardEvent){
@@ -725,9 +755,13 @@ export default function App() {
     find(false);
     if(a.kind==="theme"){applyTheme(theme==="dark"?"light":"dark");return}
     if(floating){await setCapsuleMode(false);if(savedWindow.current)return}
+    const follow=()=>followResult(a);
+    if(settingsOpen&&settingsGuard.current)settingsGuard.current(follow);
+    else follow();
+  }
+  function followResult(a:SearchAction){
     if(a.kind==="page"&&!isWorkspace(a.id)){
-      if(settingsOpen)rekey(n=>n+1);
-      openSettings(a.id);return;
+      openSettings(a.id,()=>{if(settingsOpen)rekey(n=>n+1)});return;
     }
     const go=()=>{
       if(a.kind==="page"&&isWorkspace(a.id))navigate(a.id);
@@ -790,6 +824,7 @@ export default function App() {
         busy={busy}
         setErr={setErr}
         enterSession={enterSession}
+        shareSession={shareSession}
         sessionLabel={sessionLabel}
         setDialog={setDialog}
         pins={pins}
@@ -797,12 +832,19 @@ export default function App() {
         navFlags={navFlags}
         offlineDemo={offlineDemo}
         openSettings={openSettings}
-        horizon={horizon}
       />
+      <div id="rail-dock" className="rail-dock" data-open={settingsOpen}>
+        <SettingsGear active={settingsOpen} onClick={()=>{
+          if(!settingsOpen)openSettings("general");
+          else if(settingsGuard.current)settingsGuard.current(()=>openSettings(null));
+          else openSettings(null);
+        }}/>
+        {horizon}
+      </div>
 
+      {windowControls}
       <div className="main-col" {...(settingsOpen?{inert:""}:{})}>
         <div className="window-drag-strip" data-tauri-drag-region aria-hidden="true" />
-        {!settingsOpen&&windowControls}
 
         {err ? (
           <div className="error-bar" role="alert">
@@ -922,7 +964,6 @@ export default function App() {
                 onDragLeave={onComposerDragLeave}
                 onDrop={onComposerDrop}
                 onPickAttachment={pickAttachment}
-                onShareConversation={() => shareConversation()}
                 onOpenCommandPalette={openCommandPalette}
                 onComposerChange={onComposerChange}
                 onFiles={addFiles}
@@ -935,7 +976,7 @@ export default function App() {
           </DeliveryContext.Provider>
         )}
 
-        {(page==="workHome"||page==="agentHome")&&<HomePages key={page} page={page} snap={snap}
+        {page==="workHome"&&<HomePages snap={snap}
           ready={ready} dark={theme==="dark"} motion={motion} go={(id,target)=>{
             if(!isWorkspace(id)){openSettings(id);return}
             navigate(id);
@@ -984,15 +1025,10 @@ export default function App() {
       )}
 
       {settingsTarget !== null && (
-        <SettingsPage hasDraft={!!input||!!fileTransfers||!!attachmentsRef.current.length}
-          askInChat={question=>openSettings(null,()=>{
-            navigate("chat");
-            setInput(old=>old||question);
-            requestAnimationFrame(()=>composerRef.current?.focus());
-          })}
-          key={settingsKey} horizon={horizon} windowControls={windowControls}
+        <SettingsPage guardRef={settingsGuard}
+          key={settingsKey} sharedDock
           onLocate={id=>openSettings(null,()=>{setArchiveTarget(id);setPage("galaxy")})}
-          initialTarget={settingsTarget} pins={pins} onTogglePin={togglePin}
+          initialTarget={settingsTarget} pins={pins} onTogglePin={togglePin} onReorderPins={setPins}
           theme={theme} onTheme={applyTheme}
           motion={motion} onMotion={next=>{
             setMotion(next);

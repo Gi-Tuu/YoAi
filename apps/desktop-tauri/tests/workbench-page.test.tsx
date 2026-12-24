@@ -15,6 +15,11 @@ it("按模块打开工作台内嵌页并带主题", async () => {
     const frame = await waitFor(() => screen.getByTitle("私人工作台 · 流量") as HTMLIFrameElement);
     expect(frame.getAttribute("src")).toBe(
       "http://127.0.0.1:50123/embed?theme=dark&view=traffic#/traffic");
+    const send=vi.spyOn(frame.contentWindow!, "postMessage");
+    first.rerender(<WorkbenchPage view="traffic" dark={false}/>);
+    expect(screen.getByTitle("私人工作台 · 流量")).toBe(frame);
+    expect(frame.getAttribute("src")).toContain("theme=dark");
+    expect(send).toHaveBeenCalledWith({type:"yoai-theme",theme:"light"},"*");
     first.unmount();
     render(<WorkbenchPage view="memos" dark={false} />);
     const next = await waitFor(() => screen.getByTitle("私人工作台 · 备忘") as HTMLIFrameElement);
@@ -27,6 +32,6 @@ it("按模块打开工作台内嵌页并带主题", async () => {
 
 it("非桌面端给出提示", async () => {
   const { WorkbenchPage } = await import("../src/components/WorkbenchPage");
-  render(<WorkbenchPage view="quota" dark={false} />);
+  render(<WorkbenchPage view="traffic" dark={false} />);
   expect(screen.getByText("私人工作台需要在桌面端中打开")).toBeTruthy();
 });

@@ -52,3 +52,4 @@
 .finder-results button[aria-selected=true] small{color:var(--trace)}
 .finder-results button[aria-selected=true] b{font-weight:600}
 .finder-veil[data-small=true] .finder-results button{padding:8px 10px;gap:9px}
+.finder .finder-tabs {flex-wrap:wrap;row-gap:4px}

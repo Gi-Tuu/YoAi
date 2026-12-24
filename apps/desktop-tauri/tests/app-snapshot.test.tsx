@@ -33,49 +33,53 @@ function emit(m: unknown) { for (const l of listeners) l(m); }
 describe("App snapshot 消费", () => {
   beforeEach(() => { listeners.clear(); localStorage.clear(); });
 
-  it("设置助手只填写问题，不发送，已有草稿时禁止覆盖",async()=>{
+  it("设置搜索不影响对话草稿，进出设置保留主题球",async()=>{
     render(<App/>);
     await waitFor(()=>expect(listeners.size).toBeGreaterThan(0));
     emit({v:1,type:"ready",tools:[],sessions:[],config:{}});
     emit(snap);
     const editor=await screen.findByRole("textbox",{name:"输入任务"});
-    function guide(){
-      fireEvent.click(screen.getByRole("button",{name:"设置"}));
-      fireEvent.click(screen.getByRole("button",{name:"与阿序商量"}));
-      fireEvent.click(screen.getByText("删文件前先问我"));
-    }
-    guide();
-    expect(screen.getByText("查看工具审批",{exact:false})).toBeTruthy();
-    fireEvent.click(screen.getByRole("button",{name:"带到对话"}));
-    await waitFor(()=>expect(editor.textContent).toContain("删文件前先问我"));
-    expect(document.querySelector(".user-turn")).toBeNull();
-    const draft=editor.textContent;
-    guide();
-    fireEvent.click(screen.getByText("我想控制花费"));
-    expect(screen.getByRole("button",{name:"带到对话"}).hasAttribute("disabled")).toBe(true);
+    const sun=document.querySelector(".horizon-disc");
+    const gear=screen.getByRole("button",{name:"设置"});
+    expect(sun).toBeTruthy();
+    const draft="尚未发送的草稿";
+    editor.textContent=draft;
+    fireEvent.input(editor);
+    fireEvent.click(gear);
+    expect(screen.getByRole("button",{name:"返回应用"})).toBe(gear);
+    expect(document.querySelectorAll(".horizon-disc")).toHaveLength(1);
+    expect(document.querySelector(".horizon-disc")).toBe(sun);
+    const search=screen.getByLabelText("搜索设置");
+    fireEvent.change(search,{target:{value:"有点卡"}});
+    expect(screen.getByText("对话动效")).toBeTruthy();
     fireEvent.keyDown(window,{key:"Escape"});
-    expect(screen.queryByLabelText("想解决的问题")).toBeNull();
-    fireEvent.click(screen.getByText("← 返回应用"));
+    expect((search as HTMLInputElement).value).toBe("");
+    expect(document.querySelector(".user-turn")).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"返回应用"}));
+    expect(document.querySelector(".horizon-disc")).toBe(sun);
     expect(editor.textContent).toBe(draft);
   });
 
   it("自在默认收起工具，切换专业后保留原有顺序和模式",()=>{
     const app=render(<App/>);
     expect(screen.getByRole("button",{name:"自在"}).getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(screen.getByRole("button",{name:"工作空间"}));
-    expect(screen.getByRole("main",{name:"工作空间"}).textContent).toContain("业务任务");
+    fireEvent.click(screen.getByRole("button",{name:"工作台"}));
+    expect(screen.getByRole("main",{name:"工作台"}).textContent).toContain("业务任务");
     fireEvent.click(screen.getByRole("button",{name:"← 返回对话"}));
     const dock=document.querySelector(".ws-dock")!;
     expect(dock.getAttribute("data-visible")).toBe("false");
     fireEvent.pointerOver(screen.getByRole("button",{name:"工作工具栏"}));
     expect(dock.getAttribute("data-visible")).toBe("true");
     fireEvent.click(screen.getByRole("button",{name:"专业"}));
-    expect(screen.getByRole("button",{name:"更多"})).toBeTruthy();
+    fireEvent.click(screen.getByRole("button",{name:"更多"}));
+    expect(screen.queryByText("自定义快捷入口")).toBeNull();
+    expect(screen.getByRole("menu").textContent).not.toContain("模型");
+    expect(screen.getByRole("menu").textContent).toContain("工作台");
     app.unmount();
     render(<App/>);
     expect(screen.getByRole("button",{name:"专业"}).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(screen.getByRole("button",{name:"自在"}));
-    expect(screen.getByRole("button",{name:"我的智能体"})).toBeTruthy();
+    expect(screen.getByRole("button",{name:"工作台"})).toBeTruthy();
   });
 
   it("自在模式在右侧提示正在使用的浏览器和待审批事项",async()=>{
@@ -98,9 +102,10 @@ describe("App snapshot 消费", () => {
     const base=["chat","galaxy","knowledge","business","schedule","comms"];
     expect(entries()).toEqual(base);
     fireEvent.click(screen.getByRole("button",{name:"设置"}));
+    fireEvent.click(screen.getByText(/添加入口/));
     fireEvent.click(screen.getByLabelText("固定技能"));
     fireEvent.click(screen.getByLabelText("固定模型"));
-    fireEvent.click(screen.getByText("← 返回应用"));
+    fireEvent.click(screen.getByRole("button",{name:"返回应用"}));
     expect(entries()).toEqual([...base,"skill","model"]);
     expect(JSON.parse(localStorage.getItem("yoai-sidebar-links")!)).toEqual(["galaxy","knowledge","business","schedule","comms","skill","model"]);
     app.unmount();
@@ -137,7 +142,7 @@ describe("App snapshot 消费", () => {
     expect(screen.queryByRole("textbox", { name: "快速输入任务" })).toBeNull();
 
     // 星球/定时/通讯页面不显示悬浮输入条
-    fireEvent.click(screen.getByRole("button",{name:"工作空间"}));
+    fireEvent.click(screen.getByRole("button",{name:"工作台"}));
     fireEvent.click(screen.getByRole("button",{name:/定时任务/}));
     expect(screen.queryByRole("textbox", { name: "快速输入任务" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "← 返回对话" }));
@@ -145,7 +150,7 @@ describe("App snapshot 消费", () => {
     const main = await screen.findByRole("textbox", { name: "输入任务" });
     main.textContent = "还没写完的草稿";
     fireEvent.input(main);
-    fireEvent.click(screen.getByRole("button", { name: "个人事实" }));
+    fireEvent.click(document.querySelector('[data-tile="memoryHub"]')!);
     expect(screen.queryByRole("textbox", { name: "快速输入任务" })).toBeNull();
     fireEvent.click(screen.getByTitle("放大"));
 
@@ -511,6 +516,24 @@ describe("App snapshot 消费", () => {
     });
   });
 
+  it("从会话菜单分享只预览目标会话，等待正确快照",async()=>{
+    Object.assign(HTMLDialogElement.prototype,{showModal(){},close(){}});
+    render(<App/>);
+    await waitFor(()=>expect(listeners.size).toBeGreaterThan(0));
+    const sessions=[...snap.sessions,{id:"s2",name:"另一个会话"}];
+    await act(async()=>{
+      emit({v:1,type:"ready",protocol:1,python:"3.13",tools:[],sessions:[],config:{}});
+      emit({...snap,sessions,history:[{role:"user",text:"不应出现在预览"}]});
+    });
+    const target=await screen.findByRole("button",{name:"会话操作 另一个会话"});
+    fireEvent.contextMenu(target.closest("li")!);
+    fireEvent.click(await screen.findByText("分享会话"));
+    expect(document.querySelector(".folio-modal")).toBeNull();
+    await act(async()=>emit({...snap,sessions,current_id:"s2",history:[{role:"user",text:"目标会话内容"}]}));
+    await waitFor(()=>expect(document.querySelector(".folio-modal")?.textContent).toContain("目标会话内容"));
+    expect(document.querySelector(".folio-modal")?.textContent).not.toContain("不应出现在预览");
+  });
+
   it("收到 ready + snapshot 后显示会话、输入区和事实", async () => {
     render(<App />);
     // 等 useEffect 注册 listener（listen 是异步 mock）
@@ -548,7 +571,7 @@ describe("App snapshot 消费", () => {
     const input = screen.getByRole("textbox", { name: "输入任务" });
     const tabs = screen.getByRole("group", { name: "输入区工具" });
     expect([...tabs.querySelectorAll("button")].map((b) => b.textContent))
-      .toEqual(["＋ 附件", "分享会话", "指令 /"]);
+      .toEqual(["＋ 附件", "指令 /"]);
     const contextBar = screen.getByRole("button", { name: /上下文/ });
     expect(contextBar.closest(".composer")).toBe(input.closest(".composer"));
     expect(screen.queryByRole("dialog", { name: "选择模型" })).toBeNull();
@@ -559,25 +582,29 @@ describe("App snapshot 消费", () => {
     fireEvent.click(contextBar);
     expect(screen.queryByRole("dialog", { name: "选择模型" })).toBeNull();
     expect(screen.queryByText(/主题偏好/)).toBeNull();
-    const facts = screen.getByRole("button", { name: /个人事实/ });
+    const facts = document.querySelector('[data-tile="memoryHub"]')!;
     fireEvent.pointerEnter(facts);
-    const preview = await screen.findByRole("region", { name: "个人事实" });
+    const preview = await screen.findByRole("region", { name: "记忆" });
     fireEvent.pointerLeave(preview);
     await waitFor(() => expect(screen.queryByText(/主题偏好/)).toBeNull());
-    fireEvent.pointerEnter(screen.getByRole("button", { name: /个人事实/ }));
-    const factsPanel = await screen.findByRole("region", { name: "个人事实" });
+    fireEvent.pointerEnter(document.querySelector('[data-tile="memoryHub"]')!);
+    const factsPanel = await screen.findByRole("region", { name: "记忆" });
     fireEvent.click(factsPanel);
     fireEvent.pointerLeave(factsPanel);
     expect(screen.getByText(/主题偏好/)).toBeTruthy();
     const memory = screen.getByRole("button", { name: /本轮记忆/ });
-    await act(async () => { memory.click(); });
+    fireEvent.click(memory);
+    expect(factsPanel.querySelectorAll(".memory-tabs button")).toHaveLength(3);
+    fireEvent.doubleClick(memory);
+    fireEvent.click(screen.getByText("个人事实"));
     expect(screen.getByText(/主题偏好/)).toBeTruthy();
     expect(screen.getByText("本轮记忆 +2")).toBeTruthy();
     const memoryPanel = screen.getByRole("region", { name: "本轮记忆" });
+    fireEvent.click(memoryPanel);
     expect(Number(memoryPanel.style.zIndex)).toBeGreaterThan(Number(factsPanel.style.zIndex));
     fireEvent.click(factsPanel);
     expect(Number(factsPanel.style.zIndex)).toBeGreaterThan(Number(memoryPanel.style.zIndex));
-    fireEvent.click(screen.getByRole("button", { name: "收起个人事实" }));
+    fireEvent.click(screen.getByRole("button", { name: "收起记忆" }));
     expect(screen.queryByText(/主题偏好/)).toBeNull();
   });
 it("显示工作模式选择器与模型对齐的上下文预算提示", async () => {
@@ -768,10 +795,10 @@ describe("项目模式 UI", () => {
     expect(screen.getByRole("region", { name: "daily" }).querySelectorAll("li")).toHaveLength(1);
     expect(screen.getByRole("region", { name: "普通会话" }).querySelectorAll("li")).toHaveLength(1);
     expect(screen.getByRole("region", { name: "项目未关联" }).textContent).toContain("旧项目");
-    fireEvent.click(screen.getByRole("button",{name:"搜索会话或项目"}));
-    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "daily" } });
+    expect(screen.getAllByText("同名")).toHaveLength(2);
+    fireEvent.click(screen.getByText("daily"));
     expect(screen.getAllByText("同名")).toHaveLength(1);
-    expect(screen.queryByText("普通会话")).toBeNull();
+    expect(screen.getByRole("region",{name:"普通会话"}).textContent).toContain("同名");
   });
 
   it("项目列表与创建入口渲染；项目会话显示当前项目", async () => {
@@ -838,7 +865,17 @@ describe("斜杠指令菜单", () => {
     expect(box.textContent).toBe("/compact ");
     // 带参数后菜单收起
     expect(screen.queryByRole("listbox", { name: "斜杠指令" })).toBeNull();
-    // 工具栏按钮也能唤起菜单
+    // 切换仅增删前导斜杠
+    const command=screen.getByRole("button",{name:"指令 /"});
+    fireEvent.click(command);
+    expect(box.textContent).toBe("compact ");
+    box.textContent="";
+    fireEvent.input(box);
+    fireEvent.click(command);
+    expect(box.textContent).toBe("/");
+    fireEvent.click(command);
+    expect(box.textContent).toBe("");
+    expect(screen.queryByRole("listbox",{name:"斜杠指令"})).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "指令 /" }));
     expect(screen.getByRole("listbox", { name: "斜杠指令" })).toBeTruthy();
   });

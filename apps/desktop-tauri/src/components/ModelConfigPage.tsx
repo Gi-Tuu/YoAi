@@ -133,7 +133,7 @@ function healthDetail(h?: ModelHealthInfo): string {
 export function ModelConfigPage() {
   const calm=useContext(Calm);
   const guard=useContext(GuardSettings);
-  const [advanced,expandAdvanced]=useState(false);
+  const [advanced,expandAdvanced]=useState(()=>{try{return localStorage.getItem("yoai.model.advanced")==="1"}catch{return false}});
   const {begin,finish,phase}=useDeskAction();
   const [cfg, setCfg] = useState<ModelConfigInfo>(EMPTY);
   const [section,setSection]=useState<"models"|"routing"|"health">("models");
@@ -502,6 +502,7 @@ export function ModelConfigPage() {
 
       {calm&&<button className="advanced-toggle" aria-expanded={advanced} onClick={()=>{
         if(advanced)setSection("models");
+        try{localStorage.setItem("yoai.model.advanced",advanced?"0":"1")}catch{/* 本次有效 */}
         expandAdvanced(!advanced);
       }}>{advanced?"收起高级配置":"高级配置 · 调度与监测"}</button>}
       {(!calm||advanced)&&<div className="work-tabs" role="group" aria-label="模型管理">

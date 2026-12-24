@@ -44,15 +44,17 @@ function play(reverse:boolean):Promise<void>{
       last=now;
       try{
         const waiting=!reverse&&time>=775&&time<800&&!root.querySelector('[data-launch-ready="true"]')&&now-start<3200;
+        const drawnTime=time;
         if(draw(time,reverse)){
           if(waiting)canvas.style.translate="0 "+(Math.sin((now-start)*.004)*5)+"px";
           else {
             canvas.style.translate="";
-            const next=time+dt;
+            // Only retime formation. Keep the scene clock after lift-off.
+            const next=!reverse&&time<350?Math.min(350,time+dt*350/(dark?650:520)):time+dt;
             time=!reverse&&time<775?Math.min(next,775):!reverse&&time<1190?Math.min(next,1190):next;
           }
         }else if(reverse){finish();return}
-        if(!reverse && !dark && time>=1960 && root.inert){
+        if(!reverse && !dark && drawnTime>=1835 && root.inert){
           root.inert=false;
           canvas.style.pointerEvents="none";
           window.removeEventListener("keydown",skip,true);

@@ -14,7 +14,7 @@ async function feed(...data:unknown[]){
 }
 it("今日安排、审批、目标直达详情，不展示明天和已完成项",async()=>{
   const go=vi.fn();
-  render(<HomePages {...props} page="workHome" go={go}/>);
+  render(<HomePages {...props} go={go}/>);
   expect(screen.getByRole("status").textContent).toContain("同步");
   await feed({type:"business.state",enabled:true,tasks:[{id:"t",title:"确认材料",status:"waiting_approval"}]},
     {type:"schedule.state",enabled:true,jobs:[{id:"j",enabled:true,name:"今天提醒",next_fire_at:new Date().toISOString()},
@@ -35,9 +35,14 @@ it("业务详情接收主页任务标识，不自动批准",()=>{
 });
 it.each([false,true])("分支与进化管理可定位，暗色 %s",async dark=>{
   const go=vi.fn();
-  render(<HomePages {...props} dark={dark} page="agentHome" go={go}/>);
+  render(<HomePages {...props} dark={dark} go={go}/>);
   await feed({type:"archive.state",nodes:[{id:"n",name:"验证分支",created_at:"2026-01-01",parent_id:"base",lifecycle:"candidate"}]},
     {type:"boundary.state",report:{rows:[{status:"weak"}]}});
+  expect(screen.queryByText("模型、扩展与设置")).toBeNull();
+  for(const label of ["候选分支","薄弱项"]){
+    expect(screen.getByText(label).closest("button")?.querySelector("b")?.textContent).toBe("1");
+  }
+  expect(screen.getByText("个人事实").closest(".home-scene")).toBeTruthy();
   fireEvent.click(screen.getByText("验证分支"));fireEvent.click(screen.getByText("进化管理"));
   expect(go.mock.calls).toEqual([["galaxy","n"],["experiments"]]);
   expect(screen.getByText("候选")).toBeTruthy();

@@ -32,7 +32,7 @@ function Cover({name,installed,fresh}:{name:string;installed:boolean;fresh:boole
   </span>
 }
 
-export function SkillPage() {
+export function SkillPage({pin}:{pin?:React.ReactNode}) {
   const [status, setStatus] = useState<SkillStateMsg["status"] | null>(null);
   const [market, setMarket] = useState<SkillMarketStateMsg["status"] | null>(null);
   const config = useConfigDraft("skill", "{\n  \"skills\": []\n}");
@@ -91,7 +91,7 @@ export function SkillPage() {
     <div className="mcp-page extension-page">
       <header className="boundary-head">
         <div>
-          <h2>技能包</h2>
+          <div className="settings-title">{pin}<h2>技能包</h2></div>
           <p>按需加载技能，沿用当前工具权限</p>
         </div>
         <PageRefresh source="skill" />

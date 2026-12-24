@@ -653,25 +653,25 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   background: var(--surface-2);
 }
 .tool-file-content pre { flex: 1; background: var(--surface); }
-.tool-launcher { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-2) var(--sp-3); }
-.tool-launcher-head {
-  padding: 2px 2px var(--sp-2); font-family: var(--mono); font-size: var(--fs-cap);
-  letter-spacing: 0.08em; color: var(--dim);
-}
+.tool-launcher {flex:1;min-height:0;overflow:auto;padding:6px}
 .tool-launcher-item {
-  display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 8px;
-  text-align: left; border: 0; border-top: 1px solid var(--rule); background: transparent;
+  display:flex;align-items:center;gap:11px;width:100%;min-height:53px;padding:6px 10px;
+  text-align:left;border:0;background:transparent;border-radius:12px;cursor:pointer;
+  transition:background .18s,transform .18s;
 }
-.tool-launcher-item:hover { background: var(--accent-soft); color: var(--accent); }
-.tool-launcher-icon {
-  display: grid; place-items: center; width: 24px; height: 24px; flex: none;
-  border: 1px solid var(--rule); font-size: 14px; color: var(--accent);
+.tool-launcher-item:is(:hover,:focus-visible) {background:var(--surface)}
+.tool-launcher-icon {display:grid;place-items:center;flex:none;width:34px;height:34px;color:var(--accent);background:var(--accent-soft);border-radius:11px}
+.tool-launcher-text {display:grid;min-width:0;flex:1;gap:2px;line-height:1.35}
+.tool-launcher-text strong {font-size:14px;color:var(--ink);font-weight:600}
+.tool-launcher-text small {font-size:12px;color:var(--dim)}
+.tool-launcher-arrow {color:var(--weak);font-size:14px}
+.tool-launcher-item:is(:hover,:focus-visible) .tool-launcher-arrow {color:var(--accent)}
+@media (prefers-reduced-motion:no-preference) {
+  .tool-launcher-arrow,.tool-launcher-icon {transition:transform .2s var(--ease)}
+  .tool-launcher-item:hover .tool-launcher-arrow {transform:translate(2px,-2px)}
+  .tool-launcher-item:hover .tool-launcher-icon {transform:translateY(-1px) scale(1.06)}
+  .tool-launcher-item:active {transform:scale(.98)}
 }
-.tool-launcher-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
-.tool-launcher-text strong { font-size: var(--fs-note); color: var(--ink); font-weight: 600; }
-.tool-launcher-text small { font-size: var(--fs-cap); color: var(--dim); }
-.tool-launcher-item:hover strong, .tool-launcher-item:hover small { color: var(--accent); }
-.tool-launcher-arrow { color: var(--weak); font-size: 13px; }
 .workbench-embed { flex: 1; min-height: 0; min-width: 0; display: flex; background: var(--bg); }
 .workbench-embed .workbench-frame { flex: 1; min-width: 0; min-height: 0; }
 

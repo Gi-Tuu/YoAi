@@ -20,19 +20,14 @@
 .settings-list-inner .settings-search {margin-right:12px}
 .settings-page .settings-detail-bar {padding-right:48px}
 
-.settings-back {
-  align-self: flex-start;
-  margin: 0 6px 22px;
-  padding: 5px 4px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--dim);
-  font: 13px var(--font);
-  cursor: pointer;
-  transition: color 140ms var(--ease);
+.rail-dock-space {flex:none;height:calc(40px + clamp(46px,11vh,94px))}
+.rail-dock {
+  position:absolute;left:0;bottom:0;width:var(--rail-w);z-index:4;
+  display:flex;flex-direction:column;background:transparent;
 }
-.settings-back:hover { color: var(--ink); }
+.rail-dock[data-open="true"],.rail-dock[data-open="true"] + .window-controls {z-index:1002}
+.rail-dock .toc-colophon {height:clamp(46px,11vh,94px)}
+.settings-particles {position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:1001}
 
 .settings-search {
   display: flex;

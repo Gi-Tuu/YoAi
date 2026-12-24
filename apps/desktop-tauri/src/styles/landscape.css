@@ -153,7 +153,7 @@
   background: var(--bg); box-shadow: 0 3px 7px #0000000c;
 }
 .user-turn .message-actions button:hover { color: var(--accent); background: var(--surface); }
-.toc .settings-gear {
+:is(.rail-dock,.settings-nav) .settings-gear {
   --gear-color:#396459; --gear-rim:#9aafa3;
   position:relative; z-index:1; top:clamp(9px,2.4vh,21px);
   flex:none; display:grid; place-items:center; align-self:center;
@@ -167,7 +167,7 @@
   filter:drop-shadow(0 0 3px #74bafa52) drop-shadow(0 0 10px #74bafa35);
 }
 [data-theme="light"] .gear-wheel { filter:url("#ink-edge"); }
-.toc .settings-gear:is(:hover,:focus-visible) {
+:is(.rail-dock,.settings-nav) .settings-gear:is(:hover,:focus-visible) {
   background:radial-gradient(circle,color-mix(in srgb,currentColor 16%,transparent),transparent 70%);
   color:color-mix(in srgb,var(--gear-color) 70%,var(--ink));
 }

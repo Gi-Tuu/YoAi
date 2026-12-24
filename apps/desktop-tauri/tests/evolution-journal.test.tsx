@@ -17,7 +17,7 @@ async function mount(nodes:ArchiveNode[]){
   const locate=vi.fn();
   vi.spyOn(ipc,"getArchive").mockResolvedValue();
   const validate=vi.spyOn(ipc,"validateCandidate").mockResolvedValue();
-  render(<EvolutionJournal onLocate={locate} open={vi.fn()}/>);
+  render(<EvolutionJournal onLocate={locate}/>);
   act(()=>ipc.inject({v:1,type:"archive.state",nodes}));
   await waitFor(()=>expect(screen.queryByText("正在读取进化档案…")).toBeNull());
   return {locate,validate};

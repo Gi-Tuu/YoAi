@@ -7,7 +7,19 @@
 .toc:has(.rail-pop){z-index:45}
 .toc .toc-colophon,.settings-nav .toc-colophon {height:clamp(46px,11vh,94px)}
 [data-theme="dark"] .toc-colophon {mask-image:linear-gradient(transparent,#000 40%)}
-[data-theme="dark"] :is(.toc,.settings-nav) {background:radial-gradient(ellipse 90% 160px at 50% 100%,var(--accent-soft),transparent),var(--surface)}
+/* A single full-height sky behind both navigation lists and the transparent dock. */
+.app-shell::before {
+  content:"";position:absolute;inset:0 auto 0 0;width:var(--rail-w);
+  background:var(--surface);pointer-events:none;
+}
+[data-theme="dark"] .app-shell::before {
+  background:radial-gradient(ellipse 95% 205px at 50% 100%,var(--accent-soft),transparent),var(--surface);
+}
+.app-shell > .toc,.app-shell > .settings-page > .settings-nav {background:transparent}
+.app-shell > .toc[inert] {opacity:0}
+.app-shell > .settings-page {
+  background:linear-gradient(to right,transparent var(--rail-w),var(--bg) var(--rail-w));
+}
 .toc .toc-masthead {padding-block:14px}
 .toc .toc-body button {
   display:flex;align-items:center;gap:10px;background:transparent;border:none;border-radius:8px;
@@ -52,7 +64,6 @@
 .toc .toc-body .rail-pop button {width:100%;font-size:13px}
 .toc .toc-body .rail-pop .rail-remove {color:var(--bad)}
 .toc .toc-body .rail-more .rail-pop button:first-child {color:var(--accent);margin-bottom:5px}
-.rail-search {font:13px var(--font);min-width:0;width:100%;border:1px solid var(--rule);padding:7px 9px;border-radius:8px;background:var(--bg);color:var(--ink)}
 .rail-empty {font:12px/1.6 var(--font);color:var(--dim);padding:4px 10px}
 @media (hover:none) { .toc .toc-body .rail-row>.rail-options>button {opacity:1} }
 @media(max-width:820px) {
@@ -82,9 +93,6 @@
 /* Keep the title still while the time gives way to the actions menu. */
 .toc .toc-body .rail-new .rail-link { flex:1; width:auto; min-width:0; white-space:nowrap; }
 .toc .toc-body .rail-new button:not(.rail-link) { flex:none; padding-inline:6px; color:var(--dim); }
-.toc .toc-body .rail-new .rail-filter-toggle[aria-expanded=true] { background:var(--accent-soft); color:var(--accent); }
-.rail-filter { display:flex; gap:2px; align-items:center; margin:5px 8px 2px 0; }
-.toc .toc-body .rail-filter button { flex:none; font-size:18px; padding-inline:7px; color:var(--dim); }
 .toc .toc-body h3:has(.rail-section-toggle) { padding-left:0; }
 .toc .toc-body h3 button.rail-section-toggle {
   flex:1; min-width:0; gap:7px; padding:4px 10px; font:500 12px/1.5 var(--font);
@@ -104,7 +112,7 @@
 .rail-row:is(:hover,:focus-within,:has(.rail-pop)) .rail-session time { opacity:0; }
 .toc .toc-body .rail-older { font:12px/1.5 var(--font); padding-left:12px; color:var(--dim); }
 .toc .toc-body .rail-older:hover { color:var(--accent); }
-.toc .toc-body :is(.rail-history,.rail-new,.rail-filter) button:focus-visible {
+.toc .toc-body :is(.rail-history,.rail-new) button:focus-visible {
   outline:2px solid var(--accent); outline-offset:-2px;
 }
 @media (hover:none) { .rail-session time { display:none; } }
@@ -112,3 +120,5 @@
   .rail-section-toggle::after { transition:transform .17s var(--ease); }
   .rail-session time { transition:opacity .13s; }
 }
+.rail-link .rail-settings-mark {margin-left:auto;display:grid;color:var(--dim)}
+.rail-settings-mark svg {width:13px;height:13px}

@@ -56,9 +56,10 @@
 .current-model .settings-value {max-width:100%;text-align:left;overflow-wrap:anywhere;font:600 clamp(16px,2.4cqw,20px)/1.5 var(--font);color:var(--ink);user-select:text}
 .current-model .settings-row-desc {margin:0}
 .settings-stage .settings-detail-bar {display:flex;flex-wrap:wrap;gap:8px;padding:21px 48px 12px 20px}
+.settings-local-tabs {width:fit-content;max-width:100%;flex-wrap:wrap;margin:4px 0 22px}
 .settings-pair {display:flex;padding:3px;background:var(--surface);border-radius:12px}
-.settings-detail .settings-pair button {border:0;background:none;color:var(--dim);padding:6px 15px}
-.settings-detail .settings-pair button[aria-current] {background:var(--bg);color:var(--tone);box-shadow:0 1px 5px #0002}
+.settings-page .settings-pair button {border:0;background:none;color:var(--dim);padding:6px 15px}
+.settings-page .settings-pair button[aria-current] {background:var(--bg);color:var(--tone);box-shadow:0 1px 5px #0002}
 .settings-detail[data-pane=model] > .usage-page,.settings-detail[data-pane=usage] > .model-config-page {display:none}
 .settings-detail :is(.model-config-page,.usage-page) {min-width:0;overflow:auto;container:management / inline-size;padding:clamp(16px,3cqw,38px);scrollbar-width:thin}
 .settings-detail :is(.boundary-head,.usage-head) {align-items:center;flex-wrap:wrap;gap:10px}
@@ -96,22 +97,82 @@
   .settings-stage .settings-row-control:has(.settings-pins) {width:100%}
   .settings-stage .settings-head p {max-width:62%}
   .settings-detail .settings-pair {order:3}
-  .settings-detail .settings-pair button {padding-inline:10px}
+  .settings-page .settings-pair button {padding-inline:10px}
 }
 @media(prefers-reduced-motion:reduce){
   .settings-stage .settings-switch span,.settings-stage .settings-pins button {transition:none}
   .settings-detail .model-config-actions [aria-busy=true]::before {animation:none}
 }
 
-/* Settings expand from their launcher and close to the same point. */
-:root[data-settings-turn]::view-transition-new(root) {animation:none}
-:root[data-settings-turn=open]::view-transition-new(root) {
-  animation:settings-iris 480ms cubic-bezier(.2,.72,.24,1) both;
+.settings-pins .pin-kind {
+  grid-column:1/-1;
+  font:500 12px/1.6 var(--font);
+  color:var(--dim);
+  margin-top:6px;
 }
-:root[data-settings-turn=close]::view-transition-old(root) {
-  z-index:1;animation:settings-iris 360ms cubic-bezier(.24,.72,.28,1) reverse both;
+.settings-page .settings-detail-bar .settings-parent {
+  font-size:13px; color:var(--dim); padding-inline:6px;
 }
-@keyframes settings-iris {
-  from {clip-path:circle(0 at var(--launcher-x) var(--launcher-y))}
-  to {clip-path:circle(145vmax at var(--launcher-x) var(--launcher-y))}
+.settings-page .settings-detail-bar .settings-parent:hover {color:var(--tone)}
+.settings-pins .pin-section {display:contents}
+.settings-page .settings-results-back {
+  margin:0 0 10px; padding:6px 0; border:none; background:none;
+  color:var(--tone); font:13px var(--font); cursor:pointer;
 }
+.settings-footlinks button[aria-current=page] {color:var(--tone);font-weight:600}
+
+/* One scroll surface for the category, its tools and the active panel. */
+.settings-stage .settings-content-inner:has(.model-inline){width:min(1060px,calc(100% - clamp(36px,8cqw,96px)))}
+.settings-stage .model-inline {overflow:visible}
+.model-inline .model-tools {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.model-heading {display:flex;align-items:flex-end;gap:6px 16px;flex-wrap:wrap}
+.model-heading h1 {flex:none}
+.model-heading .model-summary {display:flex;min-width:0;max-width:100%}
+.model-summary .settings-value {max-width:100%;user-select:text;color:var(--ink);font-weight:600;overflow-wrap:anywhere;min-width:0;text-align:left}
+.model-inline .model-tools {justify-content:space-between;margin:4px 0 22px}
+.settings-stage .model-inline > :is(.model-config-page,.usage-page) {overflow:visible;padding:0;flex:none}
+.model-inline :is(.boundary-head,.usage-head) h2 {display:none}
+.model-inline :is(.boundary-head,.usage-head) p {margin:0}
+
+.settings-title {display:flex;align-items:center;gap:4px;min-width:0}
+.settings-page .settings-title .settings-pin-dot {
+  display:grid;place-items:center;flex:none;width:32px;height:32px;margin-left:-10px;
+  border:0;padding:0;border-radius:50%;background:transparent;color:var(--tone);cursor:pointer;
+}
+.settings-pin-dot span {
+  display:block;box-sizing:border-box;width:10px;height:10px;border:1.6px solid currentColor;
+  border-radius:50%;opacity:.8;
+}
+.settings-page .settings-title .settings-pin-dot:is(:hover,:focus-visible) {background:var(--wash)}
+.settings-pin-dot:focus-visible {outline:2px solid currentColor;outline-offset:1px}
+.settings-pin-dot[aria-pressed=true] span {
+  background:currentColor;opacity:1;outline:1px solid currentColor;outline-offset:3px;
+  box-shadow:0 0 13px currentColor;
+}
+[data-theme=light] .settings-pin-dot[aria-pressed=true] span {color:var(--accent);box-shadow:0 0 7px var(--accent-soft)}
+@media(prefers-reduced-motion:no-preference){
+  .settings-page[data-motion=true] .settings-pin-dot span {transition:transform .22s ease,background-color .2s,box-shadow .25s}
+  .settings-pin-dot:hover span {transform:scale(1.13)}
+  .settings-pin-dot:active span {transform:scale(.76)}
+}
+
+.extensions-inline .settings-pair {flex-wrap:wrap}
+.extensions-inline .extension-panel {min-width:0}
+.extensions-inline .extension-panel[hidden] {display:none}
+.settings-stage .extension-panel > :is(.extension-page,.evo-view) {overflow:visible;padding:0;min-width:0}
+
+.settings-stage .settings-pins.pin-manager {display:flex;flex-direction:column;gap:2px}
+.pin-line {display:flex;align-items:center;gap:10px;padding:3px 8px;cursor:grab;border-radius:8px}
+.pin-line:hover,.pin-line:focus-within {background:var(--surface)}
+.pin-line>span {color:var(--dim)}
+.settings-stage .pin-line button[aria-pressed=true] {margin-left:auto;background:transparent;padding:3px 10px;font-size:18px}
+.pin-line[data-drop=before] {box-shadow:inset 0 2px var(--tone)}
+.pin-line[data-drop=after] {box-shadow:inset 0 -2px var(--tone)}
+.settings-stage .pin-manager>button {align-self:flex-start;color:var(--tone)}
+.pin-options {border-top:1px solid var(--rule);padding-top:8px}
+.pin-options>div {display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr))}
+
+.key-reference summary {cursor:pointer;color:var(--dim);font-size:14px}
+.key-reference summary:hover {color:var(--accent)}
+.key-reference[open] .settings-keys {display:grid;gap:10px;padding:14px 0}
+.key-reference .settings-keys span {display:flex;align-items:center;justify-content:space-between;gap:20px}

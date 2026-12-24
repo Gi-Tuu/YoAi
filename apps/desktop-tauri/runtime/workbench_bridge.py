@@ -1,4 +1,4 @@
-"""YoAi 内嵌私人工作台（流量 / 便利贴 / 额度 / 钥匙 / 备忘）的本地桥。
+"""YoAi 内嵌私人工作台（流量 / 便利贴 / 钥匙 / 备忘）的本地桥。
 
 直接复用 E:/daily/小工具/Workbench/app.py 的后端接口与数据目录，
 只起 127.0.0.1 随机端口的 HTTP 服务，不创建 pywebview 窗口。
@@ -16,7 +16,7 @@ import sys
 import types
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 # Workbench 的 app.py 顶部 import webview；YoAi 的 Python 环境可能没有装，
 # 这里用空模块顶替。我们只调用 HTTP Handler 与数据函数，不需要窗口。
@@ -101,12 +101,12 @@ def load_workbench(wb_dir: Path):
 
 EMBED_CSS = """
 <style id="yoai-embed-style">
-  #sidebar, #cosmos, #boot { display: none !important; }
+  .psb, #sidebar, #cosmos, #boot { display: none !important; }
   html, body { height: 100%; margin: 0; }
   body { width: 100vw; height: 100vh; overflow: hidden; background: var(--paper); }
   main { width: 100%; height: 100%; min-width: 0; }
   main.rise { animation: none !important; opacity: 1 !important; transform: none !important; }
-  .view { height: 100%; padding: 22px 28px 26px 30px !important; scrollbar-width: auto !important; }
+  .view { height: 100%; padding: clamp(10px, 3.6vw, 24px) !important; scrollbar-width: auto !important; }
   #agDrawerBody { scrollbar-width: auto !important; }
   *::-webkit-scrollbar { width: 16px; height: 16px; }
   .view::-webkit-scrollbar, .chat::-webkit-scrollbar, #agDrawerBody::-webkit-scrollbar {
@@ -123,11 +123,88 @@ EMBED_CSS = """
     background-image: url("/embed/scroll-dark.svg"); background-size: 16px 16px;
   }
   *::-webkit-scrollbar-thumb:hover { background-size: 16px 16px; }
+  /* Compact YoAi panels. Keep the standalone workbench untouched. */
+  html:not([data-theme="dark"]) {
+    --paper:#f9f8f2;--paper2:#f0f0e8;--ink:#202c2a;--dim:#53635f;--weak:#5d6965;
+    --brick:#a33829;--rule:#d5d9cf;--sel:#f4e7df;
+  }
+  html {--num:var(--sans);--soft:color-mix(in srgb,var(--brick) 12%,var(--paper));color-scheme:light}
+  html[data-theme="dark"] {color-scheme:dark}
+  main .view {line-height:1.55;overflow-wrap:anywhere}
+  .view .ph {flex-wrap:wrap;align-items:center;gap:6px;padding:0;border:0}
+  .ph .k,#v-keys .ph h1,#v-memos .ph h1,.fold .fh {display:none}
+  .ph h1 {font:600 14px var(--sans)}
+  .ph .meta {font:12px/1.5 var(--sans);padding:0;margin:0;color:var(--dim)}
+  .ph .refresh-view {margin-left:auto}
+  .view button:disabled {opacity:.55;cursor:default}
+  .view .kcount:empty {display:none}
+  .view .mrow .mtime {font-variant-numeric:tabular-nums}
+  .view #keyNote {font-size:12px}
+  .view .appgrid .kapp b {max-width:none}
+  .view .appgrid .kapp .knum {right:-2px;bottom:-2px;border-radius:7px;background:var(--soft);padding:0 4px}
+  .view .sec h2,.view .ksec h2 {font:600 14px/1.6 var(--sans);letter-spacing:0}
+  .view .btn,.view .lnk,.tabs .tab,.view .seg button,.mseg button {
+    font:13px/1.4 var(--sans);letter-spacing:0;color:var(--dim);background:var(--paper2);
+    border:0;border-radius:9px;padding:7px 11px;cursor:pointer;transition:background .16s,color .16s;
+  }
+  .view :is(.btn,.lnk,.tab):hover,.seg button:hover,.mseg button:hover,.view .on:is(.tab,button) {background:var(--soft);color:var(--brick)}
+  #keyAdd,#memoAdd,.view .btn[type=submit] {background:var(--ink);color:var(--paper)}
+  .view button:active {transform:scale(.97)}
+  .view :focus-visible {outline:2px solid var(--brick);outline-offset:2px}
+  .view :is(.ktools,.kfbtns,.mfbtns,.tabs,.seg,.mseg,.qhead) {display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+  .view .ktools {margin-top:10px;border:0;padding:0}
+  .view .kinp,.view .inp {min-width:0;background:var(--paper2);border:1px solid var(--rule);border-radius:9px;padding:8px 10px;font-size:13px}
+  .view .kinp {flex:1 1 110px}
+  .view .ktools .mseg {order:5;width:100%}
+  .mseg:empty,.tab.on::after {display:none}
+  .view :is(.kform,.mform,.mimport,.mread) {border:1px solid var(--rule);padding:12px;border-radius:13px;margin-top:12px}
+  .view .mform textarea.inp {min-height:120px;height:32vh}
+  .view .kempty,.view .empty,.view .loading {padding:28px 8px;text-align:center;color:var(--dim);font-size:13px}
+  .view .krow,.view .mrow {gap:6px;flex-wrap:wrap;padding:10px 2px;border-bottom:1px solid var(--rule)}
+  .view :is(.macts,.kacts) {opacity:1;margin-left:auto;flex-wrap:wrap;max-width:100%}
+  .view :is(.macts,.kacts) button {padding:7px;border-radius:8px}
+  .view :is(.macts,.kacts) button:hover {background:var(--soft);color:var(--brick)}
+  .view .mrow .mtag {max-width:35%;overflow:hidden;text-overflow:ellipsis}
+  .view .mrow .mmain {flex:1 1 55%}
+  .view .krow .kn,.view .krow .knote {flex:1 1 35%;min-width:0}
+  .view .krow .kk {flex:1 1 48%;min-width:0}
+  .view .krow .kk.on {white-space:normal;overflow-wrap:anywhere}
+  .view .appgrid {gap:8px;margin-top:14px}
+  .appgrid .app {flex:1 1 152px;min-width:0;flex-direction:row;text-align:left;border-radius:13px;
+    padding:10px;background:var(--paper2);gap:9px;transition:background .18s}
+  .appgrid .app:hover {background:var(--soft)}
+  .appgrid .app b {color:var(--ink);font-size:13px;font-weight:600;letter-spacing:0;white-space:normal;min-width:0}
+  .appgrid .app .tile {width:42px;height:42px;flex:none;border:0;border-radius:50%;background:var(--paper);color:var(--brick)}
+  .appgrid .app .tile .kmono {font:600 17px var(--sans)}
+  .appgrid .app .tile .knum {font:11px var(--sans)}
+  #trafficKpis {grid-auto-flow:row;grid-template-columns:repeat(4,minmax(0,1fr));border:0;gap:6px;margin-top:12px}
+  #trafficKpis>div {border:0;border-radius:11px;background:var(--paper2);padding:10px;min-width:0}
+  #trafficKpis .n {font:600 19px/1.2 var(--num);font-variant-numeric:tabular-nums;white-space:normal}
+  #trafficKpis .k {letter-spacing:0;font-size:11px;margin-top:4px}
+  .view .two>* {min-width:0}
+  .view .plot canvas {max-width:100%}
+  #v-notes {flex-direction:column;gap:12px}
+  #v-notes .fold {background:transparent;border:0}
+  #v-notes .fold[hidden] {display:none}
+  #v-notes iframe {border-radius:12px;min-height:200px}
+  #notesRetry {align-self:center}
+  #notesStatus {padding:24px 8px 6px;color:var(--dim);text-align:center}
+  .view :is(pre,table,img) {max-width:100%}
+  @media(max-width:620px) {
+    .view .two,.view .mform .mf,.view .kform .kf {grid-template-columns:minmax(0,1fr)}
+    #trafficKpis {grid-template-columns:repeat(2,minmax(0,1fr))}
+    .view .mrow .mmain {flex-basis:80%}
+    .view .mrow .mtime {margin-left:0}
+    .view .krow .knote {flex-basis:40%}
+    .view .mrow .mtag {margin-left:20px}
+  }
+  @media(prefers-reduced-motion:reduce) { .view * {animation:none!important;transition:none!important} }
 </style>
 """
 
 EMBED_FLAG_SCRIPT = """
-<script id="yoai-embed-flag">window.__YOAI_EMBED__ = true;</script>
+<script id="yoai-embed-flag">window.__YOAI_EMBED__ = true;
+document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') === 'dark' ? 'dark' : 'light';</script>
 """
 
 EMBED_SCRIPT = """
@@ -163,15 +240,6 @@ def make_handler(mod):
                 self.wfile.write(body)
                 return
             if parsed.path in ("/embed", "/embed/"):
-                query = parse_qs(parsed.query)
-                theme = (query.get("theme") or [""])[0]
-                if theme in ("light", "dark"):
-                    try:
-                        state = mod.ui_state()
-                        state["theme"] = theme
-                        mod.save_ui_state(state)
-                    except Exception:  # noqa: BLE001
-                        pass
                 html_path = mod.RES_DIR / "ui" / "index.html"
                 html = html_path.read_text(encoding="utf-8")
                 if EMBED_CSS not in html:

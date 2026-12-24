@@ -101,3 +101,7 @@ node scripts/dev.mjs
 ## 消息通道
 
 设置 → 消息通道可把聊天工具接入 YoAi。Telegram 支持双向对话：白名单用户私聊或群内 @机器人 即可派任务，`/new`、`/stop`、`/status`、`/whoami` 管理会话，需要审批的操作以「允许 / 拒绝」内联按钮发回聊天，也可直接文字回复允许或拒绝。飞书、钉钉、企业微信、Discord 通过群机器人 webhook 单向推送桌面任务的完成、失败和审批提醒。凭证保存在数据目录 `channels.json`，界面只显示是否已保存，不回显原文；总开关关闭即停止全部连接。每个聊天绑定一个独立会话，不混入主窗口会话。
+
+### Windows 首次打开设置
+
+为减少部分显卡冷启动时的长帧，桌面程序默认让 WebView2 使用 CPU 栅格化，保留 GPU 合成。这可能增加滚动和绘制期间的 CPU 用量。启动前设置 `YOAI_DEFAULT_RASTER=1` 可恢复默认绘制策略。已设置 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 时沿用原参数。

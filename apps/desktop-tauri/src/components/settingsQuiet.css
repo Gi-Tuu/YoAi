@@ -3,15 +3,12 @@
 .settings-page .settings-search{border-radius:11px;background:var(--bg);padding:9px 10px}
 .settings-page .settings-nav-item{margin-block:3px}
 .settings-page .settings-nav-item.is-active{background:linear-gradient(95deg,var(--wash),var(--bg) 85%);color:var(--jade)}
-.settings-footlinks,.settings-recent{margin:16px 16px 0 0;border-top:1px solid var(--rule);padding:13px 0 0;display:flex;flex-direction:column}
-.settings-recent small{color:var(--weak);font-size:12px;padding:6px 10px}
-.settings-footlinks button,.settings-recent button,.settings-subnav button,.settings-leave button,.settings-page .setting-reset,.settings-page .advanced-toggle{font:14px var(--font);color:var(--dim);background:transparent;border:0;padding:8px 10px;text-align:left;cursor:pointer;border-radius:9px}
-.settings-page :is(.settings-footlinks,.settings-recent,.settings-subnav,.settings-leave) button:is(:hover,[aria-current=page]),.settings-page .advanced-toggle:hover{color:var(--jade);background:var(--wash)}
-.settings-recent button{font-size:13px}
-.settings-subnav{display:flex;gap:5px;margin:0 0 12px}
+.settings-footlinks{margin:16px 16px 0 0;border-top:1px solid var(--rule);padding:13px 0 0;display:flex;flex-direction:column}
+.settings-footlinks button,.settings-leave button,.settings-page .setting-reset,.settings-page .advanced-toggle{font:14px var(--font);color:var(--dim);background:transparent;border:0;padding:8px 10px;text-align:left;cursor:pointer;border-radius:9px}
+.settings-page :is(.settings-footlinks,.settings-leave) button:is(:hover,[aria-current=page]),.settings-page .advanced-toggle:hover{color:var(--jade);background:var(--wash)}
 .settings-page .settings-head h1{display:flex;align-items:center;gap:12px}
-.settings-page .settings-head h1:before{content:"";width:13px;height:16px;border:2px solid var(--accent);border-radius:3px;box-shadow:inset 0 0 0 2px var(--bg);background:linear-gradient(90deg,var(--accent) 43%,transparent 43% 55%,var(--accent) 55%);transform:rotate(-6deg)}
-[data-theme=dark] .settings-page .settings-head h1:before{border:0;width:7px;height:7px;border-radius:50%;background:var(--jade);box-shadow:0 0 13px 2px var(--jade)}
+.settings-page .settings-search-head h1:before{content:"";width:13px;height:16px;border:2px solid var(--accent);border-radius:3px;box-shadow:inset 0 0 0 2px var(--bg);background:linear-gradient(90deg,var(--accent) 43%,transparent 43% 55%,var(--accent) 55%);transform:rotate(-6deg)}
+[data-theme=dark] .settings-page .settings-search-head h1:before{border:0;width:7px;height:7px;border-radius:50%;background:var(--jade);box-shadow:0 0 13px 2px var(--jade)}
 .settings-page[data-quiet=true] .settings-illustration{display:none}
 .settings-page[data-quiet=true] .settings-row{padding:17px 0}
 .settings-page[data-quiet=true] .settings-head p{display:none}

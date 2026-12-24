@@ -5,6 +5,13 @@ import "../styles/orbitRails.css";
 // Dedicated vertical rails have their own placement and refs.
 const owned = "#chat-log,#rail-list,#settings-list,.atlas-ruler";
 const scrollable = /^(auto|scroll|overlay)$/;
+// Window capsule reaches 10 + 96 px when expanded. Keep a 10 px gap
+// even while collapsed so hovering the capsule never shifts the scroll thumb.
+export function windowRailInset(top:number,height:number,rightGap:number){
+  if(rightGap>53||top>=116)return 0;
+  return Math.max(0,Math.min(116-top,height-44));
+}
+
 function scrollSelectors(){
   const selectors=new Set(["textarea","[style*=overflow]"]);
   function collect(rules:CSSRuleList){
@@ -74,7 +81,7 @@ function railFor(el:HTMLElement,axis:Axis,layer:HTMLElement){
     scrollTo((horizontal?el.scrollLeft:el.scrollTop)+amount);
   },{passive:false});
 
-  function place(box:DOMRect,style:CSSStyleDeclaration,moving:boolean){
+  function place(box:DOMRect,style:CSSStyleDeclaration,moving:boolean,hasCapsule:boolean){
     reverse=horizontal?style.direction==="rtl":style.flexDirection==="column-reverse";
     const client=horizontal?el.clientWidth:el.clientHeight;
     max=(horizontal?el.scrollWidth:el.scrollHeight)-client;
@@ -82,10 +89,11 @@ function railFor(el:HTMLElement,axis:Axis,layer:HTMLElement){
     const x=box.left+el.clientLeft, y=box.top+el.clientTop;
     const gutter=horizontal?el.offsetHeight-el.clientHeight:el.offsetWidth-el.clientWidth;
     const cross=(horizontal?y+el.clientHeight:x+el.clientWidth)+(gutter>=10?gutter/2:-10);
-    const start=horizontal?x:y;
-    const resized=length!==client||start!==offset||cross!==previousCross;
+    const inset=!horizontal&&hasCapsule?windowRailInset(y,client,innerWidth-cross):0;
+    const start=horizontal?x:y+inset;
+    const resized=length!==client-inset||start!==offset||cross!==previousCross;
     offset=start;
-    length=client;
+    length=client-inset;
     const center=offset+11+ratio*(length-22);
     const target=document.elementsFromPoint(horizontal?center:cross,horizontal?cross:center)
       .find(node=>!layer.contains(node));
@@ -114,6 +122,7 @@ export function installOrbitRails(){
   const moved=new Set<EventTarget>();
   function refresh(){
     frame=0;
+    const hasCapsule=!!document.querySelector(".app-shell > .window-controls");
     for(const [el,rails] of surfaces){
       if(!el.isConnected||!el.matches(selector)){
         rails.x?.dispose();rails.y?.dispose();sizes.unobserve(el);
@@ -133,7 +142,7 @@ export function installOrbitRails(){
         }
         if(!el.id)el.id="orbit-surface-"+(++serial);
         const rail=rails[axis]??=railFor(el,axis,layer);
-        rail.place(box,style,moved.has(el));
+        rail.place(box,style,moved.has(el),hasCapsule);
       }
     }
     moved.clear();
@@ -166,7 +175,7 @@ export function installOrbitRails(){
   scan(document.body);
   changes.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,
     attributeFilter:["class","style","open","hidden"]});
-  const events=["resize","input","load","transitionend","animationend","toggle","pointerup"] as const;
+  const events=["yoai:settings-settled","resize","input","load","transitionend","animationend","toggle","pointerup"] as const;
   for(const name of events)window.addEventListener(name,schedule,true);
   document.addEventListener("scroll",onScroll,true);
   schedule();

@@ -1,12 +1,12 @@
 import { EmptyState } from "./EmptyState";
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import {createPortal} from "react-dom";
-import {destinations,type Destination} from "../lib/sidebar";
+import {destinations,isWorkspace,type Destination} from "../lib/sidebar";
 import {ipc} from "../lib/ipc";
 import type {SnapshotMsg,SearchResults} from "../types/ipc";
 import "./palette.css";
 
-const categories=["全部","对话","项目","文件","记忆","设置","指令"] as const;
+const categories=["全部","对话","项目","文件","记忆","工作区","设置","指令"] as const;
 type Category=typeof categories[number];
 export type Action=
   | {kind:"chat";sid:string;idx?:number;query?:string}
@@ -118,7 +118,7 @@ export function Palette({snap,busy,compact,close,choose,motion}:{
     if(type==="全部"&&!q)shortcuts.forEach(add);
     for(const d of destinations){
       const title=d.label, note="hint" in d?d.hint:"设置";
-      if(matches((type==="指令"?"打开":"")+title+" "+note))add({type:type==="指令"?"指令":"设置",title:(type==="指令"?"打开":"")+title,note,action:{kind:"page",id:d.id}});
+      if(matches((type==="指令"?"打开":"")+title+" "+note))add({type:type==="指令"?"指令":isWorkspace(d.id)?"工作区":"设置",title:(type==="指令"?"打开":"")+title,note,action:{kind:"page",id:d.id}});
     }
     return result;
   },[type,snap,q,answer,project,sid,commands]);

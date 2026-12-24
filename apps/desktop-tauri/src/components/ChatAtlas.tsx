@@ -96,7 +96,12 @@ function AtlasRail({viewport,book,dark,motion,enabled}:Pick<Props,"viewport"|"da
   const drag=useRef<Stop[]|null>(null);
   const rail=useRef<HTMLDivElement>(null);
   const drawer=useRef<HTMLElement>(null);
-  const trigger=useRef<HTMLButtonElement>(null);
+  const previousFocus=useRef<HTMLElement|null>(null);
+  function dismiss(){
+    close();
+    if(previousFocus.current?.isConnected)previousFocus.current.focus({preventScroll:true});
+    previousFocus.current=null;
+  }
   function close(){
     show(false);peek(null);
   }
@@ -109,15 +114,19 @@ function AtlasRail({viewport,book,dark,motion,enabled}:Pick<Props,"viewport"|"da
       if(!enabled||e.isComposing)return;
       if((e.ctrlKey||e.metaKey)&&e.shiftKey&&e.code==="KeyB"){
         e.preventDefault();
-        if(open)close();else {
+        if(open)dismiss();else {
+          previousFocus.current=document.activeElement instanceof HTMLElement?document.activeElement:null;
           reveal();
           requestAnimationFrame(()=>drawer.current?.querySelector<HTMLButtonElement>("button")?.focus());
         }
       }
-      if(e.key==="Escape"&&(open||rail.current?.contains(document.activeElement))){close();trigger.current?.focus({preventScroll:true})}
+      if(e.key==="Escape"){
+        if(open)dismiss();
+        else if(rail.current?.contains(document.activeElement))close();
+      }
     }
     function outside(e:PointerEvent){
-      if(!drawer.current?.contains(e.target as Node)&&!trigger.current?.contains(e.target as Node))close();
+      if(!drawer.current?.contains(e.target as Node))close();
     }
     window.addEventListener("keydown",keys);
     window.addEventListener("pointerdown",outside,true);
@@ -192,7 +201,8 @@ function AtlasRail({viewport,book,dark,motion,enabled}:Pick<Props,"viewport"|"da
   }
   return <>
     <OrbitScroll viewport={viewport} onDrag={onDrag}/>
-    {enabled&&list.length>0&&<div className="atlas-ruler" ref={rail} role="navigation" aria-label="对话刻度"
+    {/* Keep the ruler selector matched while settings cover the chat so lines never reflow. */}
+    {list.length>0&&<div hidden={!enabled} className="atlas-ruler" ref={rail} role="navigation" aria-label="对话刻度"
       data-motion={motion} data-dark={dark} onPointerLeave={()=>peek(null)}
       onScroll={e=>{
         const tick=e.currentTarget.querySelector<HTMLButtonElement>(".atlas-tick:hover")??
@@ -215,12 +225,6 @@ function AtlasRail({viewport,book,dark,motion,enabled}:Pick<Props,"viewport"|"da
         onPointerEnter={e=>hint(r,e.currentTarget)} onFocus={e=>hint(r,e.currentTarget)}
         onBlur={()=>peek(null)} onClick={()=>jump(r)}/>)}
     </div>}
-    {enabled&&(book.rows.size>0||stops.length>0)&&<button className="chat-atlas-trigger" ref={trigger} aria-label="对话导航" aria-expanded={open} data-only={only}
-      title="对话导航 · Ctrl + Shift + B" onClick={()=>open?close():reveal()}>
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
-        <path d="M3 3v10M6 3h7M6 8h5M6 13h7"/><circle cx="3" cy="3" r="1"/><circle cx="3" cy="8" r="1"/><circle cx="3" cy="13" r="1"/>
-      </svg>
-    </button>}
     {preview&&<aside className="chat-atlas-preview" style={{top:preview.y}}>
       <small>{marked(preview.row)?"◆ ":""}{preview.row.user?"提问":"回答"}　{preview.row.time}</small>
       <span>{preview.row.text}</span>

@@ -23,10 +23,3 @@ export function matchesSetting(row:{title:string;desc:string;keywords?:string},l
   return !!q&&(clean([label,row.title,row.desc,row.keywords??""].join(" ")).includes(q)||
     phrases[row.title]?.some(alias=>q.includes(alias)||alias.includes(q)));
 }
-export const recentKey="yoai-settings-recent-v1";
-export function recentSections():string[]{
-  try{
-    const value:unknown=JSON.parse(localStorage.getItem(recentKey)??"[]");
-    return Array.isArray(value)?[...new Set(value.filter((id):id is string=>typeof id==="string"&&[...sections,"appearance","data","about","experiments"].includes(id)))].slice(0,3):[];
-  }catch{return []}
-}

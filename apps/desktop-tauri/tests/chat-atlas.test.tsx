@@ -21,7 +21,8 @@ it("按会话保存回答书签，目录支持过滤、关闭和移除",()=>{
   const view=render(tree("demo-a"));
   fireEvent.click(screen.getAllByLabelText("添加书签")[1]!);
   expect(localStorage.getItem("yoai.bookmarks.v1.demo-a")).not.toContain("晚上好");
-  fireEvent.click(screen.getByLabelText("对话导航"));
+  expect(screen.queryByLabelText("对话导航")).toBeNull();
+  fireEvent.keyDown(window,{ctrlKey:true,shiftKey:true,code:"KeyB"});
   fireEvent.click(screen.getByText("书签 · 1"));
   expect(screen.getByText("晚上好")).toBeTruthy();
   expect(screen.queryByText("问候")).toBeNull();
@@ -37,10 +38,17 @@ it("按会话保存回答书签，目录支持过滤、关闭和移除",()=>{
 it("刻度随提问生成，悬停只预览单条，点击跳转",()=>{
   const viewport=createRef<HTMLDivElement>();
   const history=[{role:"user",idx:1,text:"提问一"},{role:"assistant",idx:2,text:"回答一"},{role:"user",idx:3,text:"提问二"}];
-  const view=render(<ChatAtlas session="ruler" history={history} viewport={viewport}
-    enabled dark motion={false} onError={vi.fn()}>
+  const tree=(enabled:boolean)=><ChatAtlas session="ruler" history={history} viewport={viewport}
+    enabled={enabled} dark motion={false} onError={vi.fn()}>
     <div ref={viewport}><div className="user-turn" data-history="1"/><article className="chat-run" data-history="2"/><div className="user-turn" data-history="3"/></div>
-  </ChatAtlas>);
+  </ChatAtlas>;
+  const view=render(tree(true));
+  const ruler=view.container.querySelector<HTMLElement>(".atlas-ruler")!;
+  view.rerender(tree(false));
+  expect(view.container.querySelector(".atlas-ruler")).toBe(ruler);
+  expect(ruler.hidden).toBe(true);
+  view.rerender(tree(true));
+  expect(ruler.hidden).toBe(false);
   const scroll=vi.fn();
   viewport.current!.scrollTo=scroll;
   const ticks=view.container.querySelectorAll(".atlas-tick");

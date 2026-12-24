@@ -24,7 +24,7 @@ export function SideCards({ onGoals, snap, extraCards = [], onFilesOpen, toolNot
     .filter(([k]) => Number(stats[k] ?? 0) > 0)
     .map(([, label]) => label);
 
-  const cards: Card[] = [
+  const tabs: [Card,...Card[]] = [
     {
       id: "facts", title: "个人事实", count: facts.length,
       body: facts.length ? facts.map(([k, v]) => (
@@ -58,6 +58,10 @@ export function SideCards({ onGoals, snap, extraCards = [], onFilesOpen, toolNot
         <div className="mem-src">时间记忆 · {sources.length ? sources.join("、") : "无新增"}</div>
       </>,
     },
+  ];
+  const cards: Card[] = [
+    {id:"memoryHub",title:"记忆",width:360,height:290,body:null,tabs},
+    ...tabs.map(tab=>({...tab,dockHidden:true})),
     ...extraCards,
   ];
   if (panelId) {

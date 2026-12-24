@@ -9,7 +9,7 @@ const props={projects:[{id:"p",name:"北山",path:"D:/p",created_at:""}],
   currentSessionId:"29",ready:true,busy:false,onError:vi.fn()};
 afterEach(()=>localStorage.removeItem("yoai-conversation-favorites"));
 
-it("keeps the current session in a limited list and finds older sessions inside collapsed groups",()=>{
+it("keeps the current session in a limited list and preserves older sessions after reopening a group",()=>{
   render(<ProjectPanel {...props} onSearch={vi.fn()}/>);
   const recent=within(screen.getByRole("region",{name:"普通会话"}));
   expect(recent.getAllByRole("listitem")).toHaveLength(13);
@@ -18,30 +18,19 @@ it("keeps the current session in a limited list and finds older sessions inside 
   expect(recent.getByText("对话 19")).toBeTruthy();
   fireEvent.click(recent.getByText("最近对话"));
   expect(recent.queryByText("对话 19")).toBeNull();
-  fireEvent.click(screen.getByLabelText("筛选侧边栏"));
-  const field=screen.getByRole("searchbox");
-  fireEvent.change(field,{target:{value:"对话 27"}});
-  expect(recent.getByText("对话 27")).toBeTruthy();
-  fireEvent.keyDown(field,{key:"Escape"});
-  expect(recent.queryByText("对话 27")).toBeNull();
-  expect(document.activeElement).toBe(screen.getByLabelText("筛选侧边栏"));
+  fireEvent.click(recent.getByText("最近对话"));
+  expect(recent.getByText("对话 19")).toBeTruthy();
 });
 
-it("shows pinned session ownership and separates local filtering from global search",()=>{
+it("shows pinned session ownership and only offers global search",()=>{
   localStorage.setItem("yoai-conversation-favorites",'["s:a"]');
   const onSearch=vi.fn(),onPick=vi.fn();
   render(<ProjectPanel {...props} onPick={onPick} onSearch={onSearch}/>);
   expect(within(screen.getByRole("region",{name:"置顶"})).getByText("北山")).toBeTruthy();
-  fireEvent.click(screen.getByLabelText("搜索会话或项目"));
+  fireEvent.click(screen.getByLabelText("全局搜索"));
   expect(onSearch).toHaveBeenCalledOnce();
-  fireEvent.click(screen.getByLabelText("筛选侧边栏"));
-  const field=screen.getByRole("searchbox");
-  fireEvent.change(field,{target:{value:"预算 北山"}});
-  expect(screen.getAllByText("预算")).toHaveLength(1);
-  fireEvent.keyDown(field,{key:"Enter",isComposing:true});
+  expect(screen.queryByLabelText("筛选侧边栏")).toBeNull();
   expect(onPick).not.toHaveBeenCalled();
-  fireEvent.keyDown(field,{key:"Enter"});
-  expect(onPick.mock.calls[0]?.[0]).toBe("a");
   expect(screen.queryByRole("searchbox")).toBeNull();
 });
 

@@ -6,13 +6,13 @@ import { MetaPage } from "./MetaPage";
 import { ModelConfigPage } from "./ModelConfigPage";
 import type { Shortcut } from "../lib/sidebar";
 
-export function ManagementPage({id,onSession}:{id:Shortcut;onSession:(id:string)=>void}){
+export function ManagementPage({id,onSession,pin}:{pin?:React.ReactNode;id:Shortcut;onSession:(id:string)=>void}){
   switch(id){
     case "usage":return <UsagePage onOpenSession={onSession}/>;
     case "model":return <ModelConfigPage/>;
-    case "meta":return <MetaPage/>;
-    case "mcp":return <McpPage/>;
-    case "skill":return <SkillPage/>;
-    case "boundary":return <BoundaryPage/>;
+    case "meta":return <MetaPage pin={pin}/>;
+    case "mcp":return <McpPage pin={pin}/>;
+    case "skill":return <SkillPage pin={pin}/>;
+    case "boundary":return <BoundaryPage pin={pin}/>;
   }
 }

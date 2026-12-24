@@ -1,0 +1,79 @@
+/* Injected only in the private YoAi instance. */
+:root {
+  color-scheme:light;
+  --bg:#f9f8f2; --sheet:#f0f0e8; --fg:#202c2a; --dim:#53635f;
+  --line:#d5d9cf; --accent:#a33829; --soft:#f4e7df;
+  --green:#426747; --amber:#85520b; --red:#a33829;
+}
+:root[data-theme=dark] {
+  color-scheme:dark;
+  --bg:#131110; --sheet:#1a1714; --fg:#e9e1d4; --dim:#b6a794;
+  --line:#352e27; --accent:#df9374; --soft:#35231d;
+  --green:#8dbf95; --amber:#edb775; --red:#eb9283;
+}
+body {background:var(--bg);font:13px/1.6 "Microsoft YaHei UI",sans-serif;overflow-wrap:anywhere}
+#wood,.pin,.wrap header h1,header .stat:not(.link),.divider,.filters .lbl {display:none}
+.wrap {max-width:1050px;padding:0 2px 18px}
+header,.tabs,.filters,.fset,.zones,.rooms-foot,.set-row {
+  gap:6px;flex-wrap:wrap;align-items:center;min-width:0;
+}
+header {padding:6px 0 10px}
+header .sub {margin-right:auto}
+header .btn,.stat.link,.tab,.zone,.fset button,.nb,.sn-add button,.set-chip {
+  margin:0;font:inherit;font-size:12px;line-height:1.45;letter-spacing:0;color:var(--dim);
+  background:var(--sheet);border:1px solid transparent;border-radius:9px;
+  padding:6px 9px;cursor:pointer;transition:background .18s,color .18s,transform .18s;
+}
+header .btn:hover,.stat.link.on,.tab.on,.tab:hover,.zone.on,.zone:hover,.fset button.on,
+.fset button:hover,.nb:hover,.set-chip.on,.sn-add button:hover {
+  color:var(--accent);background:var(--soft);border-color:transparent;
+}
+button:focus-visible,input:focus-visible,textarea:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
+button:active {transform:scale(.97)}
+.tabs {margin:10px 0;display:flex;border:0}
+.tabs .tab {gap:4px;font-size:13px}
+.filters {margin-bottom:14px;gap:8px}
+.fset {background:transparent;padding:0;gap:4px}
+.fset button {background:transparent;padding:4px 7px}
+.zones {gap:5px}
+.zone .sw {width:6px;height:6px;border-radius:50%}
+.zone .c,.tab .n,.sub,.stat.link b,.foot,.empty,.nmeta,.nact .k,.nbody,
+.dcard :is(.dclose,.dsec .h,.set-hint,.set-title small,.rooms-hint,.rooms-count,.rooms-rid,.rooms-rcount,.rooms-kind,.sn .meta,.msg-t,.dprog,.set-field label) {color:var(--dim)}
+.board {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:10px;align-items:start}
+.board .note {
+  background:var(--sheet);color:var(--fg);border:1px solid var(--line);
+  border-radius:14px;transform:none;box-shadow:none;min-width:0;padding:14px;
+  transition:border-color .2s,transform .2s;
+}
+.note::after {display:none}
+.board .note:hover {transform:translateY(-1px);border-color:var(--accent);box-shadow:none}
+.note.done {opacity:.78;filter:none}
+.note .nt,.nact,.empty b,.dcard,.dcard :is(.dtitle,.dsec .b,.msg-tx,.rooms-rname,.rooms-hint b,.set-title,.sn,.sn-h,.set-chip b) {color:var(--fg)}
+.note .nt {font-size:15px;font-weight:600;padding:0;line-height:1.55}
+.nt::before {content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--accent);vertical-align:middle;margin-right:8px}
+.ntag,.dcard .badge {background:var(--bg);color:var(--dim);border-radius:6px;padding:2px 6px}
+.ntag.issue,.ntag.late,.ntag.ok,.ntag.due {background:var(--soft);color:var(--accent)}
+.ntag.ok {color:var(--green);background:color-mix(in srgb,var(--green) 12%,var(--bg))}
+.nacts {margin-top:12px}
+.nb {background:var(--bg)}
+.nb.p,.nb.p:hover,.dcard .btn {background:var(--fg);color:var(--bg);border:0;border-radius:9px}
+.detail {background:rgb(10 9 8 / .43);padding:10px}
+.detail .dcard {background:var(--sheet);border:1px solid var(--line);border-radius:16px;padding:16px;min-width:0;box-shadow:0 12px 40px #0002}
+.dtitle {font-size:17px}
+.dcard :is(.set-field,.rooms-row,.rooms-rname,.msgs,.set-row > *) {min-width:0;max-width:100%}
+.dcard :is(.set-field input,.set-field select,.sn-add textarea,.sn,.sn.ask,.dsec .b.raw,.msgs,.msg,.set-hint code) {
+  background:var(--bg);border-color:var(--line);color:var(--fg);border-radius:9px;max-width:100%;
+}
+.dcard :is(.rooms-row,.rooms-list,.set-sec,.rooms-foot,.subnotes) {border-color:var(--line)}
+.dcard :is(.msg-who,.msg:nth-child(even) .msg-who,.sn .meta button),.wrap a,.dcard a,.hl,.nlinks a {color:var(--accent);background:transparent}
+.dcard .hl {background:var(--soft)}
+.toast {border-radius:10px;background:var(--fg);color:var(--bg)}
+* {scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+@media(max-width:380px){
+  .tabs .tab,header .btn,.zone {padding:5px 7px;font-size:12px}
+  .detail {padding:4px}
+  .detail .dcard {padding:12px}
+  .rooms-row,.set-field {flex-wrap:wrap}
+  .rooms-row .rooms-rid {white-space:normal}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}

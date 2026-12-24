@@ -1,15 +1,9 @@
-.chat-viewport .chat-atlas-trigger {
-  position:absolute;right:-3px;top:0;width:22px;height:20px;line-height:18px;
-  padding:0;border:none;color:var(--weak);font-size:16px;background:none;
-  opacity:.42;transition:opacity .22s,color .22s;z-index:1;
-}
-.chat-viewport .chat-atlas-trigger:is(:focus-visible,:hover,[aria-expanded=true]) {opacity:1;color:var(--accent)}
-.chat-viewport .orbit-track {top:21px}
 .message-actions .chat-atlas-mark {display:inline-grid;place-items:center;min-width:28px}
 .message-actions .chat-atlas-mark[aria-pressed=true] {color:var(--accent);border-color:color-mix(in srgb,var(--accent) 42%,transparent)}
 
 .chat-viewport:has(.atlas-ruler) .chat-scroll{padding-right:max(var(--sp-5),48px)}
-.chat-viewport .chat-atlas-trigger[data-only=true]{opacity:1;color:var(--accent)}
+/* The inert chat stays visible under the settings particle transition. */
+.main-col[inert] .atlas-ruler[hidden]{display:block;pointer-events:none}
 .atlas-ruler{
   position:absolute;top:50%;right:19px;transform:translateY(-50%);z-index:1;
   box-sizing:border-box;max-height:calc(100% - 44px);width:26px;

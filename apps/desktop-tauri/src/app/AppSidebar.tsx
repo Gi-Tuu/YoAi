@@ -1,11 +1,10 @@
-import type { Dispatch, ReactNode, SetStateAction } from "react";
+import type { Dispatch, SetStateAction } from "react";
 import dayLogo from "../assets/yoai-day.png";
 import nightLogo from "../assets/yoai-night.png";
 import { Landscape } from "../components/Landscape";
 import { OrbitScroll } from "../components/OrbitScroll";
 import type { PageId } from "../components/PagePulse";
 import { ProjectPanel, Shortcuts } from "../components/ProjectPanel";
-import { SettingsGear } from "../components/SettingsPage";
 import { isWorkspace, type Destination } from "../lib/sidebar";
 import type { SnapshotMsg } from "../types/ipc";
 import { SidebarClock } from "./chrome";
@@ -27,6 +26,7 @@ export interface AppSidebarProps {
   ready: boolean;
   busy: boolean;
   setErr: (message: string) => void;
+  shareSession: (id:string,source:HTMLElement)=>void;
   enterSession: (id: string, source?: HTMLElement, request?: () => Promise<void>) => void;
   sessionLabel: (session: { name: string; created_at?: string }) => string;
   setDialog: (dialog:
@@ -39,12 +39,11 @@ export interface AppSidebarProps {
   navFlags: { weak: number; schedulerOff: boolean };
   offlineDemo: boolean;
   openSettings: (target: Destination | null) => void;
-  horizon: ReactNode;
 }
 
 export function AppSidebar({ chooseMode,
   settingsOpen, theme, railScrollRef, page, space, setSpace, pulse, navigate, find, snap, sessions, ready, busy,
-  setErr, enterSession, sessionLabel, setDialog, pins, setPins, navFlags, offlineDemo, openSettings, horizon,
+  setErr, enterSession, shareSession, sessionLabel, setDialog, pins, setPins, navFlags, offlineDemo, openSettings,
 }: AppSidebarProps) {
   return (
     <nav className="toc" aria-label="目录" {...(settingsOpen ? { inert: "" } : {})}>
@@ -65,7 +64,7 @@ export function AppSidebar({ chooseMode,
         }} onSearch={() => find(true)} projects={snap?.projects ?? []} sessions={sessions}
           currentSessionId={snap?.current_id ?? ""} ready={ready} busy={busy}
           onError={setErr} onNew={(source, request) => enterSession("new", source, request)}
-          onPick={enterSession} sessionLabel={sessionLabel}
+          onPick={enterSession} onShareSession={shareSession} sessionLabel={sessionLabel}
           onEdit={(kind, s) => setDialog(kind === "rename"
             ? { kind, sessionId: s.id, initial: s.name }
             : { kind, sessionId: s.id, name: s.name })}>
@@ -77,8 +76,7 @@ export function AppSidebar({ chooseMode,
         </div>
         <OrbitScroll viewport={railScrollRef} controls="rail-list" label="侧栏滚动条" />
       </div>
-      <SettingsGear onClick={() => openSettings("general")} />
-      {horizon}
+      <div className="rail-dock-space" />
     </nav>
   );
 }
