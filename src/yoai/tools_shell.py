@@ -93,6 +93,44 @@ def _split_command(command: str) -> list[str]:
     return shlex.split(command, posix=True)
 
 
+_CD_PATTERNS = (
+    re.compile(r"(?:Set-Location|Push-Location|\bcd)\s+(?:-Path\s+|-LiteralPath\s+)?[\"']?([^\"'\s;|&]+)", re.I),
+    re.compile(r"os\.chdir\(\s*[\"']([^\"']+)[\"']", re.I),
+)
+
+
+def _cwd_drift_payload(command: str, root_cwd: str) -> dict[str, str]:
+    """仅当命令带 cd / Set-Location / os.chdir 时给出实际子进程 cwd 与路径基准提示（平时不增加 token）。"""
+    raw_dir = ""
+    for pat in _CD_PATTERNS:
+        m = pat.search(str(command or ""))
+        if m:
+            cand = m.group(1).strip()
+            if cand and cand not in (".", "-") and "$" not in cand:
+                raw_dir = cand
+                break
+    if not raw_dir:
+        return {}
+    root_p = Path(root_cwd).resolve()
+    target = Path(raw_dir) if Path(raw_dir).is_absolute() else (root_p / raw_dir)
+    try:
+        target = target.resolve()
+        target.relative_to(root_p)
+        in_ws = True
+    except (ValueError, OSError):
+        target = root_p
+        in_ws = False
+    hint = (
+        f"本次命令内部切换了工作目录，脚本里的相对路径是按子进程实际目录 effective_cwd 解析的（不是工作区根）。"
+        f"注意：shell_run 每次独立执行、不保留 cd 状态；file_list/file_read/file_create 等文件工具的路径"
+        f"始终相对于工作区根 {root_cwd}。后续核对或写入文件请按工作区根拼全相对路径（避免 output/output 这类双重嵌套），"
+        f"写脚本时建议直接传绝对路径。"
+    )
+    if not in_ws:
+        hint += "（cd 目标超出工作区根，已忽略目录解析；子进程仍被限制在工作区内执行。）"
+    return {"cwd": root_cwd, "effective_cwd": str(target), "path_hint": hint}
+
+
 def shell_tool_specs(root: str | Path) -> list[Any]:
     """构建受限终端工具 spec。root 固定为命令的工作目录。"""
     cwd = str(Path(root).resolve())
@@ -110,10 +148,11 @@ def shell_tool_specs(root: str | Path) -> list[Any]:
           确需命令行列目录请用简短形式（单条命令，勿拼接多语句或脚本块）：
           `cmd /c dir` 或 `powershell -NoProfile -Command "Get-ChildItem -Force"`。
         - Linux/macOS：需要 shell 语法时显式调用 `sh -c "命令"`，或拆成多次调用。
-        timeout 秒数（1-60，默认15）；max_chars 限制返回长度（500-30000）。
+    timeout 秒数（1-60，默认15）；max_chars 限制返回长度（500-30000）。
 
-        工作目录固定在宿主允许的 workspace 内，无法 cd 出去；凭据类环境变量
-        （KEY/TOKEN/SECRET/PASSWORD 等）已从子进程环境中剔除。
+        工作目录固定为 workspace 根（每次调用独立执行，即使命令内部 Set-Location/cd，
+        下一次调用仍回到 workspace 根；返回中的 effective_cwd 提示本次脚本内相对路径基准）。
+        凭据类环境变量（KEY/TOKEN/SECRET/PASSWORD 等）已从子进程环境中剔除。
         本工具需要审批确认；执行结果如实返回，未执行/失败会写明原因。
         """
         import json
@@ -161,6 +200,9 @@ def shell_tool_specs(root: str | Path) -> list[Any]:
             hint = _failure_hint(command, argv, output=out)
             if hint:
                 payload["hint"] = hint
+        drift = _cwd_drift_payload(command, cwd)
+        if drift:
+            payload.update(drift)
         return json.dumps(payload, ensure_ascii=False)
 
     spec = build_spec(shell_run)
