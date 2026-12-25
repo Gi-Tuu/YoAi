@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "name": "yai-agent-core",
-  "version": "0.62.8",
-  "commit": "c19378a726e4fc13d0a65cad59c008e711d84aef",
-  "tree_sha256": "d2a782dd45f871ff05ba684b987e2ac030e26286671d5892aa2ef99b567c52e5",
+  "version": "0.62.9",
+  "commit": "2a372f7cdff909c44722e5278bafb34b39e9a004",
+  "tree_sha256": "08618d5ae4ff14929a2701d3cbf783ebb356194535f90a284ee9b22eed20d4c1",
   "source": "https://github.com/Gi-Tuu/yai-agent-core",
-  "locked_at": "2026-12-24"
+  "locked_at": "2026-12-25"
 }
