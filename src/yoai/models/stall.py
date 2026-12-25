@@ -137,10 +137,10 @@ def honest_stall_text(text: str) -> str:
 # 这类真正缺关键参数的反问一律不触发，避免逼模型编造参数。
 
 SEARCH_HESITATION_NUDGE = (
-    "当前有可直接使用的搜索/查询工具，且必填参数仅为搜索关键词（或无必填参数）。"
-    "不要只反问用户而不查：请根据用户问题和已有上下文构造合适的检索词，立即调用搜索工具先获取真实结果，"
-    "再结合工具返回回答（若结果仍缺关键细节，可在回答末尾顺带简短追问）。"
-    "确实完全无法检索时，再用一句话说明原因。"
+    "（判断提示，不是新的用户任务指令）若用户上一条原话确实是在询问天气、资讯等需要查询的信息，"
+    "请根据原话和上下文构造合理检索词，先调用一次搜索工具获取结果再回答（缺可选细节可在回答末尾顺带简短追问）；"
+    "若用户上一条原话并非具体的信息查询请求（例如内容为空、闲聊、或现有工具无法处理的请求），"
+    "请忽略本条提示，保持你刚才恰当的回应且不要调用任何工具。"
 )
 
 _EN_HESITATION_RE = re.compile(
@@ -158,6 +158,14 @@ _ZH_HESITATION_RE = re.compile(
     r"|缺少.{0,10}(?:信息|参数)|才能帮你(?:查|搜|找))"
 )
 _ALREADY_ANSWERED_RE = re.compile(r"(?:根据搜索结果|检索结果显示|查到结果|Search results|Found \d+ results)", re.I)
+_USER_MEANINGFUL_STRIP_RE = re.compile(
+    r"[\s`~!@#$%^&*()_+\-=\[\]{};:'\",.<>/?\\|，。！？、；：“”‘’（）【】]+")
+_EMPTY_INPUT_CONTEXT_RE = re.compile(
+    r"(?:empty (?:code block|message|request|input)|no (?:request|question) in it"
+    r"|came through as (?:an )?empty|空的代码块|空消息|没有具体内容|内容为空)", re.I)
+_OPEN_HELP_INTENT_RE = re.compile(
+    r"(?:what (?:else )?can i (?:help|do)|how can i help you|what would you like (?:me )?to do"
+    r"|let me know what you(?:'d| would) like to do|想让我帮你做什么|需要我帮你做什么)", re.I)
 _NO_SEARCH_INTENT_RE = re.compile(
     r"(?:先别搜|别查了|不要搜|先问我|先确认再|don't search|do not search|ask me first)", re.I
 )
@@ -251,6 +259,12 @@ def is_overcautious_clarification(
     if _ALREADY_ANSWERED_RE.search(value):
         return False
     if user_text and (_NO_SEARCH_INTENT_RE.search(user_text) or is_creative_user_request(user_text)):
+        return False
+    # 用户原话去掉代码围栏/标点/空白后没有实质内容（如空代码块），模型反问想做什么完全合理，不触发
+    if user_text and len(_USER_MEANINGFUL_STRIP_RE.sub("", user_text)) < 2:
+        return False
+    # 模型在说明「收到空消息/空请求」或开放式询问「你想让我做什么」，并非信息查询过度谨慎
+    if _EMPTY_INPUT_CONTEXT_RE.search(value) or _OPEN_HELP_INTENT_RE.search(value):
         return False
     if not has_low_barrier_search_tool(tools):
         return False

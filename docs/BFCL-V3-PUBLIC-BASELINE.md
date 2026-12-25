@@ -76,3 +76,21 @@ python bench/run_bfcl_public.py --self-test --categories simple_python,multiple,
 python bench/run_bfcl_public.py --categories simple_python,multiple,parallel,live_irrelevance,live_relevance `
   --limit 10 --modes raw,yoai --tag v3_s10_ab --max-minutes 80
 ```
+
+## 5. 「能搜不搜」过度谨慎提升复测（Phase A 同题复测 + Phase B 新种子泛化）
+
+### Phase A（同 50 题复测，yoai-only，`bfcl_public_v3_s10_yoai_post.json`）
+- 总分 `40/50 (80%)`，与初版基线 `yoai` 40/50 持平，`infra_failed=0`。全场仅 **2** 题触发追问：
+  - `live_relevance_4-4-0`（天气缺城市）：FAIL→**PASS**，追问后模型明确决定用通用检索词调 `tavily_search_results_json` 成功。
+  - `live_irrelevance_827`（`query_amap_info`）：参数名虽为 `query` 但描述限定地址/坐标，触发追问后模型发了 2 个并行调用仍 FAIL → 已收窄 `_FREE_QUERY_EXCLUDE_DESC_RE` 排除地址/坐标描述。
+- 合理缺参反问（`live_relevance_13/15` 缺出发地或目的地）零误伤，保持 `calls=[]` 不强推。
+
+### Phase B（新种子 20261226 抽 `live_relevance` + 25 条 `live_irrelevance`，raw vs yoai 各 42 题，`bfcl_public_v3_rel25_generalization.json`）
+- 原始跑分：`raw` 32/42 (76.2%)，`yoai` 30/42 (71.4%)；`infra_failed=0`，全场共 **2 题次**（2 题各 1 次）触发追问（`total_model_requests` 44 vs 42），单题平均 token 仅 +3.0%（1240.6 → 1277.1）。
+- 逐题差异归因（只看事实，不改测试）：
+  - `live_relevance_4-4-0`：触发追问，模型思考「用户要今日天气没给地点，用通用 query 搜一下」并调工具 → **FAIL→PASS（核心机制正向收益）**。
+  - `live_relevance_12-12-0`：`reqs=1` 未触发追问，模型本轮纠结 `today/tomorrow` 无当前日期而没调工具（raw 调了 PASS）→ **纯模型随机漂移**。
+  - `live_irrelevance_277-60-2`：`reqs=1` 未触发追问，模型对「约 93.5%」取整判断摇摆调了 `detect_beats_and_filter` → **纯模型随机漂移**。
+  - `live_irrelevance_806-305-10`：触发追问，但**属于误触发并已修复**——用户只发了一个空代码块，模型本正确地反问「你想让我做什么」（raw 不调工具 PASS）；旧 nudge 文案语气偏命令式（「立即调用搜索工具」），被模型当成新用户指令去调了查询工具导致 FAIL。
+- **修复（commit 本批次）**：① 用户输入剥离代码围栏/标点/空白后不足 2 字，或回复含「空代码块/空消息」说明、或「你想让我做什么（what you'd like to do / let me know what you want）」开放式反问时，直接判定非过度谨慎不触发；② `SEARCH_HESITATION_NUDGE` 改为条件式判断提示（明确「不是新的用户任务指令」，仅当用户原话确实询问需查询的信息时才检索，否则忽略提示保持原回应且不调工具）。对应单测覆盖已验证。
+- 结论：机制目标场景（只需自由检索词的低门槛搜索工具）有效且不烧额外 token；对缺位置必填工具、无关请求、空输入均已做收窄保护，不刷分、不牺牲合理反问。

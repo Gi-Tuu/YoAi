@@ -172,3 +172,31 @@ def test_gateway_does_not_reask_train_clarification_and_keeps_original_if_retry_
     provider3 = GatewayModelProvider(adapter3)
     asyncio.run(provider3.achat([{"role": "user", "content": "查一下"}], tools=TAVILY_TOOL))
     assert adapter3.seen[1][-1]["content"] == STALL_NUDGE
+
+
+def test_empty_input_and_open_help_never_trigger():
+    tavily = [{"type": "function", "function": {
+        "name": "tavily_search_results_json", "description": "Search the web",
+        "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "Search query"}},
+                       "required": ["query"]}}}]
+    # 用户只发了空代码块 / 空白字符 → 不触发
+    assert not is_overcautious_clarification(
+        "It looks like your message came through as an empty code block — there's no request in it. "
+        "Could you let me know what you'd like to do?", tavily, "```\n```")
+    assert not is_overcautious_clarification(
+        "I'd be happy to help, could you provide more details?", tavily, "   ")
+    # 模型开放式询问「想让我做什么」（并非缺检索关键词）→ 不触发
+    assert not is_overcautious_clarification(
+        "I'm here and ready! Please let me know what you'd like to do next or what task you'd like me to handle.",
+        tavily, "你好")
+
+    # 验证误触发案例 806 的 provider 路径确实不发起第二次模型请求
+    msg_806 = ("It looks like your message came through as an empty code block — there's no request or question in it.  "
+               "Could you let me know what you'd like to do? For example, you can ask me to look up information.")
+    from yoai.models.gateway_provider import GatewayModelProvider
+    adapter = _make_fake_adapter([(msg_806, [])])
+    provider = GatewayModelProvider(adapter)
+    r = asyncio.run(provider.achat([{"role": "user", "content": "```\n\n```"}], tools=tavily))
+    assert r.content == msg_806
+    assert len(adapter.seen) == 1
+
