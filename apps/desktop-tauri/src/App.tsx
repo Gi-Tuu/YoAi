@@ -39,7 +39,7 @@ import { HORIZON_STARS } from "./app/chrome";
 import { useTheme } from "./app/useTheme";
 import { useComposerAttachments } from "./hooks/useComposerAttachments";
 import { useSettingsOverlay } from "./hooks/useSettingsOverlay";
-import { HomePages } from "./app/HomePages";
+import { HomePages, type OverviewView } from "./app/HomePages";
 import { AppPages } from "./app/AppPages";
 import { SessionDialogs, type SessionDialog } from "./app/SessionDialogs";
 import { loadPendingQueue, savePendingQueue, type QueuedMessage } from "./app/pendingQueue";
@@ -89,6 +89,8 @@ export default function App() {
     setPins(old=>old.includes(id)?old.filter(item=>item!==id):[...old,id]);
   },[setPins]);
   useEffect(()=>persistPins(pins),[pins]);
+  const overviewView=useRef<OverviewView>({});
+  const overviewHistory = useRef(new Map<string,string>());
   const [snap, setSnap] = useState<SnapshotMsg | null>(null);
   useEffect(()=>{setFixing("");bypassFix.current=""},[snap?.current_id]);
   const recovery = useRef<{id:string; resend?:string} | null>(null);
@@ -132,6 +134,7 @@ export default function App() {
   const scrollMemoryRef = useRef<Record<string, { top: number; atBottom: boolean }>>({});
 
   // 滚动跟随：内容变化/切会话/发消息时滚底；用户主动上滚时不打扰
+  const readingAnchor=useRef<{session:string;turn:string;offset:number}>();
   const saveChatScroll = useCallback((sessionId = currentIdRef.current) => {
     const el = chatScrollRef.current;
     if (!el || !sessionId) return;
@@ -154,8 +157,14 @@ export default function App() {
       stickBottomRef.current = true;
     } else {
       el.scrollTop = saved.top;
+      const anchor=readingAnchor.current;
+      if(anchor?.session===currentIdRef.current){
+        const message=Array.from(el.querySelectorAll<HTMLElement>("[data-turn]")).find(item=>item.dataset.turn===anchor.turn);
+        if(message)el.scrollTop+=message.getBoundingClientRect().top-el.getBoundingClientRect().top-anchor.offset;
+      }
       stickBottomRef.current = false;
     }
+    readingAnchor.current=undefined;
     setShowJumpBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 80);
   }, []);
   const finishReveal = useCallback(() => {
@@ -581,12 +590,56 @@ export default function App() {
   const [goalTarget,focusGoal]=useState<string>();
   const [businessTarget,focusBusiness]=useState<string>();
   const [jobTarget,focusJob]=useState<string>();
+  type Visit={page:PageId;space:string;goal?:string;business?:string;job?:string;archive?:string};
+  const [trail,setTrail]=useState<Visit[]>([]);
+  const origin=trail.at(-1);
+  const backLabel=origin?.page==="workHome"?"返回今日概览":!origin||origin.page==="chat"?"返回对话":"返回上一页";
+  const back=(source?:HTMLElement)=>{
+    if(page==="chat"||floating||settingsOpen)return;
+    const next=origin?.page??"chat";
+    pulse(next,source,undefined,undefined,true);
+    setTrail(stack=>stack.slice(0,-1));
+    if(origin){
+      setSpace(origin.space);
+      focusGoal(origin.goal);focusBusiness(origin.business);
+      focusJob(origin.job);setArchiveTarget(origin.archive);
+    }
+    setPage(next);
+  };
+  useEffect(()=>{
+    if(page==="chat"){setTrail(old=>old.length?[]:old);return}
+    if(settingsOpen||floating)return;
+    function sideButton(e:MouseEvent){
+      if(e.button!==3||document.querySelector('[role="dialog"],dialog[open]'))return;
+      e.preventDefault();
+      if(e.type==="mouseup")back();
+    }
+    window.addEventListener("mousedown",sideButton);
+    window.addEventListener("mouseup",sideButton);
+    return ()=>{window.removeEventListener("mousedown",sideButton);window.removeEventListener("mouseup",sideButton)};
+  },[page,settingsOpen,floating,origin]);
   const navigate = (next: PageId, source?: HTMLElement) => {
     if(next==="business")focusBusiness(undefined);
     if(next==="goals")focusGoal(undefined);
     if(next==="schedule")focusJob(undefined);
-    if (page === "chat" && next !== "chat") saveChatScroll();
-    if (page !== next) pulse(next, source);
+    if (page === "chat" && next !== "chat") {
+      saveChatScroll();
+      const log=chatScrollRef.current;
+      if(log&&!stickBottomRef.current){
+        const top=log.getBoundingClientRect().top;
+        const anchor=Array.from(log.querySelectorAll<HTMLElement>("[data-turn]")).find(el=>el.getBoundingClientRect().bottom>top);
+        if(anchor)readingAnchor.current={session:currentIdRef.current,turn:anchor.dataset.turn!,offset:anchor.getBoundingClientRect().top-top};
+      }
+    }
+    if (page !== next) {
+      if(next==="chat")setTrail([]);
+      else setTrail(old=>{
+        const index=old.findIndex(item=>item.page===next);
+        if(index>=0)return old.slice(0,index);
+        return [...old,{page,space,goal:goalTarget,business:businessTarget,job:jobTarget,archive:archiveTarget}].slice(-12);
+      });
+      pulse(next,source);
+    }
     setPage(next);
   };
   const [shareTarget,setShareTarget]=useState<string|null>(null);
@@ -815,6 +868,7 @@ export default function App() {
       <AppSidebar
         settingsOpen={settingsOpen}
         theme={theme}
+        back={back} backLabel={backLabel}
         railScrollRef={railScrollRef}
         page={page}
         space={space}
@@ -980,7 +1034,7 @@ export default function App() {
           </DeliveryContext.Provider>
         )}
 
-        {page==="workHome"&&<HomePages snap={snap}
+        {page==="workHome"&&<HomePages snap={snap} history={overviewHistory.current} view={overviewView.current}
           ready={ready} dark={theme==="dark"} motion={motion} go={(id,target)=>{
             if(!isWorkspace(id)){openSettings(id);return}
             navigate(id);

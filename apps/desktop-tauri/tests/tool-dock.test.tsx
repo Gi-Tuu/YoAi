@@ -1,17 +1,19 @@
 /** 右侧工具方格回归：浏览器 / 终端 / 查看文件三格都能点开并可用。 */
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => {}) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
 import {setNotesEnabled, migrateNotes} from "../src/lib/notesExtension";
+import {DockActivity} from "../src/app/DisplayMode";
 import { ToolDock } from "../src/components/ToolDock";
 import { ipc } from "../src/lib/ipc";
 import type { RunState } from "../src/hooks/useTaskStream";
 import type { FileTreeMsg } from "../src/types/ipc";
 
-afterEach(() => { vi.restoreAllMocks(); localStorage.removeItem("yoai.workspace.v1"); });
+beforeEach(()=>localStorage.setItem("yoai.toolbox.pins",JSON.stringify(["browser","terminal"])));
+afterEach(() => { localStorage.removeItem("yoai.toolbox.pins");vi.restoreAllMocks(); localStorage.removeItem("yoai.workspace.v1"); });
 
 const doneRun: RunState = {
   taskId: "t1", runId: "r1", input: "test", state: "done", detail: "",
@@ -144,7 +146,7 @@ it("分屏恢复、临时清场不卸载浏览器、重置清除布局", () => {
   mounted.unmount();
   render(dock);
   expect(screen.getByTitle("退出分屏")).toBeTruthy();
-  fireEvent.click(screen.getByLabelText("工作区布局"));
+  fireEvent.click(screen.getByLabelText("管理已打开的窗口"));
   fireEvent.click(screen.getByLabelText("重置布局"));
   expect(screen.queryByRole("region",{name:"内置浏览器"})).toBeNull();
   expect(localStorage.getItem("yoai.workspace.v1")).toBe("[]");
@@ -174,24 +176,6 @@ it("右栏分屏共享宽度，调整高度后重载保留顺序和比例", () =
   expect(parseFloat(panel("内置浏览器").style.height)).toBeGreaterThan(height+12);
 });
 
-it("移除内置预设后仍能保存和恢复文件分屏",()=>{
-  render(<ToolDock runs={new Map()} ready={false} onRunCommand={()=>""}/>);
-  const toggle=()=>fireEvent.click(screen.getByLabelText("工作区布局"));
-  toggle();
-  for(const name of ["开发","调研","写作","自由"])expect(screen.queryByText(name)).toBeNull();
-  toggle();
-  fireEvent.click(tile("文件"),{shiftKey:true});
-  toggle();
-  fireEvent.change(screen.getByLabelText("布局名称"),{target:{value:"文件布局"}});
-  fireEvent.click(screen.getByText("保存"));
-  fireEvent.click(screen.getByLabelText("重置布局"));
-  toggle();
-  fireEvent.click(screen.getByText("文件布局"));
-  expect(document.querySelector(".ws-panel[data-split=true] .tool-files")).toBeTruthy();
-  expect(document.querySelector(".ws-panel .tool-terminal")).toBeNull();
-  localStorage.removeItem("yoai.workspace.saved");
-});
-
 it("Shift 点工具直接分屏，再次操作退出，不重载浏览器",()=>{
   render(<ToolDock runs={new Map()} ready={false} onRunCommand={()=>""}/>);
   const browser=tile("浏览器");
@@ -211,7 +195,7 @@ it("从布局找回已隐藏的分屏并将它提到浮窗上层",()=>{
   fireEvent.click(tile("浏览器"),{shiftKey:true});
   fireEvent.click(tile("终端"));
   fireEvent.click(screen.getByLabelText("隐藏窗口"));
-  fireEvent.click(screen.getByLabelText("工作区布局"));
+  fireEvent.click(screen.getByLabelText("管理已打开的窗口"));
   const list=screen.getByLabelText("已打开的窗口");
   const entry=Array.from(list.querySelectorAll("button")).find(b=>b.textContent?.includes("浏览器"))!;
   expect(entry.textContent).toContain("已隐藏");
@@ -230,37 +214,6 @@ it("上下键能在工具间切换焦点而不打开窗口",()=>{
   expect(document.activeElement).toBe(screen.getByRole("button",{name:"终端"}));
   expect(document.querySelector(".ws-hint")?.textContent).toBe("终端");
   expect(document.querySelector(".ws-panel")).toBeNull();
-});
-
-it("移除自定义布局需确认，保留当前窗口和未保存的布局名",()=>{
-  const key="yoai.workspace.saved";
-  localStorage.setItem(key,JSON.stringify([{name:"小窗",windows:[],external:[]}]));
-  try {
-    render(<ToolDock runs={new Map()} ready={false} onRunCommand={()=>""}/>);
-    fireEvent.click(tile("浏览器"));
-    const frame=screen.getByTitle("内置浏览器");
-    fireEvent.click(screen.getByLabelText("工作区布局"));
-    const input=screen.getByLabelText("布局名称") as HTMLInputElement;
-    fireEvent.change(input,{target:{value:"新排列"}});
-    fireEvent.click(screen.getByLabelText("移除布局 小窗"));
-    fireEvent.click(screen.getByText("取消"));
-    expect(localStorage.getItem(key)).toContain("小窗");
-    fireEvent.click(screen.getByLabelText("移除布局 小窗"));
-    fireEvent.click(screen.getByText("确认移除"));
-    expect(localStorage.getItem(key)).toBe("[]");
-    expect(input.value).toBe("新排列");
-    expect(screen.getByTitle("内置浏览器")).toBe(frame);
-  } finally { localStorage.removeItem(key); }
-});
-
-it("布局写入失败时说明真实原因",()=>{
-  render(<ToolDock runs={new Map()} ready={false} onRunCommand={()=>""}/>);
-  fireEvent.click(screen.getByLabelText("工作区布局"));
-  fireEvent.change(screen.getByLabelText("布局名称"),{target:{value:"工作"}});
-  vi.spyOn(Storage.prototype,"setItem").mockImplementation(()=>{throw new Error("quota")});
-  fireEvent.click(screen.getByText("保存"));
-  expect(screen.getByRole("alert").textContent).toContain("无法保存布局");
-  expect(screen.queryByText(/无法打开独立窗口/)).toBeNull();
 });
 
 it("工具箱可固定、取消固定和打开工具",()=>{
@@ -288,14 +241,36 @@ it("旧布局中的便利贴保留启用，停用后旧布局不能重新拉起�
     render(<ToolDock runs={new Map()} ready={false} onRunCommand={()=>""}/>);
     fireEvent.click(tile("工具箱"));
     expect(screen.getByLabelText("固定便利贴")).toBeTruthy();
-    fireEvent.click(screen.getByLabelText("工作区布局"));
-    fireEvent.click(screen.getByText("原有布局"));
-    expect(screen.getByRole("region",{name:"便利贴"})).toBeTruthy();
     await act(()=>setNotesEnabled(false));
     expect(screen.queryByRole("region",{name:"便利贴"})).toBeNull();
-    fireEvent.click(screen.getByLabelText("工作区布局"));
-    fireEvent.click(screen.getByText("原有布局"));
+    fireEvent.click(screen.getByLabelText("管理已打开的窗口"));
+    expect(screen.queryByText("原有布局")).toBeNull();
+    expect(screen.queryByLabelText("布局名称")).toBeNull();
     expect(screen.queryByRole("region",{name:"便利贴"})).toBeNull();
     expect(localStorage.getItem(key)).toBe(JSON.stringify(layout));
   }finally{localStorage.removeItem(key);localStorage.removeItem("yoai.extension.notes")}
+});
+
+it("未固定的并发工具按调用浮出，结束仅保留打开的窗口",()=>{
+  vi.useFakeTimers();
+  try{
+    localStorage.removeItem("yoai.toolbox.pins");
+    const show=(tools:string[])=><DockActivity.Provider value={[{...doneRun,state:"running",events:tools.map((tool,seq)=>({
+      name:tool.startsWith("-")?"tool_result":"tool_call",data:{tool:tool.replace("-","")},seq,at:seq
+    }))}]}><ToolDock runs={new Map()} ready onRunCommand={()=>""}/></DockActivity.Provider>;
+    const {container,rerender}=render(show([]));
+    const ids=()=>Array.from(container.querySelectorAll<HTMLElement>("[data-tile]"),el=>el.dataset.tile);
+    expect(ids()).toEqual(["memoryHub","fileHub","tools"]);
+    const calls=["shell_run","browser_open","shell_run","-shell_run"];
+    rerender(show(calls));
+    expect(container.querySelectorAll("[data-working=true]")).toHaveLength(2);
+    fireEvent.click(tile("终端"));
+    rerender(show([...calls,"-shell_run","-browser_open"]));
+    act(()=>vi.advanceTimersByTime(1000));
+    expect(ids()).toContain("terminal");
+    expect(ids()).not.toContain("browser");
+    expect(localStorage.getItem("yoai.toolbox.pins")).toBe("[]");
+    fireEvent.click(screen.getByLabelText("收起终端"));
+    expect(ids()).not.toContain("terminal");
+  }finally{vi.useRealTimers()}
 });

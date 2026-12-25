@@ -63,8 +63,8 @@ describe("App snapshot 消费", () => {
   it("统一界面默认隐藏工具，图钉跨重启生效",()=>{
     const app=render(<App/>);
     expect(screen.queryByRole("group",{name:"界面模式"})).toBeNull();
-    fireEvent.click(screen.getByRole("button",{name:"工作台"}));
-    expect(screen.getByRole("main",{name:"工作台"}).textContent).toContain("业务任务");
+    fireEvent.click(screen.getByRole("button",{name:"今日概览"}));
+    expect(screen.getByRole("main",{name:"今日概览"}).textContent).toContain("业务任务");
     fireEvent.click(screen.getByRole("button",{name:"← 返回对话"}));
     const dock=()=>document.querySelector(".ws-dock")!.getAttribute("data-visible");
     expect(dock()).toBe("false");
@@ -99,7 +99,7 @@ describe("App snapshot 消费", () => {
     emit(snap);
     emit({...base,type:"status",state:"running",seq:0});
     emit({...base,type:"event",seq:1,event:"tool_call",data:{tool:"browser_open"}});
-    await waitFor(()=>expect(document.querySelector(".edge-activity")?.textContent).toBe("浏览器"));
+    await waitFor(()=>expect(document.querySelector('[data-tile="browser"][data-working=true]')?.textContent).toBe("浏览器"));
     emit({...base,type:"approval.request",seq:2,tool:"browser_open",question:"是否继续？",detail:"测试"});
     await waitFor(()=>expect(document.querySelector(".edge-activity")?.textContent).toBe("待审批"));
     expect(document.querySelector(".permit")).toBeTruthy();
@@ -152,9 +152,12 @@ describe("App snapshot 消费", () => {
     expect(screen.queryByRole("textbox", { name: "快速输入任务" })).toBeNull();
 
     // 星球/定时/通讯页面不显示悬浮输入条
-    fireEvent.click(screen.getByRole("button",{name:"工作台"}));
+    fireEvent.click(screen.getByRole("button",{name:"今日概览"}));
     fireEvent.click(screen.getByRole("button",{name:/定时任务/}));
     expect(screen.queryByRole("textbox", { name: "快速输入任务" })).toBeNull();
+    expect(screen.getByRole("button", { name: "← 返回今日概览" })).toBeTruthy();
+    fireEvent.mouseUp(window,{button:3});
+    expect(screen.getByRole("main",{name:"今日概览"})).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "← 返回对话" }));
 
     const main = await screen.findByRole("textbox", { name: "输入任务" });

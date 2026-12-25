@@ -17,6 +17,8 @@ export interface AppSidebarProps {
   space: string;
   setSpace: Dispatch<SetStateAction<string>>;
   pulse: (id: PageId, source?: HTMLElement) => unknown;
+  back:(el:HTMLElement)=>void;
+  backLabel:string;
   navigate: (next: PageId, source?: HTMLElement) => void;
   find: Dispatch<SetStateAction<boolean>>;
   snap: SnapshotMsg | null;
@@ -40,7 +42,7 @@ export interface AppSidebarProps {
 }
 
 export function AppSidebar({
-  settingsOpen, theme, railScrollRef, page, space, setSpace, pulse, navigate, find, snap, sessions, ready, busy,
+  settingsOpen, theme, railScrollRef, page, space, setSpace, pulse, back, backLabel, navigate, find, snap, sessions, ready, busy,
   setErr, enterSession, shareSession, sessionLabel, setDialog, pins, setPins, navFlags, offlineDemo, openSettings,
 }: AppSidebarProps) {
   return (
@@ -65,7 +67,7 @@ export function AppSidebar({
           onEdit={(kind, s) => setDialog(kind === "rename"
             ? { kind, sessionId: s.id, initial: s.name }
             : { kind, sessionId: s.id, name: s.name })}>
-          {page !== "chat" && <button className="rail-link" onClick={e => navigate("chat", e.currentTarget)}>← 返回对话</button>}
+          {page !== "chat" && <button className="rail-link" onClick={e => back(e.currentTarget)}>← {backLabel}</button>}
           <Shortcuts home={navigate} pins={pins} reorder={setPins} page={page} weak={navFlags.weak} schedulerOff={navFlags.schedulerOff}
             offlineDemo={offlineDemo} go={(id, source) => isWorkspace(id) ? navigate(id, source) : openSettings(id)} />
         </ProjectPanel>

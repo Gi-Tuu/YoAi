@@ -4,23 +4,24 @@ import "./displayMode.css";
 
 export const DockActivity=createContext<RunState[]>([]);
 
-function activeTool(runs:RunState[]){
+export function activeTools(runs:RunState[]){
+  const ids=new Set<string>();
   for(const r of runs){
     if(r.state!=="running")continue;
     const pending=new Map<string,number>();
     for(const e of r.events){
       if(e.name!=="tool_call"&&e.name!=="tool_result")continue;
-      const name=String(e.data.tool??"");
+      const name=String(e.data.tool??e.data.tool_name??e.data.name??"");
       pending.set(name,Math.max(0,(pending.get(name)??0)+(e.name==="tool_call"?1:-1)));
     }
     for(const [name,n] of pending){
       if(!n)continue;
-      if(/browser/i.test(name))return "browser";
-      if(/shell|terminal|command/i.test(name))return "terminal";
-      if(/file_/i.test(name))return "files";
+      if(/browser/i.test(name))ids.add("browser");
+      else if(/shell|terminal|command|exec_cmd/i.test(name))ids.add("terminal");
+      else if(/file_|proj_|patch_text|read_file|write_file/i.test(name))ids.add("fileHub");
     }
   }
-  return "";
+  return [...ids];
 }
 export function EdgeTools({open,show,toggle}:{open:(id:string)=>void;show:boolean;toggle:()=>void}){
   const runs=useContext(DockActivity);
@@ -36,16 +37,14 @@ export function EdgeTools({open,show,toggle}:{open:(id:string)=>void;show:boolea
     const t=setTimeout(()=>setFresh(false),5500);
     return ()=>clearTimeout(t);
   },[change]);
-  const tool=activeTool(runs)||(fresh?"delivery":"");
-  const name=({browser:"浏览器",terminal:"终端",files:"文件",delivery:"新产物"} as Record<string,string>)[tool];
   return <>
     <button className="edge-grip" aria-label="工作工具栏" aria-expanded={show} title="工作工具栏" onClick={toggle}/>
-    {(approval||name)&&<button className="edge-activity" onClick={e=>{
+    {(approval||fresh)&&<button className="edge-activity" onClick={e=>{
       if(approval){
         const permit=e.currentTarget.closest(".chat-layout")?.querySelector<HTMLElement>(".permit");
         permit?.scrollIntoView({block:"center"});
         if(permit){permit.tabIndex=-1;permit.focus({preventScroll:true})}
-      }else open(tool);
-    }}>{approval?"待审批":name}</button>}
+      }else open("delivery");
+    }}>{approval?"待审批":"新产物"}</button>}
   </>;
 }

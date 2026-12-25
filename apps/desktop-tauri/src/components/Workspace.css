@@ -195,3 +195,14 @@
 @media(prefers-reduced-motion:no-preference){
   .desktop-panel .side-card-surface {transition:box-shadow .18s ease-out}
 }
+
+.ws-dock [data-working=true]{color:var(--accent);background:var(--accent-soft)}
+.ws-dock [data-working=true]::after{content:"";position:absolute;inset:3px;border-radius:10px;border:1px solid currentColor;pointer-events:none}
+@media(prefers-reduced-motion:no-preference){
+  :root:not([data-task-motion=false]) .ws-dock [data-temporary=true][data-working=true]{animation:dock-rise .38s cubic-bezier(.18,.76,.3,1.18) both}
+  :root:not([data-task-motion=false]) .ws-dock [data-working=true]::after{animation:dock-breathe 1.55s ease-in-out infinite alternate}
+  :root:not([data-task-motion=false]) .ws-dock [data-retiring=true]:not(:hover,:focus-visible){animation:dock-return .32s .55s ease-in both}
+}
+@keyframes dock-rise{from{opacity:0;transform:translateY(12px) scale(.64)}}
+@keyframes dock-return{to{opacity:0;transform:translateY(10px) scale(.68)}}
+@keyframes dock-breathe{from{opacity:.24}to{opacity:.85;box-shadow:inset 0 0 8px var(--accent-soft),0 0 5px var(--accent-soft)}}

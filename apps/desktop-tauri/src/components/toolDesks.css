@@ -2,11 +2,11 @@
 .ws-panel :is(.tool-files,.tool-browser,.tool-terminal,.tool-file-content) button,.layout-menu button{border:0;border-radius:8px;color:var(--dim);background:transparent;padding:4px 7px;font:12px/1.5 var(--font);cursor:pointer}
 .ws-panel :is(.tool-files,.tool-browser,.tool-terminal,.tool-file-content) button:hover,.layout-menu button:hover{color:var(--accent);background:var(--accent-soft)}
 .ws-panel button:disabled,.layout-menu button:disabled{opacity:.45;cursor:default}
-.ws-panel .tool-urlbar,.file-index input,.layout-menu input{background:var(--bg);border:1px solid var(--rule);border-radius:11px;color:var(--ink);padding:4px;position:relative;gap:3px}
+.ws-panel .tool-urlbar,.file-index input{background:var(--bg);border:1px solid var(--rule);border-radius:11px;color:var(--ink);padding:4px;position:relative;gap:3px}
 .ws-panel .tool-urlbar:focus-within,.file-index input:focus{border-color:var(--dim)}
 .ws-panel .tool-urlbar input{border:0!important;outline:0;background:none;font:13px/1.6 var(--font);padding:3px}
 .ws-panel .tool-urlbar button:not(:disabled):last-child{color:var(--accent)}
-.web-tabs,.web-tabs>div,.web-meta,.cmd-actions,.tool-file-head,.layout-menu form,.layout-menu>div{display:flex;align-items:center;gap:4px}
+.web-tabs,.web-tabs>div,.web-meta,.cmd-actions,.tool-file-head{display:flex;align-items:center;gap:4px}
 .web-tabs,.tool-browser .web-marks{flex:none;overflow:auto;max-height:94px}
 .web-tabs>div{border-radius:9px;min-width:82px;max-width:168px;flex:1}
 .web-tabs>div[data-picked=true]{background:var(--surface-2);box-shadow:inset 0 -1px var(--accent)}
@@ -32,7 +32,7 @@
 .tool-terminal .tool-log-head{cursor:pointer;background:none;color:var(--ink);padding:8px 10px;overflow-wrap:anywhere;white-space:pre-wrap}
 .tool-terminal .tool-log-entry pre{line-height:1.7;margin:0;padding:6px 12px 12px;color:var(--dim);user-select:text;font:13px/1.65 var(--mono)}
 .file-index{display:flex;flex-direction:column;gap:6px;min-height:0;flex:1 1 42%}
-.file-index input,.layout-menu input{width:100%;min-width:0;font-size:12px;padding:7px 9px}
+.file-index input{width:100%;min-width:0;font-size:12px;padding:7px 9px}
 .file-index .tool-tree{border:0;flex:1}
 .ws-panel .file-index .tool-entry{font-size:13px;overflow-wrap:anywhere;color:var(--ink);padding-block:6px}
 .file-index .tool-entry-icon{width:24px;font:600 13px var(--mono)}
@@ -48,15 +48,11 @@
 .layout-menu button{text-align:left;font-size:13px;padding:7px 9px;overflow-wrap:anywhere}
 .layout-menu small{color:var(--dim);font-size:11px}
 .layout-menu button small{float:right}
-.layout-menu form{border-top:1px solid var(--rule);padding-top:8px}
-.layout-menu form button{flex:none;color:var(--accent)}
-.layout-menu>div button:first-child{flex:1}
 @media(prefers-reduced-motion:no-preference){
  .tool-urlbar[data-loading=true]:after{animation:web-ink 1.4s ease-in-out infinite}
  [data-theme=dark] .tool-urlbar[data-loading=true]:after{animation:web-star 1.1s linear infinite}
  .cmd-actions[data-state=done] span:before{animation:cmd-stamp .36s ease-out}
  [data-theme=dark] .cmd-actions[data-state=done] span:before{animation:cmd-charge .55s ease-out}
- .workspace[data-switching=true][data-drag=false] .ws-panel{transition:left .32s,top .32s,width .32s,height .32s}
 }
 @keyframes web-ink{0%{scale:0 1}70%{opacity:1}100%{opacity:0;scale:1 1}}
 @keyframes web-star{from{translate:-100%}to{translate:260%}}

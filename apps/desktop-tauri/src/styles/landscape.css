@@ -280,6 +280,7 @@
   --wave-origin: circle farthest-corner at 0 var(--wave-y);
   animation: page-reveal 960ms cubic-bezier(.36,.08,.26,1) both;
 }
+.page-pulse[data-reverse="true"] { --wave-origin:circle farthest-corner at 100% var(--wave-y); }
 .pulse-previous {
   position: absolute; inset: 0; display: flex; overflow: hidden;
   background: var(--bg); pointer-events: auto;

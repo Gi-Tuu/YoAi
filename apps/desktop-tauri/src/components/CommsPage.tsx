@@ -9,7 +9,7 @@ import "./comms.css";
  *  外部智能体点击即单聊（无需先入群）；会话可重命名 / 清空 / 删除；
  *  群可建群、拉人（含外部智能体）、移出成员、改名、删群。 */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ipc } from "../lib/ipc";
 import { EmptyState } from "./EmptyState";
 import type {
@@ -386,7 +386,53 @@ function AgentFormDialog({
   );
 }
 
+const recentKey="yoai.comms.recent";
+function recentRooms():string[]{
+  try{
+    const list=JSON.parse(localStorage.getItem(recentKey)??"[]");
+    return Array.isArray(list)?list.filter(x=>typeof x==="string").slice(0,6):[];
+  }catch{return []}
+}
+
+function Courier(){
+  return <span className="comm-flight" aria-hidden="true">
+    <svg viewBox="0 0 60 38" width="60" height="38" fill="currentColor">
+      <g className="letter-bird">
+        <path d="M8 20l5-3q3-6 10-1l8 1 16-7-5 8 7 3-15 1q-11 9-18-1z"/>
+        <path className="bird-wing" d="M32 20Q26 4 12 1l5 6-6-2 7 8-5-1q6 10 19 8Z"/>
+        <path fill="var(--accent)" d="M9 20l8 2-1 6-8-2z"/>
+        <path stroke="var(--bg)" fill="none" d="M9 20l3 4 5-2"/>
+      </g>
+      <g className="letter-ship">
+        <path fill="none" stroke="currentColor" d="M32 18h27M35 21h16M37 15h9"/>
+        <path d="M6 19L33 8l-4 9 5 6-13-2z"/>
+        <path fill="var(--bg)" d="M12 18l13-5-5 5z"/>
+        <circle cx="42" cy="11" r="1.4"/><circle cx="48" cy="25" r=".9"/>
+      </g>
+    </svg>
+  </span>;
+}
+
 export function CommsPage() {
+  const [recent,remember]=useState(recentRooms);
+  const [info,showInfo]=useState(()=>{try{return !localStorage.getItem("yoai.comms.intro")}catch{return true}});
+  const [arrival,land]=useState<{room:string;seq:number}>();
+  const list=useRef<HTMLDivElement>(null);
+  const [fallback,setFallback]=useState(false);
+  useLayoutEffect(()=>{
+    if(!arrival)return;
+    const box=list.current;
+    const row=Array.from(box?.querySelectorAll<HTMLElement>("[data-room]")??[]).find(el=>el.dataset.room===arrival.room);
+    setFallback(!box||!row||!!box.closest("[hidden]")||
+      row.getBoundingClientRect().bottom<=box.getBoundingClientRect().top||
+      row.getBoundingClientRect().top>=box.getBoundingClientRect().bottom);
+  },[arrival]);
+  const [unread,mark]=useState<Set<string>>(()=>new Set());
+  useEffect(()=>{
+    if(!arrival)return;
+    const id=setTimeout(()=>land(undefined),1350);
+    return ()=>clearTimeout(id);
+  },[arrival]);
   const [state, setState] = useState<ChatStateMsg | null>(null);
   const [threads, setThreads] = useState<Record<string, ChatEntry[]>>({});
   const desktop=panelId.startsWith("comm-");
@@ -399,7 +445,13 @@ export function CommsPage() {
     else setTarget(id);
   }
   useEffect(()=>{
-    if(!desktop && target && target!==PHONE_TARGET)void ipc.chatHistory(target);
+    if(!target||target===PHONE_TARGET)return;
+    mark(old=>{const next=new Set(old);next.delete(target);return next});
+    if(desktop)return;
+    const ids=[target,...recentRooms().filter(id=>id!==target)].slice(0,6);
+    remember(ids);
+    try{localStorage.setItem(recentKey,JSON.stringify(ids))}catch{/* session only */}
+    void ipc.chatHistory(target);
   },[desktop,target]);
   const [drafts,setDrafts]=useState<Record<string,string>>({});
   const input=drafts[target]??"";
@@ -429,6 +481,11 @@ export function CommsPage() {
           setTarget("");
         }
       } else if (m.type === "chat.msg") {
+        if(!m.own){
+          land(prev=>({room:m.target,seq:(prev?.seq??0)+1}));
+          if(m.target!==targetRef.current)mark(old=>new Set(old).add(m.target));
+        }
+        if(desktop)return;
         setThreads((prev) => ({
           ...prev,
           [m.target]: [...(prev[m.target] ?? []),
@@ -474,7 +531,7 @@ export function CommsPage() {
     if(desktop){
       let active=true;
       const stop=listen<RuntimeMsg>("runtime://message",({payload})=>{
-        if(active&&(payload.type==="chat.state"||payload.type==="chat.ack"))receive(payload);
+        if(active&&(payload.type==="chat.state"||payload.type==="chat.ack"||(panelId==="comm-rooms"&&payload.type==="chat.msg")))receive(payload);
       });
       void stop.then(()=>{if(active)void ipc.chatState()});
       return ()=>{active=false;void stop.then(off=>off())};
@@ -544,32 +601,34 @@ export function CommsPage() {
   const external = (state?.external ?? []).filter(e=>e.name.toLowerCase().includes(agentQuery));
   const conversations = (state?.conversations ?? []).filter(matches);
 
+  const phone=<button className="comm-phone" aria-label="我的手机" aria-pressed={target===PHONE_TARGET}
+    title="我的手机 · 扫码配对与远程派活" onClick={()=>choose(PHONE_TARGET)}>
+    <svg width="17" height="19" viewBox="0 0 20 22" stroke="currentColor" strokeWidth="1.5" fill="none">
+      <rect x="4" y="1.5" width="12" height="19" rx="3"/><path d="M8 17.5h4"/>
+    </svg>
+  </button>;
+  const contacts=recent.flatMap(id=>state?.conversations.find(c=>c.id===id&&c.kind==="peer")??[]).slice(0,4);
   const rooms=<div className="comm-book">
         <input className="comm-search" type="search" aria-label="搜索会话" placeholder="搜索会话" value={search} onChange={e=>setSearch(e.target.value)}/>
-        <button className={`conv-item interop-entry ${target === PHONE_TARGET ? "active" : ""}`}
-                onClick={() => { choose(PHONE_TARGET); }}>
-          <span className="conv-mark">📱</span>
-          <span className="comm-who">我的手机<small>扫码配对 · 远程派活</small></span>
-        </button>
-        <div className="comms-list">
+        <div className="comms-list" ref={list}>
           {conversations.map((c) => (
-            <button key={c.id}
+            <button key={c.id} data-room={c.id}
                     className={`conv-item ${c.id === target ? "active" : ""}`}
                     title={`${c.kind === "peer" ? "单聊" : "群会话"} · ${c.id}`}
                     onClick={() => select(c)}>
-              <span className="conv-mark">{Array.from(c.name)[0]||"群"}</span>
-              <span className="comm-who">{c.name}<small>{c.kind==="peer"?"单聊":c.members+" 人群聊"}{drafts[c.id]?.trim()?" · 草稿":""}</small></span>
+              <span className="conv-mark" data-new={unread.has(c.id)}>{Array.from(c.name)[0]||"群"}
+              </span>
+              <span className="comm-who">{c.name}<small>{unread.has(c.id)?"新消息 · ":""}{c.kind==="peer"?"单聊":c.members+" 人群聊"}{drafts[c.id]?.trim()?" · 草稿":""}</small></span>
+              {(!fallback||desktop)&&arrival?.room===c.id&&<span className="comm-landing"><Courier key={arrival.seq}/></span>}
             </button>
           ))}
           {conversations.length === 0 && (
             <EmptyState loading={!state} retry={!state?()=>void ipc.chatState():undefined} kind={query?"search":"letter"} text={!state?"正在读取通讯录…":query?"没有匹配会话":"还没有会话。"} hint={!state||query?"":"建群或选择智能体开始单聊"} />
           )}
         </div>
-        <div className="comms-btns">
+        {(target||desktop)&&<div className="comms-btns">
           <button onClick={() => setDialog({ kind: "newGroup" })}>建群</button>
-          <button disabled={!current || current.kind !== "group"}
-                  onClick={() => setDialog({ kind: "addMember" })}>拉人</button>
-        </div>
+        </div>}
   </div>;
   const agents=<div className="comm-book">
         <input className="comm-search" type="search" aria-label="搜索智能体" placeholder="搜索智能体" value={agentSearch} onChange={e=>setAgentSearch(e.target.value)}/>
@@ -589,7 +648,7 @@ export function CommsPage() {
                   <span className={`ext-mark ${e.enabled && e.available ? "on" : ""}`}>
                     {Array.from(e.name)[0]}
                   </span>
-                  <span className="comm-who">{e.name}<small>{e.level} · {e.enabled?(e.available?"可用":"不可用"):"已停用"}{e.kind==="custom"?" · 自建":""}</small></span>
+                  <span className="comm-who">{e.name}<small>{e.enabled?(e.available?"可用":"不可用"):"已停用"}{e.kind==="custom"?" · 自建":""}</small></span>
                 </button>
                 <button className="ext-more" title="管理" aria-label={`管理 ${e.name}`}
                         aria-expanded={expandedAgent === e.id}
@@ -598,7 +657,7 @@ export function CommsPage() {
                 </button>
               </div>
               {expandedAgent === e.id && (
-                <div className="ext-actions">
+                <div className="ext-actions"><span>{e.level}</span>
                   {e.kind === "custom" ? (
                     <button onClick={() => { setAgentError(""); setDialog({ kind: "agentForm", agent: e }); }}>编辑</button>
                   ) : (
@@ -628,7 +687,7 @@ export function CommsPage() {
         </div>
   </div>;
   const cards:Card[]=[
-    {id:"comm-rooms",title:"会话",count:conversations.length,icon:"rooms",width:316,height:500,body:rooms},
+    {id:"comm-rooms",title:"会话",headerAction:phone,count:conversations.length,icon:"rooms",width:316,height:500,body:rooms},
     {id:"comm-agents",title:"智能体",count:external.length,icon:"agents",width:328,height:530,body:agents},
   ];
   return (
@@ -639,7 +698,14 @@ export function CommsPage() {
       {target === PHONE_TARGET ? <InteropPanel /> : (
       <div className="comms-right">
         <div className="comms-target-row">
-          <div className="comms-target">{current ? current.name : "选择一个会话"}</div>
+          <button className="comm-info" aria-expanded={info} aria-label="通讯说明" title="通讯说明" onClick={()=>{
+            showInfo(!info);
+            try{localStorage.setItem("yoai.comms.intro","1")}catch{/* session only */}
+          }}>ⓘ</button>
+          <div className="comms-target">{current ? current.name : "通讯"}</div>
+          {fallback&&arrival&&<button className="comm-arrival" onClick={()=>{setSearch("");choose(arrival.room);land(undefined)}}>
+            <Courier key={arrival.seq}/>{state?.conversations.find(c=>c.id===arrival.room)?.name??"通讯"} · 新消息
+          </button>}
           {current && (
             <div className="comms-target-actions">
               <button onClick={() => setDialog({ kind: "renameConv", id: current.id, name: current.name })}>重命名</button>
@@ -648,12 +714,13 @@ export function CommsPage() {
             </div>
           )}
         </div>
-        <div className="comms-note">通讯消息不落证据、不进能力评估；要计入证据的任务请去「对话」页发送。</div>
+        {info&&<div className="comms-note">通讯消息不落证据、不进能力评估。要计入证据的任务请去「对话」页发送。
+          <button onClick={()=>{showInfo(false);try{localStorage.setItem("yoai.comms.intro","1")}catch{/* session only */}}}>知道了</button></div>}
         {current?.kind === "group" && (
           <div className="comms-members">
-            <span className="comms-members-label">成员</span>
+            <span className="comms-members-label">成员</span><button className="comm-invite" onClick={()=>setDialog({kind:"addMember"})}>＋ 邀请成员</button>
             {(current.member_ids ?? []).length === 0 ? (
-              <span className="comms-member empty">（暂无，点会话窗口的「拉人」添加）</span>
+              <span className="comms-member empty">暂无成员</span>
             ) : (
               (current.member_ids ?? []).map((pid) => (
                 <span key={pid} className="comms-member">
@@ -675,8 +742,16 @@ export function CommsPage() {
                 <g transform="rotate(-10 120 67)" strokeWidth="2"><rect x="88" y="45" width="64" height="44" rx="6" fill="var(--bg)"/>
                   <path d="M89 49L120 71L151 49M89 86L111 65M151 86L129 65"/></g>
               </svg>
-              <h3>{target?"发出第一条消息":"从右侧选择会话"}</h3>
-              <p>{target?"按 Enter 发送，Shift + Enter 换行":"与智能体单聊，或建群邀请多位成员"}</p>
+              <h3>{target?"发出第一条消息":contacts.length?"最近联系":"想和谁聊聊？"}</h3>
+              {!target&&<>
+                <div className="comm-recent">{contacts.map(c=><button key={c.id} onClick={()=>select(c)}>
+                  <span>{Array.from(c.name)[0]}</span><small>{c.name}</small>
+                </button>)}</div>
+                <div className="comm-start">
+                  <button onClick={()=>window.dispatchEvent(new CustomEvent("yoai:open-tool",{detail:"comm-agents"}))}>选择智能体</button>
+                  <button onClick={()=>setDialog({kind:"newGroup"})}>新建群聊</button>
+                </div>
+              </>}
             </div>
           )}
           {entries.map((e, i) => (
@@ -723,19 +798,19 @@ export function CommsPage() {
           ))}
         </div>
         {tip && <Notice onClose={()=>setTip("")}>{tip}</Notice>}
-        <div className="comms-input-row">
+        {target&&<div className="comms-input-row">
           {current?.kind === "peer" && current.external && (
             <button type="button" className="comms-task-btn" title="发送带附件与截止时间的任务"
                     onClick={() => setDialog({ kind: "task" })}>
               发任务
             </button>
           )}
-          <textarea rows={1} aria-label="输入消息" className="comms-input" value={input} placeholder={target?"输入消息…":"请先选择会话"}
+          <textarea rows={1} aria-label="输入消息" className="comms-input" value={input} placeholder="输入消息…"
                  disabled={!target}
                  onChange={(e) => setInput(e.target.value)}
                  onKeyDown={(e) => { if (e.key === "Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
           <button className="primary" disabled={!target || !input.trim()} onClick={send}>发送</button>
-        </div>
+        </div>}
       </div>
       )}
 
@@ -756,7 +831,7 @@ export function CommsPage() {
         />
       )}
       {dialog?.kind === "addMember" && (
-        <ModalSelect title="拉人（选择智能体）" options={memberOptions}
+        <ModalSelect title="邀请成员" options={memberOptions}
                      onCancel={() => setDialog(null)}
                      onOk={(value) => {
                        if (current) void ipc.chatAddMember(current.id, value);

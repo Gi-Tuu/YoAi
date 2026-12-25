@@ -9,10 +9,18 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 describe("通讯页", () => {
-  it("头部常驻「不落证据」说明，让人一眼知道通讯不进 RSI", () => {
+  it("空状态只保留可操作入口和可收起的首次说明", () => {
     render(<CommsPage />);
     expect(screen.getByText(/通讯消息不落证据、不进能力评估/)).toBeTruthy();
     expect(screen.getByText(/对话.*页发送/)).toBeTruthy();
+    expect(screen.queryByLabelText("输入消息")).toBeNull();
+    expect(screen.getByLabelText("我的手机")).toBeTruthy();
+    fireEvent.click(screen.getByText("知道了"));
+    expect(screen.queryByText(/不落证据/)).toBeNull();
+    fireEvent.click(screen.getByLabelText("通讯说明"));
+    expect(screen.getByText(/不落证据/)).toBeTruthy();
+    fireEvent.click(screen.getByText("选择智能体"));
+    expect(screen.getByLabelText("搜索智能体")).toBeTruthy();
   });
 
   it("外部智能体点击即单聊，并可管理（编辑/测试/停用/删除）与重命名会话", async () => {
@@ -72,6 +80,14 @@ describe("通讯页", () => {
       });
     });
     expect(histSpy).toHaveBeenCalledWith("ext-c_1");
+    expect(screen.queryByText(/邀请成员/)).toBeNull();
+    const msg={v:1,type:"chat.msg",target:"ext-c_1",name:"助手",content:"消息"};
+    act(()=>listener?.({...msg,own:true}));
+    expect(document.querySelector(".comm-flight")).toBeNull();
+    act(()=>listener?.({...msg,own:false}));
+    expect(document.querySelector(".comm-arrival .comm-flight")).toBeTruthy();
+    fireEvent.click(screen.getByText("回声助手 · 新消息"));
+    expect((screen.getByLabelText("搜索会话") as HTMLInputElement).value).toBe("");
     await waitFor(() => expect(screen.getByText("重命名")).toBeTruthy());
     fireEvent.click(screen.getByText("重命名"));
     expect(screen.getByText("重命名会话")).toBeTruthy();

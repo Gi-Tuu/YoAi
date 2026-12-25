@@ -1,8 +1,7 @@
 import { mergePins } from "../lib/sidebar";
 import { captureStack, landPanels, lift, type Transfer } from "./panelTransfer";
 import { PanelDeck } from "./PanelDeck";
-import { ModalConfirm } from "./Dialog";
-import { DockActivity, EdgeTools } from "../app/DisplayMode";
+import { activeTools, DockActivity, EdgeTools } from "../app/DisplayMode";
 import { DeskMark } from "./DeskMark";
 import type { DeliveryCommand } from "./FileChanges";
 import { createPortal } from "react-dom";
@@ -21,6 +20,7 @@ type Gesture = {
 };
 export interface Card {
   id: string; title: string; panelTitle?: string; count?: number;
+  headerAction?: ReactNode;
   icon?: string; width?: number; height?: number; body: ReactNode;
   /** 不在右侧图版栏单独占格（由「工具」小窗里的入口打开）。 */
   toolHint?: string;
@@ -44,14 +44,6 @@ function stackBoxes(stack: Panel[], height: number) {
     top += h + gap;
     return box;
   });
-}
-type Layout={name:string;windows:Panel[];external:string[]};
-const layoutStore="yoai.workspace.saved";
-function layouts():Layout[]{
-  try{
-    const saved=JSON.parse(localStorage.getItem(layoutStore)??"[]");
-    return saved.filter((l:Layout)=>typeof l.name==="string"&&Array.isArray(l.windows)&&Array.isArray(l.external));
-  }catch{return []}
 }
 const directions = ["n","ne","e","se","s","sw","w","nw"];
 
@@ -95,8 +87,18 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
   const W = Math.max(1, size.width - 76), H = Math.max(1, size.height - 16);
   const canSplit = W >= 684;
   const detached = useDetached();
-  const [presets,store]=useState(()=>comms?[]:layouts());
-  const change=useContext(DockActivity).at(-1)?.fileChanges.at(-1)?.id;
+  const runs=useContext(DockActivity);
+  const working=activeTools(runs);
+  const signature=working.join(",");
+  const [lingering,linger]=useState<string[]>([]);
+  useEffect(()=>{
+    if(!signature&&!lingering.length)return;
+    const next=signature?signature.split(","):[];
+    linger(old=>[...new Set([...old,...next])]);
+    const timer=window.setTimeout(()=>linger(next),900);
+    return ()=>window.clearTimeout(timer);
+  },[signature]);
+  const change=runs.at(-1)?.fileChanges.at(-1)?.id;
   const previousChange=useRef(change);
   const [arrival,arrive]=useState("");
   useEffect(()=>{
@@ -111,8 +113,8 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
       const saved=JSON.parse(localStorage.getItem("yoai.toolbox.pins")??"{}");
       const valid=(items:unknown):string[]=>Array.isArray(items)?items.filter(id=>typeof id==="string"):[];
       if(Array.isArray(saved))return valid(saved);
-      return mergePins(valid(saved?.calm),valid(saved?.pro??["browser","terminal"]));
-    }catch{return ["browser","terminal"]}
+      return mergePins(valid(saved?.calm),valid(saved?.pro));
+    }catch{return []}
   });
   useEffect(()=>{
     if(!comms)try{localStorage.setItem("yoai.toolbox.pins",JSON.stringify(shortcuts))}catch{/* 本次有效 */}
@@ -140,43 +142,15 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     return ()=>document.removeEventListener("pointerdown",outside);
   },[locked]);
   const [menu,showMenu]=useState(false);
-  const [removing,remove]=useState<Layout|null>(null);
-  const [name,rename]=useState("");
-  const [switching,transition]=useState(false);
   const menuBox=useRef<HTMLDivElement>(null);
   useEffect(()=>{
-    if(!menu||removing)return;
+    if(!menu)return;
     function outside(e:Event){
       if(!menuBox.current?.contains(e.target as Node)&&!(e.target as Element).closest?.(".layout-toggle"))showMenu(false);
     }
     window.addEventListener("pointerdown",outside,true);
     return ()=>window.removeEventListener("pointerdown",outside,true);
-  },[menu,removing]);
-  useEffect(()=>{
-    if(!switching)return;
-    const t=setTimeout(()=>transition(false),380);
-    return ()=>clearTimeout(t);
-  },[switching]);
-  function remember(next:Layout[]){
-    try{localStorage.setItem(layoutStore,JSON.stringify(next));store(next);setFailure("")}
-    catch{setFailure("无法保存布局，请检查本地存储");return false}
-    return true;
-  }
-  function saveLayout(){
-    const title=name.trim();
-    if(!title||presets.some(l=>l.name===title))return;
-    const keep=(id:string)=>!["queue","reader","delivery"].includes(id);
-    if(remember([...presets,{name:title,windows:panels.filter(p=>keep(p.id)),external:detached.filter(keep)}]))rename("");
-  }
-  function arrange(windows:Panel[],external:string[]=[]){
-    clear();setPreview("");setHidden(false);showMenu(false);transition(true);
-    const known=windows.filter(p=>cards.some(c=>c.id===p.id));
-    setPanels(old=>[...old.filter(p=>detached.includes(p.id)&&!known.some(w=>w.id===p.id)),...known]);
-    for(const id of external){
-      const p=known.find(w=>w.id===id);
-      if(p&&!detached.includes(id))void popOut(id,{width:p.width,height:p.height},true).catch(e=>setFailure("无法打开独立窗口 · "+String(e)));
-    }
-  }
+  },[menu]);
   const [failure,setFailure] = useState("");
   const queue=useContext(QueueContext);
   const count=queue?.items.length??0;
@@ -545,7 +519,8 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
       </div>
     </>;
   }
-  const dockVisible=fixed||!!arrival||locked||near||!!moving||!!preview||menu||adjusting;
+  useEffect(()=>{if(!opened.length)showMenu(false)},[opened.length]);
+  const dockVisible=!!working.length||!!lingering.length||fixed||!!arrival||locked||near||!!moving||!!preview||menu||adjusting;
   return <>
   <aside ref={root} className="workspace" aria-label={comms?"通讯工具":"会话资料与工具"}
     onPointerOver={e=>{
@@ -558,7 +533,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
       leaveTimer.current=window.setTimeout(()=>approach(false),420);
     }}
     onKeyDown={e=>{if(e.key==="Escape"){lock(false);approach(false);if((e.target as Element).closest(".ws-dock"))root.current?.querySelector<HTMLButtonElement>(".edge-grip")?.focus()}}}
-    data-switching={switching} data-drag={!!moving || adjusting} onPointerMove={move} onPointerUp={e=>end(e)}
+    data-drag={!!moving || adjusting} onPointerMove={move} onPointerUp={e=>end(e)}
     onPointerCancel={e=>end(e,true)} onLostPointerCapture={e=>end(e,true)}
     onPointerDownCapture={()=>{skipClick.current=false;}}
     onClickCapture={e=>{if(skipClick.current && e.detail){e.stopPropagation();skipClick.current=false;}}}>
@@ -584,16 +559,18 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
         fix(!fixed);lock(false);setHint(undefined);
         try{localStorage.setItem("yoai.dock.fixed",fixed?"0":"1")}catch{/* 本次有效 */}
       }}><DeskMark compact id="pin"/></button>
-      {cards.filter(c => c.toolHint?shortcuts.includes(c.id):!c.dockHidden).map(c => {
+      {cards.filter(c => c.toolHint?(shortcuts.includes(c.id)||working.includes(c.id)||lingering.includes(c.id)||preview===c.id||moving?.id===c.id||opened.includes(c)):!c.dockHidden).map(c => {
         const external = detached.includes(c.id);
         const active = visible.find(p=>p.id===c.id);
         const present=external||local.some(p=>p.id===c.id);
-        const caption=c.title+(present?" · "+placement(c.id):"");
+        const busy=working.includes(c.id);
+        const temporary=c.toolHint&&!shortcuts.includes(c.id)&&!present&&preview!==c.id&&moving?.id!==c.id;
+        const caption=c.title+(busy?" · 使用中":"")+(present?" · "+placement(c.id):"");
         const describe=(button:HTMLElement)=>{
           const rect=button.getBoundingClientRect();
           setHint({title:caption,y:rect.top-root.current!.getBoundingClientRect().top+rect.height/2});
         };
-        return <button key={c.id} data-docked={rows.some(row=>row.id===c.id)} data-tile={c.id} data-external={external} aria-expanded={external || !!active || preview===c.id}
+        return <button key={c.id} data-working={busy} data-temporary={!!temporary} data-retiring={!!temporary&&!busy} data-docked={rows.some(row=>row.id===c.id)} data-tile={c.id} data-external={external} aria-expanded={external || !!active || preview===c.id}
           onContextMenu={e=>{if(c.toolHint){e.preventDefault();toggleTool(c.id)}}}
           title={external?c.title+" · 显示独立窗口":c.title+" · Shift + 单击切换分屏 · 拖出应用可独立使用"} aria-label={c.title}
           onFocus={e=>{if(e.currentTarget.matches(":focus-visible"))describe(e.currentTarget)}}
@@ -613,30 +590,19 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
           {!!c.count && <small>{c.count}</small>}
         </button>;
       })}
-      {!comms&&<button className="layout-toggle" aria-label="工作区布局" aria-expanded={menu} title="工作区布局" onClick={()=>{clear();setPreview("");setHint(undefined);showMenu(!menu)}}><DeskMark compact id="layout"/></button>}
+      {!!opened.length&&<button className="layout-toggle" aria-label="管理已打开的窗口" aria-expanded={menu} title="已打开的窗口" onClick={()=>{clear();setPreview("");setHint(undefined);showMenu(!menu)}}><DeskMark compact id="layout"/></button>}
       {(local.length>0||hidden)&&<button title="隐藏或恢复全部 · Ctrl+Shift+空格" aria-label={hidden?"恢复窗口":"隐藏窗口"} onClick={toggle} disabled={!local.length&&!hidden}><DeskMark compact id={hidden?"show":"hide"}/></button>}
 
     </div>
-    {removing&&createPortal(<ModalConfirm title="移除布局" text={"移除已保存的「"+removing.name+"」？当前窗口和排列保持不变。"}
-      okLabel="确认移除" onCancel={()=>remove(null)}
-      onOk={()=>{remember(presets.filter(item=>item!==removing));remove(null)}}/>,document.body)}
-    {menu&&<div ref={menuBox} className="layout-menu" role="group" aria-label="选择工作区布局">
+    {menu&&!!opened.length&&<div ref={menuBox} className="layout-menu" role="group" aria-label="管理窗口">
       {opened.length>0&&<section className="ws-switcher" aria-label="已打开的窗口">
         <strong>已打开 · {opened.length}</strong>
         {opened.map(c=><button key={c.id} onClick={()=>selectTool(c)}>
           <span>{c.title}</span><small>{placement(c.id)}</small>
         </button>)}
       </section>}
-      <strong>工作区布局</strong>
       <small className="ws-shortcut">Shift + 单击工具可切换分屏</small>
       <button title="重置布局，收起工作区内的窗口" disabled={!local.length} aria-label="重置布局" onClick={()=>{showMenu(false);clear();setPanels(panels.filter(p=>detached.includes(p.id)));setPreview("");setHidden(false);}}><DeskMark compact id="reset"/> 重置布局</button>
-      {presets.map(l=><div key={l.name}><button onClick={()=>arrange(l.windows,l.external)}>{l.name}</button>
-        <button aria-label={"移除布局 "+l.name} title="移除已保存的布局" onClick={()=>remove(l)}>×</button></div>)}
-      <form onSubmit={e=>{e.preventDefault();saveLayout()}}>
-        <input aria-label="布局名称" placeholder="当前布局命名" value={name} maxLength={24} onChange={e=>rename(e.target.value)}/>
-        <button disabled={!name.trim()||presets.some(l=>l.name===name.trim())}>保存</button>
-      </form>
-      <small>{presets.some(l=>l.name===name.trim())?"名称已使用":"切换保留独立窗口，临时文件组和队列不保存"}</small>
     </div>}
     {hint && !preview && !moving && <span className="ws-hint" style={{top:hint.y}}>{hint.title}</span>}
     {failure && <button className="ws-failure" onClick={()=>setFailure("")}><span role="alert">{failure}</span> ×</button>}
@@ -679,7 +645,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
         <div className="side-card-surface">
           <header onPointerDown={e=>start(e,p)} title="拖动移动 · 双击放大"
             onDoubleClick={e=>{if(!(e.target as Element).closest("button")) maximize();}}>
-            <strong><DeskMark id={c.id}/>{c.panelTitle??c.title} {c.count ?? ""}</strong>
+            <strong><DeskMark id={c.id}/>{c.panelTitle??c.title} {c.count ?? ""}</strong>{c.headerAction}
             <div onClick={e=>e.stopPropagation()} className="ws-buttons">
           <button type="button" className="panel-orb" aria-label="窗口操作" title="窗口操作" onClick={e=>e.currentTarget.focus()}/>
               {nativePanels && <button title={c.tabs?"将当前页签独立到桌面":"独立到桌面"} onClick={()=>detach(p)}><DeskMark compact id="pop"/></button>}

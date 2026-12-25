@@ -97,7 +97,7 @@ export function DesktopPanel({card,onFilesOpen,notice}:{
       }} onPointerMove={move} onPointerUp={e=>finish(e)} onLostPointerCapture={e=>finish(e,true)}
         onPointerCancel={e=>finish(e,true)}
         onDoubleClick={e=>{if(!(e.target as Element).closest("button")) void win.toggleMaximize().catch(report);}}>
-        <strong><DeskMark id={card.id}/>{over?"松开吸附到右侧":card.title} {card.count??""}</strong>
+        <strong><DeskMark id={card.id}/>{over?"松开吸附到右侧":card.title} {card.count??""}</strong>{card.headerAction}
         <div className="ws-buttons">
           <button type="button" className="panel-orb" aria-label="窗口操作" title="窗口操作" onClick={e=>e.currentTarget.focus()}/>
           <button title="吸附回工作台" onClick={dock}><DeskMark compact id="dock"/></button>

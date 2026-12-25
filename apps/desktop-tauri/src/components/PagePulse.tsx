@@ -3,7 +3,7 @@ import { ipc } from "../lib/ipc";
 import type { RuntimeMsg } from "../types/ipc";
 
 const signals = {
-  workHome: [], goals: [], project: [], chat: [], comms: ["chat.state"], galaxy: ["archive.state"], boundary: ["boundary.state"],
+  workHome: ["schedule.state","business.state"], goals: [], project: [], chat: [], comms: ["chat.state"], galaxy: ["archive.state"], boundary: ["boundary.state"],
   usage: ["usage.state"],
   mcp: ["mcp.state", "mcp.config"], skill: ["skill.state", "skill.config", "skill.market.state"],
   meta: ["rsi.meta.state"], schedule: ["schedule.state"], business: ["business.state"], model: ["model.config"],
@@ -34,7 +34,7 @@ export function freezePage(area: HTMLElement) {
   return { copy, offsets };
 }
 
-interface Pulse { id: number; y: number; waiting: boolean; frozen: ReturnType<typeof freezePage> }
+interface Pulse { reverse:boolean; id: number; y: number; waiting: boolean; frozen: ReturnType<typeof freezePage> }
 
 export function PreviousPage({ frozen }: Pick<Pulse, "frozen">) {
   const host = useRef<HTMLDivElement>(null);
@@ -54,7 +54,7 @@ export function usePagePulse() {
   const serial = useRef(0);
   const pending = useRef<((msg: RuntimeMsg) => void) | null>(null);
   useEffect(() => ipc.onMessage(msg => pending.current?.(msg)), []);
-  const begin = useCallback((page: PageId, source?: HTMLElement, session?: string, previous?: string) => {
+  const begin = useCallback((page: PageId, source?: HTMLElement, session?: string, previous?: string, reverse=false) => {
     const id = ++serial.current;
     const rect = (source ?? document.querySelector(`[data-page="${page}"]`))?.getBoundingClientRect();
     const main = document.querySelector<HTMLElement>(".app-shell > .main-col");
@@ -82,21 +82,22 @@ export function usePagePulse() {
         if (msg.type !== "snapshot" || (session === "new" ? msg.current_id === previous : msg.current_id !== session)) return;
       } else if (!needs.delete(msg.type) || needs.size) return;
       pending.current = null;
-      setPulse({ id, y, frozen, waiting: false });
+      setPulse({ reverse,id, y, frozen, waiting: false });
     } : null;
-    setPulse({ id, y, frozen, waiting });
+    setPulse({ reverse,id, y, frozen, waiting });
     return close;
   }, []);
   useEffect(() => {
     if (!pulse) return;
+    const fallback=window.setTimeout(()=>{pending.current=null;setPulse(null)},pulse.waiting?5000:1400);
     const cancel = (e: KeyboardEvent) => {
       if (e.key === "Escape") { pending.current = null; setPulse(null); }
     };
     window.addEventListener("keydown", cancel);
-    return () => window.removeEventListener("keydown", cancel);
+    return () => {clearTimeout(fallback);window.removeEventListener("keydown", cancel)};
   }, [pulse]);
   const layer = pulse && (
-    <div key={pulse.id} className="page-pulse"
+    <div key={pulse.id} className="page-pulse" data-reverse={pulse.reverse}
          style={{ "--wave-y": pulse.y + "%" } as CSSProperties } data-waiting={pulse.waiting} aria-hidden="true"
          onAnimationEnd={e => {
            if (!pulse.waiting && e.target === e.currentTarget && pulse.id === serial.current) setPulse(null);

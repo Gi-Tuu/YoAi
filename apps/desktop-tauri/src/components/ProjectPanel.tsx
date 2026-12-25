@@ -179,7 +179,7 @@ export function Shortcuts({home,pins,reorder,page,go,weak,schedulerOff,offlineDe
     </button>;
   }
   const homes=home&&<>
-    <button className="rail-link" aria-current={page==="workHome"?"page":undefined} onClick={e=>home("workHome",e.currentTarget)}><Icon name="business"/>工作台</button>
+    <button className="rail-link" aria-current={page==="workHome"?"page":undefined} onClick={e=>home("workHome",e.currentTarget)}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M2 16h20M6 16a6 6 0 0 1 12 0M12 3v3M3 7l2 2M21 7l-2 2M7 20h10"/></svg>今日概览</button>
   </>;
   if(homes)return <>{homes}{pins.map(action)}{pop}</>;
   return <>

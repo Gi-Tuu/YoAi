@@ -1,6 +1,8 @@
-import { useEffect, useState, type ReactNode } from "react";
+import {Approval,GoalActions,ScheduleActions,TodayGroup,useTodayCommand} from "./TodayActions";
+import {DayScene} from "./DayScene";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import {ipc} from "../lib/ipc";
-import type {ArchiveNode,BusinessStateMsg,ScheduleStateMsg,SnapshotMsg} from "../types/ipc";
+import type {ArchiveNode,BusinessStateMsg,ScheduleStateMsg,ScheduleRun,SnapshotMsg} from "../types/ipc";
 import type {Destination} from "../lib/sidebar";
 import "./homePages.css";
 
@@ -9,43 +11,13 @@ type Go=(id:Destination,target?:string)=>void;
 const day=(d:Date)=>d.toLocaleDateString("sv-SE");
 const clock=(d:Date)=>d.toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit",hour12:false});
 const phases:Record<string,string>={active:"使用中",candidate:"候选",probation:"试用中",archived:"已归档",retired:"已退役"};
-function Row({tag,title,note,open}:{tag:string;title:string;note?:string;open:()=>void}){
-  return <button className="home-row" onClick={open}><small>{tag}</small><span>{title}{note&&<small>{note}</small>}</span><i aria-hidden="true">›</i></button>
-}
-function Scene({dark,motion,go,growth,facts,candidates,weak}:{dark:boolean;motion:boolean;go:Go;growth:number;facts:number|undefined;candidates:number|undefined;weak:number|undefined}){
-  const branches=[[165,146],[239,94],[294,155],[407,70],[457,135],[555,110],[612,166]];
-  return <div className="home-scene" data-night={dark} data-motion={motion}>
-    <svg viewBox="0 0 760 300" aria-hidden="true">
-      {dark?<g>
-        {Array.from({length:58+growth},(_,i)=><circle key={i} cx={(i*2137)%756} cy={i*i*19%296} r={i%9===0?1.6:.75} fill="#ffdaae" opacity={.25+i%7*.09}/>)}
-        <g transform="rotate(-10 380 150)" fill="none" stroke="#ac82636b">
-          {[125,225,326].map((r,i)=><g key={r}>
-            <ellipse cx="380" cy="150" rx={r} ry={r*.34}/>
-            <circle className="home-moon" r="3" fill="#ffdcb7" style={{offsetPath:`path("M${380-r} 150a${r} ${r*.34} 0 1 1 ${r*2} 0a${r} ${r*.34} 0 1 1 ${-r*2} 0")`,animationDuration:(19+i*11)+"s"}}/>
-          </g>)}
-        </g>
-        <circle cx="380" cy="150" r="51" fill="#fdb575" className="home-star"/>
-        <circle cx="376" cy="153" r="49" fill="#201a1c"/>
-        {[[161,205,16],[494,114,12],[593,38,9]].map(([x,y,r],i)=><g key={i}><circle cx={x} cy={y} r={r} fill="#efbb8c"/><circle cx={x!-2} cy={y!+2} r={r!-1} fill="#705045"/></g>)}
-      </g>:<g fill="#294b42">
-        <circle cx="518" cy="94" r="66" fill="#bd432a"/>
-        {[0,1,2].map(i=><path key={i} opacity={.07+i*.053} transform={`translate(${i*-100} ${i*25})`} d="M0 208Q112 202 222 136L256 154 319 110 448 184 555 128 605 157 704 97 733 117 825 71 1090 221H0Z"/>)}
-        <path d="M56 268Q265 262 347 239Q376 215 354 160L286 125 337 139 321 79 366 148Q396 107 405 37L400 113 482 74 413 131Q378 160 390 201Q381 256 508 265L397 256 447 278 361 254 244 283 315 260Z"/>
-        {branches.map(([x,y],i)=><g key={i}>
-          <path d={`M370 ${190+i*3} Q${x} ${y!+37} ${x} ${y} Q${x!+12} ${y!+42} 373 ${177+i*3}`}/>
-          <g className="home-leaves" style={{animationDelay:-i+"s"}}>
-          {Array.from({length:46+growth},(_,j)=><ellipse key={j} cx={x!+Math.sin(j*4)*((j*13)%69)} cy={y!+Math.cos(j*17)*((j*19)%28)} rx={3+j%14} ry={1+j%8} opacity={.22+j%6*.095}/>)}
-          </g>
-        </g>)}
-      </g>}
-    </svg>
-    <button className="core-label" onClick={()=>go("galaxy")}><span>星球</span><small>候选分支</small><b key={candidates}>{candidates??"—"}</b></button>
-    <button className="root-label" onClick={()=>go("knowledge")}><span>记忆</span><small>个人事实</small><b key={facts}>{facts??"—"}</b></button>
-    <button className="limb-label" onClick={()=>go("boundary")}><span>能力边界</span><small>薄弱项</small><b key={weak}>{weak??"—"}</b></button>
-    <button className="bud-label" onClick={()=>go("experiments")}>进化管理</button>
-  </div>
-}
-export function HomePages({snap,go,dark,motion,ready}:{snap:SnapshotMsg|null;go:Go;dark:boolean;motion:boolean;ready:boolean}){
+export interface OverviewView {top?:number; expanded?:string; branches?:boolean}
+export function HomePages({snap,go,dark,motion,ready,history,view}:{view?:OverviewView;history?:Map<string,string>;snap:SnapshotMsg|null;go:Go;dark:boolean;motion:boolean;ready:boolean}){
+  const viewport=useRef<HTMLElement>(null);
+  const [expanded,expand]=useState(view?.expanded??"");
+  const [branches,showBranches]=useState(view?.branches??false);
+  const {busy,message,send}=useTodayCommand();
+  const [runs,setRuns]=useState<ScheduleRun[]>([]);
   const [jobs,schedule]=useState<ScheduleStateMsg>();
   const [biz,business]=useState<BusinessStateMsg>();
   const [nodes,archive]=useState<ArchiveNode[]>();
@@ -53,13 +25,90 @@ export function HomePages({snap,go,dark,motion,ready}:{snap:SnapshotMsg|null;go:
   const [now,tick]=useState(()=>new Date());
   const [retry,reload]=useState(0);
   const [slow,delay]=useState(false);
+  const [previous]=useState(()=>history??new Map<string,string>());
+  const [flight,fly]=useState(0);
+  const today=day(now);
+  const [finale,celebrate]=useState(false);
+  const loading=!snap||!jobs||!biz;
+  const tasks=biz?.tasks??[];
+  const approvals=tasks.filter(t=>t.status==="waiting_approval");
+  const running=tasks.filter(t=>["running","queued","failed"].includes(t.status));
+  const agenda=(jobs?.jobs??[]).filter(j=>j.running||j.waiting||(jobs?.enabled&&j.enabled&&day(new Date(j.next_fire_at))===today)).sort((a,b)=>Date.parse(a.next_fire_at)-Date.parse(b.next_fire_at));
+  const goals=(snap?.goals??[]).filter(g=>!g.paused&&["active","pending"].includes(g.status)).sort((a,b)=>(a.due||"9999").localeCompare(b.due||"9999"));
+  const due=goals.filter(g=>g.due&&g.due.slice(0,10)<=today).length;
+  const count=agenda.length+running.length+due;
+  const remaining=count+approvals.length;
+  const dayKey=useRef(today);
   useEffect(()=>{
-    const t=setInterval(()=>tick(new Date()),30000);
-    return ()=>clearInterval(t);
+    if(dayKey.current!==today){dayKey.current=today;fly(0);celebrate(false)}
+  },[today]);
+  const isToday=(date?:string)=>!!date&&day(new Date(date))===today;
+  const growth=tasks.filter(t=>t.status==="completed"&&isToday(t.finished_at)).length
+    +(snap?.goals??[]).filter(g=>g.status==="done"&&isToday(g.journey?.filter(e=>e.kind==="finish").at(-1)?.at??g.updated_at)).length
+    +new Set(runs.filter(r=>r.state==="ok"&&isToday(r.finished_at)).map(r=>r.run_id)).size;
+  const restored=useRef(false);
+  useLayoutEffect(()=>{
+    if(!restored.current&&!loading&&(!branches||nodes)&&viewport.current){
+      viewport.current.scrollTop=view?.top??0;
+      restored.current=true;
+    }
+  },[loading,branches,nodes,view]);
+  useLayoutEffect(()=>{
+    if(!view)return;
+    const el=viewport.current;
+    view.expanded=expanded;view.branches=branches;
+    return ()=>{if(restored.current&&el)view.top=el.scrollTop};
+  },[expanded,branches,view]);
+  useEffect(()=>{
+    // A first snapshot is a baseline. Keep only known IDs across page changes.
+    let finished=false;
+    function track(prefix:string, rows:[string,string][], success:string){
+      const keep=new Set<string>();
+      for(const [id,status] of rows){
+        const key=prefix+id, old=previous.get(key);
+        if(old!==undefined&&old!==status&&status.startsWith(success)&&(!previous.has("day")||previous.get("day")===today))finished=true;
+        previous.set(key,status);
+        keep.add(key);
+      }
+      for(const key of previous.keys())if(key.startsWith(prefix)&&!keep.has(key))previous.delete(key);
+    }
+    if(snap)track("g:",(snap.goals??[]).map(g=>[g.id,g.status]),"done");
+    if(biz)track("b:",biz.tasks.map(t=>[t.id,t.status+":"+t.last_run_id]),"completed:");
+    if(jobs)track("s:",jobs.jobs.map(j=>[j.id,(j.running?"running":j.last_state)+":"+j.last_run_id]),"ok:");
+    if(finished)previous.set("recent",today);
+    if(!loading){
+      const cleared=previous.get("day")===today&&Number(previous.get("left"))>0&&!remaining&&previous.get("recent")===today;
+      previous.delete("recent");
+      previous.set("day",today);
+      previous.set("left",String(remaining));
+      if(finished||cleared)celebrate(cleared);
+      if(cleared)finished=true;
+    }
+    if(!motion)fly(0);
+    else if(finished)fly(n=>n+1);
+  },[previous,snap?.goals,biz,jobs,motion,remaining,loading,today]);
+  useEffect(()=>{
+    if(!flight)return;
+    const timer=setTimeout(()=>fly(0),finale?5200:3400);
+    return ()=>clearTimeout(timer);
+  },[flight,finale]);
+  useEffect(()=>{
+    const sync=()=>tick(new Date());
+    const t=setInterval(sync,30000);
+    window.addEventListener("focus",sync);
+    return ()=>{clearInterval(t);window.removeEventListener("focus",sync)};
   },[]);
   useEffect(()=>{
     delay(false);
+    let refresh:number|undefined;
     const off=ipc.onMessage(m=>{
+      if(m.type==="schedule.runs"&&!m.job_id)setRuns(m.runs);
+      if(m.type==="schedule.run_finished"||m.type==="schedule.run_started"){
+        if(m.type==="schedule.run_finished")setRuns(old=>[m.run,...old].slice(0,200));
+        // The engine releases its running flag after sending the finish event.
+        clearTimeout(refresh);
+        refresh=window.setTimeout(()=>void ipc.getScheduleState().catch(()=>delay(true)),180);
+      }
       if(m.type==="schedule.state")schedule(m);
       if(m.type==="business.state")business(m);
       if(m.type==="archive.state")archive(m.nodes);
@@ -67,40 +116,70 @@ export function HomePages({snap,go,dark,motion,ready}:{snap:SnapshotMsg|null;go:
     });
     const timer=setTimeout(()=>delay(true),6500);
     let live=true;
-    if(ready)void Promise.allSettled([ipc.getBusinessState(),ipc.getScheduleState(),ipc.getArchive(),ipc.getBoundary()]).then(results=>{
+    if(ready)void Promise.allSettled([ipc.getScheduleRuns("",200),ipc.getBusinessState(),ipc.getScheduleState(),ipc.getArchive(),ipc.getBoundary()]).then(results=>{
       if(live&&results.some(r=>r.status==="rejected"))delay(true);
     });
-    return ()=>{live=false;off();clearTimeout(timer)};
-  },[ready,retry]);
-  const loading=!snap||!jobs||!biz||!nodes||weak===undefined;
-  const tasks=biz?.tasks??[];
-  const approvals=tasks.filter(t=>t.status==="waiting_approval");
-  const running=tasks.filter(t=>["running","queued","failed"].includes(t.status));
-  const today=day(now);
-  const agenda=(jobs?.jobs??[]).filter(j=>j.running||j.waiting||(jobs?.enabled&&j.enabled&&day(new Date(j.next_fire_at))===today)).sort((a,b)=>Date.parse(a.next_fire_at)-Date.parse(b.next_fire_at));
-  const goals=(snap?.goals??[]).filter(g=>!g.paused&&["active","pending"].includes(g.status)).sort((a,b)=>(a.due||"9999").localeCompare(b.due||"9999"));
+    return ()=>{live=false;clearTimeout(refresh);off();clearTimeout(timer)};
+  },[ready,retry,today]);
   const latest=(nodes??[]).filter(n=>n.parent_id&&n.created_at).sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at)).slice(0,3);
-  function section(label:string,rows:ReactNode[],id:Destination){
-    return rows.length>0&&<section><h2>{label}{rows.length>3&&<button onClick={()=>go(id)}>查看全部 · {rows.length}</button>}</h2>{rows.slice(0,3)}</section>;
+  function section(label:string,rows:ReactElement[],id:Destination){
+    return <TodayGroup label={label} rows={rows} more={()=>go(id)} motion={motion}/>;
+  }
+  function row(id:Destination,key:string,title:string,tag:string,note?:string,actions?:ReactNode,disabled=false){
+    const uid=id+":"+key;
+    const open=expanded===uid;
+    return <article key={uid} className="today-item">
+      <div className="today-line">
+        <button className="home-row" aria-expanded={open} onClick={()=>expand(open?"":uid)}>
+          <small>{tag}</small><span>{title}{note&&<small>{note}</small>}</span><i aria-hidden="true">›</i>
+        </button>
+        <button aria-label={"打开详情 · "+title} className="today-link" onClick={()=>go(id,key)}>↗</button>
+      </div>
+      <div className="today-fold" data-open={open} aria-hidden={!open} ref={el=>{if(el)el.inert=!open}}>
+        <div><fieldset disabled={!ready||busy||disabled}>
+          {actions||<div>{note||title}</div>}
+        </fieldset></div>
+      </div>
+    </article>;
   }
   const links: [Destination,string][]=[["goals","长期目标"],["business","业务任务"],["schedule","定时任务"],["comms","通讯"]];
-  return <main className="home-page" data-night={dark} aria-label="工作台">
+  const hour=now.getHours();
+  const greeting=hour<5?"夜深了":hour<11?"早上好":hour<14?"中午好":hour<18?"下午好":"晚上好";
+  const summary=approvals.length?`${approvals.length} 项审批等你确认`:loading?
+    (slow?"部分数据还未返回，请刷新重试":"正在同步…"):count?`今天还有 ${count} 件事待跟进` :growth?"今天的事都忙完了，辛苦了。":"今天没有待办，留点时间给自己。";
+  return <main ref={viewport} className="home-page" data-night={dark} data-motion={motion} aria-label="今日概览">
     <div className="home-inner">
-      <header><div><small>{now.toLocaleDateString("zh-CN",{month:"long",day:"numeric",weekday:"long"})}</small>
-      <h1>工作台</h1></div>
-      <button onClick={()=>reload(n=>n+1)} title="刷新数据">刷新</button></header>
-      <Scene facts={snap?Object.keys(snap.facts).length:undefined}
-        candidates={nodes?.filter(n=>n.lifecycle==="candidate").length} weak={weak}
-        dark={dark} motion={motion} go={go} growth={Math.min(36,(nodes?.length??0)+Object.keys(snap?.facts??{}).length)}/>
-      <nav>{links.map(([id,name])=><button key={id} onClick={()=>go(id)}>{name} <i>↗</i></button>)}</nav>
-      {loading&&<p role="status">{slow?"部分数据还未返回，可点击刷新。":"正在同步…"}</p>}
-        {section("等你确认",approvals.map(t=><Row key={t.id} tag="待审批" title={t.title} note={t.pending_approval?.title} open={()=>go("business",t.id)}/>),"business")}
-        {section("今日安排",agenda.map(j=><Row key={j.id} tag={j.running?"执行中":j.waiting?"等待中":clock(new Date(j.next_fire_at))} title={j.name} note={j.schedule_text} open={()=>go("schedule",j.id)}/>),"schedule")}
-        {jobs?.enabled===false&&<p>定时任务已关闭</p>}
-        {section("业务跟进",running.map(t=><Row key={t.id} tag={t.status==="failed"?"未完成":t.status==="queued"?"排队中":"执行中"} title={t.title} note={t.last_error||`${t.steps_done} / ${t.steps_total} 步`} open={()=>go("business",t.id)}/>),"business")}
-        {section("下一步",goals.map(g=><Row key={g.id} tag={g.due?.slice(0,10)===today?"今日到期":g.due&&g.due.slice(0,10)<today?"已过期":"长期目标"} title={g.title} note={g.steps?.find((_,i)=>!g.checked?.[i])} open={()=>go("goals",g.id)}/>),"goals")}
-        {!loading&&!approvals.length&&!running.length&&!agenda.length&&!goals.length&&<p>今天没有待办。可以从上方选择一个目标或安排任务。</p>}
-        {section("最近生成的分支",latest.map(n=><Row key={n.id} title={n.name||n.id} tag={phases[n.lifecycle]||n.lifecycle} note={n.created_at.slice(0,10)} open={()=>go("galaxy",n.id)}/>),"galaxy")}
+      <div className="home-scene">
+        <DayScene seed={Math.floor(Date.parse(today)/86400000)} hour={hour} dark={dark} flight={flight} growth={growth} finale={finale}/>
+        <header>
+          <small>今日概览　{now.toLocaleDateString("zh-CN",{month:"long",day:"numeric",weekday:"long"})}</small>
+          <h1>{greeting}</h1>
+          <div role="status">{summary}</div>
+        </header>
+        <div className="today-stats">
+          <button onClick={()=>go("knowledge")}><span>个人事实</span><b>{snap?Object.keys(snap.facts).length:"—"}</b></button>
+          <button onClick={()=>go("galaxy")}><span>候选分支</span><b>{nodes?.filter(n=>n.lifecycle==="candidate").length??"—"}</b></button>
+          <button onClick={()=>go("boundary")}><span>薄弱项</span><b>{weak??"—"}</b></button>
+          <button onClick={()=>go("experiments")}>进化管理 <i>↗</i></button>
+        </div>
+      </div>
+      <nav>{links.map(([id,name])=><button key={id} onClick={()=>go(id)}>{name}</button>)}
+        <button onClick={()=>reload(n=>n+1)} title="刷新数据" aria-label="刷新数据"><svg key={retry} width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"><path d="M20 11a8 8 0 1 0 -2 6M20 4v7h-7"/></svg></button>
+      </nav>
+      {message&&<div className="today-notice" role="status">{message}</div>}
+      {section("等你确认",approvals.map(t=>row("business",t.id,t.title,"待审批",t.pending_approval?.title,
+        t.pending_approval&&<Approval key={t.pending_approval.step_id} id={t.id} p={t.pending_approval} send={send}/>,!biz?.enabled)),"business")}
+      {section("今日安排",agenda.map(j=>row("schedule",j.id,j.name,j.running?"执行中":j.waiting?"等待中":clock(new Date(j.next_fire_at)),j.schedule_text,
+        <ScheduleActions key={j.next_fire_at} job={j} send={send}/>,!jobs?.enabled)),"schedule")}
+      {jobs?.enabled===false&&<p>定时任务已关闭</p>}
+      {section("业务跟进",running.map(t=>row("business",t.id,t.title,t.status==="failed"?"未完成":t.status==="queued"?"排队中":"执行中",
+        t.last_error||`${t.steps_done} / ${t.steps_total} 步`,<div>{t.description||t.last_error||t.title}</div>)),"business")}
+      {section("下一步",goals.map(g=>row("goals",g.id,g.title,g.due?.slice(0,10)===today?"今日到期":g.due&&g.due.slice(0,10)<today?"已过期":"长期目标",
+        g.steps?.find((_,i)=>!g.checked?.[i]),<GoalActions goal={g} send={send}/>)),"goals")}
+      {latest.length>0&&<details open={branches} onToggle={e=>showBranches(e.currentTarget.open)}>
+        <summary>最近生成的分支</summary>{latest.map(n=><button key={n.id} className="home-row" onClick={()=>go("galaxy",n.id)}>
+          <small>{phases[n.lifecycle]||n.lifecycle}</small><span>{n.name||n.id}<small>{n.created_at.slice(0,10)}</small></span><i>↗</i>
+        </button>)}</details>}
     </div>
   </main>
 }

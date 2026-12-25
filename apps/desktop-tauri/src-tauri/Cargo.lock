@@ -5495,7 +5495,7 @@ dependencies = [
 
 [[package]]
 name = "yoai-desktop-tauri"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "base64 0.23.1",
  "minisign-verify",
