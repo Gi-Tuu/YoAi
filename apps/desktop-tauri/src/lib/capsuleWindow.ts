@@ -1,3 +1,4 @@
+import {landing} from "./capsuleMotion";
 import { currentMonitor, getCurrentWindow, LogicalSize, PhysicalPosition } from "@tauri-apps/api/window";
 
 type NativeWindow = ReturnType<typeof getCurrentWindow>;
@@ -65,7 +66,7 @@ export async function restoreWindow(saved: SavedWindow) {
   await native.setAlwaysOnTop(false);
 }
 
-export async function shrinkWindow(): Promise<SavedWindow> {
+export async function shrinkWindow(target?:{x:number;y:number}): Promise<SavedWindow> {
   const native = getCurrentWindow();
   restoring=false;
   corner={right:false,bottom:false};
@@ -80,15 +81,16 @@ export async function shrinkWindow(): Promise<SavedWindow> {
     saved = { maximized, position, size };
     await native.setMinSize(null);
     await native.setSize(new LogicalSize(CAPSULE.width, CAPSULE.height));
-    if (monitor) {
-      const { position: corner, size: area } = monitor.workArea;
-      await native.setPosition(new PhysicalPosition(
-        corner.x + Math.round((area.width - CAPSULE.width * scale) / 2),
-        corner.y + Math.round(12 * scale),
-      ));
-    }
     await native.setResizable(false);
     await native.setAlwaysOnTop(true);
+    const point=target??(monitor?landing(monitor.workArea,scale):null);
+    if(point){
+      await native.setPosition(new PhysicalPosition(point.x,point.y));
+      // Window chrome and DPI changes can offset the client origin.
+      const [inside,outside]=await Promise.all([native.innerPosition(),native.outerPosition()]);
+      if(inside.x!==point.x||inside.y!==point.y)
+        await native.setPosition(new PhysicalPosition(outside.x+point.x-inside.x,outside.y+point.y-inside.y));
+    }
     return saved;
   } catch (error) {
     if (saved) await restoreWindow(saved);

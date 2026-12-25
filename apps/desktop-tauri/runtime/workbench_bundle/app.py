@@ -1313,6 +1313,7 @@ def save_ui_state(data: dict) -> None:
 
 _TRAFFIC_CACHE = {"at": 0.0, "data": None}
 _TRAFFIC_LOCK = threading.Lock()
+_SNAPSHOT_WRITE = threading.Lock()
 CACHE_SECONDS = 120
 
 
@@ -1567,7 +1568,6 @@ def build_traffic_payload() -> dict:
     cfg = mod.load_config()
     token = cfg.get("token") or ""
     repos = cfg.get("repos") or []
-    snaps = mod.load_snapshots()
     fetched: dict = {}
     if repos:
         def fetch_one(full: str):
@@ -1578,6 +1578,16 @@ def build_traffic_payload() -> dict:
         with ThreadPoolExecutor(max_workers=min(8, len(repos))) as pool:
             for full, result in zip(repos, pool.map(fetch_one, repos)):
                 fetched[full] = result
+    # Serialize read/modify/write with the manual snapshot endpoint.
+    warnings = set()
+    with _SNAPSHOT_WRITE:
+        for full, (status, raw) in fetched.items():
+            if status == "ok":
+                try:
+                    mod.maybe_store_snapshot(full, raw)
+                except OSError:
+                    warnings.add(full)
+        snaps = mod.load_snapshots()
     out = []
     for full in repos:
         status, raw = fetched.get(full, ("err", "未取到数据"))
@@ -1615,17 +1625,16 @@ def build_traffic_payload() -> dict:
                              "count": int(b.get("count") or 0),
                              "uniques": int(b.get("uniques") or 0)})
             item["clones"] = {"total": total, "uniques": uniq, "daily": rows}
-        # 长期（快照 + 当前窗口去重拼接）
-        try:
-            containers = list(snaps.get(full, []) or []) if isinstance(snaps, dict) else []
-            long_total, long_uniq, start, days = mod.longterm_from_daily(containers, "daily")
-            if item["views"]:
-                allv = containers + [{"daily": item["views"]["daily"]}]
-                long_total, long_uniq, start, days = mod.longterm_from_daily(allv, "daily")
-            item["longterm"] = {"views": long_total, "uniques": long_uniq,
-                                "start": start, "days": days}
-        except Exception:  # noqa: BLE001
-            item["longterm"] = None
+        containers = list(snaps.get(full) or [])
+        item["snapshot_warning"] = full in warnings
+        item["longterm"] = {}
+        for metric, key in (("views", "daily"), ("clones", "clones_daily")):
+            current = item[metric] or {}
+            live = [dict(b, timestamp=b["date"]) for b in current.get("daily", [])]
+            total, uniq, start, days = mod.longterm_from_daily(containers + [{key: live}], key)
+            prefix = "" if metric == "views" else "clone_"
+            item["longterm"].update({metric: total, prefix+"uniques": uniq,
+                                     prefix+"start": start, prefix+"days": days})
         # 来源 / 热门页面 / Release 明细（原版桌面应用都有，内嵌版补齐）
         refs = raw.get("referrers")
         item["referrers"] = [
@@ -1652,11 +1661,16 @@ def build_traffic_payload() -> dict:
                       "daily": [{"d": (b.get("timestamp") or "")[:10],
                                  "c": int(b.get("count") or 0),
                                  "u": int(b.get("uniques") or 0)}
-                                for b in (r.get("daily") or [])]}
-                     for r in rows][-60:],
+                                for b in (r.get("daily") or [])],
+                      "stars": r.get("stars"), "clones": r.get("clones_total"),
+                      "clone_daily": [{"d": (b.get("timestamp") or "")[:10],
+                                       "c": int(b.get("count") or 0),
+                                       "u": int(b.get("uniques") or 0)}
+                                      for b in (r.get("clones_daily") or [])]}
+                     for r in rows],
         }
         out.append(item)
-    return {"at": time.strftime("%H:%M:%S"), "repos": out}
+    return {"at": time.strftime("%H:%M:%S"), "repos": out, "refresh": cfg.get("refresh", 300)}
 
 
 TRAFFIC_DISK_CACHE = DATA_DIR / "traffic-cache.json"
@@ -1666,7 +1680,7 @@ _TRAFFIC_REFRESHING = False
 def load_traffic_disk_cache():
     try:
         data = json.loads(TRAFFIC_DISK_CACHE.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and isinstance(data.get("repos"), list):
+        if isinstance(data, dict) and "refresh" in data and isinstance(data.get("repos"), list):
             return data
     except Exception:  # noqa: BLE001
         pass
@@ -2483,9 +2497,13 @@ class Handler(BaseHTTPRequestHandler):
                 repos = []
                 for r in raw_repos:
                     r = r.strip().replace("https://github.com/", "").rstrip("/")
-                    if "/" in r:
+                    if not r:
+                        continue
+                    if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", r) or r.split("/")[1] in (".", ".."):
+                        return self._json({"ok": False, "error": "每行请填写 owner/repo 或 GitHub 仓库地址"}, 400)
+                    if r not in repos:
                         repos.append(r)
-                if repos:
+                if "repos" in inb:
                     cfg["repos"] = repos
                 if "token" in inb:
                     cfg["token"] = (inb.get("token") or "").strip()
@@ -2509,10 +2527,13 @@ class Handler(BaseHTTPRequestHandler):
                 mod = load_traffic_module()
                 cfg = mod.load_config()
                 raw = mod.fetch_repo(repo, cfg.get("token") or "")
-                mod.maybe_store_snapshot(repo, raw, force=True)
-                rows = mod.load_snapshots().get(repo, [])
+                with _SNAPSHOT_WRITE:
+                    status, _ = mod.maybe_store_snapshot(repo, raw, force=True)
+                    rows = mod.load_snapshots().get(repo, [])
+                if status == "nodata":
+                    return self._json({"ok": False, "error": "暂无可保存的浏览数据，请检查仓库访问权限"}, 400)
                 _TRAFFIC_CACHE["data"] = None
-                return self._json({"ok": True, "count": len(rows),
+                return self._json({"ok": True, "count": len(rows), "status": status,
                                    "last": rows[-1].get("date") if rows else None})
             except Exception as exc:  # noqa: BLE001
                 return self._json({"ok": False, "error": str(exc)[:200]}, 500)

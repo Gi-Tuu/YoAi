@@ -1,3 +1,4 @@
+import {ThoughtCore} from "./ThoughtCore";
 import { useContext } from "react";
 import { Calm } from "../app/DisplayMode";
 /** 可独立展开执行记录和思考内容的过程面板。 */
@@ -63,6 +64,9 @@ interface Props {
   awaiting?: boolean;
   live?: boolean;
   elapsed?: number;
+  start?: number;
+  motion?: boolean;
+  completed?: boolean;
 }
 
 const ROW_HEIGHT = 32;
@@ -222,11 +226,29 @@ function ProgressFeed({ events, live, awaiting }: { events: ProcEvent[]; live: b
         {["plan_created","plan_revised"].includes(event.name)&&<Plan data={event.data}/>}
       </div>;
     })}
-    {live && <div className="progress-current">{awaiting?"等待你的授权…":[...events].reverse().find(e => EVENT_LABELS[e.name] && !["strategy_selected", "tier_changed", "done"].includes(e.name))?.name === "tool_call" ? "正在执行…" : "处理中…"}</div>}
+
   </div>;
 }
 
-export function ProcessPanel({ events, thinking, awaiting, live = false, elapsed }: Props) {
+export function phaseOf(events:ProcEvent[],awaiting=false){
+  if(awaiting)return {label:"等待你的授权"};
+  const pending=buildFeedRows(events).reverse().find(row=>row.kind==="tool"&&!row.result);
+  const last=events.at(-1);
+  if(last?.name==="permission_denied"||last?.name==="error"||last?.name==="approval_resolved"&&last.data.allow===false)return {label:"思考中"};
+  if(pending?.kind==="tool"){
+    const name=String(pending.call.data.tool??"");
+    const label=/^(web_search|multi_search|web_fetch|browser_search|search_web)$/.test(name)?"查阅资料中":
+      /^(recall|memory_search|search_memory|search_memories|knowledge_search|memory_recall|remembered_facts)/.test(name)?"回忆中":
+      /^file_(read|list|search|stat)/.test(name)?"阅读中":
+      /^file_(write|patch|append|edit|create)/.test(name)?"编写中":
+      /^remember_/.test(name)?"记录记忆中":"执行中";
+    return {label,tool:pending.call.seq};
+  }
+  if(last?.name==="model_message"&&typeof last.data.text==="string"&&last.data.text.trim())return {label:"整理回答中"};
+  return {label:"思考中"};
+}
+
+export function ProcessPanel({ events, thinking, awaiting, live = false, elapsed, start, motion=true, completed }: Props) {
   const calm=useContext(Calm);
   const [folded, setFolded] = useState<boolean>();
   const [review, setReview] = useState(false);
@@ -239,9 +261,16 @@ export function ProcessPanel({ events, thinking, awaiting, live = false, elapsed
   const tools = useMemo(() => events.filter((event) => event.name === "tool_call").length, [events]);
   const summary = `执行过程 · ${events.length} 条记录${tools ? ` · ${tools} 步` : ""}`;
   const duration = elapsed == null ? "" : "用时 " + formatDuration(elapsed);
-  const label = live && calm && !expanded
-    ? (awaiting ? "等待授权" : tools ? "执行中 · " + tools + " 步" : "处理中")
-    : duration ? duration + (tools ? " · " + tools + " 步" : "") : summary;
+  const phase=useMemo(()=>live?phaseOf(events,awaiting):{label:""},[live,events,awaiting]);
+  const [wasLive,keepCore]=useState(live);
+  useEffect(()=>{
+    if(live){keepCore(true);return}
+    if(!wasLive)return;
+    const timer=setTimeout(()=>keepCore(false),460);
+    return ()=>clearTimeout(timer);
+  },[live,wasLive]);
+  const core=<ThoughtCore {...phase} motion={motion} start={start} settled={!live}/>;
+  const label=duration ? duration + (tools ? " · " + tools + " 步" : "") : summary;
   const hasRecords = live || events.length > 0;
   if (!hasRecords && !thinking.trim() && !duration) return null;
   return (
@@ -254,7 +283,9 @@ export function ProcessPanel({ events, thinking, awaiting, live = false, elapsed
                     if (live) setFolded(expanded);
                     else setReview(v => !v);
                   }}>
-            {label}
+            {live&&!expanded?<>{core}{tools>0&&" · "+tools+" 步"}</>:<>
+              {wasLive&&completed&&motion&&core}{label}
+            </>}
           </button>
         ) : duration && <span className="process-duration">{duration}</span>}
         {(!hasRecords || expanded || thinkOpen || (!calm && elapsed == null)) && thinking.trim() && (
@@ -267,6 +298,7 @@ export function ProcessPanel({ events, thinking, awaiting, live = false, elapsed
       {thinkOpen && thinking.trim() && <div className="think-block">[思考] {thinking}</div>}
       {expanded && (live || elapsed != null ? <>
         <ProgressFeed awaiting={awaiting} events={events} live={live} />
+        {live&&<div className="progress-current">{core}</div>}
         {!!events.length && <div className="progress-details">
           <button type="button" className="process-toggle" aria-expanded={details}
                   onClick={() => setDetails(v => !v)}>技术明细</button>

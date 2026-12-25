@@ -26,7 +26,7 @@ function timeline(body: HTMLElement) {
       duration += /[。！？!?；]/.test(segment) ? 142 : /[，、：,.:]/.test(segment) ? 76 : 27;
     }
   }
-  const factor = Math.min(1, 5400 / Math.max(1, duration));
+  const factor = Math.min(1.35, 5180 / Math.max(1, duration));
   for (const stop of stops) stop.at *= factor;
   return { stops, total: duration * factor };
 }
@@ -44,11 +44,20 @@ export const FinalAnswer = memo(function FinalAnswer({ text, revealing, finish, 
     const { stops, total } = timeline(body);
     if (!stops.length) { finish(); return; }
     const range = document.createRange();
+    // Paint the moving front on the actual text, without wrapping or reflowing Markdown.
+    const bands = typeof Highlight === "function" && window.CSS?.highlights
+      ? ["yoai-trace", "yoai-tip"].map(name => {
+          const span = document.createRange();
+          const paint = new Highlight(span);
+          CSS.highlights.set(name, paint);
+          return { name, span, paint };
+        }) : [];
     const start = performance.now();
-    let frame = 0, cursor = 0, height = 0;
+    let frame = 0, cursor = 0, height = 0, warm = 0, hot = 0;
+    let left = 0, width = 0, y = 0;
     const tick = () => {
       const elapsed = performance.now() - start;
-      if (elapsed >= total) { finish(); return; }
+      if (elapsed >= total + (bands.length ? 220 : 0)) { finish(); return; }
       if (cursor < stops.length && stops[cursor]!.at <= elapsed) {
         while (cursor + 1 < stops.length && stops[cursor + 1]!.at <= elapsed) cursor++;
         const stop = stops[cursor++]!;
@@ -56,23 +65,38 @@ export const FinalAnswer = memo(function FinalAnswer({ text, revealing, finish, 
         range.setEnd(stop.node, stop.end);
         const glyph = range.getBoundingClientRect();
         const bounds = box.getBoundingClientRect();
-        const x = Math.ceil(glyph.right - bounds.left);
-        const y = Math.max(0, Math.floor(glyph.top - bounds.top) - 2);
+        left = glyph.left - bounds.left;
+        width = glyph.width;
+        y = Math.max(0, Math.floor(glyph.top - bounds.top) - 2);
         const bottom = Math.ceil(glyph.bottom - bounds.top) + 3;
-        // One horizontal feather on the current line, with completed lines left untouched.
-        body.style.maskImage = `linear-gradient(#000 ${y}px, transparent ${y}px),linear-gradient(90deg,#000 ${x - 4}px,transparent ${x + 2}px)`;
         if (bottom > height) {
           height = bottom;
           box.style.height = height + "px";
           follow();
         }
       }
+      const at = stops[cursor - 1]!.at;
+      const travel = Math.min(46, (stops[cursor]?.at ?? total) - at);
+      const x = left + (width + 4) * Math.min(1, (elapsed - at) / Math.max(1, travel));
+      body.style.maskImage = `linear-gradient(#000 ${y}px, transparent ${y}px),linear-gradient(90deg,#000 ${x - 5}px,transparent ${x + 3}px)`;
+      while (hot < cursor && elapsed - stops[hot]!.at > 82) hot++;
+      while (warm < hot && elapsed - stops[warm]!.at > 212) warm++;
+      bands.forEach(({ span }, i) => {
+        const from = i ? hot : warm, to = i ? cursor : hot;
+        if (from >= to) { span.collapse(); return; }
+        const first = stops[from]!, last = stops[to - 1]!;
+        span.setStart(first.node, first.start);
+        span.setEnd(last.node, last.end);
+      });
       frame = requestAnimationFrame(tick);
     };
     tick();
     window.addEventListener("resize", finish);
     return () => {
       cancelAnimationFrame(frame);
+      for (const {name, paint} of bands) {
+        if (CSS.highlights.get(name) === paint) CSS.highlights.delete(name);
+      }
       window.removeEventListener("resize", finish);
       body.style.removeProperty("mask-image");
       box.style.removeProperty("height");

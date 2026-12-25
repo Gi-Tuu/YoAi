@@ -693,6 +693,53 @@
   .err{font-size:11.5px;color:var(--brick)}
   .empty{font-family:var(--song);font-size:14px;color:var(--weak);padding:22px 0}
 </style>
+<style>
+#v-traffic{font-variant-numeric:tabular-nums;--river:#335c53;--sun:#b63925}
+[data-theme=dark] #v-traffic{--river:#efb37a;--sun:#ffe1b5}
+#v-traffic [hidden]{display:none!important}
+#v-traffic .ph{display:flex;gap:4px;align-items:center;margin:0}
+#v-traffic #tMeta{letter-spacing:0;flex:1;min-width:68px}
+#v-traffic #repoTabs{flex-wrap:wrap;gap:4px;padding:10px 0;scrollbar-width:thin}
+#v-traffic #repoTabs .tab{padding:6px 8px;display:flex;align-items:center;gap:7px;flex:none;max-width:80%;white-space:nowrap}
+#repoTabs .tab span{overflow:hidden;text-overflow:ellipsis}
+#repoTabs small{font:11px var(--sans);color:var(--dim)}
+#v-traffic #repoTabs .tab.on{background:color-mix(in srgb,var(--brick) 12%,transparent);color:var(--brick)}
+.repo-title,.traffic-key,#v-traffic .seg{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.repo-title{padding:7px 0 0;border-top:1px solid var(--rule);font-size:14px}
+#repoStats,#chartTitle,.traffic-key,#trafficNotice{font:12px/1.6 var(--sans);color:var(--dim)}
+#repoStats,#chartTitle{margin-left:auto}
+#v-traffic #trafficKpis{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0 0}
+#trafficKpis button{min-width:0;text-align:left;background:none;font:12px/1.6 var(--sans);color:var(--dim);padding:7px 9px;border:0;border-bottom:2px solid transparent;border-radius:10px 10px 0 0;cursor:pointer;transition:background .22s,border-color .22s}
+#trafficKpis button:hover{background:var(--paper2)}
+#trafficKpis strong{display:block;line-height:1.4;font-size:clamp(22px,3vw,28px);font-weight:550;color:var(--ink);font-variant-numeric:tabular-nums}
+#trafficKpis small{font-size:11px;font-weight:400;color:var(--dim);white-space:nowrap;display:inline-block}
+#trafficKpis button[aria-pressed=true]{border-color:var(--river);background:linear-gradient(transparent,color-mix(in srgb,var(--river) 9%,transparent))}
+#trafficKpis button[aria-pressed=true] strong{color:var(--river)}
+#v-traffic .chartwrap{margin:0;border-block:1px solid var(--rule);padding:8px 0}
+#v-traffic .plot{margin-top:4px}
+#v-traffic .plot canvas{height:clamp(130px,25vh,218px);margin:0}
+#v-traffic #tip{border:1px solid var(--rule);border-radius:9px;box-shadow:0 4px 16px #0002}
+.traffic-key{justify-content:center;font-size:11px;gap:18px}
+.traffic-key span:before{content:"";display:inline-block;width:14px;vertical-align:middle;margin-right:6px;border-top:2px solid var(--river)}
+.traffic-key span+span:before{border-top:1px dashed var(--brick)}
+#v-traffic .two{gap:14px;margin:12px 0}
+#v-traffic .sec{margin:0}
+#v-traffic .row .t{min-width:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+#v-traffic .row .v{flex:none}
+#v-traffic details{border-color:var(--rule);padding:10px 0;margin:0}
+#v-traffic summary{font:500 13px/1.6 var(--sans);color:var(--ink);letter-spacing:0}
+#v-traffic #snapSummary{flex-wrap:wrap}
+#v-traffic #snapSummary .v{white-space:normal;flex:auto}
+#setDrawer{width:min(100%,390px);border-color:var(--rule)}
+#setDrawer .dh{border-color:var(--rule)}
+#setDrawer .inp,#setDrawer button{border-radius:9px;border-color:var(--rule);padding:8px}
+#setDrawer #btnCfgSave{color:var(--paper);background:var(--ink);padding-inline:18px}
+@media(max-width:540px){#v-traffic #trafficKpis{gap:5px}#trafficKpis button{padding-inline:4px}#trafficKpis small{white-space:normal}#repoStats{margin-left:0}.repo-title{justify-content:space-between}}
+@media(prefers-reduced-motion:no-preference){
+ #v-traffic .trace-in{animation:river-in .42s ease-out both}
+ @keyframes river-in{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0)}}
+}
+</style>
 </head>
 <body>
 
@@ -766,36 +813,30 @@
   <!-- ================= 流量 ================= -->
   <section class="view hide" id="v-traffic">
     <header class="ph">
-      <div class="k">流量</div>
-      <h1>近 14 天</h1>
-      <div class="meta" id="tMeta">—</div>
+      <span class="meta" id="tMeta" role="status">正在同步仓库…</span>
       <button class="btn refresh-view">刷新</button>
+      <button class="btn" id="repoSettings" aria-controls="setDrawer">管理仓库</button>
     </header>
-
-    <div class="tabs" id="repoTabs" style="margin-top:14px"></div>
-    <div class="figs" id="trafficKpis"></div>
-
+    <div class="tabs" id="repoTabs" aria-label="选择仓库"></div>
+    <div id="trafficNotice" role="status"></div>
+    <div id="trafficBody" hidden>
+    <div class="repo-title"><b id="repoName"></b><span id="repoStats"></span></div>
+    <div id="trafficKpis"></div>
     <div class="chartwrap">
-      <div class="seg" style="margin-top:12px">
-        <button class="on" data-m="views">浏览</button>
-        <button data-m="clones">克隆</button>
-        <span style="flex:1"></span>
-        <span class="qsub" id="chartTitle" style="align-self:center">近 14 天</span>
-      </div>
       <div class="plot">
-        <canvas id="chart"></canvas>
-        <canvas id="fx"></canvas>
+        <canvas id="chart" aria-label="每日流量趋势"></canvas>
+        <canvas id="fx" aria-hidden="true"></canvas>
+        <div id="tip"></div>
       </div>
-      <div id="tip"></div>
+      <div class="traffic-key"><span id="totalKey">浏览次数</span><span>每日独立人数</span></div>
     </div>
-
     <div class="two">
       <div class="sec"><h2>来源 <span>前五</span></h2><div id="refs"></div></div>
       <div class="sec"><h2>热门页面 <span>前五</span></h2><div id="paths"></div></div>
     </div>
 
     <details id="snapBox">
-      <summary>快照<span class="smeta" id="snapInfo">—</span></summary>
+      <summary>历史快照<span class="smeta" id="snapInfo">—</span></summary>
       <div class="snap">
         <div class="seg" id="rangeSeg">
           <button class="on" data-d="0">全部</button>
@@ -817,10 +858,11 @@
     </details>
 
     <details id="starBox">
-      <summary>star 者<span class="smeta" id="starInfo">—</span></summary>
+      <summary>点亮 Star 的人<span class="smeta" id="starInfo">—</span></summary>
       <div id="starWall" class="starwall"></div>
     </details>
 
+    </div>
   </section>
 
   <!-- ================= 便利贴 ================= -->
@@ -999,13 +1041,13 @@
   <button class="ctxitem" data-act="refresh" role="menuitem">刷新</button>
 </div>
 
-<aside class="drawer" id="setDrawer" aria-label="流量监控设置">
+<aside inert class="drawer" id="setDrawer" aria-label="流量监控设置">
   <div class="dh"><b>设置</b><span class="dsub">流量监控</span>
     <button class="btn dclose" id="setClose">关闭</button></div>
   <div class="dbody">
     <label class="fld" for="cfgRepos">仓库列表（每行一个 owner/repo）</label>
     <textarea class="inp" id="cfgRepos" rows="5" spellcheck="false"></textarea>
-    <label class="fld" for="cfgToken">Token（ghp_…）</label>
+    <label class="fld" for="cfgToken">GitHub 访问令牌</label>
     <input class="inp" id="cfgToken" type="password" spellcheck="false" autocomplete="off">
     <label class="fld" style="display:inline-flex;gap:5px;align-items:center;cursor:pointer">
       <input type="checkbox" id="cfgShow" style="accent-color:#8c3f2b">显示 Token</label>
@@ -1013,7 +1055,7 @@
     <input class="inp" id="cfgRefresh" type="number" min="60" step="30">
     <div class="dfoot">
       <button class="btn" id="btnCfgSave">保存</button>
-      <span class="qsub" id="cfgHint">只存在本机 ~/.github_traffic_monitor.json</span>
+      <span class="qsub" id="cfgHint">仅保存在本机配置文件中</span>
     </div>
   </div>
 </aside>
@@ -1164,57 +1206,73 @@ async function loadHomeNotes(){
 }
 
 /* ---------- 流量 ---------- */
+let selectedRepo = '', trafficRequest = 0;
+const numberOf = n => n == null ? '—' : n.toLocaleString();
+$('#repoSettings').onclick = e => { e.stopPropagation(); openDrawer(); };
 async function loadTraffic(force = false){
   if (state.traffic && !force) return renderTraffic();
-  $('#repoTabs').innerHTML = '';
-  $('#trafficKpis').innerHTML = '<div><div class="n">—</div><div class="k">正在拉取 GitHub 数据…</div></div><div></div><div></div><div></div>';
+  const request = ++trafficRequest;
+  $('#tMeta').textContent = '正在同步…';
   try{
     const d = await fetch('/api/traffic' + (force ? '?force=1' : '')).then(r => r.json());
-    if (d.error) throw new Error(d.error);
-    state.traffic = d; state.repo = 0;
+    if(request !== trafficRequest) return;
+    if(d.error || !Array.isArray(d.repos)) throw new Error(d.error || '无效响应');
+    state.traffic = d;
+    if (!selectedRepo) {
+      try { selectedRepo=localStorage.getItem('yoai-traffic-repo') || ''; } catch {}
+    }
+    state.repo = Math.max(0,d.repos.findIndex(r=>r.name===selectedRepo));
     renderTraffic();
+    restartAutoRefresh(d.refresh);
     $('#tMeta').textContent = (d.cached ? '缓存 ' : '更新于 ') + d.at;
   }catch(e){
-    $('#trafficKpis').innerHTML = '<div><div class="n">—</div><div class="k">拉取失败</div></div><div></div><div></div><div></div>';
-    $('#tMeta').textContent = String(e).slice(0,60);
+    if(request===trafficRequest) $('#tMeta').textContent = '同步失败 · '+String(e).slice(0,60);
   }
 }
 
 function renderTraffic(){
   const d = state.traffic; if (!d) return;
-  $('#repoTabs').innerHTML = d.repos.map((r,i) =>
-    '<button class="tab ' + (i === state.repo ? 'on' : '') + '" data-i="' + i + '">' +
-    esc(r.name.split('/')[1] || r.name) + '</button>').join('');
-  document.querySelectorAll('#repoTabs .tab').forEach(t => t.onclick = () => {
-    state.repo = +t.dataset.i; renderTraffic();
-    const sb = $('#starBox');
-    if (sb && sb.open){
-      const rr = state.traffic.repos[state.repo] || {};
-      if (rr.name && rr.name !== starRepo) loadStars(rr.name);
-    }
+  const tabs = $('#repoTabs');
+  const priorScroll=tabs.scrollLeft;
+  tabs.innerHTML = d.repos.map((r,i) =>
+    '<button class="tab '+(i===state.repo?'on':'')+'" aria-pressed="'+(i===state.repo)+'" title="'+esc(r.name)+'" data-i="'+i+'">'+
+    '<span>'+esc(r.name.split('/')[1] || r.name)+'</span><small>★ '+numberOf(r.stars)+'</small></button>').join('');
+  tabs.scrollLeft=priorScroll;
+  tabs.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
+    state.repo=+t.dataset.i;
+    try {localStorage.setItem('yoai-traffic-repo',d.repos[state.repo].name)} catch {}
+    renderTraffic();
+    const chosen=tabs.querySelector('.on');
+    chosen?.focus({preventScroll:true});
+    chosen?.scrollIntoView({block:'nearest',inline:'nearest'});
   });
-
-  const r = d.repos[state.repo] || {};
-  if (r.error){
-    $('#trafficKpis').innerHTML = '<div><div class="n">—</div><div class="k">' + r.name + ' 读取失败</div></div><div></div><div></div><div></div>';
-    return;
+  const r=d.repos[state.repo];
+  selectedRepo=r?.name || '';
+  $('#trafficBody').hidden=!r||!!r.error;
+  $('#trafficNotice').textContent=!r?'点击「管理仓库」添加 GitHub 仓库。':r.error?
+    r.name+' 读取失败 · '+r.error:r.snapshot_warning?'自动快照保存失败，请检查本机存储权限。':'';
+  if(!r||r.error){starRepo='';return}
+  $('#repoName').textContent=r.name;
+  $('#repoStats').textContent='Fork '+numberOf(r.forks)+'　下载 '+numberOf(r.downloads);
+  const v=r.views,c=r.clones,l=r.longterm||{};
+  function metric(key,title,current,total,days){
+    const unique=current?'独立 '+numberOf(current.uniques):'检查访问权限';
+    return '<button data-m="'+key+'" aria-pressed="'+(key===state.metric)+'">近 14 天'+title+
+      '<strong>'+numberOf(current?.total)+' <small>'+unique+'</small></strong>'+
+      '<small>累计 '+numberOf(days?total:null)+(days?' · '+days+' 天':'')+'</small></button>';
   }
-  const v = r.views || {}, c = r.clones || {}, l = r.longterm || {};
-  $('#trafficKpis').innerHTML =
-    '<div><div class="n">' + (v.total ?? 0).toLocaleString() + '<em>次</em></div><div class="k">十四日浏览 · 独立 ' + (v.uniques ?? 0) + '</div></div>' +
-    '<div><div class="n">' + (c.total ?? 0).toLocaleString() + '<em>次</em></div><div class="k">十四日克隆 · 独立 ' + (c.uniques ?? 0) + '</div></div>' +
-    '<div><div class="n">' + (l.views ?? 0).toLocaleString() + '<em>次</em></div><div class="k">长期累计' + (l.days ? ' · ' + l.days + ' 天' : '') + '</div></div>' +
-    '<div><div class="n">' + r.stars + '<em>/</em>' + r.forks + '</div><div class="k">Star / Fork · 下载 ' + (r.downloads ?? 0).toLocaleString() + '</div></div>';
-
-  drawChart((state.metric === 'views' ? v : c).daily || []);
+  $('#trafficKpis').innerHTML=metric('views','浏览',v,l.views,l.days)+metric('clones','克隆',c,l.clones,l.clone_days);
+  $('#totalKey').textContent=state.metric==='views'?'浏览次数':'克隆次数';
+  drawChart(r[state.metric]?.daily||[]);
+  if($('#starBox').open && starRepo!==r.name) loadStars(r.name);
 
   const refs = r.referrers || [], paths = r.paths || [];
   $('#refs').innerHTML = refs.length
-    ? refs.map(x => '<div class="row"><span class="t">' + x.name + '</span><span class="lead"></span><span class="v">' +
+    ? refs.map(x => '<div class="row"><span class="t">' + esc(x.name) + '</span><span class="lead"></span><span class="v">' +
         x.count + ' <span style="color:var(--weak)">/' + x.uniques + '</span></span></div>').join('')
     : '<div class="empty">暂无数据</div>';
   $('#paths').innerHTML = paths.length
-    ? paths.map(x => '<div class="row"><span class="t" title="' + x.path + '">' + (x.title || x.path) +
+    ? paths.map(x => '<div class="row"><span class="t" title="' + esc(x.path) + '">' + esc(x.title || x.path) +
         '</span><span class="lead"></span><span class="v">' + x.count +
         ' <span style="color:var(--weak)">/' + x.uniques + '</span></span></div>').join('')
     : '<div class="empty">暂无数据</div>';
@@ -1237,19 +1295,19 @@ function renderSnapshots(r){
 
   $('#snapList').innerHTML = sel.length
     ? sel.map((x, i) => {
-        const prev = i > 0 ? sel[i - 1] : null;
+        const prev = all[all.length-sel.length+i-1];
         let delta = '';
         if (prev && prev.views){
           const dd = x.views - prev.views, pct = dd / prev.views * 100;
           delta = ' <span class="' + (dd > 0 ? 'up' : dd < 0 ? 'down' : '') + '">' +
                   (dd > 0 ? '+' : '') + dd + '（' + (pct > 0 ? '+' : '') + pct.toFixed(0) + '%）</span>';
         }
-        return '<div>' + x.date + '　浏览 <b>' + x.views + '</b> · 独立 ' + x.uniques + delta + '</div>';
+        return '<div>' + x.date + '　浏览 <b>' + x.views + '</b> · 独立 ' + x.uniques + delta + ' · 克隆 ' + numberOf(x.clones) + ' · ★ ' + numberOf(x.stars) + '</div>';
       }).join('')
     : '<div class="empty">该时间段暂无快照</div>';
 
   const byDate = {};
-  sel.forEach(sn => (sn.daily || []).forEach(b => { if (b.d) byDate[b.d] = b; }));
+  sel.forEach(sn => ((state.metric==="clones"?sn.clone_daily:sn.daily) || []).forEach(b => { if (b.d) byDate[b.d] = b; }));
   const seq = Object.keys(byDate).sort().map(k => byDate[k]);
   if (seq.length){
     const sum = seq.reduce((a, b) => a + b.c, 0);
@@ -1286,11 +1344,12 @@ $('#btnSnap').onclick = async () => {
       body: JSON.stringify({ repo: r.name })
     }).then(x => x.json());
     if (!res.ok) throw new Error(res.error || '失败');
-    $('#snapInfo').textContent = '已存 ' + res.count + ' 条 · 最近 ' + res.last;
+    if(r.name!==selectedRepo)return;
     state.traffic = null;
     await loadTraffic(true);
+    if(r.name===selectedRepo)$('#snapInfo').textContent += res.status==='uptodate'?' · 今日已保存':' · 已保存';
   }catch(e){
-    $('#snapInfo').innerHTML = '<span class="err">存快照失败：' + String(e).slice(0, 80) + '</span>';
+    if(r.name===selectedRepo)$('#snapInfo').textContent = '保存失败 · ' + String(e).slice(0, 80);
   }finally{
     $('#btnSnap').disabled = false;
   }
@@ -1302,11 +1361,13 @@ let starRepo = '';
 async function loadStars(repo){
   const box = $('#starWall');
   starRepo = repo;
+  $('#starInfo').textContent='';
   if (!repo) return;
   box.innerHTML = '<div class="loading">正在读取 star…</div>';
   try{
     const d = await fetch('/api/traffic/stars?repo=' + encodeURIComponent(repo)).then(r => r.json());
     if (d.error) throw new Error(d.error);
+    if(starRepo!==repo)return;
     const list = d.stars || [];
     const last = list.length ? list[list.length - 1] : null;
     $('#starInfo').textContent = list.length
@@ -1327,7 +1388,7 @@ async function loadStars(repo){
         }).join('')
       : '<div class="empty">还没有人 star</div>';
   }catch(e){
-    box.innerHTML = '<div class="err">读取失败：' + String(e).slice(0, 100) + '</div>';
+    if(starRepo===repo)box.textContent='读取失败 · '+String(e).slice(0,100);
   }
 }
 
@@ -1336,17 +1397,20 @@ function renderReleases(r){
   $('#relSummary').textContent = 'Release 下载明细　' + (r.release_count ?? rel.length) +
     ' 个版本 · ' + (r.downloads ?? 0).toLocaleString() + ' 次';
   $('#releases').innerHTML = rel.length
-    ? rel.map(x => '<div class="row"><span class="t">' + x.tag + '　' + x.name +
+    ? rel.map(x => '<div class="row"><span class="t">' + esc(x.tag) + '　' + esc(x.name) +
         '</span><span class="lead"></span><span class="v">' + x.downloads.toLocaleString() +
         (x.published ? ' <span style="color:var(--weak)">' + x.published + '</span>' : '') +
         '</span></div>').join('')
     : '<div class="empty">没有 Release</div>';
 }
 
-document.querySelectorAll('.seg button[data-m]').forEach(b => b.onclick = () => {
-  document.querySelectorAll('.seg button[data-m]').forEach(x => x.classList.remove('on'));
-  b.classList.add('on'); state.metric = b.dataset.m; renderTraffic();
-});
+$('#trafficKpis').onclick=e=>{
+  const button=e.target.closest('[data-m]');
+  if(!button || state.metric===button.dataset.m)return;
+  state.metric=button.dataset.m;
+  renderTraffic();
+  $('#trafficKpis [aria-pressed=true]').focus({preventScroll:true});
+};
 
 function drawChart(daily){
   const cv = $('#chart'), dpr = window.devicePixelRatio || 1;
@@ -1356,6 +1420,8 @@ function drawChart(daily){
   const C = { weak: cssVar('--weak'), rule: cssVar('--rule'), ink: cssVar('--ink'),
               brick: cssVar('--brick'), fill: cssVar('--chartfill') };
   const padL = 42, padR = 10, padT = 12, padB = 22;
+  cv._pts=[];
+  window.__guideReset?.();
   if (!daily.length){
     g.fillStyle = C.weak; g.font = '12px "Microsoft YaHei UI"';
     g.fillText('没有数据', padL, H / 2); return;
@@ -1374,30 +1440,44 @@ function drawChart(daily){
   g.fillText(String(Math.round(max)), 8, padT + 4);
   g.fillText('0', 8, H - padB + 2);
 
-  g.beginPath(); g.moveTo(x(0), H - padB);
-  daily.forEach((d, i) => g.lineTo(x(i), y(d.count)));
-  g.lineTo(x(daily.length - 1), H - padB); g.closePath();
-  g.fillStyle = C.fill; g.fill();
-
-  g.beginPath();
-  daily.forEach((d, i) => i ? g.lineTo(x(i), y(d.count)) : g.moveTo(x(i), y(d.count)));
-  g.strokeStyle = C.ink; g.lineWidth = 1.5; g.stroke();
-
-  let peak = 0;
-  daily.forEach((d, i) => { if (d.count > daily[peak].count) peak = i; });
-  g.beginPath(); g.arc(x(peak), y(daily[peak].count), 3, 0, Math.PI * 2);
-  g.fillStyle = C.brick; g.fill();
-
+  const dark=document.documentElement.dataset.theme==='dark';
+  const river=getComputedStyle(cv).getPropertyValue('--river').trim();
+  const sun=getComputedStyle(cv).getPropertyValue('--sun').trim();
+  const wash=g.createLinearGradient(0,padT,0,H-padB);
+  wash.addColorStop(0,river+(dark?'38':'42'));
+  wash.addColorStop(1,river+'00');
+  function path(key){
+    g.beginPath();
+    daily.forEach((d,i)=>i?g.lineTo(x(i),y(d[key])):g.moveTo(x(i),y(d[key])));
+  }
+  path('count');
+  g.lineTo(x(daily.length-1),H-padB);g.lineTo(x(0),H-padB);g.closePath();
+  g.fillStyle=wash;g.fill();
+  path('count');g.strokeStyle=river;g.lineWidth=dark?1.5:2;g.lineJoin='round';g.stroke();
+  g.save();g.strokeStyle=C.brick;g.lineWidth=1.2;g.setLineDash([4,4]);path('uniques');g.stroke();g.restore();
+  const peak=daily.findIndex(d=>d.count===max);
+  daily.forEach((d,i)=>{
+    g.save();
+    if(dark){g.shadowColor=river;g.shadowBlur=i===peak?10:4}
+    g.fillStyle=i===peak?sun:river;
+    g.beginPath();g.arc(x(i),y(d.count),i===peak?3.7:2,0,Math.PI*2);g.fill();
+    if(i===peak){g.strokeStyle=sun;g.globalAlpha=.42;g.lineWidth=1;g.beginPath();g.arc(x(i),y(d.count),6.5,0,Math.PI*2);g.stroke()}
+    g.restore();
+  });
   g.fillStyle = C.weak; g.font = '10px "Microsoft YaHei UI"';
-  const step = Math.ceil(daily.length / 7);
+  const step = Math.ceil(daily.length / Math.max(1,Math.floor((W-padL)/55)));
   daily.forEach((d, i) => {
     if (i === daily.length - 1){
       g.textAlign = 'right'; g.fillText(d.date.slice(5), W - padR, H - 6); g.textAlign = 'left';
-    } else if (i % step === 0){
+    } else if (i % step === 0 && x(i)<W-padR-60){
       g.fillText(d.date.slice(5), x(i) - 12, H - 6);
     }
   });
-  if (window.__guideReset) window.__guideReset();
+  const key=selectedRepo+state.metric;
+  if(cv.dataset.trace!==key){
+    cv.dataset.trace=key;
+    cv.classList.remove('trace-in');void cv.offsetWidth;cv.classList.add('trace-in');
+  }
 }
 
 (function particleGuide(){
@@ -1472,13 +1552,13 @@ function drawChart(daily){
     const step = pts.length > 1 ? Math.abs(pts[1].x - pts[0].x) : 60;
     if (bd > Math.max(18, step / 2)){ tip.style.display = 'none'; fx.style.opacity = 0; return; }
 
-    fx.style.opacity = 1;
+    fx.style.opacity = matchMedia('(prefers-reduced-motion:reduce)').matches?0:1;
     tip.style.display = 'block';
-    tip.innerHTML = best.d.date + '<br>浏览 <b>' + best.d.count + '</b> · 独立 ' + best.d.uniques;
-    tip.style.left = Math.min(rect.width - 100, best.x + 10) + 'px';
+    tip.innerHTML = esc(best.d.date) + '<br>' + (state.metric==='views'?'浏览':'克隆')+' <b>' + best.d.count + '</b> · 独立 ' + best.d.uniques;
+    tip.style.left = Math.max(0,Math.min(rect.width - tip.offsetWidth, best.x + 10)) + 'px';
     tip.style.top = '40px';
 
-    if (Math.abs(best.x - targetX) > 0.5){
+    if (fx.style.opacity==="1" && Math.abs(best.x - targetX) > 0.5){
       targetX = best.x;
       scatter();
       start();
@@ -1505,6 +1585,7 @@ function drawChart(daily){
 let cfgLoaded = false;
 async function loadConfig(){
   if (cfgLoaded) return;
+  $('#btnCfgSave').disabled=true;
   try{
     const c = await fetch('/api/traffic/config').then(r => r.json());
     if (c.error) throw new Error(c.error);
@@ -1512,6 +1593,7 @@ async function loadConfig(){
     $('#cfgToken').value = c.token || '';
     $('#cfgRefresh').value = c.refresh || 300;
     cfgLoaded = true;
+    $('#btnCfgSave').disabled=false;
   }catch(e){
     $('#cfgHint').textContent = '设置读取失败：' + String(e).slice(0, 80);
   }
@@ -1527,7 +1609,7 @@ $('#btnCfgSave').onclick = async () => {
     if (!res.ok) throw new Error(res.error || '失败');
     $('#cfgRepos').value = (res.repos || []).join('\n');
     $('#cfgRefresh').value = res.refresh;
-    cfgLoaded = false;
+    cfgLoaded = true;
     state.traffic = null; restartAutoRefresh();
     await loadTraffic(true);
     $('#cfgHint').textContent = '已保存 · 监控 ' + (res.repos || []).length + ' 个仓库';
@@ -1537,10 +1619,10 @@ $('#btnCfgSave').onclick = async () => {
 };
 
 let _timer = null;
-function restartAutoRefresh(){
+function restartAutoRefresh(interval){
   if (_timer) clearInterval(_timer);
-  const secs = Math.max(60, +$('#cfgRefresh').value || 300);
-  _timer = setInterval(() => { if (state.view === 'traffic') loadTraffic(true); }, secs * 1000);
+  const secs = Math.max(60, +interval || +$('#cfgRefresh').value || 300);
+  _timer = setInterval(() => { if (!document.hidden && state.view === 'traffic') loadTraffic(true); }, secs * 1000);
 }
 restartAutoRefresh();
 
@@ -4019,6 +4101,7 @@ ctxMenu.addEventListener('click', e => {
 /* ---------- 流量设置抽屉 ---------- */
 let drawerOpen = false;
 function openDrawer(){
+  $('#setDrawer').inert=false;
   $('#setDrawer').classList.add('on');
   drawerOpen = true;
   loadConfig();
@@ -4026,7 +4109,9 @@ function openDrawer(){
 function closeDrawer(){
   if (!drawerOpen) return;
   $('#setDrawer').classList.remove('on');
+  $('#setDrawer').inert=true;
   drawerOpen = false;
+  $('#cfgShow').checked=false; $('#cfgToken').type='password';
 }
 $('#setClose').onclick = closeDrawer;
 

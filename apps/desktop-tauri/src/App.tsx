@@ -1,3 +1,5 @@
+import {flushSync} from "react-dom";
+import {morphCapsule} from "./lib/capsuleMotion";
 import {correctionIntent} from "./components/memoryMatching";
 import { Palette, focusMessage, type Action as SearchAction } from "./components/Palette";
 import { useToasts } from "./components/Notice";
@@ -638,14 +640,16 @@ export default function App() {
     changingWindow.current = true;
     try {
       setErr("");
-      if (enabled) {
-        savedWindow.current = await shrinkWindow();
-      } else if (savedWindow.current) {
-        await restoreWindow(savedWindow.current);
-        savedWindow.current = null;
-      }
       if (enabled) saveChatScroll();
-      setFloating(enabled);
+      await morphCapsule(enabled,async target=>{
+        if (enabled) {
+          savedWindow.current = await shrinkWindow(target);
+        } else if (savedWindow.current) {
+          await restoreWindow(savedWindow.current);
+          savedWindow.current = null;
+        }
+        flushSync(()=>setFloating(enabled));
+      });
     } catch (error) {
       setErr(`窗口切换失败：${String(error)}`);
     } finally {

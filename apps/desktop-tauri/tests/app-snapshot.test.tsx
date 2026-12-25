@@ -183,7 +183,7 @@ describe("App snapshot 消费", () => {
     emit(snap);
     emit({ ...base, type: "status", state: "running", seq: 0 });
     emit({ ...base, type: "event", event: "tool_call", seq: 1, data: { tool: "file_read" } });
-    const summary=await screen.findByRole("button",{name:/执行中 · 1 步/});
+    const summary=await screen.findByRole("button",{name:/阅读中 · 1 步/});
     expect(screen.queryByText(/调用工具 读取文件/)).toBeNull();
     fireEvent.click(summary);
     expect(await screen.findByText(/调用工具 读取文件/)).toBeTruthy();

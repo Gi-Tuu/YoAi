@@ -169,7 +169,7 @@ export function ChatLayout(props: ChatLayoutProps) {
                 onEdit={run === runList[runList.length - 1] && !working && run.historyIndex !== undefined ? startEdit : undefined}
                 onRetract={run === runList[runList.length - 1] && !working ? retract : undefined}
                 onFeedback={recordFeedback} />
-              <ChatRun assistantIndex={run.historyIndex == null ? undefined : assistantByUser.get(run.historyIndex)} run={run} revealing={motion && run.runId === revealId}
+              <ChatRun motion={motion} assistantIndex={run.historyIndex == null ? undefined : assistantByUser.get(run.historyIndex)} run={run} revealing={motion && run.runId === revealId}
                        finish={finishReveal} follow={scrollToBottom}
                        canRegenerate={ri === runList.length - 1}
                        onCopy={copyText} onShare={text => run.state === "done" ? shareConversation(liveOffset(ri) + 1) : setSharing({ rows: [{ role: "assistant", text }] })} onRegenerate={regenerate}

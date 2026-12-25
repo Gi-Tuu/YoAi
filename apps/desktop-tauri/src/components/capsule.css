@@ -59,3 +59,8 @@ html:has(.satellite),html:has(.satellite) body,body:has(.satellite) #root{backgr
 @keyframes orb-rotate{to{rotate:373deg}}
 @keyframes orb-release{0%{scale:.3;opacity:1}100%{scale:1.32;opacity:0}}
 @keyframes orb-arrive{from{opacity:0;transform:translateY(-3px)}}
+
+html:has(body.capsule-morph),body.capsule-morph {background:transparent!important;overflow:hidden}
+body.capsule-morph #root {pointer-events:none;transform-origin:center;overflow:hidden}
+body.capsule-morph:not(:has(.satellite)) #root {background:var(--bg)}
+body.capsule-resizing #root,body.capsule-resizing>.sat-core {visibility:hidden!important}

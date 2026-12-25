@@ -107,8 +107,8 @@ export function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate,
   );
 }
 
-export function ChatRun({ assistantIndex, run, revealing, finish, follow, canRegenerate, onApproval, onCopy, onShare, onRegenerate, onFeedback }: {
-  assistantIndex?: number; run: RunState; revealing: boolean; finish: () => void; follow: () => void; canRegenerate?: boolean;
+export function ChatRun({ assistantIndex, run, motion, revealing, finish, follow, canRegenerate, onApproval, onCopy, onShare, onRegenerate, onFeedback }: {
+  assistantIndex?: number; run: RunState; motion?:boolean; revealing: boolean; finish: () => void; follow: () => void; canRegenerate?: boolean;
   onApproval: (runId: string, allow: boolean, seq: number) => void;
   onCopy: (text: string) => void | Promise<boolean>; onShare: (text: string) => void;
   onRegenerate: (index: number, text: string) => void;
@@ -125,7 +125,7 @@ export function ChatRun({ assistantIndex, run, revealing, finish, follow, canReg
       <header className="run-head">
         <span className="who">YoAi</span>
         <MessageTime at={run.endedAt ?? run.startedAt} />
-        {(run.state !== "done" || hadError) && <span className="state" data-state={hadError && run.state === "done" ? "failed" : run.state}>
+        {(run.state !== "running" && (run.state !== "done" || hadError)) && <span className="state" data-state={hadError && run.state === "done" ? "failed" : run.state}>
           {stateText}
         </span>}
         {run.evidenceRecorded && (
@@ -135,7 +135,7 @@ export function ChatRun({ assistantIndex, run, revealing, finish, follow, canReg
 
       {run.state === "queued"
         ? <div className="queued-wait">排队中，等上一条完成后自动发送</div>
-        : <ProcessPanel key={run.runId} events={run.events} thinking={run.thinking} awaiting={!!run.approval}
+        : <ProcessPanel key={run.runId} start={run.startedAt} motion={motion} completed={!!run.finalText} events={run.events} thinking={run.thinking} awaiting={!!run.approval}
                         live={run.endedAt == null && !run.finalText}
                         elapsed={run.endedAt == null ? undefined : run.endedAt - run.startedAt} />}
 
