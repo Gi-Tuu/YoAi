@@ -11,9 +11,11 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import random
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -27,6 +29,15 @@ sys.path.insert(0, str(ROOT / "src"))
 import leaderboard_readiness as base  # noqa: E402
 
 RESULTS_DIR = ROOT / "bench_results"
+
+# Windows 无头评测保护：本进程派生的一切子进程均不弹控制台黑窗
+_orig_popen_init = subprocess.Popen.__init__
+@functools.wraps(_orig_popen_init)
+def _silent_popen_init(self, *args, **kwargs):
+    flags = kwargs.get("creationflags", 0) or 0
+    kwargs["creationflags"] = flags | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return _orig_popen_init(self, *args, **kwargs)
+subprocess.Popen.__init__ = _silent_popen_init
 
 
 def build_cases() -> list[tuple[str, str, object]]:

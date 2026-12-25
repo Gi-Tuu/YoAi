@@ -36,7 +36,8 @@ def stage_b_running_or_unfinished() -> bool:
           "$_.CommandLine -and $_.CommandLine.Contains('run_agentic_extended.py') } | "
           "ForEach-Object { $_.ProcessId }")
     out = subprocess.run(["powershell.exe", "-NoProfile", "-Command", ps],
-                         capture_output=True, text=True, timeout=30).stdout
+                         capture_output=True, text=True, timeout=30,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     if [x for x in out.splitlines() if x.strip()]:
         return True
     # 2) 看主守护进程是否已写出全部完成标记，或者 Stage B 结果已达 80 题
