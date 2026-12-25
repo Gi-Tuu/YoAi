@@ -1,27 +1,8 @@
 import {createContext,useContext,useEffect,useRef,useState} from "react";
 import type {RunState} from "../hooks/useTaskStream";
-import {destinations,type Destination} from "../lib/sidebar";
 import "./displayMode.css";
 
-export const Calm=createContext(false);
 export const DockActivity=createContext<RunState[]>([]);
-export const modeKey="yoai-display-mode";
-export const calmPinKey="yoai-calm-pins";
-export function readCalmPins():Destination[]{
-  try{
-    const raw:unknown=JSON.parse(localStorage.getItem(calmPinKey)??"[]");
-    if(Array.isArray(raw))return [...new Set(raw.filter((id):id is Destination=>destinations.some(d=>d.id===id)))];
-  }catch{/* ignore damaged local preferences */}
-  return [];
-}
-
-export function ModeSwitch({choose}:{choose:(calm:boolean)=>void}){
-  const calm=useContext(Calm);
-  return <div className="display-switch" role="group" aria-label="界面模式">
-    <button aria-pressed={calm} title="自在 · 专注对话，靠近右边缘显示工具" onClick={()=>choose(true)}>自在</button>
-    <button aria-pressed={!calm} title="专业 · 常驻工具和详细执行过程" onClick={()=>choose(false)}>专业</button>
-  </div>
-}
 
 function activeTool(runs:RunState[]){
   for(const r of runs){

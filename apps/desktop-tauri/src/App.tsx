@@ -5,8 +5,7 @@ import { Palette, focusMessage, type Action as SearchAction } from "./components
 import { useToasts } from "./components/Notice";
 import { QueueContext, type QueueAction, flyPaper } from "./components/Queue";
 import { usePagePulse, type PageId } from "./components/PagePulse";
-import { Calm, modeKey, calmPinKey, readCalmPins } from "./app/DisplayMode";
-import { isWorkspace, savedPins, pinKey, type Destination } from "./lib/sidebar";
+import { isWorkspace, savedPins, persistPins, type Destination } from "./lib/sidebar";
 import { UpdateScene,useArrival } from "./components/UpdateScene";
 import { useUpdater } from "./lib/useUpdater";
 import { readAutoCheckUpdate, writeAutoCheckUpdate } from "./lib/updater";
@@ -85,17 +84,11 @@ export default function App() {
   const [panelCovered, setPanelCovered] = useState(false);   // 对话被放大的工作面板盖住
   const [archiveTarget,setArchiveTarget]=useState<string>();
   const { begin: pulse, layer: pulseLayer } = usePagePulse();
-  const [calm,setCalm]=useState(()=>localStorage.getItem(modeKey)!=="pro");
-  const [proPins,setProPins]=useState(savedPins);
-  const [calmPins,setCalmPins]=useState(readCalmPins);
-  const pins=calm?calmPins:proPins;
-  const setPins=calm?setCalmPins:setProPins;
-  useEffect(()=>{localStorage.setItem(modeKey,calm?"calm":"pro")},[calm]);
-  useEffect(()=>{localStorage.setItem(calmPinKey,JSON.stringify(calmPins))},[calmPins]);
+  const [pins,setPins]=useState(savedPins);
   const togglePin=useCallback((id:Destination)=>{
     setPins(old=>old.includes(id)?old.filter(item=>item!==id):[...old,id]);
   },[setPins]);
-  useEffect(()=>{localStorage.setItem(pinKey,JSON.stringify(proPins))},[proPins]);
+  useEffect(()=>persistPins(pins),[pins]);
   const [snap, setSnap] = useState<SnapshotMsg | null>(null);
   useEffect(()=>{setFixing("");bypassFix.current=""},[snap?.current_id]);
   const recovery = useRef<{id:string; resend?:string} | null>(null);
@@ -693,7 +686,11 @@ export default function App() {
     void ipc.replyApproval(run.taskId,id,allow,seq).catch(e=>setErr(String(e)));
   }
   usePanelHost({delivery,revert,snap,ready,theme,runs,queue:queueView,queueAction,run:runTerminalCommand,answer:answerApproval,error:setErr,
-    returned:()=>{ setPage("chat"); if(floating) void setCapsuleMode(false); }});
+    returned:id=>{
+      if(id.startsWith("comm-")){
+        if(settingsOpen) openSettings(null,()=>navigate("comms")); else navigate("comms");
+      }else setPage("chat");
+      if(floating) void setCapsuleMode(false); }});
   const awaitingApproval = runList.some(run=>run.approval);
   function restoreFromBall(){
     if(awaitingApproval){
@@ -801,8 +798,7 @@ export default function App() {
         </div>);
   const windowControls = <WindowControls onError={setErr} onFloat={() => void setCapsuleMode(true)} />;
   return (
-    <Calm.Provider value={calm}>
-    <div className="app-shell" data-calm={calm} data-launch-ready={ready || !!err}
+    <div className="app-shell" data-launch-ready={ready || !!err}
          data-panel-covered={panelCovered ? "true" : undefined}>
       {finder}
       {sharing&&<ShareStudio messages={sharing.rows} only={sharing.only} dark={theme==="dark"} close={path=>{
@@ -812,7 +808,7 @@ export default function App() {
       {(updating?(settingsOpen||page!=="chat"):!!arrival)&&<div className="us-floating">
         <UpdateScene state={updating?updater.state:{phase:"latest",arrival}} motion={motion} dark={theme==="dark"}/>
       </div>}
-      <AppSidebar chooseMode={setCalm}
+      <AppSidebar
         settingsOpen={settingsOpen}
         theme={theme}
         railScrollRef={railScrollRef}
@@ -1077,6 +1073,5 @@ export default function App() {
         }}
       />
     </div>
-    </Calm.Provider>
   );
 }

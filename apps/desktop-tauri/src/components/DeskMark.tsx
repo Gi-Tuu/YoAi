@@ -1,4 +1,6 @@
 const paths:Record<string,string>={
+  "comm-rooms":"M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H10l-6 4v-4H3V5ZM7 9h10M7 13h6",
+  "comm-agents":"M15 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM3 21q0-6 8-6t8 6M18 4q6 4 0 8M20 15l2 4",
   facts:"M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2q0-4 8-4t8 4v2",
   goals:"M3 20l7-13 4 7 2-4 5 10zM10 7V2h6l-2 2 2 2h-6",
   memoryHub:"M3 9l9-5 9 5-9 5zM3 13l9 5 9-5M3 17l9 5 9-5",

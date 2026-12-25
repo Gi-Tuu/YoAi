@@ -100,7 +100,7 @@ export function ChatLayout(props: ChatLayoutProps) {
     let last=0,travel=0,timeout=0;
     const reset=()=>{delete shell.dataset.reading;travel=0;clearTimeout(timeout)};
     function read(e:WheelEvent){
-      if(!log||!shell||shell.dataset.calm!=="true"||e.ctrlKey||log.scrollHeight<log.clientHeight*1.6)return;
+      if(!log||!shell||e.ctrlKey||log.scrollHeight<log.clientHeight*1.6)return;
       const now=performance.now();
       if(now-last>750)travel=0;
       last=now;
@@ -160,7 +160,7 @@ export function ChatLayout(props: ChatLayoutProps) {
           </Welcome>
           {!!archived.length && <details className="delivery-history">
             <summary>会话文件 · {archived.length} 组</summary>
-            {archived.map(([id, records]) => <FileGroup key={id} records={records} />)}
+            {archived.map(([id, records]) => <FileGroup key={id} records={records} inline motion={motion}/>)}
           </details>}
           {runList.map((run, ri) => (
             <div key={run.runId} data-turn={run.runId}>

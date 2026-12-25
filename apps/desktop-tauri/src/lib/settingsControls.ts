@@ -1,6 +1,6 @@
 // Control geometry is sampled independently so long transcripts cannot starve the outlines.
 type Shape={x:number;y:number;w:number;h:number;r:number;fill:string;line:string;stroke:number;opacity?:number;tick?:number};
-const selector="button,input,select,textarea,[role=switch],[role=button],.settings-switch span,.settings-search,.settings-card,.display-switch,.composer,.user-msg,.ws-panel,.side-card-surface,.context-meter,.settings-illustration";
+const selector="button,input,select,textarea,[role=switch],[role=button],.settings-switch span,.settings-search,.settings-card,.composer,.user-msg,.ws-panel,.side-card-surface,.context-meter,.settings-illustration";
 const visible=(color:string)=>color!=="transparent"&&color!=="rgba(0, 0, 0, 0)";
 
 // CSS pseudo-elements have no DOM box. Measure their host and the painted mark separately.

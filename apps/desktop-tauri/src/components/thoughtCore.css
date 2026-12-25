@@ -2,23 +2,14 @@
 .thought-core canvas {width:28px;height:28px;flex:none}
 .thought-caption {position:relative;white-space:nowrap;display:inline-grid;align-items:center}
 .thought-caption>span {grid-area:1/1}
-.thought-caption .before {position:absolute;opacity:0}
 .thought-core small {font:11px var(--mono);color:var(--dim);font-variant-numeric:tabular-nums}
 .process-panel .progress-current {padding:2px 0;margin-left:0}
 .process-panel .progress-current::before {display:none}
 [data-theme=light] .thought-core {color:#34544c}
 [data-theme=dark] .thought-core {color:#efbc89}
 @media(prefers-reduced-motion:no-preference){
-  .thought-core[data-motion=true] .thought-caption>span {animation:thought-in .26s ease-out both}
-  .thought-core[data-motion=true] .thought-caption .before {animation:thought-out .19s ease-in both}
-  [data-theme=dark] .thought-core[data-motion=true] .thought-caption>span:last-child {
-    background:linear-gradient(105deg,#e7a979 26%,#fff4d7 48%,#e7a979 70%) 100% 0/270% 100%;
-    background-clip:text;color:transparent;animation:thought-in .26s ease-out both,thought-sheen 3.2s ease-in-out infinite;
-  }
   .thought-core[data-finish=true] {overflow:hidden;animation:thought-settle .46s ease-in both}
   .thought-core small {animation:thought-in .18s ease-out both}
 }
 @keyframes thought-in {from{opacity:0;transform:translateY(4px)}}
-@keyframes thought-out {from{opacity:1}to{opacity:0;transform:translateY(-5px)}}
-@keyframes thought-sheen {60%,100%{background-position:0 0}}
 @keyframes thought-settle {0%,65%{opacity:1;width:28px}100%{opacity:0;width:0;transform:scale(.7)}}

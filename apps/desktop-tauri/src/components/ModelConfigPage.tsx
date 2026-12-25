@@ -1,6 +1,5 @@
 import {GuardSettings} from "../lib/settingsIndex";
 import {useContext} from "react";
-import {Calm} from "../app/DisplayMode";
 /** 模型网关配置页：像 OpenCode 一样保存多个供应商档案，并一键切换当前生效的供应商。
  *  key 只显示脱敏视图（后 4 位），不回传完整 key。 */
 
@@ -131,7 +130,6 @@ function healthDetail(h?: ModelHealthInfo): string {
 }
 
 export function ModelConfigPage() {
-  const calm=useContext(Calm);
   const guard=useContext(GuardSettings);
   const [advanced,expandAdvanced]=useState(()=>{try{return localStorage.getItem("yoai.model.advanced")==="1"}catch{return false}});
   const {begin,finish,phase}=useDeskAction();
@@ -500,12 +498,12 @@ export function ModelConfigPage() {
         <Notice role="status" label="配置提示" onClose={() => setNotice("")}>{notice}</Notice>
       )}
 
-      {calm&&<button className="advanced-toggle" aria-expanded={advanced} onClick={()=>{
+      <button className="advanced-toggle" aria-expanded={advanced} onClick={()=>{
         if(advanced)setSection("models");
         try{localStorage.setItem("yoai.model.advanced",advanced?"0":"1")}catch{/* 本次有效 */}
         expandAdvanced(!advanced);
-      }}>{advanced?"收起高级配置":"高级配置 · 调度与监测"}</button>}
-      {(!calm||advanced)&&<div className="work-tabs" role="group" aria-label="模型管理">
+      }}>{advanced?"收起高级配置":"高级配置 · 调度与监测"}</button>
+      {advanced&&<div className="work-tabs" role="group" aria-label="模型管理">
         {([["models","我的模型"],["routing","智能调度"],["health","健康监测"]] as const).map(([id,label])=>
           <button key={id} aria-current={section===id?"page":undefined} onClick={()=>setSection(id)}>{label}</button>)}
       </div>}

@@ -1,4 +1,4 @@
-import {useEffect,useLayoutEffect,useRef,useState} from "react";
+import {useEffect,useRef,useState} from "react";
 import "./thoughtCore.css";
 
 type Props={label:string;tool?:number;start?:number;motion:boolean;settled?:boolean};
@@ -10,14 +10,6 @@ export function ThoughtCore({label,tool,start,motion,settled}:Props){
   const activity=useRef({tool,settled});
   activity.current={tool,settled};
   const [seconds,setSeconds]=useState<number>();
-  const [prior,setPrior]=useState("");
-  const last=useRef(label);
-  useLayoutEffect(()=>{
-    if(last.current===label)return;
-    setPrior(last.current);last.current=label;
-    const id=setTimeout(()=>setPrior(""),230);
-    return ()=>clearTimeout(id);
-  },[label]);
   const [hover,near]=useState(false);
   useEffect(()=>{
     if(!hover||!start){setSeconds(undefined);return}
@@ -131,7 +123,6 @@ export function ThoughtCore({label,tool,start,motion,settled}:Props){
     onPointerEnter={()=>near(true)} onPointerLeave={()=>near(false)}>
     <canvas ref={canvas} width={64} height={64} aria-hidden="true"/>
     {!settled&&<span className="thought-caption" role="status">
-      {prior&&<span aria-hidden="true" className="before">{prior}</span>}
       <span key={label}>{label}</span>
     </span>}
     {!settled&&seconds!=null&&<small>{Math.floor(seconds/60)}:{String(seconds%60).padStart(2,"0")}</small>}

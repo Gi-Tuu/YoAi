@@ -487,3 +487,50 @@ async def test_runtime_mcp_config_accepts_standard_mcp_servers(tmp_path):
     assert by_name["local"]["transport"] == "stdio"
     assert by_name["local"]["command"] == "npx"
     assert rt.send.await_args_list[0].args[0]["type"] == "mcp.ack"
+
+
+@pytest.mark.asyncio
+async def test_change_published_before_next_step_and_deduplicated(tmp_path, capsys, monkeypatch):
+    import asyncio
+    import yoai_runtime as yr
+    from yoai.file_changes import FileChangeStore
+
+    monkeypatch.setattr(yr, "_data_dir", lambda: tmp_path)
+    rt = yr.Runtime()
+    rt._session_id = lambda: "test-session"
+    rt.file_changes = FileChangeStore(tmp_path)
+    rt._ensure_agent = lambda: None
+    class Writer:
+        wrote = False
+
+        async def astream(self, task):
+            def emit(name, **data):
+                return SimpleNamespace(type=SimpleNamespace(value=name), data=data)
+            if self.wrote:  # The optional post-write self-check only reads.
+                yield emit("done", final_text="checked")
+                return
+            self.wrote = True
+            for tool, action, path in (("proj_write", "create", "readme.md"),
+                                       ("patch_text", "patch_text", "view.tsx"),
+                                       ("other", "patch", "test.yaml")):
+                yield emit("tool_call", tool=tool)
+                rt.file_changes.append(session_id="test-session", project_id="p",
+                                       run_id="rr", action=action, path=path, after="hello")
+                yield emit("tool_result", tool=tool, ok=True)
+            yield emit("done", final_text="ok")
+
+    rt.agent = Writer()
+    await rt.start_task("tt", "rr", "test")
+    for _ in range(150):
+        if not rt.tasks:
+            break
+        await asyncio.sleep(.01)
+    messages = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    events = [m for m in messages if m.get("run_id") == "rr"]
+    seqs = [m["seq"] for m in events]
+    assert seqs == sorted(set(seqs))
+    calls = [i for i,m in enumerate(events) if m.get("event")=="tool_call"]
+    edits = [i for i,m in enumerate(events) if m["type"]=="file.changed"]
+    assert [events[i]["change"]["path"] for i in edits] == ["readme.md","view.tsx","test.yaml"]
+    assert edits[0] < calls[1] < edits[1] < calls[2] < edits[2]
+    assert edits[2] < next(i for i,m in enumerate(events) if m["type"]=="final")

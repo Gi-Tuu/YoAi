@@ -60,29 +60,39 @@ describe("App snapshot 消费", () => {
     expect(editor.textContent).toBe(draft);
   });
 
-  it("自在默认收起工具，切换专业后保留原有顺序和模式",()=>{
+  it("统一界面默认隐藏工具，图钉跨重启生效",()=>{
     const app=render(<App/>);
-    expect(screen.getByRole("button",{name:"自在"}).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByRole("group",{name:"界面模式"})).toBeNull();
     fireEvent.click(screen.getByRole("button",{name:"工作台"}));
     expect(screen.getByRole("main",{name:"工作台"}).textContent).toContain("业务任务");
     fireEvent.click(screen.getByRole("button",{name:"← 返回对话"}));
-    const dock=document.querySelector(".ws-dock")!;
-    expect(dock.getAttribute("data-visible")).toBe("false");
+    const dock=()=>document.querySelector(".ws-dock")!.getAttribute("data-visible");
+    expect(dock()).toBe("false");
     fireEvent.pointerOver(screen.getByRole("button",{name:"工作工具栏"}));
-    expect(dock.getAttribute("data-visible")).toBe("true");
-    fireEvent.click(screen.getByRole("button",{name:"专业"}));
-    fireEvent.click(screen.getByRole("button",{name:"更多"}));
-    expect(screen.queryByText("自定义快捷入口")).toBeNull();
-    expect(screen.getByRole("menu").textContent).not.toContain("模型");
-    expect(screen.getByRole("menu").textContent).toContain("工作台");
+    expect(dock()).toBe("true");
+    fireEvent.click(screen.getByRole("button",{name:"固定工具栏"}));
     app.unmount();
     render(<App/>);
-    expect(screen.getByRole("button",{name:"专业"}).getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(screen.getByRole("button",{name:"自在"}));
-    expect(screen.getByRole("button",{name:"工作台"})).toBeTruthy();
+    expect(dock()).toBe("true");
+    fireEvent.click(screen.getByRole("button",{name:"取消固定工具栏"}));
+    expect(dock()).toBe("false");
   });
 
-  it("自在模式在右侧提示正在使用的浏览器和待审批事项",async()=>{
+  it("合并两边的固定项，旧入口不重复恢复",()=>{
+    localStorage.setItem("yoai-calm-pins",'["usage","model","unknown"]');
+    localStorage.setItem("yoai-sidebar-links",'["model","skill"]');
+    localStorage.setItem("yoai-sidebar-links-version","2");
+    localStorage.setItem("yoai.toolbox.pins",'{"calm":["files"],"pro":["files","terminal"]}');
+    const app=render(<App/>);
+    expect(localStorage.getItem("yoai-sidebar-links")).toBe('["usage","model","skill"]');
+    expect(localStorage.getItem("yoai.toolbox.pins")).toBe('["files","terminal"]');
+    app.unmount();
+    localStorage.setItem("yoai-sidebar-links",'["skill"]');
+    render(<App/>);
+    expect(localStorage.getItem("yoai-sidebar-links")).toBe('["skill"]');
+  });
+
+  it("在右侧提示正在使用的浏览器和待审批事项",async()=>{
     render(<App/>);
     await waitFor(()=>expect(listeners.size).toBeGreaterThan(0));
     const base={v:1,task_id:"simple",run_id:"simple"};
@@ -183,6 +193,9 @@ describe("App snapshot 消费", () => {
     emit(snap);
     emit({ ...base, type: "status", state: "running", seq: 0 });
     emit({ ...base, type: "event", event: "tool_call", seq: 1, data: { tool: "file_read" } });
+    const expanded=await screen.findByRole("button",{name:/执行过程.*1 步/});
+    expect(expanded.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(expanded);
     const summary=await screen.findByRole("button",{name:/阅读中 · 1 步/});
     expect(screen.queryByText(/调用工具 读取文件/)).toBeNull();
     fireEvent.click(summary);
@@ -194,7 +207,7 @@ describe("App snapshot 消费", () => {
     expect(screen.getByText(/调用工具 读取文件/)).toBeTruthy();
   });
 
-  it("专业模式执行期间只显示进度，定稿一次排版并保留代码高亮", async () => {
+  it("执行期间只显示进度，定稿一次排版并保留代码高亮", async () => {
     localStorage.setItem("yoai-display-mode","pro");
     render(<App />);
     await waitFor(() => expect(listeners.size).toBeGreaterThan(0));

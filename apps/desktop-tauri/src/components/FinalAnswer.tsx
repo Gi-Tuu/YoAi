@@ -1,4 +1,5 @@
 import { memo, useLayoutEffect, useRef } from "react";
+import {timeline,tipMs,traceMs} from "./glyphFlow";
 import { Markdown } from "./Markdown";
 
 interface Props {
@@ -6,29 +7,6 @@ interface Props {
   revealing: boolean;
   finish: () => void;
   follow: () => void;
-}
-
-// Use the laid-out Markdown as the source of truth, including wrapped lines and inline styles.
-function timeline(body: HTMLElement) {
-  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-  const stops: { node: Node; start: number; end: number; at: number }[] = [];
-  const segmenter = new Intl.Segmenter("zh", { granularity: "grapheme" });
-  let duration = 0;
-  // Bound work for large pasted files. A stop can reveal multiple characters on a long reply.
-  const stride = Math.max(1, Math.ceil((body.textContent?.length ?? 0) / 3000));
-  let n = 0;
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const value = node.textContent ?? "";
-    if (node.parentElement?.closest("button, .code-head")) continue;
-    for (const { index, segment } of segmenter.segment(value)) {
-      if (!segment.trim()) continue;
-      if (++n % stride === 0 || n === 1) stops.push({ node, start: index, end: index + segment.length, at: duration });
-      duration += /[。！？!?；]/.test(segment) ? 142 : /[，、：,.:]/.test(segment) ? 76 : 27;
-    }
-  }
-  const factor = Math.min(1.35, 5180 / Math.max(1, duration));
-  for (const stop of stops) stop.at *= factor;
-  return { stops, total: duration * factor };
 }
 
 export const FinalAnswer = memo(function FinalAnswer({ text, revealing, finish, follow }: Props) {
@@ -79,8 +57,8 @@ export const FinalAnswer = memo(function FinalAnswer({ text, revealing, finish, 
       const travel = Math.min(46, (stops[cursor]?.at ?? total) - at);
       const x = left + (width + 4) * Math.min(1, (elapsed - at) / Math.max(1, travel));
       body.style.maskImage = `linear-gradient(#000 ${y}px, transparent ${y}px),linear-gradient(90deg,#000 ${x - 5}px,transparent ${x + 3}px)`;
-      while (hot < cursor && elapsed - stops[hot]!.at > 82) hot++;
-      while (warm < hot && elapsed - stops[warm]!.at > 212) warm++;
+      while (hot < cursor && elapsed - stops[hot]!.at > tipMs) hot++;
+      while (warm < hot && elapsed - stops[warm]!.at > traceMs) warm++;
       bands.forEach(({ span }, i) => {
         const from = i ? hot : warm, to = i ? cursor : hot;
         if (from >= to) { span.collapse(); return; }

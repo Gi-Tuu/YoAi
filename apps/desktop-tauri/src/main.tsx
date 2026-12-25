@@ -1,3 +1,4 @@
+import { CommsPage } from "./components/CommsPage";
 import { migrateNotes } from "./lib/notesExtension";
 import { DeliveryContext } from "./components/FileChanges";
 import { FloatingControls } from "./components/FloatingControls";
@@ -26,6 +27,7 @@ if (overlay === "bar" || overlay === "highlight") {
 
 function PanelRoot() {
   const props = usePanelPacket();
+  if(panelId.startsWith("comm-")) return <CommsPage/>;
   return <QueueContext.Provider value={props.queue?{...props.queue,act:queueFromPanel}:null}>
     <DeliveryContext.Provider value={{view:props.delivery??null,revert:revertFromPanel}}>
       <ToolDock {...props} />

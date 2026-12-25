@@ -9,9 +9,7 @@ import { isWorkspace, type Destination } from "../lib/sidebar";
 import type { SnapshotMsg } from "../types/ipc";
 import { SidebarClock } from "./chrome";
 
-import { ModeSwitch } from "./DisplayMode";
 export interface AppSidebarProps {
-  chooseMode:(calm:boolean)=>void;
   settingsOpen: boolean;
   theme: "light" | "dark";
   railScrollRef: { current: HTMLDivElement | null };
@@ -41,7 +39,7 @@ export interface AppSidebarProps {
   openSettings: (target: Destination | null) => void;
 }
 
-export function AppSidebar({ chooseMode,
+export function AppSidebar({
   settingsOpen, theme, railScrollRef, page, space, setSpace, pulse, navigate, find, snap, sessions, ready, busy,
   setErr, enterSession, shareSession, sessionLabel, setDialog, pins, setPins, navFlags, offlineDemo, openSettings,
 }: AppSidebarProps) {
@@ -54,7 +52,6 @@ export function AppSidebar({ chooseMode,
         <SidebarClock />
       </div>
 
-      <ModeSwitch choose={chooseMode}/>
       <div className="rail-scroll">
         <div id="rail-list" className="rail-viewport" ref={railScrollRef}>
         <div className="toc-body">

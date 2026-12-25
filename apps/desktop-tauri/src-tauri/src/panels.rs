@@ -6,6 +6,8 @@ fn title(id: &str) -> Result<&'static str, String> {
     match id {
         "reader" => Ok("文件预览"),
         "delivery" => Ok("产物与改动"),
+        "comm-rooms" => Ok("会话"),
+        "comm-agents" => Ok("智能体"),
         "queue" => Ok("待发送队列"),
         "facts" => Ok("个人事实"),
         "goals" => Ok("长期目标"),

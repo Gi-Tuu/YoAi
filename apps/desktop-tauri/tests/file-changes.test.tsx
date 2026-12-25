@@ -1,6 +1,6 @@
 /** 产物/改动卡片回归：图1产物列表、图2改动摘要 + 行级 diff 展开。 */
-import { describe, it, expect } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { describe, it, expect, vi } from "vitest";
+import { render, screen, fireEvent, act } from "@testing-library/react";
 import { Artifacts, Changes, DeliveryContext, FileGroup, DeliveryPanel } from "../src/components/FileChanges";
 
 const base = {
@@ -68,5 +68,41 @@ describe("文件组",()=>{
     </DeliveryContext.Provider>);
     expect(screen.queryByTitle("撤销（删除这个新建文件）")).toBeNull();
     expect(screen.getByTitle("下载产物")).toBeTruthy();
+  });
+});
+
+describe("对话内联差异",()=>{
+  it("跟随新写入，结束后折叠，手动展开保留",()=>{
+    vi.useFakeTimers();
+    try{
+      const other={...base,id:"c2",path:"web/index.tsx"};
+      const show=(live:boolean,records= [base])=><FileGroup records={records} inline live={live}/>;
+      const {rerender,container}=render(show(true));
+      const toggle=(i:number)=>container.querySelectorAll(".ink-toggle")[i]!;
+      expect(toggle(0).getAttribute("aria-expanded")).toBe("true");
+      rerender(show(true,[base,other]));
+      expect(toggle(0).getAttribute("aria-expanded")).toBe("false");
+      fireEvent.click(toggle(0));
+      rerender(show(false,[base,other]));
+      act(()=>vi.advanceTimersByTime(2100));
+      expect(toggle(0).getAttribute("aria-expanded")).toBe("true");
+      expect(toggle(1).getAttribute("aria-expanded")).toBe("false");
+      expect(container.querySelector("mark")?.textContent).toBe("1");
+    }finally{vi.useRealTimers()}
+  });
+  it("文档、配置和未知类型按纯文本安全展示，支持上下文和对照",()=>{
+    const records=["docs/test.md","ci/build.yaml","raw.data"].map(path=>({...base,id:path,path,
+      diff:[...Array.from({length:35},(_,i)=>({kind:"context" as const,text:"context"+i,old_line:i+1,new_line:i+1})),
+        {kind:"remove" as const,text:"a=123",old_line:36},{kind:"add" as const,text:"a=124<script>",new_line:36}]}));
+    const {container}=render(<FileGroup records={records} inline/>);
+    expect(container.querySelector(".ink-line")).toBeNull();
+    fireEvent.click(screen.getByText("raw.data"));
+    expect(screen.queryByText("context0")).toBeNull();
+    fireEvent.click(screen.getByText(/展开省略/));
+    expect(screen.getByText("context0")).toBeTruthy();
+    fireEvent.click(screen.getByText("左右对照"));
+    expect(screen.getByText("修改后")).toBeTruthy();
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.textContent).toContain("<script>");
   });
 });

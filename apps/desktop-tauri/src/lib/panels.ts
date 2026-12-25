@@ -8,7 +8,7 @@ import type { RunState } from "../hooks/useTaskStream";
 import type { SnapshotMsg } from "../types/ipc";
 
 
-const ids = ["reader","delivery","queue","facts","goals","memory","browser","terminal","files","tools","wb-traffic","wb-notes","wb-keys","wb-memos"];
+const ids = ["comm-rooms","comm-agents","reader","delivery","queue","facts","goals","memory","browser","terminal","files","tools","wb-traffic","wb-notes","wb-keys","wb-memos"];
 const query = new URLSearchParams(location.search).get("panel") ?? "";
 export const panelId = ids.includes(query) ? query : "";
 export const nativePanels = "__TAURI_INTERNALS__" in window && typeof BroadcastChannel !== "undefined";
@@ -116,6 +116,10 @@ export function answerFromPanel(runId:string,allow:boolean,seq:number) {
   bus?.postMessage({type:"approval",id:panelId,runId,allow,seq});
 }
 
+export function selectRemoteRoom(target:string) {
+  bus?.postMessage({type:"edit",id:panelId,field:panelId+".room",value:target});
+}
+
 export function queueFromPanel(action:QueueAction) {
   bus?.postMessage({type:"queue",id:"queue",action});
 }
@@ -124,7 +128,7 @@ export function revertFromPanel(session:string,change:string){
 }
 type Host = { delivery:Delivery|null;revert:(session:string,id:string)=>void;queue:QueueView; queueAction:(action:QueueAction)=>void; snap:SnapshotMsg|null; ready:boolean; theme:string; runs:Map<string,RunState>;
   run:(command:string,runId:string)=>string; answer:(runId:string,allow:boolean,seq:number)=>void;
-  error:(message:string)=>void; returned:()=>void };
+  error:(message:string)=>void; returned:(id:string)=>void };
 function publish(id:string,host:Host,init=false) {
   const snap=host.snap;
   const value:Packet={id,theme:host.theme,ready:host.ready,runs:[],snap:{}};
@@ -135,6 +139,7 @@ function publish(id:string,host:Host,init=false) {
   if(id==="goals") value.snap.goals=snap?.goals;
   if(id==="memory") value.snap.write_stats=snap?.write_stats;
   if(init) value.fields=Object.fromEntries(Object.entries(fields).filter(([k])=>k.startsWith(id+".")));
+  if(id.startsWith("comm-"))value.fields={"comm-rooms.selection":fields["comm-rooms.selection"]??""};
   if(id==="terminal") {
     const entries=(fields["terminal.history"]??[]) as {runId:string}[];
     for(const {runId} of entries) {
@@ -156,6 +161,10 @@ export function usePanelHost(host:Host) {
   useEffect(()=>{
     if(active.includes("delivery"))publish("delivery",current.current);
   },[host.delivery,active]);
+  const room=useSyncExternalStore(subscribe,()=>fields["comm-rooms.selection"]);
+  useEffect(()=>{
+    for(const id of active)if(id.startsWith("comm-"))publish(id,current.current);
+  },[room,active]);
   const lastTerminal=useRef<RunState[]>([]);
   useEffect(()=>{
     if(!bus) return;
@@ -172,6 +181,12 @@ export function usePanelHost(host:Host) {
       }
       if(m.id==="queue" && m.type==="queue"){ h.queueAction(m.action);return; }
       if(m.type==="edit" && m.field.startsWith(m.id+".")) {
+        if(m.id.startsWith("comm-") && m.field===m.id+".room" && typeof m.value==="string"){
+          fields["comm-rooms.selection"]=m.value;
+          notify();
+          h.returned(m.id);
+          return;
+        }
         if(m.field==="files.reader"){showReader(m.value as ReadView);return}
         fields[m.field]=m.value; notify();
       } else if(m.id==="terminal" && m.type==="run") {
@@ -190,7 +205,7 @@ export function usePanelHost(host:Host) {
     const off=listen<string>("workspace://closed",({payload:id})=>{
       if(!alive) return;
       mark(id,false);
-      if(id!=="queue" || current.current.queue.items.length) current.current.returned();
+      if(id!=="queue" || current.current.queue.items.length) current.current.returned(id);
     });
     void off.then(()=>{
       if(!alive) return;

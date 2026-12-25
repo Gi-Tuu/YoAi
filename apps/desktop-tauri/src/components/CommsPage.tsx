@@ -1,3 +1,8 @@
+import { listen } from "@tauri-apps/api/event";
+import type { RuntimeMsg } from "../types/ipc";
+import { Workspace, type Card } from "./Workspace";
+import { DesktopPanel } from "./DesktopPanel";
+import { panelId, selectRemoteRoom, usePanelField } from "../lib/panels";
 import { Notice } from "./Notice";
 import "./comms.css";
 /** 通讯页：外部智能体单聊、群会话管理、自定义外部智能体接入。
@@ -384,7 +389,18 @@ function AgentFormDialog({
 export function CommsPage() {
   const [state, setState] = useState<ChatStateMsg | null>(null);
   const [threads, setThreads] = useState<Record<string, ChatEntry[]>>({});
-  const [target, setTarget] = useState("");
+  const desktop=panelId.startsWith("comm-");
+  const [target,setTarget]=usePanelField("comm-rooms","selection","");
+  const [agentSearch,setAgentSearch]=useState("");
+  const requested=useRef(false);
+  function choose(id:string){
+    setTip("");
+    if(desktop)selectRemoteRoom(id);
+    else setTarget(id);
+  }
+  useEffect(()=>{
+    if(!desktop && target && target!==PHONE_TARGET)void ipc.chatHistory(target);
+  },[desktop,target]);
   const [drafts,setDrafts]=useState<Record<string,string>>({});
   const input=drafts[target]??"";
   const setInput=useCallback((text:string)=>setDrafts(prev=>({...prev,[target]:text})),[target]);
@@ -399,17 +415,17 @@ export function CommsPage() {
   useEffect(() => { targetRef.current = target; }, [target]);
 
   useEffect(() => {
-    const off = ipc.onMessage((m) => {
+    const receive = (m:RuntimeMsg) => {
       if (m.type === "chat.state") {
         setState(m);
         if (m.history_target) {
-          setThreads((prev) => ({ ...prev, [m.history_target as string]: m.history ?? [] }));
+          if(!desktop)setThreads((prev) => ({ ...prev, [m.history_target as string]: m.history ?? [] }));
         }
         if (m.opened_target) {
           const opened = m.opened_target;
-          setTarget(opened);
-          void ipc.chatHistory(opened);
-        } else if (targetRef.current && targetRef.current !== PHONE_TARGET && !m.conversations.some((c) => c.id === targetRef.current)) {
+          if(!desktop || requested.current)choose(opened);
+          requested.current=false;
+        } else if (!desktop && targetRef.current && targetRef.current !== PHONE_TARGET && !m.conversations.some((c) => c.id === targetRef.current)) {
           setTarget("");
         }
       } else if (m.type === "chat.msg") {
@@ -435,6 +451,7 @@ export function CommsPage() {
           };
         });
       } else if (m.type === "chat.ack") {
+        if(!m.ok)requested.current=false;
         if (m.command === "chat.agent_save") {
           setAgentSaving(false);
           if (m.ok) {
@@ -453,9 +470,18 @@ export function CommsPage() {
         if (!m.ok) setTip(`操作失败：${m.message || "未知错误"}`);
         else if (m.message) setTip(m.message);
       }
-    });
+    };
+    if(desktop){
+      let active=true;
+      const stop=listen<RuntimeMsg>("runtime://message",({payload})=>{
+        if(active&&(payload.type==="chat.state"||payload.type==="chat.ack"))receive(payload);
+      });
+      void stop.then(()=>{if(active)void ipc.chatState()});
+      return ()=>{active=false;void stop.then(off=>off())};
+    }
+    const off=ipc.onMessage(receive);
     void ipc.chatState();
-    return () => { off(); };
+    return off;
   }, []);
 
   const current = state?.conversations.find((c) => c.id === target);
@@ -465,11 +491,7 @@ export function CommsPage() {
     if (el) el.scrollTop = el.scrollHeight;
   }, [entries.length, target]);
 
-  const select = useCallback((c: ConversationInfo) => {
-    setTarget(c.id);
-    setTip("");
-    void ipc.chatHistory(c.id);
-  }, []);
+  const select = (c: ConversationInfo) => choose(c.id);
 
   const send = useCallback(() => {
     const text = input.trim();
@@ -484,6 +506,7 @@ export function CommsPage() {
       setTip(`「${e.name}」已停用：展开右侧 ⋯ 后点「启用」再对话`);
       return;
     }
+    requested.current=true;
     void ipc.chatOpenExternal(e.id);
   }, []);
 
@@ -517,20 +540,17 @@ export function CommsPage() {
 
   const query=search.toLowerCase().trim();
   const matches=(item:{name:string})=>item.name.toLowerCase().includes(query);
-  const external = (state?.external ?? []).filter(matches);
+  const agentQuery=agentSearch.trim().toLowerCase();
+  const external = (state?.external ?? []).filter(e=>e.name.toLowerCase().includes(agentQuery));
   const conversations = (state?.conversations ?? []).filter(matches);
 
-  return (
-    <div className="comms-page">
-      <div className="comms-left">
-        <header className="comm-directory"><h2>通讯</h2><span>{(state?.external??[]).filter(e=>e.enabled&&e.available).length} 个智能体可用</span></header>
-        <input className="comm-search" type="search" aria-label="搜索会话或智能体" placeholder="搜索会话或智能体" value={search} onChange={e=>setSearch(e.target.value)}/>
+  const rooms=<div className="comm-book">
+        <input className="comm-search" type="search" aria-label="搜索会话" placeholder="搜索会话" value={search} onChange={e=>setSearch(e.target.value)}/>
         <button className={`conv-item interop-entry ${target === PHONE_TARGET ? "active" : ""}`}
-                onClick={() => { setTarget(PHONE_TARGET); setTip(""); }}>
+                onClick={() => { choose(PHONE_TARGET); }}>
           <span className="conv-mark">📱</span>
           <span className="comm-who">我的手机<small>扫码配对 · 远程派活</small></span>
         </button>
-        <div className="comms-label">会话 · {conversations.length}</div>
         <div className="comms-list">
           {conversations.map((c) => (
             <button key={c.id}
@@ -550,8 +570,11 @@ export function CommsPage() {
           <button disabled={!current || current.kind !== "group"}
                   onClick={() => setDialog({ kind: "addMember" })}>拉人</button>
         </div>
+  </div>;
+  const agents=<div className="comm-book">
+        <input className="comm-search" type="search" aria-label="搜索智能体" placeholder="搜索智能体" value={agentSearch} onChange={e=>setAgentSearch(e.target.value)}/>
         <div className="comms-label comms-ext-head">
-          <span>外部智能体</span>
+          <span>可用 · {external.filter(e=>e.enabled&&e.available).length}</span>
           <button className="comms-mini" onClick={() => { setAgentError(""); setDialog({ kind: "agentForm" }); }}>
             ＋ 新建
           </button>
@@ -595,7 +618,7 @@ export function CommsPage() {
             </div>
           ))}
           {external.length === 0 && (
-            <EmptyState loading={!state} retry={!state?()=>void ipc.chatState():undefined} kind={query?"search":"letter"} text={!state?"正在读取通讯录…":query?"没有匹配智能体":"没有外部智能体。"} hint={!state||query?"":"点「＋ 新建」接入一个。"} />
+            <EmptyState loading={!state} retry={!state?()=>void ipc.chatState():undefined} kind={agentQuery?"search":"letter"} text={!state?"正在读取通讯录…":agentQuery?"没有匹配智能体":"没有外部智能体。"} hint={!state||agentQuery?"":"点「＋ 新建」接入一个。"} />
           )}
           {(state?.hidden_builtin ?? 0) > 0 && (
             <button className="comms-restore" onClick={() => void ipc.chatRestoreBuiltins()}>
@@ -603,8 +626,16 @@ export function CommsPage() {
             </button>
           )}
         </div>
-      </div>
-
+  </div>;
+  const cards:Card[]=[
+    {id:"comm-rooms",title:"会话",count:conversations.length,icon:"rooms",width:316,height:500,body:rooms},
+    {id:"comm-agents",title:"智能体",count:external.length,icon:"agents",width:328,height:530,body:agents},
+  ];
+  return (
+    <>
+      {desktop?<DesktopPanel card={cards.find(c=>c.id===panelId)!} notice={tip}/>:(
+      <div className="comms-page comm-stage">
+        <Workspace cards={cards}/>
       {target === PHONE_TARGET ? <InteropPanel /> : (
       <div className="comms-right">
         <div className="comms-target-row">
@@ -622,7 +653,7 @@ export function CommsPage() {
           <div className="comms-members">
             <span className="comms-members-label">成员</span>
             {(current.member_ids ?? []).length === 0 ? (
-              <span className="comms-member empty">（暂无，点左侧「拉人」添加）</span>
+              <span className="comms-member empty">（暂无，点会话窗口的「拉人」添加）</span>
             ) : (
               (current.member_ids ?? []).map((pid) => (
                 <span key={pid} className="comms-member">
@@ -644,7 +675,7 @@ export function CommsPage() {
                 <g transform="rotate(-10 120 67)" strokeWidth="2"><rect x="88" y="45" width="64" height="44" rx="6" fill="var(--bg)"/>
                   <path d="M89 49L120 71L151 49M89 86L111 65M151 86L129 65"/></g>
               </svg>
-              <h3>{target?"发出第一条消息":"从左侧选择会话"}</h3>
+              <h3>{target?"发出第一条消息":"从右侧选择会话"}</h3>
               <p>{target?"按 Enter 发送，Shift + Enter 换行":"与智能体单聊，或建群邀请多位成员"}</p>
             </div>
           )}
@@ -708,10 +739,11 @@ export function CommsPage() {
       </div>
       )}
 
+      </div>)}
       {dialog?.kind === "newGroup" && (
         <ModalInput title="建群" placeholder="群名称"
                     onCancel={() => setDialog(null)}
-                    onOk={(name) => { void ipc.chatNewGroup(name); setDialog(null); }} />
+                    onOk={(name) => { requested.current=true; void ipc.chatNewGroup(name); setDialog(null); }} />
       )}
       {dialog?.kind === "task" && current && (
         <TaskDialog
@@ -779,6 +811,6 @@ export function CommsPage() {
                            void ipc.chatAgentSave(payload);
                          }} />
       )}
-    </div>
+    </>
   );
 }

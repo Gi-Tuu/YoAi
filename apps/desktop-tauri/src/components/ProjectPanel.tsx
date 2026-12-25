@@ -1,7 +1,6 @@
 import { createPortal } from "react-dom";
 import { ModalConfirm } from "./Dialog";
-import { Calm } from "../app/DisplayMode";
-import { useContext, useLayoutEffect, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useLayoutEffect, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ipc } from "../lib/ipc";
 import { destinations, isWorkspace, type Destination } from "../lib/sidebar";
@@ -158,7 +157,6 @@ export function useRailDrag<T extends string>(items:T[], reorder:(items:T[])=>vo
 
 export function Shortcuts({home,pins,reorder,page,go,weak,schedulerOff,offlineDemo}:{home?:(page:"workHome",source:HTMLElement)=>void;pins:Destination[];reorder:(items:Destination[])=>void;page:string;
   go:(id:Destination,source:HTMLElement)=>void;weak:number;schedulerOff:boolean;offlineDemo:boolean}){
-  const calm=useContext(Calm);
   const drag=useRailDrag(pins,reorder);
   const [context,setContext]=useState<{id:Destination;left:number;top:number}>();
   const pop=context&&<div role="menu" className="rail-pop" style={{left:context.left,top:context.top}}
@@ -183,7 +181,7 @@ export function Shortcuts({home,pins,reorder,page,go,weak,schedulerOff,offlineDe
   const homes=home&&<>
     <button className="rail-link" aria-current={page==="workHome"?"page":undefined} onClick={e=>home("workHome",e.currentTarget)}><Icon name="business"/>工作台</button>
   </>;
-  if(calm&&homes)return <>{homes}{pins.map(action)}{pop}</>;
+  if(homes)return <>{homes}{pins.map(action)}{pop}</>;
   return <>
     {pins.map(action)}{pop}
     <Menu label="更多" className="rail-more" trigger={<><Icon name="more"/>更多</>}>

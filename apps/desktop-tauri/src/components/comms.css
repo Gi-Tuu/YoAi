@@ -5,14 +5,14 @@
 .comm-directory span,.comm-welcome p,.comm-who small {font-size:12px;color:var(--dim)}
 .comm-search {padding:10px 13px;font:inherit;background:var(--surface);border:1px solid transparent;border-radius:13px;color:var(--ink);min-width:0}
 .comm-search:focus {outline:1px solid var(--accent)}
-.comms-page .conv-item {display:flex;align-items:center;border:0;gap:10px;border-radius:13px;min-height:54px;padding:8px 10px;transition:background .2s}
-.comms-page .conv-item.active {background:linear-gradient(100deg,var(--accent-soft),var(--surface))}
+.comm-book .conv-item {display:flex;align-items:center;border:0;gap:10px;border-radius:13px;min-height:54px;padding:8px 10px;transition:background .2s}
+.comm-book .conv-item.active {background:linear-gradient(100deg,var(--accent-soft),var(--surface))}
 .comm-who {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .comm-who small {display:block;font-weight:400;margin-top:3px}
-.comms-page :is(.ext-mark,.conv-mark) {position:relative;flex:none;display:grid;place-items:center;border-radius:50%;width:32px;height:32px;background:var(--surface-2);font:16px var(--font-title);margin:0}
+.comm-book :is(.ext-mark,.conv-mark) {position:relative;flex:none;display:grid;place-items:center;border-radius:50%;width:32px;height:32px;background:var(--surface-2);font:16px var(--font-title);margin:0}
 .ext-mark.on:after {content:"";position:absolute;bottom:0;right:0;width:8px;height:8px;border:2px solid var(--bg);background:var(--ok);border-radius:50%}
-.comms-page .comms-list,.comms-page .comms-external {flex:1 1 auto;min-height:70px;scrollbar-width:thin;scrollbar-color:var(--rule) transparent}
-.comms-page .comms-btns button,.comms-page .comms-mini {border-radius:10px;padding:6px 9px}
+.comm-book .comms-list,.comm-book .comms-external {flex:1 1 auto;min-height:70px;scrollbar-width:thin;scrollbar-color:var(--rule) transparent}
+.comm-book .comms-btns button,.comm-book .comms-mini {border-radius:10px;padding:6px 9px}
 .comms-page .comms-right {padding:8px clamp(12px,3vw,48px);max-width:1050px;margin-inline:auto}
 .comms-page .comms-target-row {padding:4px 0 12px;border-bottom:1px solid var(--rule);flex-wrap:wrap}
 .comms-page .comms-note {font-size:12px;padding:8px 0}
@@ -76,3 +76,14 @@
 .comms-task-picker input[type="file"] {font-size:12px;color:var(--ink)}
 .comms-task-picked {display:flex;flex-wrap:wrap;gap:5px}
 .comms-task-dialog {max-width:560px}
+
+.comms-page.comm-stage {position:relative;padding:12px var(--split-space,76px) 12px 0;min-width:0}
+.comm-book {display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;gap:9px;padding:12px;overflow:auto;text-align:left}
+.comm-book>* {flex-shrink:0}
+.comm-book .comms-list,.comm-book .comms-external {flex:1 1 120px;min-height:104px;overflow:auto}
+.comm-book .comms-label {margin:0}
+.comm-book .comm-search {background:var(--surface-2);width:100%}
+.comm-book .comm-who {text-align:left;min-width:0}
+.comm-book .conv-item {flex-shrink:0}
+.comm-stage>.workspace {inset:26px 0 0}
+.comm-stage>.comms-right {width:100%;min-height:0}

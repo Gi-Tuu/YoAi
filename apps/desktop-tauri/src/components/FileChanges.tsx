@@ -1,3 +1,4 @@
+import { InlineChanges } from "./InlineChanges";
 import { EmptyState } from "./EmptyState";
 /** 产物 / 文件改动卡片（对齐主流 IDE Agent 的 change set UI）。
  *  - 产物：新建文件，可预览/下载（图1）
@@ -18,7 +19,7 @@ export const DeliveryContext=createContext<{
   revert:(session:string,id:string)=>void;
 } | null>(null);
 
-export function FileGroup({records,embedded=false}:{records:FileChangeRecord[];embedded?:boolean}){
+export function FileGroup({records,embedded=false,inline=false,live,motion=true}:{records:FileChangeRecord[];embedded?:boolean;inline?:boolean;live?:boolean;motion?:boolean}){
   const ctx=useContext(DeliveryContext);
   const [undo,ask]=useState("");
   const first=records[0];
@@ -30,15 +31,17 @@ export function FileGroup({records,embedded=false}:{records:FileChangeRecord[];e
     window.dispatchEvent(new CustomEvent<DeliveryCommand>("yoai:delivery",{detail:{mode,pointer}}));
   }
   const revert=ctx&&(!embedded||!ctx.view?.readonly)?ask:undefined;
-  return <section className="delivery" data-motion={ctx?.view?.motion!==false}>
+  return <section className="delivery" data-motion={motion&&ctx?.view?.motion!==false} data-inline={inline}>
     {!embedded&&<div className="delivery-bar">
       <button className="delivery-handle" title="拖动整组文件，拖到右边分屏，拖出窗口独立使用"
         onPointerDown={e=>launch("grab",e)} onClick={e=>{if(!e.detail)launch("open")}}><span>⠿</span> 本轮文件 · {records.length}</button>
       <button title="整组右侧分屏" onClick={()=>launch("split")}>◫</button>
       <button title="整组独立到桌面" onClick={()=>launch("desktop")}>↗</button>
     </div>}
+    {inline?<InlineChanges records={records} live={live} motion={motion} download={download} revert={revert}/>:<>
     <Artifacts records={records.filter(r=>r.action==="create")} onRevert={revert}/>
     <Changes records={records.filter(r=>r.action==="patch"||r.action==="patch_text")} onRevert={revert}/>
+    </>}
     {selected&&revert&&<div className="delivery-confirm" role="group" aria-label="确认撤销">
       <strong>{selected.action==="create"?"将删除新建文件":"将恢复到这次修改前"}</strong>
       <code>{selected.path}</code>

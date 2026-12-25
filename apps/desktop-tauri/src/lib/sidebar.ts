@@ -43,7 +43,7 @@ export function isShortcut(id:unknown):id is Shortcut{
 export const pinKey="yoai-sidebar-links";
 export const pinVersionKey="yoai-sidebar-links-version";
 export const pinVersion="2";
-export function savedPins():Destination[]{
+function legacyLinks():Destination[]{
   const defaults:Destination[]=mainEntries.filter(x=>x.id!=="goals").map(item=>item.id);
   try{
     const links=localStorage.getItem(pinKey);
@@ -55,8 +55,31 @@ export function savedPins():Destination[]{
     if(localStorage.getItem(pinVersionKey)!==pinVersion&&!result.includes("business")){
       const anchor=result.includes("knowledge")?result.indexOf("knowledge")+1:result.indexOf("schedule");
       result.splice(anchor>=0?anchor:result.length,0,"business");
-      localStorage.setItem(pinVersionKey,pinVersion);
     }
     return result;
   }catch{return defaults}
+}
+
+// Read both old layouts once, preserving the active order and any extra pins.
+export function mergePins<T extends string>(quiet:T[],pro:T[]):T[]{
+  return [...new Set(localStorage.getItem("yoai-display-mode")==="pro"?[...pro,...quiet]:[...quiet,...pro])];
+}
+const unifiedKey="yoai.sidebar.unified";
+export function savedPins():Destination[]{
+  try{
+    const migrated=localStorage.getItem(unifiedKey)==="1";
+    const links=localStorage.getItem(pinKey);
+    if(migrated&&links!==null)return legacyLinks();
+    const hasLinks=links!==null||localStorage.getItem("yoai-sidebar-pins")!==null||localStorage.getItem("yoai-display-mode")==="pro";
+    let quiet:unknown=[];
+    try{quiet=JSON.parse(localStorage.getItem("yoai-calm-pins")??"[]")}catch{/* ignore malformed pins */}
+    return mergePins(Array.isArray(quiet)?quiet.filter((id):id is Destination=>destinations.some(d=>d.id===id)):[],hasLinks?legacyLinks():[]);
+  }catch{return []}
+}
+export function persistPins(pins:Destination[]){
+  try{
+    localStorage.setItem(pinKey,JSON.stringify(pins));
+    localStorage.setItem(pinVersionKey,pinVersion);
+    localStorage.setItem(unifiedKey,"1");
+  }catch{/* Session-only preferences */}
 }

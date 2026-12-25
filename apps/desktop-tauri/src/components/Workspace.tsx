@@ -1,7 +1,8 @@
+import { mergePins } from "../lib/sidebar";
 import { captureStack, landPanels, lift, type Transfer } from "./panelTransfer";
 import { PanelDeck } from "./PanelDeck";
 import { ModalConfirm } from "./Dialog";
-import { Calm, DockActivity, EdgeTools } from "../app/DisplayMode";
+import { DockActivity, EdgeTools } from "../app/DisplayMode";
 import { DeskMark } from "./DeskMark";
 import type { DeliveryCommand } from "./FileChanges";
 import { createPortal } from "react-dom";
@@ -54,9 +55,9 @@ function layouts():Layout[]{
 }
 const directions = ["n","ne","e","se","s","sw","w","nw"];
 
-function load(cards: Card[]): Panel[] {
+function load(cards: Card[], storageKey:string): Panel[] {
   try {
-    const list: Panel[] = JSON.parse(localStorage.getItem(key) ?? "[]");
+    const list: Panel[] = JSON.parse(localStorage.getItem(storageKey) ?? "[]");
     return list.filter(p => !["reader","delivery"].includes(p.id) && cards.some(c => c.id === p.id) &&
       [p.left,p.top,p.width,p.height,p.split ?? 0,p.slot ?? 0,p.weight ?? 1].every(Number.isFinite));
   } catch { return []; }
@@ -75,7 +76,17 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const skipClick = useRef(false);
   const [size, setSize] = useState({ width: 1000, height: 640 });
-  const [panels, setPanels] = useState(() => load(cards));
+  const comms=cards[0]?.id==="comm-rooms";
+  const storageKey=comms?"yoai.workspace.comms.v1":key;
+  const [panels, setPanels] = useState<Panel[]>(() => {
+    if(comms){
+      try{
+        if(!localStorage.getItem(storageKey))
+          return [{id:"comm-rooms",left:0,top:0,width:306,height:480,split:.3}];
+      }catch{ return [] }
+    }
+    return load(cards,storageKey);
+  });
   const [hint,setHint] = useState<{ title:string; y:number }>();
   const [preview, setPreview] = useState("");
   const [hidden, setHidden] = useState(false);
@@ -84,8 +95,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
   const W = Math.max(1, size.width - 76), H = Math.max(1, size.height - 16);
   const canSplit = W >= 684;
   const detached = useDetached();
-  const [presets,store]=useState(layouts);
-  const calm=useContext(Calm);
+  const [presets,store]=useState(()=>comms?[]:layouts());
   const change=useContext(DockActivity).at(-1)?.fileChanges.at(-1)?.id;
   const previousChange=useRef(change);
   const [arrival,arrive]=useState("");
@@ -96,27 +106,31 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     const timer=window.setTimeout(()=>arrive(""),1200);
     return ()=>clearTimeout(timer);
   },[change]);
-  const [pins,setPins]=useState<Record<string,string[]>>(()=>{
+  const [shortcuts,setShortcuts]=useState<string[]>(()=>{
     try{
-      const stored=JSON.parse(localStorage.getItem("yoai.toolbox.pins")||"{}");
-      if(stored&&typeof stored==="object"&&["calm","pro"].every(k=>stored[k]===undefined||Array.isArray(stored[k])))return stored;
-    }catch{/* 使用默认工具 */}
-    return {};
+      const saved=JSON.parse(localStorage.getItem("yoai.toolbox.pins")??"{}");
+      const valid=(items:unknown):string[]=>Array.isArray(items)?items.filter(id=>typeof id==="string"):[];
+      if(Array.isArray(saved))return valid(saved);
+      return mergePins(valid(saved?.calm),valid(saved?.pro??["browser","terminal"]));
+    }catch{return ["browser","terminal"]}
   });
-  const mode=calm?"calm":"pro";
-  const shortcuts=pins[mode]??(calm?[]:["browser","terminal"]);
+  useEffect(()=>{
+    if(!comms)try{localStorage.setItem("yoai.toolbox.pins",JSON.stringify(shortcuts))}catch{/* 本次有效 */}
+  },[shortcuts,comms]);
   function toggleTool(id:string){
-    const next={...pins,[mode]:shortcuts.includes(id)?shortcuts.filter(item=>item!==id):[...shortcuts,id]};
-    setPins(next);
-    try{localStorage.setItem("yoai.toolbox.pins",JSON.stringify(next))}catch{/* 仅本次生效 */}
+    setShortcuts(old=>old.includes(id)?old.filter(item=>item!==id):[...old,id]);
   }
+  const [fixed,fix]=useState(()=>{
+    try{return localStorage.getItem("yoai.dock.fixed")==="1"}catch{return false}
+  });
+  const pinLabel=fixed?"取消固定工具栏":"固定工具栏";
   const [locked,lock]=useState(false);
   const [near,approach]=useState(false);
   const leaveTimer=useRef<number>();
   useEffect(()=>{
     lock(false);approach(false);
     return ()=>window.clearTimeout(leaveTimer.current);
-  },[calm]);
+  },[]);
   useEffect(()=>{
     if(!locked)return;
     const outside=(e:Event)=>{
@@ -213,7 +227,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
   useEffect(() => onFilesOpen?.(filesOpen), [filesOpen, onFilesOpen]);
   useEffect(() => {
     if (adjusting) return;
-    try { localStorage.setItem(key, JSON.stringify(panels)); } catch { /* 临时布局 */ }
+    try { localStorage.setItem(storageKey, JSON.stringify(panels)); } catch { /* 临时布局 */ }
   }, [panels,adjusting]);
   useLayoutEffect(() => {
     const el = root.current!;
@@ -225,7 +239,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     return () => observer.disconnect();
   }, []);
   useLayoutEffect(() => {
-    const layout = root.current?.closest<HTMLElement>(".chat-layout");
+    const layout = root.current?.closest<HTMLElement>(".chat-layout,.comm-stage");
     if (!layout) return;
     if (reserved) layout.style.setProperty("--split-space", reserved + 76 + "px");
     return () => { layout.style.removeProperty("--split-space"); };
@@ -284,6 +298,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     }
     for(const [id,rect] of dockOrigins){
       if(detached.includes(id))continue;
+      if(!cards.some(c=>c.id===id))continue;
       dockOrigins.delete(id);
       const card=cards.find(c=>c.id===id);
       if(!card||(id==="queue"&&!count))continue;
@@ -530,19 +545,19 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
       </div>
     </>;
   }
-  const dockVisible=!calm||!!arrival||locked||near||!!moving||!!preview||menu||adjusting;
+  const dockVisible=fixed||!!arrival||locked||near||!!moving||!!preview||menu||adjusting;
   return <>
-  <aside ref={root} className="workspace" aria-label="会话资料与工具"
+  <aside ref={root} className="workspace" aria-label={comms?"通讯工具":"会话资料与工具"}
     onPointerOver={e=>{
-      if(!calm||!(e.target instanceof Element)||!e.target.closest(".edge-grip,.ws-dock"))return;
+      if(!(e.target instanceof Element)||!e.target.closest(".edge-grip,.ws-dock"))return;
       window.clearTimeout(leaveTimer.current);approach(true);
     }}
     onPointerOut={e=>{
-      if(!calm||!(e.target instanceof Element)||!e.target.closest(".edge-grip,.ws-dock"))return;
+      if(!(e.target instanceof Element)||!e.target.closest(".edge-grip,.ws-dock"))return;
       window.clearTimeout(leaveTimer.current);
       leaveTimer.current=window.setTimeout(()=>approach(false),420);
     }}
-    onKeyDown={e=>{if(e.key==="Escape"&&calm){lock(false);approach(false);if((e.target as Element).closest(".ws-dock"))root.current?.querySelector<HTMLButtonElement>(".edge-grip")?.focus()}}}
+    onKeyDown={e=>{if(e.key==="Escape"){lock(false);approach(false);if((e.target as Element).closest(".ws-dock"))root.current?.querySelector<HTMLButtonElement>(".edge-grip")?.focus()}}}
     data-switching={switching} data-drag={!!moving || adjusting} onPointerMove={move} onPointerUp={e=>end(e)}
     onPointerCancel={e=>end(e,true)} onLostPointerCapture={e=>end(e,true)}
     onPointerDownCapture={()=>{skipClick.current=false;}}
@@ -551,10 +566,10 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
       !visible.some(p=>p.id==="queue") && createPortal(
         <QueueList grab={e=>start(e,initial(queueCard),"",true)}
           open={()=>openCard("queue")} pop={()=>detach(initial(queueCard))}/>,queue.slot)}
-    {calm&&<EdgeTools show={dockVisible} toggle={()=>{lock(!locked);approach(false)}} open={id=>{
+    <EdgeTools show={dockVisible} toggle={()=>{lock(!locked);approach(false)}} open={id=>{
       const c=cards.find(c=>c.id===id);
       if(c&&detached.includes(id))detach(initial(c));else openCard(id);
-    }}/>}
+    }}/>
     <div className="ws-dock" role="group" aria-label="窗口工具"
       onKeyDown={e=>{
         if(!["ArrowUp","ArrowDown","Home","End"].includes(e.key))return;
@@ -565,6 +580,10 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
         const index=e.key==="Home"?0:e.key==="End"?buttons.length-1:(i+(e.key==="ArrowUp"?-1:1)+buttons.length)%buttons.length;
         buttons[index]?.focus();
       }} data-visible={dockVisible} data-drop={target==="return"}>
+      <button className="dock-pin" title={pinLabel} aria-label={pinLabel} aria-pressed={fixed} onClick={()=>{
+        fix(!fixed);lock(false);setHint(undefined);
+        try{localStorage.setItem("yoai.dock.fixed",fixed?"0":"1")}catch{/* 本次有效 */}
+      }}><DeskMark compact id="pin"/></button>
       {cards.filter(c => c.toolHint?shortcuts.includes(c.id):!c.dockHidden).map(c => {
         const external = detached.includes(c.id);
         const active = visible.find(p=>p.id===c.id);
@@ -594,7 +613,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
           {!!c.count && <small>{c.count}</small>}
         </button>;
       })}
-      <button className="layout-toggle" aria-label="工作区布局" aria-expanded={menu} title="工作区布局" onClick={()=>{clear();setPreview("");setHint(undefined);showMenu(!menu)}}><DeskMark compact id="layout"/></button>
+      {!comms&&<button className="layout-toggle" aria-label="工作区布局" aria-expanded={menu} title="工作区布局" onClick={()=>{clear();setPreview("");setHint(undefined);showMenu(!menu)}}><DeskMark compact id="layout"/></button>}
       {(local.length>0||hidden)&&<button title="隐藏或恢复全部 · Ctrl+Shift+空格" aria-label={hidden?"恢复窗口":"隐藏窗口"} onClick={toggle} disabled={!local.length&&!hidden}><DeskMark compact id={hidden?"show":"hide"}/></button>}
 
     </div>

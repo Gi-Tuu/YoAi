@@ -110,7 +110,20 @@
 }
 @keyframes read-check { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
 
-[data-theme=dark] ::highlight(yoai-tip) {color:#fff8d0;text-shadow:0 0 2px #ffdc86,0 0 7px #ffa12d,0 0 14px #ef772499}
-[data-theme=dark] ::highlight(yoai-trace) {color:#ffd99f;text-shadow:0 0 6px #e9883677}
-[data-theme=light] ::highlight(yoai-tip) {color:#0e2925;text-shadow:0 0 1px #102f2b,0 0 3px #153d3677}
-[data-theme=light] ::highlight(yoai-trace) {color:#1f3831;text-shadow:0 0 1.4px #264c4255}
+[data-theme=dark] ::highlight(yoai-tip), [data-theme=dark] ::highlight(yoai-spark) {color:#fff8d0;text-shadow:0 0 2px #ffdc86,0 0 7px #ffa12d,0 0 14px #ef772499}
+[data-theme=dark] ::highlight(yoai-trace), [data-theme=dark] ::highlight(yoai-ember) {color:#ffd99f;text-shadow:0 0 6px #e9883677}
+[data-theme=light] ::highlight(yoai-tip), [data-theme=light] ::highlight(yoai-spark) {color:#0e2925;text-shadow:0 0 1px #102f2b,0 0 3px #153d3677}
+[data-theme=light] ::highlight(yoai-trace), [data-theme=light] ::highlight(yoai-ember) {color:#1f3831;text-shadow:0 0 1.4px #264c4255}
+
+::highlight(yoai-pending) {color:transparent;text-shadow:none}
+
+@media (prefers-reduced-motion:no-preference) {
+  [data-inscribe=true]>.run-head .who::before {animation:yoai-kindle .48s ease-out backwards}
+  [data-inscribe=true]>.message-actions {animation:yoai-tools-in .38s ease-out backwards}
+}
+@keyframes yoai-kindle {
+  from {transform:scale(.18);opacity:0}
+  46% {transform:scale(1.24);box-shadow:0 0 10px 3px var(--accent-soft)}
+  to {transform:scale(1)}
+}
+@keyframes yoai-tools-in {from {opacity:0;translate:0 3px}}

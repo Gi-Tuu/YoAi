@@ -1,3 +1,4 @@
+import {useGlyphFlow} from "../components/glyphFlow";
 import { useState } from "react";
 import { Approval } from "../components/Approval";
 import { FileGroup } from "../components/FileChanges";
@@ -114,6 +115,8 @@ export function ChatRun({ assistantIndex, run, motion, revealing, finish, follow
   onRegenerate: (index: number, text: string) => void;
   onFeedback: (kind: string, text: string) => void;
 }) {
+  const [arriving]=useState(()=>run.endedAt==null || revealing);
+  const ink=useGlyphFlow(motion!==false&&arriving);
   // 静默失败修复（对齐旧端 _task_had_error）：报错后的"完成"必须标出来
   const hadError = run.events.some((e) =>
     e.name === "error" || e.name === "permission_denied" || e.name === "budget_exceeded");
@@ -121,11 +124,11 @@ export function ChatRun({ assistantIndex, run, motion, revealing, finish, follow
     : ({ queued: "排队中", running: "处理中", failed: "失败", cancelled: "已取消" } as Record<string, string>)[run.state] ?? run.state;
 
   return (
-    <article data-latest={!!canRegenerate} data-memory-run={run.runId} className="chat-run" data-history={run.historyIndex == null ? undefined : assistantIndex}>
+    <article ref={ink} data-inscribe={motion!==false&&arriving} data-latest={!!canRegenerate} data-memory-run={run.runId} className="chat-run" data-history={run.historyIndex == null ? undefined : assistantIndex}>
       <header className="run-head">
         <span className="who">YoAi</span>
         <MessageTime at={run.endedAt ?? run.startedAt} />
-        {(run.state !== "running" && (run.state !== "done" || hadError)) && <span className="state" data-state={hadError && run.state === "done" ? "failed" : run.state}>
+        {(run.state !== "running" && (run.state !== "done" || hadError)) && <span key={stateText} className="state" data-state={hadError && run.state === "done" ? "failed" : run.state}>
           {stateText}
         </span>}
         {run.evidenceRecorded && (
@@ -140,7 +143,7 @@ export function ChatRun({ assistantIndex, run, motion, revealing, finish, follow
                         elapsed={run.endedAt == null ? undefined : run.endedAt - run.startedAt} />}
 
       {/* 产物（新建文件）与文件改动（+X/-Y，可开展行级 diff）*/}
-      <FileGroup records={run.fileChanges} />
+      <FileGroup key={"changes-"+run.runId} records={run.fileChanges} inline live={run.state==="running"&&!run.finalText} motion={motion}/>
 
       {/* 错误必须进正文（旧端静默失败修复语义） */}
       {run.events.filter((e) => e.name === "error" || e.name === "permission_denied" || e.name === "budget_exceeded")

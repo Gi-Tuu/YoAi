@@ -37,6 +37,13 @@ describe("通讯页", () => {
         ],
       });
     });
+    expect(screen.getByRole("searchbox",{name:"搜索会话"})).toBeTruthy();
+    fireEvent.click(screen.getByRole("button",{name:"智能体"}));
+    expect(screen.getAllByRole("searchbox")).toHaveLength(2);
+    fireEvent.change(screen.getByLabelText("搜索会话"),{target:{value:"另一个会话"}});
+    expect(screen.getByLabelText("搜索智能体").getAttribute("value")).toBe("");
+    expect(document.querySelector('[data-window-id="comm-rooms"]')?.getAttribute("data-split")).toBe("true");
+    expect(document.querySelector('[data-window-id="comm-agents"]')?.getAttribute("data-split")).toBe("false");
     await waitFor(() => expect(screen.getByText(/回声助手/)).toBeTruthy());
 
     fireEvent.click(screen.getByTitle(/回声助手 · L2/));
@@ -164,6 +171,7 @@ describe("通讯页", () => {
         ],
       });
     });
+    fireEvent.click(screen.getByRole("button",{name:"智能体"}));
     await waitFor(() => expect(screen.getByText(/Trae 信箱/)).toBeTruthy());
 
     // 编辑已有信箱桥：显示 MCP 配置

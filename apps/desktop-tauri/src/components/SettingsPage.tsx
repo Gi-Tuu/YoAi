@@ -1,6 +1,5 @@
 import {useNotesEnabled,setNotesEnabled} from "../lib/notesExtension";
-import { useContext, useLayoutEffect, type MutableRefObject } from "react";
-import { Calm } from "../app/DisplayMode";
+import { useLayoutEffect, type MutableRefObject } from "react";
 import { GuardSettings, sections, parent, matchesSetting } from "../lib/settingsIndex";
 import { Notice } from "./Notice";
 import { AboutMark } from "./AboutMark";
@@ -222,7 +221,6 @@ export function SettingsPage({ guardRef, onLocate, sharedDock, initialTarget="ge
   permissionLevel, permissionDesc, permissionDefault, onPermissionChange, onPermissionDefaultChange,
   updateState = { phase: "idle" }, onCheckUpdate = () => {}, onInstallUpdate = () => {},
   autoCheckUpdate = true, onToggleAutoCheckUpdate = () => {} }: SettingsPageProps) {
-  const calm=useContext(Calm);
   const [focusRow,locate]=useState("");
   const [leave,setLeave]=useState<null|{run:()=>void}>(null);
   function protect(run:()=>void){
@@ -445,7 +443,7 @@ export function SettingsPage({ guardRef, onLocate, sharedDock, initialTarget="ge
         },
         {
           title: "侧边栏固定入口",
-          desc: "仅影响当前模式。拖动排序，或按 Alt + ↑ / ↓ 调整顺序。",
+          desc: "拖动排序，或按 Alt + ↑ / ↓ 调整顺序。",
           keywords: "侧栏 导航 快捷方式 固定 取消 模型 用量 MCP 技能 元策略 边界",
           control: <PinManager pins={pins} toggle={onTogglePin} reorder={onReorderPins}/>,
         },
@@ -800,7 +798,7 @@ export function SettingsPage({ guardRef, onLocate, sharedDock, initialTarget="ge
   const showing: SettingCategory[] = q ? groups : [activeCategory];
 
   return (
-    <div className="settings-page" data-quiet={calm} data-motion={motion} role="dialog" aria-modal="true" aria-owns={sharedDock?"rail-dock":undefined} aria-label="设置">
+    <div className="settings-page" data-motion={motion} role="dialog" aria-modal="true" aria-owns={sharedDock?"rail-dock":undefined} aria-label="设置">
       <div className="window-drag-strip" data-tauri-drag-region aria-hidden="true" />
       <aside className="settings-nav">
         <div className="rail-scroll">
