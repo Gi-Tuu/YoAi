@@ -56,10 +56,28 @@ def test_file_write_read_and_gate(tmp_path):
         assert ok, out
         _, ok, out = await ex.execute("file_read", {"path": "notes/hello.txt"})
         assert ok and "你好 YoAi" in out, out
-        # 越界写必须被 gate 拒绝
+        # 根目录文件与新建子目录现在都可写（不再卡死旧的已存在子目录白名单）
         _, ok, out = await ex.execute("file_create", {
-            "path": "outside.txt", "content": "不该成功"})
-        assert not ok and "不在允许的写作用域" in out, out
+            "path": "root_draw.svg", "content": "<svg/>"})
+        assert ok, out
+        _, ok, out = await ex.execute("file_create", {
+            "path": "output/sub/report.json", "content": "{}"})
+        assert ok, out
+        # 工作区内绝对路径自动转相对路径（含盘符冒号也能写）
+        abs_in = (tmp_path / "ws" / "output" / "abs_ok.txt").resolve()
+        _, ok, out = await ex.execute("file_create", {
+            "path": str(abs_in), "content": "abs ok"})
+        assert ok and abs_in.read_text(encoding="utf-8") == "abs ok", out
+        _, ok, out = await ex.execute("file_read", {"path": str(abs_in)})
+        assert ok and "abs ok" in out, out
+        # 越界写（.. 逃逸、工作区外绝对路径）必须被严格拒绝
+        _, ok, out = await ex.execute("file_create", {
+            "path": "../escape.txt", "content": "不该成功"})
+        assert not ok, out
+        abs_out = (tmp_path / "outside_abs.txt").resolve()
+        _, ok, out = await ex.execute("file_create", {
+            "path": str(abs_out), "content": "不该成功"})
+        assert not ok and not abs_out.exists(), out
     asyncio.run(run())
     agent.core.shutdown() if hasattr(agent.core, "shutdown") else None
 

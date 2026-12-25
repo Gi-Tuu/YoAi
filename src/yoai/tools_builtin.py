@@ -12,19 +12,81 @@
 """
 from __future__ import annotations
 
+import functools
 import json
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from yai_core import build_spec
-from yai_core.batteries.filesystem import filesystem_capabilities, filesystem_gate
-from yai_core.governance import ToolGovernance
+from yai_core.batteries.filesystem import filesystem_capabilities
+from yai_core.governance import GateDecision, ToolGovernance
+from yai_core.spi.resources import ResourceError, normalize_relative
 
 DEFAULT_WORKSPACE = Path(__file__).resolve().parents[1] / "workspace"
 
-# 写工具的作用域：相对根目录的前缀。空串=整个根目录，这里明确限定子目录。
+# 兼容保留：非空时仍可按指定子目录前缀限制写作用域；默认空元组 = 整个工作区根目录可写
 WRITE_PREFIXES: tuple[str, ...] = ()
+
+
+def _coerce_rel_to_root(raw: Any, root: Path) -> str:
+    """把工作区内绝对路径（含 Windows 盘符）或相对路径统一转为 root 内的相对路径。
+
+    越界绝对路径（不在 root 下）原样保留给 normalize_relative 拒绝。
+    """
+    if isinstance(raw, str) and raw.strip():
+        s = raw.strip()
+        is_win_abs = len(s) >= 3 and s[1] == ":" and s[2] in ("/", "\\")
+        if is_win_abs or s.startswith("/") or s.startswith("\\\\"):
+            p = Path(s).resolve()
+            r = root.resolve()
+            try:
+                rel = p.relative_to(r)
+                return rel.as_posix()
+            except ValueError:
+                return s
+    return raw
+
+
+def _workspace_write_gate(root: Path, prefixes: tuple[str, ...] = ()):
+    """写作用域闸：默认放开整个 workspace 沙盒根目录（含新建子目录），沙盒外严格拒绝。
+
+    安全边界由 Core 的 normalize_relative + FileSystemResources（root 解析、防 .. 逃逸、
+    逐段符号链接拦截）共同兜底；gate 负责把越界路径与非法字符挡在 handler 之前并给出清晰原因。
+    """
+    def gate(arguments: dict[str, Any], subject: Any = None) -> GateDecision:
+        raw = (arguments or {}).get("path", "")
+        if not isinstance(raw, str) or not raw.strip():
+            return GateDecision(reject=f"写操作必须给出非空的 path，得到 {raw!r}", risk="high", scope="workspace/*")
+        try:
+            rel = normalize_relative(_coerce_rel_to_root(raw, root))
+        except ResourceError as exc:
+            return GateDecision(
+                reject=(f"路径越界或非法，已拒绝：{exc}。file_* 工具只允许写入当前工作目录 {root} 内，"
+                        "请使用相对路径（例如 output/result.txt）。"),
+                risk="high", scope="workspace/*",
+            )
+        if prefixes:
+            norm_prefixes = [p if p.endswith("/") else p + "/" for p in prefixes]
+            if not any(rel.startswith(p) for p in norm_prefixes):
+                return GateDecision(
+                    reject=f"{rel!r} 不在允许的写作用域 {sorted(norm_prefixes)} 内，已拒绝",
+                    risk="high", scope="workspace/*",
+                )
+        return GateDecision(target=rel, risk="high", scope="workspace/*")
+    return gate
+
+
+def _wrap_with_root_path(fn, root: Path):
+    """包装文件工具闭包：入参 path 若为工作区内绝对路径，先转相对路径再交给 Core。"""
+    @functools.wraps(fn)
+    async def wrapped(*args: Any, **kwargs: Any):
+        if args:
+            args = (_coerce_rel_to_root(args[0], root), *args[1:])
+        elif "path" in kwargs:
+            kwargs["path"] = _coerce_rel_to_root(kwargs["path"], root)
+        return await fn(*args, **kwargs)
+    return wrapped
 
 
 def web_search(q: str, size: int = 5) -> str:
@@ -82,25 +144,14 @@ def builtin_tool_specs(root: str | Path | None = None,
 
     specs: list[Any] = []
 
-    # 文件工具：Core 电池 + 写作用域闸。
-    # 用户选择"读全根目录、写限白名单子目录"——白名单子目录即根目录下各一级子目录，
-    # 用 filesystem_gate 的前缀机制表达：写前缀取根目录下已存在/允许的子目录名。
-    # 默认给 "workspace/" 这一层（与根同名是为了兼容把 root 设成项目根的用法）。
-    write_prefixes = WRITE_PREFIXES or tuple(
-        p.name + "/" for p in root.iterdir() if p.is_dir()
-    )
-    # 若根目录还没有子目录，给一个明确的默认写区，避免"白名单为空=拒绝一切写"。
-    if not write_prefixes:
-        (root / "notes").mkdir(exist_ok=True)
-        write_prefixes = ("notes/",)
-
-    # 读操作不挂 gate：file_read/list 受 filesystem 自身的 root + 符号链接防护约束，
-    # Core 的 filesystem_gate 禁止空串前缀（会把"整个根目录"变成歧义），
-    # 用户选的是"读全根目录"，所以读工具零额外 gate。
-    write_gate = filesystem_gate(prefixes=write_prefixes, write=True)
+    # 文件工具：Core 电池（自带 root 沙盒、防 .. 逃逸与符号链接拦截）+ 整个工作区写作用域闸。
+    # 默认允许写工作区根目录及任意子目录（含新建目录），不再按已存在子目录名卡白名单；
+    # 若显式配置 WRITE_PREFIXES 则仍可按指定子目录前缀限制。工作区内绝对路径自动转相对路径。
+    write_gate = _workspace_write_gate(root, WRITE_PREFIXES)
 
     for fn in filesystem_capabilities(root):
-        spec = build_spec(fn)
+        wrapped_fn = _wrap_with_root_path(fn, root)
+        spec = build_spec(wrapped_fn)
         if fn.__name__ in ("file_create", "file_patch"):
             spec = replace(spec, governance=ToolGovernance(gate=write_gate))
         if fn.__name__ == "file_patch":
