@@ -30,7 +30,13 @@ from yoai.models.call_ledger import (
     resolve_ledger_file,
     resolve_purpose,
 )
-from yoai.models.stall import STALL_NUDGE, is_stall_text
+from yoai.models.stall import (
+    SEARCH_HESITATION_NUDGE,
+    STALL_NUDGE,
+    is_overcautious_clarification,
+    is_stall_text,
+    last_user_text,
+)
 
 
 def clean_outbound_tools(tools: Any) -> Any:
@@ -352,16 +358,23 @@ class GatewayModelProvider:
 
         # 纯文本 + 有工具 + 是"我去查一下"这类过渡语 → Core 会当最终答案结束，
         # 任务还没执行。追加一次明确指令重试（最多一次，防循环）。
-        if not is_stall_text(response.content or ""):
+        # 另覆盖「低门槛搜索工具可直调，模型却只反问索要信息」的过度谨慎场景。
+        content = response.content or ""
+        stall_hit = is_stall_text(content)
+        overcautious_hit = (not stall_hit) and is_overcautious_clarification(
+            content, tools, last_user_text(messages))
+        if not stall_hit and not overcautious_hit:
             return response
+        nudge_text = STALL_NUDGE if stall_hit else SEARCH_HESITATION_NUDGE
         nudge_messages = list(messages) + [
             {"role": "assistant", "content": response.content},
-            {"role": "user", "content": STALL_NUDGE},
+            {"role": "user", "content": nudge_text},
         ]
         retried, failed2 = await self._ask_once(nudge_messages, tools)
-        # 重试仍失败/仍是过渡语 → 返回原响应，不无限纠缠
+        # 重试仍失败/仍无行动（过渡语或继续过度反问）→ 返回原响应，不无限纠缠
         if failed2 or (not retried.tool_calls
-                       and is_stall_text(retried.content or "")):
+                       and (is_stall_text(retried.content or "")
+                            or is_overcautious_clarification(retried.content or "", tools, last_user_text(messages)))):
             return response
         return retried
 

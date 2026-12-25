@@ -32,7 +32,13 @@ from typing import Any
 
 from yai_core.types import ModelResponse, TokenUsage
 
-from yoai.models.stall import STALL_NUDGE, is_stall_text
+from yoai.models.stall import (
+    SEARCH_HESITATION_NUDGE,
+    STALL_NUDGE,
+    is_overcautious_clarification,
+    is_stall_text,
+    last_user_text,
+)
 
 
 def _block_dict(block: Any) -> dict[str, Any]:
@@ -228,14 +234,20 @@ class CoreAnthropicModelProvider:
         self.accumulate_usage(response.usage)
         self._capture_thinking(response)
 
-        if response.tool_calls or not tools or not is_stall_text(response.content or ""):
+        if response.tool_calls or not tools:
+            return response
+        content = response.content or ""
+        stall_hit = is_stall_text(content)
+        overcautious_hit = (not stall_hit) and is_overcautious_clarification(
+            content, tools, last_user_text(messages))
+        if not stall_hit and not overcautious_hit:
             return response
 
-        # 有工具可用但只回了"我去查一下"这类过渡语 → Core 会当最终答案结束，
-        # 任务还没执行。追加一次明确指令重试（最多一次，防循环）。
+        # 有工具可用但只回了"我去查一下"这类过渡语（或低门槛搜索可直调却只反问）→
+        # 追加一次明确指令重试（最多一次，防循环）。
         nudge_messages = list(messages) + [
             {"role": "assistant", "content": response.content},
-            {"role": "user", "content": STALL_NUDGE},
+            {"role": "user", "content": STALL_NUDGE if stall_hit else SEARCH_HESITATION_NUDGE},
         ]
         self.calls += 1
         try:
@@ -248,7 +260,10 @@ class CoreAnthropicModelProvider:
             return response
         self.accumulate_usage(retried.usage)
         self._capture_thinking(retried)
-        if not retried.tool_calls and is_stall_text(retried.content or ""):
+        if not retried.tool_calls and (
+            is_stall_text(retried.content or "")
+            or is_overcautious_clarification(retried.content or "", tools, last_user_text(messages))
+        ):
             return response
         return retried
 

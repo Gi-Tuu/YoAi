@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 # 保留原有整段短过渡语正则（公开导出，兼容既有调用与测试）。
 STALL_RE = re.compile(
@@ -128,3 +129,120 @@ def honest_stall_text(text: str) -> str:
     if value:
         return value + "\n\n" + note
     return "这一轮我只给出了重试说明，但没有实际发起工具调用，因此操作尚未执行。你可以说明要重试的具体项目或回复“继续”。"
+
+
+# ---- 低门槛检索场景的「能搜不搜」过度谨慎检测 ------------------------------
+# 严格边界：只对「存在只需自由检索词（query 类）或无必填参数的只读搜索工具」
+# 的检索场景生效。像火车票缺出发地/目的地/日期（_from/to/date_of_journey 为必填）
+# 这类真正缺关键参数的反问一律不触发，避免逼模型编造参数。
+
+SEARCH_HESITATION_NUDGE = (
+    "当前有可直接使用的搜索/查询工具，且必填参数仅为搜索关键词（或无必填参数）。"
+    "不要只反问用户而不查：请根据用户问题和已有上下文构造合适的检索词，立即调用搜索工具先获取真实结果，"
+    "再结合工具返回回答（若结果仍缺关键细节，可在回答末尾顺带简短追问）。"
+    "确实完全无法检索时，再用一句话说明原因。"
+)
+
+_EN_HESITATION_RE = re.compile(
+    r"(?:\bi (?:just )?need (?:a bit more|more|some|a few|one|to know)\b"
+    r"|\bbefore i can (?:search|look|find|get|give|provide|check)\b"
+    r"|\b(?:could|can|would) you (?:please )?(?:tell me|provide|let me know|share|specify)\b"
+    r"|\bplease (?:provide|specify|let me know)\b"
+    r"|\bwhat(?:'s| is) your (?:location|city|area)\b"
+    r"|\bneed (?:a few|more) (?:details|information|info)\b"
+    r"|\bhappy to help\b[^.?!]{0,20}\bbut\b)",
+    re.IGNORECASE,
+)
+_ZH_HESITATION_RE = re.compile(
+    r"(?:请(?:告诉|提供)我|请问你|请提供|需要你提供|还需要.{0,8}(?:信息|细节|参数)"
+    r"|缺少.{0,10}(?:信息|参数)|才能帮你(?:查|搜|找))"
+)
+_ALREADY_ANSWERED_RE = re.compile(r"(?:根据搜索结果|检索结果显示|查到结果|Search results|Found \d+ results)", re.I)
+_NO_SEARCH_INTENT_RE = re.compile(
+    r"(?:先别搜|别查了|不要搜|先问我|先确认再|don't search|do not search|ask me first)", re.I
+)
+_READ_ONLY_BLOCK_WORDS = re.compile(
+    r"(?:buy|book|reserve|order|pay|purchase|delete|remove|create|update|send|publish|write|edit|install|exec|shell)",
+    re.I,
+)
+_SEARCH_NAME_RE = re.compile(r"(?:search|query|lookup|retrieve|检索|搜索)", re.I)
+_FREE_QUERY_NAMES = {
+    "query", "q", "search_query", "search_term", "search_terms",
+    "keyword", "keywords", "search_keyword", "search_keywords",
+    "prompt", "question",
+}
+
+
+def last_user_text(messages: list[dict[str, Any]] | None) -> str:
+    """取最近一条真实用户消息文本（兼容 string 与 list content blocks）。"""
+    for msg in reversed(messages or []):
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            return content.strip()
+        if isinstance(content, list):
+            parts = [str(b.get("text") or "") for b in content
+                     if isinstance(b, dict) and b.get("type") in (None, "text")]
+            return " ".join(p for p in parts if p).strip()
+    return ""
+
+
+def _fn_spec(tool: Any) -> dict[str, Any]:
+    if not isinstance(tool, dict):
+        return {}
+    inner = tool.get("function")
+    return inner if isinstance(inner, dict) else tool
+
+
+def _is_free_query_param(name: str, prop: Any) -> bool:
+    if isinstance(prop, dict) and prop.get("enum"):
+        return False
+    low = str(name or "").strip().lower()
+    if low in _FREE_QUERY_NAMES:
+        return True
+    desc = str(prop.get("description") or "").lower() if isinstance(prop, dict) else ""
+    return any(h in desc for h in ("search query", "search term", "搜索词", "检索词", "检索关键词"))
+
+
+def has_low_barrier_search_tool(tools: list[dict[str, Any]] | None) -> bool:
+    """是否存在「只读搜索 + 必填参数全是自由检索词（或无需必填参数）」的工具。"""
+    for tool in tools or []:
+        spec = _fn_spec(tool)
+        name = str(spec.get("name") or "")
+        if not name or _READ_ONLY_BLOCK_WORDS.search(name):
+            continue
+        desc = str(spec.get("description") or "")
+        if not _SEARCH_NAME_RE.search(name) and not _SEARCH_NAME_RE.search(desc):
+            continue
+        params = spec.get("parameters")
+        if not isinstance(params, dict):
+            return True
+        required = params.get("required") or []
+        if not isinstance(required, list):
+            continue
+        props = params.get("properties") if isinstance(params.get("properties"), dict) else {}
+        if all(_is_free_query_param(str(r), props.get(r)) for r in required):
+            return True
+    return False
+
+
+def is_overcautious_clarification(
+    text: str,
+    tools: list[dict[str, Any]] | None,
+    user_text: str = "",
+) -> bool:
+    """识别「低门槛搜索工具明明可直接调，模型却只索要信息不检索」的过度谨慎。
+
+    不改 is_stall_text 语义；仅由 provider 层在工具决策阶段额外判定并温和追问。
+    """
+    value = str(text or "").strip()
+    if len(value) < 25 or len(value) > 3000:
+        return False
+    if _ALREADY_ANSWERED_RE.search(value):
+        return False
+    if user_text and (_NO_SEARCH_INTENT_RE.search(user_text) or is_creative_user_request(user_text)):
+        return False
+    if not has_low_barrier_search_tool(tools):
+        return False
+    return bool(_EN_HESITATION_RE.search(value) or _ZH_HESITATION_RE.search(value))
