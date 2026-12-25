@@ -191,9 +191,33 @@ def agent_kwargs(data_dir=None, *, channel=None, auto_approve: bool = False) -> 
     return kwargs
 
 
-def available_main_models() -> dict[str, str]:
+def _model_config_dir(data_dir=None):
+    from pathlib import Path
+    if data_dir is not None:
+        return Path(data_dir)
+    env_dir = os.environ.get("YOAI_DATA_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    from yoai.agent import _default_data_dir
+    return _default_data_dir()
+
+
+def _find_saved_provider(data_dir, provider_id: str) -> dict | None:
+    from yoai.model_config import ModelConfig
+    try:
+        raw = ModelConfig(_model_config_dir(data_dir)).load()
+    except Exception:  # noqa: BLE001 - 配置文件异常不阻断模型列表
+        return None
+    for p in raw.get("providers") or []:
+        if isinstance(p, dict) and str(p.get("id", "")) == provider_id:
+            return p
+    return None
+
+
+def available_main_models(data_dir=None) -> dict[str, str]:
     from yoai.models import OpenAICompatAdapter, ResponsesAdapter
     from yoai.models.core_anthropic_provider import core_anthropic_available
+    from yoai.model_config import ModelConfig
 
     choices = {}
     responses = ResponsesAdapter()
@@ -204,6 +228,29 @@ def available_main_models() -> dict[str, str]:
         choices["openai"] = resolve_model_name(adapter)
     if core_anthropic_available():
         choices["anthropic"] = os.environ["ANTHROPIC_MODEL"].strip()
+
+    # 把已保存但未在当前 openai 槽位展示的供应商档案也加进下拉列表，
+    # 避免切换激活供应商后旧模型从快速选择列表里“消失”。
+    try:
+        cfg_dir = _model_config_dir(data_dir)
+        raw = ModelConfig(cfg_dir).load()
+        active_pid = str(raw.get("active_id", "") or "")
+        seen_labels = set(choices.values())
+        for p in raw.get("providers") or []:
+            if not isinstance(p, dict):
+                continue
+            pid = str(p.get("id", "") or "").strip()
+            model_name = str(p.get("model", "") or "").strip()
+            if not pid or not model_name or not str(p.get("base_url", "") or "").strip():
+                continue
+            if pid == active_pid or model_name in seen_labels:
+                continue
+            key = f"provider:{pid}"
+            choices[key] = model_name
+            seen_labels.add(model_name)
+    except Exception:  # noqa: BLE001 - 读取已存档案失败不影响原有槽位
+        pass
+
     choices["demo"] = "离线 Demo"
     return choices
 
@@ -223,12 +270,30 @@ def build_main_model(data_dir=None, *, model_id: str = ""):
     from yoai.evolution import EvolutionArchive, ExpertRouter, ExpertSpec
 
     base = None
+    if model_id.startswith("provider:"):
+        pid = model_id.split(":", 1)[1].strip()
+        p = _find_saved_provider(data_dir, pid) or {}
+        if str(p.get("base_url", "") or "").strip() and str(p.get("model", "") or "").strip():
+            try:
+                from yoai.models import OpenAICompatAdapter
+                adapter = OpenAICompatAdapter(
+                    name=str(p.get("name") or pid or "OpenAI 兼容网关"),
+                    provider_config=p,
+                )
+                if adapter.available():
+                    gateway = GatewayModelProvider(adapter)
+                    gateway.provider_id = pid
+                    gateway.provider_label = str(p.get("name") or pid)
+                    gateway.model_name_hint = str(p.get("model") or "")
+                    base = gateway
+            except Exception:  # noqa: BLE001 - 指定档案不可用则回落默认构建
+                base = None
     # R6 后新增：responses wire API（如 openminds.one 一类只支持 Codex/Claude/Gemini
     # CLI 协议的服务）。默认仍走 .env 里的 OpenAI 兼容网关；显式 YOAI_MODEL_BACKEND=responses 或
     # model_id="responses" 才启用，随时可回退。
     backend = os.environ.get("YOAI_MODEL_BACKEND", "").strip().lower()
     responses = ResponsesAdapter()
-    if (backend == "responses" or model_id == "responses") and responses.available():
+    if base is None and (backend == "responses" or model_id == "responses") and responses.available():
         base = GatewayModelProvider(responses)
     if base is None and model_id == "anthropic" and core_anthropic_available():
         # Anthropic 兼容网关（DeepSeek）：走 Core 官方 AnthropicProvider。
