@@ -33,6 +33,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 from yoai.model_config import mask_key
+from yoai.search_filter import (
+    filter_fetch_content,
+    filter_provider_results,
+    normalize_blocked_domains,
+)
 from yoai.security import wrap_untrusted
 
 _log = logging.getLogger(__name__)
@@ -59,6 +64,8 @@ _DEFAULTS: dict[str, Any] = {
     "jina_mode": "off",          # off | fallback | always
     "jina_api_key": "",
     "language": "auto",          # auto | zh-CN | en
+    "safety_filter_enabled": True,
+    "blocked_domains": [],
 }
 
 _KEY_FIELDS = ("tavily_api_key", "serper_api_key", "brave_api_key",
@@ -315,6 +322,8 @@ class SearchConfig:
             raw.get("custom_providers"), strict=False, existing=cfg.get("custom_providers"))
         cfg["mcp_search_sources"] = _normalize_mcp_search_sources(
             raw.get("mcp_search_sources"), strict=False, existing=cfg.get("mcp_search_sources"))
+        cfg["safety_filter_enabled"] = bool(raw.get("safety_filter_enabled", True))
+        cfg["blocked_domains"] = normalize_blocked_domains(raw.get("blocked_domains"))
         return cfg
 
     def load(self) -> dict[str, Any]:
@@ -354,6 +363,10 @@ class SearchConfig:
             current["mcp_search_sources"] = _normalize_mcp_search_sources(
                 raw_patch.get("mcp_search_sources"), strict=True,
                 existing=current.get("mcp_search_sources"))
+        if "safety_filter_enabled" in raw_patch:
+            current["safety_filter_enabled"] = bool(raw_patch.get("safety_filter_enabled"))
+        if "blocked_domains" in raw_patch:
+            current["blocked_domains"] = normalize_blocked_domains(raw_patch.get("blocked_domains"))
         return self._normalized(current)
 
     def save(self, patch: dict[str, Any]) -> dict[str, Any]:
@@ -1173,8 +1186,11 @@ def _merge_results(provider_results: list[tuple[str, list[dict[str, Any]]]],
                     "providers": [],
                     "rrf": 0.0,
                     "_best_rank": rank,
+                    "_trust_penalty": "",
                 }
                 merged[norm] = rec
+            if item.get("_trust_penalty") and not rec.get("_trust_penalty"):
+                rec["_trust_penalty"] = str(item.get("_trust_penalty"))
             if provider not in rec["providers"]:
                 rec["providers"].append(provider)
             rec["rrf"] += 1.0 / (60.0 + rank + 1)
@@ -1191,7 +1207,11 @@ def _merge_results(provider_results: list[tuple[str, list[dict[str, Any]]]],
     for rec in merged.values():
         rel = _relevance(query, rec)
         rec["relevance"] = round(rel, 3)
-        rec["score"] = round(float(rec["rrf"]) + 0.008 * rel, 5)
+        base_score = float(rec["rrf"]) + 0.008 * rel
+        if rec.get("_trust_penalty"):
+            # 营销/SEO 话术较重的结果降权不删（挤到优质结果后面）
+            base_score *= 0.65
+        rec["score"] = round(base_score, 5)
         ranked.append(rec)
     ranked.sort(key=lambda r: (r["score"], -r["_best_rank"], len(r["providers"])), reverse=True)
 
@@ -1206,6 +1226,8 @@ def _merge_results(provider_results: list[tuple[str, list[dict[str, Any]]]],
         item = {k: v for k, v in rec.items() if not k.startswith("_")}
         item["rrf_score"] = round(float(rec["rrf"]), 5)
         item.pop("score", None)
+        if rec.get("_trust_penalty"):
+            item["trust_warning"] = "营销/SEO 话术较多，注意甄别"
         out.append(item)
         if len(out) >= size:
             break
@@ -1394,6 +1416,10 @@ def run_search(query: str, size: int = 5, *, data_dir: Path | str | None = None,
     best_source_count = 0
     candidate_limit = max(size * 3, size)
     free_serp_cooling = "freeserp" in cooldown_skipped
+    safety_enabled = bool(cfg.get("safety_filter_enabled", True))
+    blocked_domains = normalize_blocked_domains(cfg.get("blocked_domains"))
+    safety_filtered_out = 0
+    safety_reasons: dict[str, int] = {}
 
     for qtext in variants:
         first = collect_round(qtext)
@@ -1407,6 +1433,14 @@ def run_search(query: str, size: int = 5, *, data_dir: Path | str | None = None,
                 first["succeeded"].append("freeserp")
             else:
                 first["failed"].append({"provider": "freeserp", "error": err[:200]})
+
+        if safety_enabled or blocked_domains:
+            clean_collected, n_blocked, reasons = filter_provider_results(
+                first["collected"], enabled=safety_enabled, blocked_domains=blocked_domains)
+            first["collected"] = clean_collected
+            safety_filtered_out += n_blocked
+            for rk, rv in reasons.items():
+                safety_reasons[rk] = safety_reasons.get(rk, 0) + rv
 
         queries_tried.append(qtext)
         for name in first["succeeded"]:
@@ -1445,6 +1479,7 @@ def run_search(query: str, size: int = 5, *, data_dir: Path | str | None = None,
         "relevance_threshold": threshold,
         "best_relevance": round(best_rel, 3),
         "filtered_out": filtered_out,
+        "safety_filtered_out": safety_filtered_out,
         "providers": {
             "succeeded": sorted(set(all_succeeded)),
             "failed": failed_clean,
@@ -1477,6 +1512,9 @@ def run_search(query: str, size: int = 5, *, data_dir: Path | str | None = None,
             out["notice"] = (f"交叉验证未成立：仅 {best_source_count} 个来源返回结果"
                              f"{'（' + '、'.join(sorted(set(all_succeeded))) + '）' if all_succeeded else ''}；"
                              f"{reason}。结论仅作单源参考，建议交叉核实关键事实。")
+    if safety_filtered_out:
+        note = f"安全过滤拦截 {safety_filtered_out} 条提示注入/诈骗垃圾结果。"
+        out["notice"] = (out.get("notice", "") + note) or note
     return out
 
 
@@ -1650,7 +1688,9 @@ def run_fetch(url: str, max_chars: int = 12000, *,
             err = f"本地抓取失败（{local_error}）；Jina 补抓失败（{jina_error}）"
         return {"ok": False, "url": url, "error": err}
 
-    content = str(result.get("content") or "").strip()
+    safety_enabled = bool(cfg.get("safety_filter_enabled", True))
+    content, injection_redactions = filter_fetch_content(
+        str(result.get("content") or "").strip(), enabled=safety_enabled)
     if not content:
         return {"ok": False, "url": url, "error": "页面正文为空（可能需要登录或由脚本渲染）",
                 "title": result.get("title", ""), "extractor": result.get("extractor", "local")}
@@ -1665,6 +1705,8 @@ def run_fetch(url: str, max_chars: int = 12000, *,
         "truncated": truncated,
         "content": content[:max_chars],
     }
+    if injection_redactions:
+        out["injection_redactions"] = injection_redactions
     if jina_mode == "fallback" and result.get("extractor") == "jina" and jina_key == "":
         out["privacy_note"] = "正文由 Jina Reader 补抓，公开链接已发送给 Jina（免 Key 限速 20 RPM）"
     if jina_error and local_result is not None:

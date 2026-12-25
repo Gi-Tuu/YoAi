@@ -359,6 +359,8 @@ def _structured_stub_body(inner: str, tool_name: str, call_args: str, budget: in
             flags = []
             if obj.get("fallback_used"):
                 flags.append("fallback_used=true")
+            if obj.get("safety_filtered_out"):
+                flags.append(f"安全拦截{obj.get('safety_filtered_out')}条垃圾/注入")
             if obj.get("succeeded") is not None:
                 flags.append(f"succeeded={obj.get('succeeded')}")
             items = obj.get("results") if isinstance(obj.get("results"), list) else []
