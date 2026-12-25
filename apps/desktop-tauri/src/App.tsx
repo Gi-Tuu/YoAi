@@ -512,14 +512,18 @@ export default function App() {
   }, [beginRun]);
 
   const usage = snap?.context_usage;
-  const used = usage ? Math.min(usage.limit, usage.used + Array.from(input).length) : 0;
-  const percent = usage ? Math.round(100 * used / usage.limit) : 0;
+  const isTokenUnit = usage?.unit === "tokens";
+  const draftCost = isTokenUnit ? Math.ceil(Array.from(input).length / 2) : Array.from(input).length;
+  const used = usage ? Math.min(usage.limit, usage.used + draftCost) : 0;
+  const percent = usage && usage.limit > 0 ? Math.min(100, Math.round(100 * used / usage.limit)) : 0;
   const ctxBudget = snap?.context_budget;
   const budgetNote = ctxBudget?.window_tokens
-    ? ` · 模型窗口 ${ctxBudget.window_tokens.toLocaleString()} tokens，压缩预算 ${(ctxBudget.budget_tokens ?? 0).toLocaleString()}（${ctxBudget.source ?? "default"}）`
-    : "";
+    ? ` · 模型窗口 ${ctxBudget.window_tokens.toLocaleString()} tokens，到阈值自动压缩`
+    : (isTokenUnit ? " · 到阈值自动压缩" : "");
   const contextLabel = usage
-    ? `历史与草稿约 ${used.toLocaleString()} / ${usage.limit.toLocaleString()} 字符（${percent}%）${budgetNote}`
+    ? (isTokenUnit
+        ? `当前上下文约 ${used.toLocaleString()} / ${usage.limit.toLocaleString()} tokens（${percent}%）${budgetNote}`
+        : `历史与草稿约 ${used.toLocaleString()} / ${usage.limit.toLocaleString()} 字符（${percent}%）${budgetNote}`)
     : (ready ? "正在读取上下文" : "未连接，暂无上下文数据");
   const agentMode = snap?.agent_mode ?? "normal";
   const agentModes = snap?.agent_modes ?? [

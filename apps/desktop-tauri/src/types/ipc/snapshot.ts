@@ -11,7 +11,7 @@ export interface SnapshotMsg extends BaseMsg {
   model: string;
   model_id?: string;
   model_options?: { id: string; label: string }[];
-  context_usage?: { used: number; limit: number };
+  context_usage?: { used: number; limit: number; unit?: "chars" | "tokens" };
   agent_mode?: AgentMode;
   agent_modes?: AgentModeOption[];
   context_budget?: ContextBudget;

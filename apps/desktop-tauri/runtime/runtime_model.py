@@ -168,7 +168,22 @@ class RuntimeModelMixin:
 
         state["model_id"] = self.model_id
         state["model_options"] = [{"id": key, "label": label} for key, label in self.model_options.items()]
-        state["context_usage"] = {"used": min(context.total_chars(), context.max_chars), "limit": context.max_chars}
+        _ctx_max_tokens = int(getattr(context, "max_tokens", 0) or 0)
+        if _ctx_max_tokens > 0:
+            _comp_policy = getattr(self.agent, "_compaction_policy", None)
+            _trigger_tokens = int(getattr(_comp_policy, "max_tokens", 0) or 0) or int(
+                int(getattr(self.agent, "_context_max_tokens", _ctx_max_tokens) or _ctx_max_tokens) * 0.85)
+            state["context_usage"] = {
+                "used": int(context.budget_usage()),
+                "limit": max(1, _trigger_tokens),
+                "unit": "tokens",
+            }
+        else:
+            state["context_usage"] = {
+                "used": min(context.total_chars(), context.max_chars),
+                "limit": context.max_chars,
+                "unit": "chars",
+            }
         # 会话工作模式 + 按模型对齐的上下文预算（2026-12-16）
         from yoai.agent_modes import mode_catalog, normalize_mode
         state["agent_mode"] = normalize_mode(getattr(current, "agent_mode", "normal") if current else "normal")
