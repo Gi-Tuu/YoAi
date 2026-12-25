@@ -113,6 +113,7 @@ Get-ChildItem $spDest -Recurse -Directory -Filter "__pycache__" -ErrorAction Sil
 if ($LASTEXITCODE -ne 0) {
   throw "打包后的 yai_core 与 core.lock.json 不一致，已停止打包。"
 }
+& (Join-Path $PSScriptRoot "ensure-office-deps.ps1") -SitePackages $spDest
 
 Test-Path (Join-Path $dest "python.exe") | Out-Null
 $size = (Get-ChildItem $dest -Recurse -File | Measure-Object Length -Sum).Sum / 1MB

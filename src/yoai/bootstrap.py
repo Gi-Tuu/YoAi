@@ -62,6 +62,9 @@ _SMART_ALLOWED = {
     # 永不自动放行 → 弹窗确认；blender_run/blender_render 执行代码 → 弹窗确认
     "computer_inspect",
     "blender_inspect",
+    # office_doc 写落点严格限制在工作区/项目根、默认不覆盖已有文件，自动放行；
+    # browser_ctl 不进 allowed，由 OfficeBrowserAllowlistPolicy 按 action 放行只读、确认点击/输入。
+    "office_doc",
 }
 
 # readonly 档白名单：纯只读（查记忆/目标/文件/项目/定时、联网检索、读挂载目录）。
@@ -149,7 +152,9 @@ def agent_kwargs(data_dir=None, *, channel=None, auto_approve: bool = False) -> 
     env_mode = os.environ.get("YOAI_PERMISSION_MODE", "").strip().lower()
     if level == "readonly":
         # 用户显式选的只读档优先于环境变量（UI 设置 > 环境变量）：白名单外一律拒绝
-        kwargs["policy"] = AllowlistPolicy(mode="deny_all", allowed=set(_READONLY_ALLOWED))
+        from yoai.tools_office import OfficeBrowserAllowlistPolicy
+        kwargs["policy"] = OfficeBrowserAllowlistPolicy(
+            mode="deny_all", allowed=set(_READONLY_ALLOWED))
         if channel is not None:
             kwargs["channel"] = channel
         return kwargs
@@ -182,10 +187,13 @@ def agent_kwargs(data_dir=None, *, channel=None, auto_approve: bool = False) -> 
         # blender_run/blender_render）不进白名单 → 弹窗确认
         "computer_inspect",
         "blender_inspect",
+        # Office/PDF 处理自动放行（沙盒内写入、默认不覆盖已有文件）；browser_ctl 由策略类按 action 区分
+        "office_doc",
         # forget_fact / forget_event 是删除操作、shell_run 可执行命令：
         # 不进白名单，auto 档每次弹窗确认（默认拒绝）
     }
-    kwargs["policy"] = AllowlistPolicy(allowed=readonly_and_internal, mode="auto")
+    from yoai.tools_office import OfficeBrowserAllowlistPolicy
+    kwargs["policy"] = OfficeBrowserAllowlistPolicy(allowed=readonly_and_internal, mode="auto")
     if channel is not None:
         kwargs["channel"] = channel
     return kwargs

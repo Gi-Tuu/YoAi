@@ -97,13 +97,14 @@ if (-not $NoBuild) {
     $null = Sync-BundledPackage $yaiCoreSource (Join-Path $sitePackages "yai_core") "yai_core"
   }
   Sync-BundledRuntimeDeps $sitePackages
+  & (Join-Path $PSScriptRoot "ensure-office-deps.ps1") -SitePackages $sitePackages
   $bundledPython = Join-Path $appDir "src-tauri\resources\python\python.exe"
   if (-not (Test-Path -LiteralPath $bundledPython)) {
     throw "Bundled Python is missing: $bundledPython"
   }
-  & $bundledPython -c "import PIL, PIL.ImageGrab, uiautomation, comtypes, cryptography, websockets"
+  & $bundledPython -c "import PIL, PIL.ImageGrab, uiautomation, comtypes, cryptography, websockets, pypdf, openpyxl"
   if ($LASTEXITCODE -ne 0) {
-    throw "Bundled Python dependency check failed (Pillow/uiautomation/comtypes/cryptography/websockets)"
+    throw "Bundled Python dependency check failed (Pillow/uiautomation/comtypes/cryptography/websockets/pypdf/openpyxl)"
   }
   & $bundledPython -c "from yoai.interop.crypto import generate_pair_secret, generate_nonce_b64, derive_session_key, encrypt_envelope, decrypt_envelope; s=generate_pair_secret(); n=generate_nonce_b64(); k=derive_session_key(s,n,n); e=encrypt_envelope(k,'0123456789abcdef',{'type':'chat','text':'ok'}); assert decrypt_envelope(k,'0123456789abcdef',e)['text']=='ok'"
   if ($LASTEXITCODE -ne 0) { throw "Bundled Python interop crypto self-check failed" }

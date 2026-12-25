@@ -564,6 +564,28 @@ class YoAiAgent:
             except Exception as exc:  # noqa: BLE001
                 import sys as _sys
                 print(f"[yoai] computer tools failed: {exc}", file=_sys.stderr, flush=True)
+        # Office/PDF 深度处理（office_doc）与浏览器自动化（browser_ctl）：单工具多动作，
+        # 按需路由装载，避免撑大普通聊天首轮 schema。YOAI_OFFICE=0 / YOAI_BROWSER=0 可关。
+        if builtin_tools and os.environ.get("YOAI_OFFICE", "1").strip().lower() not in ("0", "off", "false", "no"):
+            try:
+                from yoai.tools_office import office_tool_specs
+                from yoai.tools_builtin import DEFAULT_WORKSPACE
+                _of_root = project_root or workspace_root or DEFAULT_WORKSPACE
+                _of_data = getattr(self, "_search_data_dir", None) or getattr(self, "_data_dir", None)
+                specs = specs + office_tool_specs(_of_root, data_dir=_of_data, project_root=project_root)
+            except Exception as exc:  # noqa: BLE001
+                import sys as _sys
+                print(f"[yoai] office tools failed: {exc}", file=_sys.stderr, flush=True)
+        if builtin_tools and os.environ.get("YOAI_BROWSER", "1").strip().lower() not in ("0", "off", "false", "no"):
+            try:
+                from yoai.tools_browser import browser_tool_specs
+                from yoai.tools_builtin import DEFAULT_WORKSPACE
+                _br_root = project_root or workspace_root or DEFAULT_WORKSPACE
+                _br_data = getattr(self, "_search_data_dir", None) or getattr(self, "_data_dir", None)
+                specs = specs + browser_tool_specs(_br_root, data_dir=_br_data, project_root=project_root)
+            except Exception as exc:  # noqa: BLE001
+                import sys as _sys
+                print(f"[yoai] browser tools failed: {exc}", file=_sys.stderr, flush=True)
         # Blender 建模工具链（2026-12-16）：bpy 后台执行 + 场景检查 + 渲染回看。
         # YOAI_BLENDER=0 可关；没装 Blender 时 blender_info 如实报不可用。
         if builtin_tools and os.environ.get("YOAI_BLENDER", "1").strip().lower() not in ("0", "off", "false", "no"):
@@ -1083,6 +1105,12 @@ class YoAiAgent:
             rebuilt += code_tool_specs(root_path)
         except Exception as exc:  # noqa: BLE001
             _log.warning("rebuild code tools failed: %s", exc, exc_info=True)
+        if "office_doc" in host_names:
+            try:
+                from yoai.tools_office import office_tool_specs
+                rebuilt += office_tool_specs(root_path)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("rebuild office tools failed: %s", exc, exc_info=True)
         return rebuilt
 
     def record_subagent_run(self, data: dict) -> None:

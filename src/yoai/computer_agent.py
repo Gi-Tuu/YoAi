@@ -42,27 +42,42 @@ _REALTIME_HINTS = ("实时", "盯着", "盯住", "监控", "持续观察", "等�
 #: 视觉关键词：命中才默认附图（其余任务优先文本/控件树，按需才看图省 token）。
 _VISUAL_HINTS = ("截图", "屏幕", "画面", "图像", "图片", "图标", "颜色", "画布", "图",
                  "游戏", "视频", "拖拽", "拖动", "拖到", "拖进", "拖放", "视觉", "看看", "看一看")
+#: 进程内已确认不支持图片输入的模型（模型名 → 原因），命中后自动降级纯文本，不再反复发图失败。
+_VISION_UNSUPPORTED_MODELS: dict[str, str] = {}
+
+
+def _is_vision_unsupported_error(msg: str) -> bool:
+    """识别服务端「不支持视觉/图片输入」类报错（区别于超时、限速、普通网络抖动）。"""
+    low = str(msg or "").lower()
+    img_kw = any(k in low for k in ("image", "vision", "multimodal", "multi-modal", "图片", "视觉", "图像"))
+    rej_kw = any(k in low for k in ("not support", "unsupported", "does not support", "invalid image",
+                                   "unexpected", "unsupported parameter", "only text", "text-only",
+                                   "不支持", "不支持图片", "不支持视觉"))
+    return img_kw and rej_kw
 #: 元素引用状态：ref(e1/e2...) → 本窗口观察时的屏幕坐标；仅当轮任务有效。
 _REF_STATE: dict[str, Any] = {"fg_handle": 0, "refs": {}, "ts": 0.0}
 _REF_MAX_AGE_S = 30.0
 
 
 def classify_task(goal: str, perception: str = "auto") -> dict[str, Any]:
-    """根据任务判断是否需要实时观察：ondemand（默认，快照+按需）或 realtime（常驻低频感知）。
+    """根据任务判断是否需要实时观察：ondemand / realtime / vision（视觉优先看图定位）。
 
-    perception='auto' 按目标文本关键词判断；也可显式传 ondemand / realtime 覆盖。
+    perception='auto' 按目标文本关键词判断；也可显式传 ondemand / realtime / vision 覆盖。
+    vision 模式面向画布、自绘界面、游戏或控件树不可靠的场景：画面变化或首轮即附标注截图。
     """
     text = str(goal or "").lower()
     override = str(perception or "auto").strip().lower()
     hits = [h for h in _REALTIME_HINTS if h.lower() in text]
-    if override in ("ondemand", "realtime"):
+    if override in ("ondemand", "realtime", "vision"):
         mode, source = override, "explicit"
     else:
         mode, source = ("realtime" if hits else "ondemand"), ("keyword" if hits else "default")
+    vision_prefer = override == "vision"
     return {
         "mode": mode,
         "source": source,
-        "needs_vision": any(h.lower() in text for h in _VISUAL_HINTS),
+        "vision_prefer": vision_prefer,
+        "needs_vision": True if vision_prefer else any(h.lower() in text for h in _VISUAL_HINTS),
         "hits": hits,
     }
 
@@ -177,9 +192,14 @@ def _pick_capture_monitor(fg_rect: dict[str, Any] | None) -> int:
 
 def _should_attach_vision(task_info: dict[str, Any], obs_meta: dict[str, Any],
                           step: int, vision_escalate: bool, last_vision_sig: str) -> tuple[bool, str]:
-    """按需附图策略：默认纯文本/控件树；仅视觉任务、控件树缺失/为空、卡住升级时看图。"""
+    """按需附图策略：默认纯文本/控件树；vision 模式、视觉任务、控件树缺失/为空、卡住升级时看图。"""
     if _vision_settings() is None:
         return False, "未配置视觉网关"
+    if task_info.get("vision_prefer"):
+        sig = str(obs_meta.get("screen_sig") or "")
+        if not vision_escalate and step > 1 and sig and sig == last_vision_sig:
+            return False, "画面与上次附图相同（省 token）"
+        return True, "视觉优先模式首轮/画面变化看图"
     if vision_escalate:
         return True, "连续无变化升级看图"
     if not obs_meta.get("tree_available") or int(obs_meta.get("elements") or 0) == 0:
@@ -307,13 +327,44 @@ def _call_model(messages: list[dict[str, Any]], use_vision: bool = False, *,
 
 
 def _vision_settings() -> dict[str, str] | None:
-    """视觉网关配置（P2 预热）：三个环境变量齐全才启用，缺一个都退回纯文本感知。"""
+    """视觉网关配置，按三级优先级解析：
+
+    1. 显式视觉角色：YOAI_VISION_BASE_URL / MODEL（由 roles.vision 或手动环境变量注入，key 缺省回退 YOAI_API_KEY）；
+    2. 自动跟随当前主模型（默认开启，YOAI_VISION_AUTO_MAIN=0 可关）：YOAI_BASE_URL / API_KEY / MODEL，
+       且后端为 OpenAI chat/completions（非 responses）；若该模型已知不支持图片则自动跳过；
+    3. 都不满足返回 None，退回纯文本/控件树感知。
+    """
     base = os.environ.get("YOAI_VISION_BASE_URL", "").strip()
-    key = os.environ.get("YOAI_VISION_API_KEY", "").strip()
     model = os.environ.get("YOAI_VISION_MODEL", "").strip()
-    if base and key and model:
+    key = os.environ.get("YOAI_VISION_API_KEY", "").strip() or os.environ.get("YOAI_API_KEY", "").strip()
+    if base and model and key and model not in _VISION_UNSUPPORTED_MODELS:
+        _LAST_MODEL_META["vision_source"] = "explicit_vision"
         return {"base": base.rstrip("/"), "key": key, "model": model}
+
+    auto_flag = os.environ.get("YOAI_VISION_AUTO_MAIN", "1").strip().lower()
+    if auto_flag not in ("0", "off", "false", "no"):
+        backend = os.environ.get("YOAI_MODEL_BACKEND", "").strip().lower()
+        abase = os.environ.get("YOAI_BASE_URL", "").strip()
+        akey = os.environ.get("YOAI_API_KEY", "").strip()
+        amodel = os.environ.get("YOAI_MODEL", "").strip()
+        if backend != "responses" and abase and akey and amodel and amodel not in _VISION_UNSUPPORTED_MODELS:
+            _LAST_MODEL_META["vision_source"] = "auto_main"
+            return {"base": abase.rstrip("/"), "key": akey, "model": amodel}
     return None
+
+
+def _strip_images_from_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """复制一份消息列表，把 content 里的 image_url 块去掉（视觉不支持报错后降级纯文本重试用）。"""
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        mc = dict(m)
+        c = mc.get("content")
+        if isinstance(c, list):
+            texts = [str(b.get("text") or "") for b in c
+                     if isinstance(b, dict) and b.get("type") == "text"]
+            mc["content"] = "\n".join(t for t in texts if t)
+        out.append(mc)
+    return out
 
 
 def _image_data_uri(path: str | Path, max_side: int = 1600) -> str:
@@ -385,10 +436,13 @@ def _vision_model_call(messages: list[dict[str, Any]], *,
     try:
         data = post_json(cfg["base"] + "/chat/completions", payload,
                          {"Authorization": "Bearer " + cfg["key"]}, timeout_s)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         msg = f"{type(exc).__name__}: {exc}"
         low = msg.lower()
         is_timeout = any(k in low for k in ("timeout", "timed out", "超时"))
+        vision_unsupported = (not is_timeout) and _is_vision_unsupported_error(msg)
+        if vision_unsupported:
+            _VISION_UNSUPPORTED_MODELS[cfg["model"]] = msg[:200]
         _LAST_MODEL_META = {
             "ok": False, "source": "vision_gateway",
             "status": "timeout" if is_timeout else "error",
@@ -396,6 +450,8 @@ def _vision_model_call(messages: list[dict[str, Any]], *,
             "timeout_s": round(timeout_s, 2), "attempts": 1, "ttft_ms": None,
             "deadline_hit": False, "error": msg[:200],
         }
+        if vision_unsupported:
+            _LAST_MODEL_META["vision_unsupported"] = True
         if is_timeout:
             raise RuntimeError(f"模型调用超时：{exc}") from None
         raise RuntimeError(f"视觉模型调用失败：{exc}") from None
@@ -840,7 +896,11 @@ def _loop_observe(goal: str, step: int, last_result: str, task_info: dict[str, A
 
 def _invoke_model_step(call_messages: list[dict[str, Any]], attach: bool, call_started: float,
                        call_deadline: float, model_stats: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
-    """调用一次模型并累计调用统计；返回 (原始文本, 调用元数据, 错误文本)。"""
+    """调用一次模型并累计调用统计；返回 (原始文本, 调用元数据, 错误文本)。
+
+    若视觉调用被网关拒绝（模型不支持图片输入），当轮立即去掉 image_url 降级纯文本重试一次，
+    避免视觉配置误指纯文本模型时连续烧失败次数或直接终止任务。
+    """
     try:
         raw = _call_model(call_messages, use_vision=bool(attach),
                           deadline_monotonic=call_deadline)
@@ -852,6 +912,15 @@ def _invoke_model_step(call_messages: list[dict[str, Any]], attach: bool, call_s
             model_stats["retried_calls"] += 1
         return raw, call_meta, ""
     except Exception as exc:  # noqa: BLE001 - 模型调用失败由主循环按重试/降级策略处理
+        if attach and _LAST_MODEL_META.get("vision_unsupported"):
+            model_stats["calls"] += 1
+            model_stats["failures"] += 1
+            text_msgs = _strip_images_from_messages(call_messages)
+            raw2, meta2, err2 = _invoke_model_step(
+                text_msgs, False, call_started, call_deadline, model_stats)
+            if not err2:
+                meta2["vision_fallback_to_text"] = True
+            return raw2, meta2, err2
         error = f"模型调用失败：{type(exc).__name__}: {exc}"
         call_meta = dict(_LAST_MODEL_META)
         call_meta.setdefault("ok", False)
@@ -865,11 +934,79 @@ def _invoke_model_step(call_messages: list[dict[str, Any]], attach: bool, call_s
         return "", call_meta, error
 
 
+def _action_tool_name(a: dict[str, Any]) -> str:
+    return str(a.get("tool") or a.get("action") or a.get("name") or "").strip().lower()
+
+
+def _norm_keys(a: dict[str, Any]) -> str:
+    raw = a.get("keys") if a.get("keys") is not None else a.get("key")
+    if isinstance(raw, (list, tuple)):
+        return "+".join(str(x).strip().lower() for x in raw if str(x).strip())
+    return str(raw or "").strip().lower().replace(" ", "")
+
+
+def _risky_action_guard(goal: str, valid_actions: list[dict[str, Any]]) -> tuple[str, str]:
+    """纯本地 0-token 规则识别高危破坏性动作（普通点击/输入完全不拦）。
+
+    返回 (risk_key, reason)；无风险返回 ("", "")。
+    兼容 valid_actions 使用 tool/action 字段，以及 keys 为 "win+l" 字符串或 ["win","l"] 列表。
+    """
+    g = str(goal or "").lower()
+    has_select_all = False
+    for a in valid_actions:
+        if not isinstance(a, dict):
+            continue
+        t = _action_tool_name(a)
+        if t != "press":
+            has_select_all = False
+            continue
+        k = _norm_keys(a)
+        if not k:
+            continue
+        if k in ("win+l", "super+l", "meta+l"):
+            return "lock_screen:win+l", "Win+L 会锁定电脑屏幕，导致后续所有桌面点击与输入失效"
+        if "shift+delete" in k or "shift+del" in k:
+            return "shift_delete", "Shift+Delete 会永久删除文件（不经过回收站，不可恢复）"
+        if "alt+f4" in k and not any(w in g for w in ("关闭", "关掉", "退出", "close")):
+            return "alt_f4", "Alt+F4 会强制关闭当前前台窗口（可能丢失未保存内容），而用户目标未提到关闭窗口"
+        if k in ("ctrl+a", "control+a"):
+            has_select_all = True
+        elif k in ("delete", "del", "backspace") and has_select_all:
+            if not any(w in g for w in ("清空", "重写", "替换", "删掉", "删除", "重新写", "覆盖")):
+                return "select_all_delete", "检测到 Ctrl+A 全选后紧跟删除键，会清空输入框/文档里已有的全部内容"
+        else:
+            has_select_all = False
+    for a in valid_actions:
+        if not isinstance(a, dict):
+            continue
+        if _action_tool_name(a) in ("type", "write", "input"):
+            txt = str(a.get("text") or a.get("content") or "").lower()
+            for bad in ("rm -rf", "rmdir /s", "del /f", "rd /s"):
+                if bad in txt:
+                    return f"destructive_cmd:{bad}", f"检测到终端破坏性命令 {bad}（可能递归删除或清空目录数据）"
+    return "", ""
+
+
 def _run_action_batch(valid_actions: list[dict[str, Any]], side_effect: bool, pre_sig: Any,
                       obs_meta: dict[str, Any], monitor: Any, remaining: float,
                       no_change_streak: int, vision_escalate: bool,
-                      step_record: dict[str, Any]) -> tuple[str, int, int, bool]:
+                      step_record: dict[str, Any], goal: str = "",
+                      confirmed_risks: set[str] | None = None) -> tuple[str, int, int, bool]:
     """执行一批动作并做动作后校验，返回 (给模型的执行结果文本, 执行动作数, 无变化计数, 视觉升级标记)。"""
+    risk_key, risk_reason = _risky_action_guard(goal, valid_actions)
+    if risk_key:
+        if confirmed_risks is not None and risk_key in confirmed_risks:
+            step_record["safety_confirmed"] = risk_key
+        else:
+            if confirmed_risks is not None:
+                confirmed_risks.add(risk_key)
+            step_record["safety_blocked"] = risk_reason
+            step_record["ok"] = False
+            step_record["executed"] = 0
+            return (f"【本地安全门控拦截】本轮动作未执行：{risk_reason}。"
+                    "若该动作确实是完成用户目标所必需的，请保持动作不变再提交一次（将自动放行本次确认）；"
+                    "若只是想修改文字内容，也可改用更温和的方式（如先点击目标输入框或用 backspace 少量修改）。",
+                    0, no_change_streak, vision_escalate)
     rev_before = None
     if monitor is not None:
         try:
@@ -1045,6 +1182,7 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
     vision_escalate = False
     last_vision_sig = ""
     no_change_streak = 0
+    confirmed_risks: set[str] = set()
     task_deadline_mono = time.monotonic() + max(0.1, float(time_limit_s))
     model_stats: dict[str, Any] = {
         "calls": 0, "failures": 0, "retried_calls": 0, "total_ms": 0,
@@ -1183,7 +1321,8 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
             remaining = max(0.0, time_limit_s - (time.time() - t0))
             last_result, executed, no_change_streak, vision_escalate = _run_action_batch(
                 valid_actions, side_effect, pre_sig, obs_meta, monitor, remaining,
-                no_change_streak, vision_escalate, step_record)
+                no_change_streak, vision_escalate, step_record,
+                goal=goal, confirmed_risks=confirmed_risks)
             tool_executed_total += executed
         else:
             last_result = "上一轮没有执行动作。"
@@ -1222,7 +1361,11 @@ def computer_task(goal: str, max_steps: int = _DEFAULT_MAX_STEPS,
 
     goal：用自然语言描述要完成的桌面任务（如"在记事本写一段话并保存到 D:/tmp/a.txt"）。
     perception：auto（默认，按任务判断是否需要实时观察）/ ondemand（按需快照，省算力）/
-    realtime（常驻 4–10fps 本地低清采样，适合盯进度、拖拽、游戏等实时任务）。
+    realtime（常驻 4–10fps 本地低清采样，适合盯进度、拖拽、游戏等实时任务）/
+    vision（视觉优先，首轮与画面变化即附标注截图，适合画布、自绘界面、图标定位）。
+    视觉模型：优先用模型设置里的视觉角色（roles.vision / YOAI_VISION_*），未配置时自动跟随当前
+    OpenAI 兼容主模型看图；若该模型不支持图片会自动当轮回退纯文本继续执行。
+    本地安全门控会拦截与目标无关的 Alt+F4、Shift+Delete、Ctrl+A 清空、锁屏等高危键序列（普通点击输入不拦）。
     会移动真实鼠标键盘并操作前台窗口，每次调用都需要用户确认；步数上限 1-30，时长上限 10-600 秒。
     急停热键 Ctrl+Alt+Q。返回 JSON：ok/summary/steps/elapsed_s/perception/trace。"""
     goal_text = str(goal or "").strip()
@@ -1236,9 +1379,9 @@ def computer_task(goal: str, max_steps: int = _DEFAULT_MAX_STEPS,
         return json.dumps({"ok": False, "reason_code": "invalid_request",
                            "error": "max_steps/time_limit_s 必须是数字"}, ensure_ascii=False)
     mode = str(perception or "auto").strip().lower()
-    if mode not in ("auto", "ondemand", "realtime"):
+    if mode not in ("auto", "ondemand", "realtime", "vision"):
         return json.dumps({"ok": False, "reason_code": "invalid_request",
-                           "error": "perception 只能是 auto / ondemand / realtime"}, ensure_ascii=False)
+                           "error": "perception 只能是 auto / ondemand / realtime / vision"}, ensure_ascii=False)
     if not ct.IS_WINDOWS:
         return json.dumps({"ok": False, "reason_code": "unsupported_platform",
                            "error": "电脑操作工具目前仅支持 Windows"}, ensure_ascii=False)
