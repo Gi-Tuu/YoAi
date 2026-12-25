@@ -1,4 +1,4 @@
-# Build YoAi release installers, and optionally Authenticode-sign them.
+﻿# Build YoAi release installers, and optionally Authenticode-sign them.
 #
 # Signing is opt-in because a trusted code-signing certificate costs money.
 # Provide one of:
@@ -53,8 +53,9 @@ function Sync-BundledRuntimeDeps([string]$Dest) {
       Write-Host "[release] Installing cryptography/websockets into Core venv for interop..."
       & $venvPy -m pip install --quiet cryptography websockets 2>$null
       if ($LASTEXITCODE -ne 0) {
-        $uv = Get-Command uv -ErrorAction SilentlyContinue
-        if ($uv) { & uv pip install --python $venvPy cryptography websockets }
+        $uvCmd = Get-Command uv -ErrorAction SilentlyContinue
+        $uv = if ($uvCmd) { $uvCmd.Source } elseif (Test-Path (Join-Path $env:USERPROFILE ".local\bin\uv.exe")) { Join-Path $env:USERPROFILE ".local\bin\uv.exe" } else { $null }
+        if ($uv) { & $uv pip install --python $venvPy cryptography websockets }
       }
     }
   }
@@ -114,10 +115,17 @@ if (-not $NoBuild) {
       $env:TAURI_SIGNING_PRIVATE_KEY = (Resolve-Path $defaultUpdaterKey).Path
     }
   }
+  $extraToolDirs = @("C:\Program Files\nodejs", "$env:USERPROFILE\.cargo\bin") | Where-Object { Test-Path $_ }
   & (Join-Path $PSScriptRoot "build-env.ps1")
+  foreach ($d in $extraToolDirs) {
+    if ($env:PATH -notlike "*$d*") { $env:PATH = "$d;$env:PATH" }
+  }
+  $npmCmd = "C:\Program Files\nodejs\npm.cmd"
+  if (-not (Test-Path $npmCmd)) { $npmCmd = (Get-Command npm.cmd -ErrorAction SilentlyContinue).Source }
+  if (-not $npmCmd) { throw "npm.cmd not found on PATH after build-env" }
   Push-Location $appDir
   try {
-    npm run tauri build
+    & $npmCmd run tauri build
     if ($LASTEXITCODE -ne 0) { throw "tauri build failed ($LASTEXITCODE)" }
   } finally { Pop-Location }
 }
