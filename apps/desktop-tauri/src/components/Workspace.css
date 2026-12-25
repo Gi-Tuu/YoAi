@@ -27,7 +27,7 @@
 .ws-dock [aria-expanded=true]::before { content:""; position:absolute; left:0; height:14px; border-left:2px solid; }
 .ws-dock[data-drop=true] { outline:2px solid var(--accent); }
 .ws-panel { translate:8px 8px; container-type:size; }
-.ws-panel .side-card-surface { border:1px solid var(--rule); border-radius:inherit; animation:ws-arrive .16s ease-out; }
+.ws-panel .side-card-surface { border:1px solid var(--rule); border-radius:inherit; }
 .ws-panel header {
   display:flex; align-items:center; justify-content:space-between; padding:6px 9px 6px 14px;
   font-size:13px; background:var(--surface); border-bottom:1px solid var(--rule);
@@ -81,8 +81,24 @@
   .ws-panel .side-row { padding:9px 0; font-size:15px; border-bottom:1px solid var(--rule); }
   .ws-panel .side-key { min-width:26%; }
 }
-@keyframes ws-arrive { from { opacity:0; transform:translateX(7px) scale(.98); } }
-@media (prefers-reduced-motion:reduce) { .ws-panel .side-card-surface { animation:none; } }
+
+/* Match the rail's resting location even while the calm-mode rail is tucked away. */
+.workspace[data-morph=true] .ws-dock[data-visible] {
+  transform:translateY(-50%) !important;opacity:1 !important;visibility:visible !important;transition:none !important;
+}
+.ws-panel[data-returning],.ws-panel[data-returning] * {pointer-events:none!important}
+.ws-panel[data-returning]:not([data-flying]) {opacity:0}
+.ws-panel[data-flying] {overflow:hidden;transform-origin:center;will-change:transform;z-index:19!important}
+.ws-seed {display:none}
+.ws-panel[data-flying]>.ws-seed {
+  display:grid;place-items:center;position:absolute;left:50%;top:50%;width:32px;height:32px;translate:-50% -50%;pointer-events:none;
+  color:#23463d;background:radial-gradient(ellipse at 50% 50%,#a4baaf55,transparent 65%);
+}
+[data-theme=dark] .ws-panel[data-flying]>.ws-seed {
+  color:#ffdbad;background:radial-gradient(circle,#f6b47b45,transparent 70%);
+}
+.ws-seed svg {width:19px;height:19px;filter:drop-shadow(0 0 4px currentColor)}
+
 .ws-divider {
   position:absolute; right:68px; z-index:8; pointer-events:auto; cursor:row-resize;
   touch-action:none; display:grid; place-items:center; outline:none;
@@ -172,3 +188,10 @@
   [data-theme=dark] .ws-dock .file-arrival {width:5px;height:5px;background:#ffdfb2;border-radius:50%;box-shadow:0 0 9px #ffae73,-9px 5px 3px #ffdfb288,-4px -9px 2px #ffdfb277}
 }
 @keyframes file-land {from{opacity:0;transform:translate(-26px,-20px) rotate(-22deg)}35%{opacity:1}to{opacity:0;transform:translate(0,2px) scale(.55)}}
+
+.desktop-panel .side-card-surface {box-shadow:inset 0 0 0 0 transparent}
+.desktop-panel[data-magnet=true] .side-card-surface {box-shadow:inset -4px 0 0 var(--desk-tone,var(--accent))}
+.desktop-panel[data-magnet=true] header strong {color:var(--desk-tone,var(--accent))}
+@media(prefers-reduced-motion:no-preference){
+  .desktop-panel .side-card-surface {transition:box-shadow .18s ease-out}
+}

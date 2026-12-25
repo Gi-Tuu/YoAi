@@ -14,7 +14,7 @@ export const panelId = ids.includes(query) ? query : "";
 export const nativePanels = "__TAURI_INTERNALS__" in window && typeof BroadcastChannel !== "undefined";
 const bus = nativePanels ? new BroadcastChannel("yoai-panels-v1") : null;
 type Fields = Record<string, unknown>;
-type Frame = {width:number; height:number; saved?:number[]};
+type Frame = {width:number; height:number; saved?:number[];grab?:number[]};
 export type Packet = {
   delivery?:Delivery|null;
   queue?:QueueView;
@@ -31,6 +31,8 @@ const fields: Fields = {};
 const changes = new Set<()=>void>();
 const subscribe = (fn:()=>void) => { changes.add(fn); return () => { changes.delete(fn); }; };
 function notify() { changes.forEach(fn=>fn()); }
+export type DockBounds=[number,number,number,number,number];
+export const dockOrigins=new Map<string,DockBounds>();
 let detached:string[] = [];
 const pending = new Set<string>();
 export function useDetached() { return useSyncExternalStore(subscribe,()=>detached); }
@@ -45,11 +47,12 @@ function mark(id:string,open:boolean) {
 export async function popOut(id:string, frame:Frame, restore=false) {
   if (!nativePanels || pending.has(id) || (id==="wb-notes"&&!notesEnabled())) return;
   pending.add(id);
+  dockOrigins.delete(id);
   try {
     let bounds=frame;
     try {
       const prev=JSON.parse(localStorage.getItem(frameKey(id))??"null");
-      if (prev) bounds={width:prev.width,height:prev.height,saved:restore?prev.saved:undefined};
+      if (prev&&!frame.grab) bounds={width:prev.width,height:prev.height,saved:restore?prev.saved:undefined};
     } catch { /* use current size */ }
     await invoke("panel_open",{id,...bounds,saved:bounds.saved??null});
     mark(id,true);
@@ -181,6 +184,9 @@ export function usePanelHost(host:Host) {
       }
     };
     bus.addEventListener("message",handler);
+    const incoming=listen<[string,DockBounds]>("workspace://docking",({payload:[id,rect]})=>{
+      if(alive&&ids.includes(id)&&rect.length===5&&rect.every(Number.isFinite))dockOrigins.set(id,rect);
+    });
     const off=listen<string>("workspace://closed",({payload:id})=>{
       if(!alive) return;
       mark(id,false);
@@ -195,7 +201,7 @@ export function usePanelHost(host:Host) {
         }
       } catch { /* no saved windows */ }
     });
-    return ()=>{alive=false;bus.removeEventListener("message",handler);void off.then(remove=>remove());};
+    return ()=>{alive=false;bus.removeEventListener("message",handler);void off.then(remove=>remove());void incoming.then(remove=>remove());};
   },[]);
   useEffect(()=>{
     for(const id of active) publish(id,current.current);

@@ -1,3 +1,5 @@
+import { captureStack, landPanels, lift, type Transfer } from "./panelTransfer";
+import { PanelDeck } from "./PanelDeck";
 import { ModalConfirm } from "./Dialog";
 import { Calm, DockActivity, EdgeTools } from "../app/DisplayMode";
 import { DeskMark } from "./DeskMark";
@@ -6,7 +8,7 @@ import { createPortal } from "react-dom";
 import { QueueContext, QueueList } from "./Queue";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PointerEvent, ReactNode } from "react";
-import { nativePanels, popOut, useDetached } from "../lib/panels";
+import { dockOrigins, nativePanels, popOut, useDetached } from "../lib/panels";
 import "./Workspace.css";
 
 type Box = { left: number; top: number; width: number; height: number };
@@ -176,12 +178,22 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
   const visible = hidden ? [] : local;
   const [tabIds,setTabs]=useState<Record<string,string>>({});
   const groupTab=(id:string)=>tabIds[id]??(id==="fileHub"?"files":"facts");
-  function detach(p:Panel) {
+  const [transfer,setTransfer]=useState<Transfer>();
+  function detach(p:Panel,grab?:number[]) {
+    const source=p.id;
     const tabs=cards.find(c=>c.id===p.id)?.tabs;
     if(tabs)p=initial(tabs.find(t=>t.id===groupTab(p.id))??tabs[0]);
     clear(); setPreview(""); setHint(undefined); setFailure("");
+    const tile=root.current?.querySelector<HTMLElement>('[data-window-id="'+source+'"]');
+    const host=root.current?.getBoundingClientRect();
+    const bounds=tile?.getBoundingClientRect();
+    if(grab&&bounds?.width&&bounds.height&&host)p={...p,width:bounds.width,height:bounds.height,
+      left:bounds.left-host.left-8,top:bounds.top-host.top-8};
+    const flight=grab&&tile?lift(tile,grab[2]!-grab[0]!,grab[3]!-grab[1]!):undefined;
     if(!detached.includes(p.id)) pin(p);
-    void popOut(p.id,{width:p.width,height:p.height}).catch(e=>setFailure("无法打开独立窗口 · "+String(e)));
+    void popOut(p.id,{width:p.width,height:p.height,grab:grab?.slice(0,2)})
+      .catch(e=>setFailure("无法打开独立窗口 · "+String(e)))
+      .finally(()=>flight?.cancel());
   }
   function outside(e:PointerEvent) {
     return nativePanels && (e.clientX<0 || e.clientY<0 || e.clientX>=window.innerWidth || e.clientY>=window.innerHeight);
@@ -261,6 +273,29 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
       return [...rest,p].map(q=>q.split ? {...q,slot:ordered.indexOf(q),split:p.split} : q);
     });
   }
+  // Commit the slot before measuring the destination; neither step paints an intermediate layout.
+  useLayoutEffect(()=>{
+    const host=root.current;
+    if(!host)return;
+    if(transfer){
+      landPanels(host,transfer);
+      setTransfer(undefined);
+      return;
+    }
+    for(const [id,rect] of dockOrigins){
+      if(detached.includes(id))continue;
+      dockOrigins.delete(id);
+      const card=cards.find(c=>c.id===id);
+      if(!card||(id==="queue"&&!count))continue;
+      const prior=local.find(item=>item.id===id)??initial(card);
+      const others=rows.filter(row=>row.id!==id);
+      const y=rect[4]-host.getBoundingClientRect().top-8;
+      const slot=others.filter(row=>y>row.top+row.height/2).length;
+      setTransfer({id,rect,before:captureStack(host)});
+      pin({...prior,max:false,split:others.length<capacity?(split?.split??.46):undefined},slot);
+      break;
+    }
+  });
   function resizePair(index:number,dy:number,base:Panel[]) {
     const a=stack[index], b=stack[index+1];
     if (!a || !b) return;
@@ -376,7 +411,13 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     }
     skipClick.current=true;
     if (!cancel) {
-      if (!g.edge && outside(e)) detach({...g.original,...fit({...g.original,max:false,split:undefined})});
+      if (!g.edge && outside(e)) {
+        const r=root.current!.getBoundingClientRect();
+        const centered=g.fromTile||g.original.max||g.original.split;
+        const gripX=centered?g.next.width/2:g.x-r.left-8-g.start.left;
+        const gripY=centered?18:g.y-r.top-8-g.start.top;
+        detach(g.next,[gripX,gripY,e.clientX,e.clientY]);
+      }
       else if (g.target==="return") close(g.original.id);
       else if (g.target==="split") pin({...g.next,split:split?.split??.46,weight:g.original.weight},insert);
       else pin(g.next);
@@ -599,6 +640,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
           }
         }}/>
     )}
+    <PanelDeck root={root} skip={[...detached,...dockOrigins.keys(),transfer?.id??"",allowNotes?"":"wb-notes"]}>
     {shown.map(p=>{
       const c=cards.find(item=>item.id===p.id)!;
       const pinned=visible.some(q=>q.id===p.id);
@@ -609,11 +651,12 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
       // 前台分屏也能盖住浮窗，保留 DOM 顺序避免重载浏览器。
       const layer=layers.get(p.id)!;
       const zIndex=moving?.id===p.id?18:layer===layers.size?17:docked?Math.min(layer,7):Math.min(layer+8,16);
-      return <section key={p.id} hidden={concealed} aria-label={c.panelTitle??c.title} className="ws-panel"
+      return <section key={p.id} data-window-id={p.id} hidden={concealed} aria-label={c.panelTitle??c.title} className="ws-panel"
         data-split={docked} data-pinned={pinned} data-max={p.max ? "true" : undefined} style={{...box,zIndex}}
         onPointerEnter={clear} onPointerLeave={()=>{if(!pinned) hover("");}}
         onClick={()=>pin(p)} onPointerDown={()=>{if(!drag.current) pin(p);}}
         onFocus={()=>{clear(); if(!pinned) pin(p);}}>
+        <span className="ws-seed" aria-hidden="true"><DeskMark compact id={c.id}/></span>
         <div className="side-card-surface">
           <header onPointerDown={e=>start(e,p)} title="拖动移动 · 双击放大"
             onDoubleClick={e=>{if(!(e.target as Element).closest("button")) maximize();}}>
@@ -633,6 +676,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
           style={{cursor:edge+"-resize"}} onPointerDown={e=>start(e,p,edge)}/>)}
       </section>;
     })}
+    </PanelDeck>
   </aside>
   </>;
 }

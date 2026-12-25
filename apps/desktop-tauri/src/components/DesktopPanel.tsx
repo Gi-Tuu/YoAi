@@ -1,7 +1,8 @@
+import { transferMotion } from "./panelTransfer";
 import { DeskMark } from "./DeskMark";
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useLayoutEffect, useEffect, useRef, useState, type PointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { connectPanel, frameKey, panelId, runFromPanel, type Packet } from "../lib/panels";
 import { ipc } from "../lib/ipc";
@@ -53,7 +54,24 @@ export function DesktopPanel({card,onFilesOpen,notice}:{
     }
     return ()=>{ live=false;clearTimeout(timer);handles.forEach(h=>void h.then(remove=>remove())); };
   },[onFilesOpen]);
-  const dock=()=>invoke("panel_return").catch(report);
+  const desk=useRef<HTMLElement>(null);
+  const docking=useRef(false);
+  useLayoutEffect(()=>{
+    void emit("workspace://mounted-"+panelId).catch(report);
+    if(!transferMotion())return;
+    const frame=requestAnimationFrame(()=>{
+      desk.current?.animate([
+        {clipPath:"inset(3% 2% 5% round 20px)",transform:"scale(.975)",opacity:.72},
+        {clipPath:"inset(0 round 0px)",transform:"scale(1)",opacity:1}
+      ],{duration:285,easing:"cubic-bezier(.18,.8,.28,1)"});
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[]);
+  const dock=()=>{
+    if(docking.current)return;
+    docking.current=true;
+    void invoke("panel_return").catch(e=>{docking.current=false;report(e)});
+  };
   function move(e:PointerEvent) {
     const g=drag.current;
     if(!g || g.pointer!==e.pointerId || g.busy) return;
@@ -70,7 +88,7 @@ export function DesktopPanel({card,onFilesOpen,notice}:{
     if(!cancel && g.moved) void invoke<boolean>("panel_move",{offset:g.offset})
       .then(inside=>{if(inside) void dock();}).catch(report);
   }
-  return <section className="ws-panel desktop-panel" aria-label={card.title}>
+  return <section ref={desk} data-magnet={over} className="ws-panel desktop-panel" aria-label={card.title}>
     <div className="side-card-surface">
       <header onPointerDown={e=>{
         if(e.button!==0 || (e.target as Element).closest("button")) return;
@@ -79,7 +97,7 @@ export function DesktopPanel({card,onFilesOpen,notice}:{
       }} onPointerMove={move} onPointerUp={e=>finish(e)} onLostPointerCapture={e=>finish(e,true)}
         onPointerCancel={e=>finish(e,true)}
         onDoubleClick={e=>{if(!(e.target as Element).closest("button")) void win.toggleMaximize().catch(report);}}>
-        <strong><DeskMark id={card.id}/>{over?"松开吸附到工作台":card.title} {card.count??""}</strong>
+        <strong><DeskMark id={card.id}/>{over?"松开吸附到右侧":card.title} {card.count??""}</strong>
         <div className="ws-buttons">
           <button type="button" className="panel-orb" aria-label="窗口操作" title="窗口操作" onClick={e=>e.currentTarget.focus()}/>
           <button title="吸附回工作台" onClick={dock}><DeskMark compact id="dock"/></button>

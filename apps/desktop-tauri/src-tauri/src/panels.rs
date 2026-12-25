@@ -1,5 +1,5 @@
 use tauri::{
-    Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    Emitter, Listener, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
 fn title(id: &str) -> Result<&'static str, String> {
@@ -29,6 +29,7 @@ pub async fn panel_open(
     width: f64,
     height: f64,
     saved: Option<[i32; 2]>,
+    grab: Option<[f64; 2]>,
 ) -> Result<(), String> {
     if window.label() != "main" {
         return Err("只能从工作台打开".into());
@@ -56,8 +57,9 @@ pub async fn panel_open(
     let w = ((width.clamp(320., 2200.) * scale) as u32).min(area.size.width);
     let h = ((height.clamp(220., 1600.) * scale) as u32).min(area.size.height);
     if saved.is_none() {
-        point[0] -= w as i32 / 2;
-        point[1] -= (20. * scale) as i32;
+        let anchor = grab.unwrap_or([width / 2., 20.]);
+        point[0] -= (anchor[0].clamp(0., width.max(1.)) * scale).round() as i32;
+        point[1] -= (anchor[1].clamp(0., height.max(1.)) * scale).round() as i32;
     }
     let x = point[0].clamp(
         area.position.x,
@@ -68,6 +70,11 @@ pub async fn panel_open(
         area.position.y + (area.size.height - h) as i32,
     );
     // No parent/owner: minimizing the workbench must not minimize these windows.
+    // Wait off the UI thread until React mounts the destination before showing it.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let listener = app.once(format!("workspace://mounted-{id}"), move |_| {
+        let _ = tx.send(());
+    });
     let panel = WebviewWindowBuilder::new(
         app,
         label,
@@ -81,11 +88,20 @@ pub async fn panel_open(
     .disable_drag_drop_handler()
     .visible(false)
     .build()
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| {
+        app.unlisten(listener);
+        e.to_string()
+    })?;
     let result = panel
         .set_position(PhysicalPosition::new(x, y))
-        .and_then(|_| panel.set_size(PhysicalSize::new(w, h)))
-        .and_then(|_| panel.show());
+        .and_then(|_| panel.set_size(PhysicalSize::new(w, h)));
+    if result.is_ok() {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            rx.recv_timeout(std::time::Duration::from_secs(3))
+        }).await;
+    }
+    app.unlisten(listener);
+    let result = result.and_then(|_| panel.show());
     if let Err(e) = result {
         let _ = panel.destroy();
         return Err(e.to_string());
@@ -131,6 +147,22 @@ pub fn panel_move(window: WebviewWindow, offset: [f64; 2]) -> Result<bool, Strin
 pub fn panel_return(window: WebviewWindow) -> Result<(), String> {
     if !window.label().starts_with("panel-") {
         return Err("不是独立窗口".into());
+    }
+    // Send client bounds in the main WebView's CSS pixels, including mixed-DPI monitors.
+    if let Some(main) = window.app_handle().get_webview_window("main") {
+        if let (Ok(pos), Ok(size), Ok(origin), Ok(k), Ok(pointer)) = (
+            window.inner_position(), window.inner_size(), main.inner_position(),
+            main.scale_factor(), window.cursor_position(),
+        ) {
+            let id = window.label().trim_start_matches("panel-");
+            let bounds = [
+                (pos.x as f64 - origin.x as f64) / k,
+                (pos.y as f64 - origin.y as f64) / k,
+                size.width as f64 / k, size.height as f64 / k,
+                (pointer.y - origin.y as f64) / k,
+            ];
+            let _ = window.emit_to("main", "workspace://docking", (id, bounds));
+        }
     }
     super::show_main_window(window.app_handle());
     window.close().map_err(|e| e.to_string())
