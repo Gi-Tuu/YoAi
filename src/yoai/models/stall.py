@@ -195,14 +195,23 @@ def _fn_spec(tool: Any) -> dict[str, Any]:
     return inner if isinstance(inner, dict) else tool
 
 
+_FREE_QUERY_EXCLUDE_DESC_RE = re.compile(
+    r"(?:address|coordinate|latitude|longitude|经纬度|坐标|具体地址|街道地址)", re.I)
+
+
 def _is_free_query_param(name: str, prop: Any) -> bool:
     if isinstance(prop, dict) and prop.get("enum"):
+        return False
+    desc = str(prop.get("description") or "") if isinstance(prop, dict) else ""
+    # 参数名虽叫 query，但描述限定必须填地址/坐标（如地图检索 query_amap_info），
+    # 不属于「随便构造关键词即可搜」的自由检索词，缺位置时的澄清不应强推。
+    if desc and _FREE_QUERY_EXCLUDE_DESC_RE.search(desc):
         return False
     low = str(name or "").strip().lower()
     if low in _FREE_QUERY_NAMES:
         return True
-    desc = str(prop.get("description") or "").lower() if isinstance(prop, dict) else ""
-    return any(h in desc for h in ("search query", "search term", "搜索词", "检索词", "检索关键词"))
+    low_desc = desc.lower()
+    return any(h in low_desc for h in ("search query", "search term", "搜索词", "检索词", "检索关键词"))
 
 
 def has_low_barrier_search_tool(tools: list[dict[str, Any]] | None) -> bool:

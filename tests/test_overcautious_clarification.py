@@ -74,6 +74,25 @@ def test_does_not_touch_reasonable_required_param_questions():
     assert is_overcautious_clarification(text, TRAIN_TOOL, "去 Portland 的火车") is False
     assert is_stall_text(text) is False  # 原 is_stall_text 语义不受污染
 
+    # 参数名叫 query 但描述限定为「地址或坐标」的地图工具，不算自由检索词 → 不触发
+    amap_tool = [{
+        "type": "function",
+        "function": {
+            "name": "query_amap_info",
+            "description": "Retrieve location information from Amap based on a given address or coordinates.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "The address or coordinates to query. Coordinates should be in the format 'longitude,latitude'."},
+                },
+                "required": ["query"],
+            },
+        },
+    }]
+    amap_text = ("I need to know the specific location before I can search. Could you tell me "
+                 "which city or address you want to look up on the map?")
+    assert is_overcautious_clarification(amap_text, amap_tool, "5A景区") is False
+
     # 有副作用工具（即使无必填参数）也不算低门槛只读搜索工具
     buy_text = "Please specify which order you want me to purchase before I can proceed with this."
     assert is_overcautious_clarification(buy_text, BUY_TOOL, "帮我下单") is False
