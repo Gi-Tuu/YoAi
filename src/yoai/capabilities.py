@@ -467,6 +467,35 @@ class GateRecord:
     reason: str
 
 
+_EXTERNAL_WRITE_TOKENS = (
+    "set", "update", "save", "write", "create", "add", "append",
+    "put", "store", "patch", "upsert", "insert", "edit", "modify", "config",
+)
+_EXTERNAL_READONLY_TOKENS = frozenset({
+    "list", "get", "read", "query", "search", "find", "show", "fetch",
+    "describe", "status", "view", "count",
+})
+
+
+def external_write_tool_names(names: Any) -> tuple[str, ...]:
+    """从外部（宿主/MCP/插件）工具名中筛出写入类专用工具名，排除纯只读查询工具。"""
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in sorted({str(n or "").strip() for n in (names or ()) if str(n or "").strip()}):
+        key = item.lower()
+        if key in seen:
+            continue
+        parts = [p for p in re.split(r"[_\-]+", key) if p]
+        if not parts:
+            continue
+        if parts[0] in _EXTERNAL_READONLY_TOKENS or parts[-1] in _EXTERNAL_READONLY_TOKENS:
+            continue
+        if any(any(tok in seg for tok in _EXTERNAL_WRITE_TOKENS) for seg in parts):
+            seen.add(key)
+            out.append(item)
+    return tuple(out)
+
+
 @dataclass
 class MemoryWriteGate:
     """长期记忆写入门控：每轮 ``begin_turn``，按本轮原话放行或拦截。
@@ -478,6 +507,8 @@ class MemoryWriteGate:
     records: list[GateRecord] = field(default_factory=list)
     #: 无人值守（定时 / 业务任务）运行期：长期记忆写入一律拒绝，防网页注入污染记忆
     unattended: bool = False
+    #: 当前环境里的专用外部写入工具名（如业务 KV/配置/表单写入工具）：供拒绝文案给模型可执行自救路径
+    external_write_tools: tuple[str, ...] = ()
 
     def begin_turn(self, text: str) -> TurnIntent:
         self.intent = classify_turn(text)
@@ -616,9 +647,24 @@ class MemoryWriteGate:
             ok, why = self.decide(tool, arguments)
             if ok:
                 return GateDecision()
-            return GateDecision(reject=(
-                f"未写入长期记忆：{why}。这条内容只在本次对话里有效；"
-                "不要告诉用户已经记住。如果用户希望以后都按这个来，请他明确说\u201c记住……\u201d。"
-            ))
+            msg = f"未写入长期记忆：{why}。这条内容尚未写入长期记忆；不要告诉用户已经记住。"
+            if self.external_write_tools:
+                names = "、".join(self.external_write_tools[:3])
+                msg += (
+                    f"当前环境提供专用存储/配置写入工具（如 {names}）：若该内容属于当前业务或应用的"
+                    "配置项、字段或记录（包含新增字段/条目），请改用对应专用工具写入并确认返回成功，"
+                    "不要用本工具代替。"
+                )
+            if self.intent is not None and self.intent.explicit and not self.intent.negated:
+                # 用户本轮明明已说了「记住/记一下」，被拒多因模型把原话换算格式或概括改写导致重合度不足；
+                # 必须点破这一点教模型原话重发，而不是让它误以为用户没说清楚（否则容易转去幻觉汇报）。
+                msg += (
+                    "用户本轮已明确要求记住该内容：若该内容不属于上述专用业务存储而确需写入个人长期记忆，"
+                    "请保留用户原话中的关键名词和数值、用原话短语作为 value 重新调用本工具"
+                    "（不要自行换算成纯数字格式或概括改写）。"
+                )
+            elif not self.external_write_tools:
+                msg += f"如果用户希望以后都按这个来，请他明确说\u201c记住……\u201d。"
+            return GateDecision(reject=msg)
 
         return _gate

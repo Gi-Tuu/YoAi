@@ -219,8 +219,8 @@ DISAMBIGUATION_HINTS: dict[str, str] = {
     "file_read": "读取文本文件内容；只查看目录有哪些文件请用 file_list。",
     "get_task_plan": "只读取当前任务计划；要新增或更新步骤请用 task_plan_update。",
     "task_plan_update": "写入或更新当前任务计划；只查看计划请用 get_task_plan。",
-    "memory_query": "只查个人长期记忆/事实/事件；查项目知识库请用 kb_query。",
-    "remember_fact": "只记个人事实或偏好；记项目结论/知识请用 kb_write。",
+    "memory_query": "只查个人长期记忆/事实/事件；查项目知识库请用 kb_query；查当前业务系统的配置或记录时优先用对应的业务查询工具。",
+    "remember_fact": "只记用户明确要求跨会话保存的个人事实；记项目结论/知识请用 kb_write。若当前环境提供专用存储/配置写入工具（如键值或表单写入工具），业务设置与记录的新增和修改应写入该专用工具，不要用 remember_fact 代替。",
     "web_search": "联网搜索关键词用 web_search；抓取指定 URL 正文用 web_fetch。",
     "web_fetch": "抓取指定 URL 的正文用 web_fetch；关键词检索用 web_search。",
 }

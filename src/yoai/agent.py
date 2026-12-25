@@ -660,6 +660,15 @@ class YoAiAgent:
         except Exception as exc:  # noqa: BLE001
             import sys as _sys
             print(f"[yoai] tool output handle spec failed: {exc}", file=_sys.stderr, flush=True)
+        # 记录当前环境的专用外部写入工具名，供长期记忆写入门控被拒时给出专用存储自救指引
+        try:
+            if getattr(self, "memory_gate", None) is not None:
+                from yoai.capabilities import external_write_tool_names
+                self.memory_gate.external_write_tools = external_write_tool_names(
+                    getattr(self, "_external_tool_names", ()) or ()
+                )
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("external write tools classify skipped: %s", exc)
         # 工具调用韧性（2026-12-21）：只读临时错误有限重试 + 失败修复提示。
         try:
             from yoai.tool_resilience import wrap_specs_resilient
