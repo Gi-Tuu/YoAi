@@ -1,6 +1,4 @@
 import {ThoughtCore} from "./ThoughtCore";
-import { useContext } from "react";
-import { Calm } from "../app/DisplayMode";
 /** 可独立展开执行记录和思考内容的过程面板。 */
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -177,6 +175,24 @@ function Plan({data}:{data:Record<string,unknown>}) {
   })}</ol>;
 }
 
+function ToolElapsed({ since, live }: { since: number; live: boolean }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!live) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [live, since]);
+  if (!live) return null;
+  const sec = Math.max(0, Math.floor((now - since) / 1000));
+  return (
+    <span className="progress-status" data-state={sec >= 20 ? "slow" : undefined}
+          title="工具正在执行，每秒刷新已运行时长；超过 20 秒标记为耗时较长">
+      {sec >= 20 ? `运行中 ${sec}s · 较慢` : `运行中 ${sec}s`}
+    </span>
+  );
+}
+
 function ProgressFeed({ events, live, awaiting }: { events: ProcEvent[]; live: boolean; awaiting?:boolean }) {
   const [all, setAll] = useState(false);
   const steps = events.filter(e => EVENT_LABELS[e.name] &&
@@ -200,7 +216,9 @@ function ProgressFeed({ events, live, awaiting }: { events: ProcEvent[]; live: b
           <div className="progress-action" title={title}>
             <span aria-hidden="true" className="progress-icon">›_</span>
             <span className="progress-label">调用工具 {action}</span>
-            {status && <span className="progress-status" data-state={status}>{status}</span>}
+            {status
+              ? <span className="progress-status" data-state={status}>{status}</span>
+              : <ToolElapsed since={call.at} live={live} />}
           </div>
         </div>;
       }
@@ -240,7 +258,7 @@ export function phaseOf(events:ProcEvent[],awaiting=false){
     const label=/^(web_search|multi_search|web_fetch|browser_search|search_web)$/.test(name)?"查阅资料中":
       /^(recall|memory_search|search_memory|search_memories|knowledge_search|memory_recall|remembered_facts)/.test(name)?"回忆中":
       /^file_(read|list|search|stat)/.test(name)?"阅读中":
-      /^file_(write|patch|append|edit|create)/.test(name)?"编写中":
+      /^(file_(write|patch|append|edit|create)|proj_write|proj_patch|patch_text)/.test(name)?"编写中":
       /^remember_/.test(name)?"记录记忆中":"执行中";
     return {label,tool:pending.call.seq};
   }
@@ -249,15 +267,16 @@ export function phaseOf(events:ProcEvent[],awaiting=false){
 }
 
 export function ProcessPanel({ events, thinking, awaiting, live = false, elapsed, start, motion=true, completed }: Props) {
-  const calm=useContext(Calm);
-  const [folded, setFolded] = useState<boolean>();
+  const [folded, setFolded] = useState(()=>{
+    try{return localStorage.getItem("yoai.process.folded")==="1"}catch{return false}
+  });
   const [review, setReview] = useState(false);
   const [thinkOpen, setThinkOpen] = useState(false);
   const [details, setDetails] = useState(false);
   useEffect(() => {
     if (!live) { setThinkOpen(false); setDetails(false); }
   }, [live]);
-  const expanded = live ? !(folded ?? calm) : review;
+  const expanded = live ? !folded : review;
   const tools = useMemo(() => events.filter((event) => event.name === "tool_call").length, [events]);
   const summary = `执行过程 · ${events.length} 条记录${tools ? ` · ${tools} 步` : ""}`;
   const duration = elapsed == null ? "" : "用时 " + formatDuration(elapsed);
@@ -274,13 +293,16 @@ export function ProcessPanel({ events, thinking, awaiting, live = false, elapsed
   const hasRecords = live || events.length > 0;
   if (!hasRecords && !thinking.trim() && !duration) return null;
   return (
-    <section className="process-panel" aria-label="Agent 过程">
+    <section className="process-panel" data-writing={motion&&live} aria-label="Agent 过程">
       <div className="process-head">
         {hasRecords ? (
           <button type="button" className="process-toggle" aria-expanded={expanded} title={summary}
                   onClick={() => {
                     if (expanded) { setThinkOpen(false); setDetails(false); }
-                    if (live) setFolded(expanded);
+                    if (live) {
+                      setFolded(expanded);
+                      try{localStorage.setItem("yoai.process.folded",expanded?"1":"0")}catch{/* 本次有效 */}
+                    }
                     else setReview(v => !v);
                   }}>
             {live&&!expanded?<>{core}{tools>0&&" · "+tools+" 步"}</>:<>
@@ -288,7 +310,7 @@ export function ProcessPanel({ events, thinking, awaiting, live = false, elapsed
             </>}
           </button>
         ) : duration && <span className="process-duration">{duration}</span>}
-        {(!hasRecords || expanded || thinkOpen || (!calm && elapsed == null)) && thinking.trim() && (
+        {(!hasRecords || expanded || thinkOpen || (!live && elapsed == null)) && thinking.trim() && (
           <button type="button" className="process-toggle think-link" aria-expanded={thinkOpen} title={thinking.length + " 字"}
                   onClick={() => setThinkOpen((v) => !v)}>
             {thinkOpen ? "收起思考过程" : "查看思考过程"}

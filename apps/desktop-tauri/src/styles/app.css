@@ -299,6 +299,7 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 .progress-status { flex: none; margin-left: auto; font-family: var(--mono); font-size: var(--fs-cap); color: var(--weak); }
 .progress-status[data-state="done"] { color: var(--ok); }
 .progress-status[data-state="failure"] { color: var(--bad); }
+.progress-status[data-state="slow"] { color: var(--warn); }
 .progress-current { color: var(--accent); }
 .process-head { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 .process-toggle {

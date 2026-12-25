@@ -192,15 +192,63 @@ def _cap_text(text: str, cap: int = _OUTPUT_CAP) -> tuple[str, bool]:
     return text[:cap], True
 
 
-def _run_git(root: Path, args: list[str], timeout: float = 20.0):
+def _kill_process_tree(proc: subprocess.Popen) -> None:
+    """整棵进程树强杀，防止孙进程继续持有 stdout/stderr 管道导致 communicate 死等。"""
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+        except Exception:
+            pass
+    else:
+        import signal
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:
+            pass
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), *args],
-            capture_output=True, text=True, timeout=timeout,
-            encoding="utf-8", errors="replace",
+        if proc.poll() is None:
+            proc.kill()
+    except Exception:
+        pass
+
+
+def _run_git(root: Path, args: list[str], timeout: float = 20.0):
+    env = dict(os.environ)
+    # 禁止 git 弹凭证/交互输入或分页器挂起，避免非交互环境下无限等待。
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_PAGER"] = "cat"
+    env["GCM_INTERACTIVE"] = "never"
+    popen_kwargs: dict[str, Any] = {}
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
+    try:
+        proc = subprocess.Popen(
+            ["git", "-C", str(root), "--no-pager", *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace",
+            env=env, **popen_kwargs,
         )
-        return proc.returncode, proc.stdout or "", proc.stderr or ""
     except FileNotFoundError:
         return None, "", "git 未安装或不在 PATH"
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        return proc.returncode, out or "", err or ""
     except subprocess.TimeoutExpired:
+        # subprocess.run(timeout=...) 在 Windows 只杀主进程后无超时等管道 EOF，
+        # 一旦孙进程继承管道未退出就会卡死数十分钟；这里必须整棵树强杀再限时回收。
+        _kill_process_tree(proc)
+        try:
+            proc.communicate(timeout=5)
+        except Exception:
+            pass
         return None, "", f"git 超时（{timeout:g}s）"

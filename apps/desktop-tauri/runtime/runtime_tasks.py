@@ -380,7 +380,29 @@ class RuntimeTaskMixin:
                         except Exception:  # noqa: BLE001
                             pass
 
-                async def _consume_impl(text_in: str, write_policy: Any = None) -> tuple[int, str, dict[str, Any], int]:
+                sent_changes: set[str] = set()
+
+                async def push_changes() -> bool:
+                    store = self.file_changes
+                    sid = run_session_id
+                    if store is None or not sid:
+                        return False
+                    sent = False
+                    try:
+                        records = await asyncio.to_thread(store.load, session_id=sid)
+                        for rec in reversed(records):
+                            if rec.get("run_id") != run_id or rec["id"] in sent_changes:
+                                continue
+                            await self.send(file_changed(
+                                task_id, run_id, self.seq.for_run(task_id, run_id),
+                                record=store._public(rec)))
+                            sent_changes.add(rec["id"])
+                            sent = True
+                    except Exception as exc:  # noqa: BLE001
+                        _log(f"file.changed push failed: {exc}")
+                    return sent
+
+                async def _consume_impl(text_in: str, write_policy: Any = None, forward_delta: bool = True) -> tuple[int, str, dict[str, Any], int]:
                     """跑一轮对话，返回 (工具收据数, 最终文本, DONE 事件数据, DONE 的 seq)。"""
                     from yoai.security import audit_security
                     receipts = 0
@@ -422,7 +444,7 @@ class RuntimeTaskMixin:
                                            args=data.get("arguments") or data.get("args") or {})
                         if name == "tool_result":
                             receipts += 1
-                            result_tool = str(data.get("tool") or data.get("name") or "")
+                            result_tool = str(data.get("tool") or data.get("name") or data.get("tool_name") or "")
                             result_status = str(data.get("status") or "").strip().lower()
                             raw_ok = data.get("ok")
                             if not result_status and raw_ok is True:
@@ -465,15 +487,22 @@ class RuntimeTaskMixin:
                             done_data = data
                             done_seq = seq
                             text_out = str(data.get("final_text", ""))
+                        elif name == "delta" and not forward_delta:
+                            # 自检/护栏追问的流式片段不混入主回答气泡，统一在 final 下发合并结果。
+                            pass
                         else:
                             await self.send(event(task_id, run_id, seq, name, data))
+                            if name == "tool_result" and result_tool in (
+                                "proj_write", "proj_patch", "patch_text", "revert_file_change",
+                            ):
+                                await push_changes()
                     if done_data and not text_out.strip():
                         # final 空但流式有内容（异常收尾/网关差异）→ 流式兜底
                         text_out = self.stream_text.get(run_id, "")
                     return receipts, text_out, done_data, done_seq
 
                 async def _consume(
-                    text_in: str, purpose: str = "main_loop"
+                    text_in: str, purpose: str = "main_loop", forward_delta: bool = True
                 ) -> tuple[int, str, dict[str, Any], int]:
                     from yoai.history_persistence import HistoryWritePolicy
                     wp = (
@@ -483,7 +512,7 @@ class RuntimeTaskMixin:
                     )
                     _p_tok = current_purpose.set(purpose)
                     try:
-                        coro = _consume_impl(text_in, wp)
+                        coro = _consume_impl(text_in, wp, forward_delta=forward_delta)
                         if deadline <= 0:
                             return await coro
                         remaining = deadline - time.monotonic()
@@ -571,20 +600,48 @@ class RuntimeTaskMixin:
 
                 if guard_prompt is not None and guard_kind:
                     self.stream_text[run_id] = ""
-                    rg, tg, dg, sg = await _consume(guard_prompt, purpose=f"guard_{guard_kind}")
+                    rg, tg, dg, sg = await _consume(
+                        guard_prompt, purpose=f"guard_{guard_kind}", forward_delta=False)
                     try:
                         run_model_calls += max(0, int((dg or {}).get("model_calls", 0) or 0))
                     except (TypeError, ValueError):
                         pass
                     if guard_kind in ("self_check", "repair"):
                         receipts += rg
-                        if tg:
-                            text, done_data, done_seq = tg, (dg or done_data), sg
-                        elif not (text or "").strip():
-                            text = tg or ""
-                        if guard_kind == "self_check" and rg <= 0:
+                        if guard_kind == "repair":
+                            if tg:
+                                text, done_data, done_seq = tg, (dg or done_data), sg
+                            elif not (text or "").strip():
+                                text = tg or ""
+                        else:
+                            # self_check 只做核查补充，绝不覆盖主回答；
+                            # 自检自身网关失败/超时时保留主回答及其成功状态，不拖累整轮判失败。
+                            from yoai.models.fail_closed import is_gateway_error_text
                             from yoai.verification.self_check import SELF_CHECK_CAVEAT
-                            text = (text.rstrip() + "\n\n" + SELF_CHECK_CAVEAT).strip()
+                            base_text = (text or "").strip()
+                            base_done_data = done_data
+                            base_done_seq = done_seq
+                            g_status = str((dg or {}).get("status") or "ok")
+                            g_text = (tg or "").strip()
+                            g_failed = (
+                                g_status != "ok"
+                                or bool(core_error)
+                                or is_gateway_error_text(g_text)
+                            )
+                            done_data, done_seq = base_done_data, (sg or base_done_seq)
+                            if g_failed or not g_text:
+                                core_error.clear()
+                                text = base_text
+                                _log("guard[self_check]: 自检未完成/异常，保留原主回答")
+                            else:
+                                if not base_text:
+                                    text = g_text
+                                elif g_text == base_text or g_text in base_text:
+                                    text = base_text
+                                else:
+                                    text = f"{base_text}\n\n收尾核查：{g_text}"
+                                if rg <= 0:
+                                    text = (text.rstrip() + "\n\n" + SELF_CHECK_CAVEAT).strip()
                     else:
                         turn_receipts = rg
                         if tg:
@@ -613,18 +670,9 @@ class RuntimeTaskMixin:
                         text = clean_final_text(text)
                     except Exception:  # noqa: BLE001
                         pass
-                    # 本轮的文件操作 → file.changed，前端实时出产物/改动卡片
-                    if self.file_changes is not None:
-                        try:
-                            mine = [r for r in self.file_changes.load(
-                                session_id=self._session_id())
-                                if r.get("run_id") == run_id]
-                            for rec in mine:
-                                await self.send(file_changed(
-                                    task_id, run_id, self.seq.for_run(task_id, run_id),
-                                    record=self.file_changes._public(rec)))
-                        except Exception as exc:  # noqa: BLE001
-                            _log(f"file.changed push failed: {exc}")
+                    # Catch writes from tools that didn't emit a named result.
+                    if await push_changes():
+                        done_seq = self.seq.for_run(task_id, run_id)
                     from yoai.models.fail_closed import is_gateway_error_text
                     done_status = str((done_data or {}).get("status") or "ok")
                     gateway_text = is_gateway_error_text(text)

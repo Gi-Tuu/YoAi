@@ -236,3 +236,58 @@ def test_runtime_no_self_check_in_plan_mode(tmp_path, monkeypatch):
 
     assert len(agent.tasks) == 1
     assert len([m for m in out if m["type"] == "final"]) == 1
+
+
+def test_runtime_self_check_keeps_main_answer_and_suppresses_guard_delta(tmp_path, monkeypatch):
+    main_answer = "这是详细的前端代码点评正文，包含缩放参数与阻尼分析，不能丢。"
+    script = [
+        [
+            ("tool_call", {"tool": "file_patch", "arguments": {}}),
+            ("tool_result", {"tool": "file_patch", "ok": True}),
+            ("delta", {"text": main_answer}),
+            ("done", {"final_text": main_answer}),
+        ],
+        [
+            ("delta", {"text": "我只核实了这一个目录，和上一轮一致。"}),
+            ("tool_result", {"tool": "file_read", "ok": True}),
+            ("done", {"final_text": "我只核实了这一个目录，和上一轮一致。"}),
+        ],
+    ]
+    rt, agent = _runtime_with_scripted_agent(script, tmp_path, monkeypatch)
+
+    out = _run_task(rt)
+
+    assert len(agent.tasks) == 2
+    finals = [m for m in out if m["type"] == "final"]
+    assert len(finals) == 1
+    assert finals[0]["text"].startswith(main_answer)
+    assert "收尾核查：我只核实了这一个目录" in finals[0]["text"]
+    # 自检轮的流式 delta 不混进正文事件流
+    deltas = [m for m in out if m.get("type") == "event" and m.get("event") == "delta"]
+    assert all("收尾核查" not in str(d) for d in deltas)
+    assert all("我只核实了这一个目录" not in str(d.get("data", {}).get("text", "")) for d in deltas)
+
+
+def test_runtime_self_check_gateway_failure_keeps_main_answer_status_done(tmp_path, monkeypatch):
+    main_answer = "主回答已经正常写完且有效。"
+    script = [
+        [
+            ("tool_call", {"tool": "file_patch", "arguments": {}}),
+            ("tool_result", {"tool": "file_patch", "ok": True}),
+            ("done", {"status": "ok", "final_text": main_answer}),
+        ],
+        [
+            ("error", {"stage": "model", "error": "ModelGatewayError: 模型网关调用失败（error）"}),
+            ("done", {"status": "error", "final_text": "模型网关调用失败，请重试。"}),
+        ],
+    ]
+    rt, agent = _runtime_with_scripted_agent(script, tmp_path, monkeypatch)
+
+    out = _run_task(rt)
+
+    assert len(agent.tasks) == 2
+    finals = [m for m in out if m["type"] == "final"]
+    assert len(finals) == 1
+    assert finals[0]["text"] == main_answer
+    statuses = [m for m in out if m["type"] == "status"]
+    assert statuses[-1]["state"] == "done"
