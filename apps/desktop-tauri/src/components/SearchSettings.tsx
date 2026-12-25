@@ -5,6 +5,7 @@ import "./SearchSettings.css";
 
 type Draft = {
   tavily_enabled: boolean;
+  duckduckgo_enabled: boolean;
   tavily_api_key: string;
   searxng_url: string;
   serper_api_key: string;
@@ -57,6 +58,7 @@ function parseMcpSources(text: string): McpSearchSourceInfo[] {
 function draftFrom(cfg: SearchConfigInfo): Draft {
   return {
     tavily_enabled: !!cfg.tavily_enabled,
+    duckduckgo_enabled: cfg.duckduckgo_enabled ?? true,
     tavily_api_key: cfg.tavily_api_key ?? "",
     searxng_url: cfg.searxng_url ?? "",
     serper_api_key: cfg.serper_api_key ?? "",
@@ -176,6 +178,14 @@ export function SearchSettings({ tauri = true }: { tauri?: boolean }) {
               <button type="button" role="switch" aria-checked={draft.tavily_enabled}
                       className={`settings-switch${draft.tavily_enabled ? " is-on" : ""}`}
                       onClick={() => update("tavily_enabled", !draft.tavily_enabled)}>
+                <span aria-hidden="true" />
+              </button>
+            </label>
+            <label className="search-field search-field-inline">
+              <span>启用 DuckDuckGo（免Key）</span>
+              <button type="button" role="switch" aria-checked={draft.duckduckgo_enabled} aria-label="启用 DuckDuckGo"
+                      className={`settings-switch${draft.duckduckgo_enabled ? " is-on" : ""}`}
+                      onClick={() => update("duckduckgo_enabled", !draft.duckduckgo_enabled)}>
                 <span aria-hidden="true" />
               </button>
             </label>

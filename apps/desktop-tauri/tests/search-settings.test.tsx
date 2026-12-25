@@ -11,6 +11,7 @@ import type { SearchConfigInfo, RuntimeMsg } from "../src/types/ipc";
 
 const config: SearchConfigInfo = {
   tavily_enabled: true,
+  duckduckgo_enabled: true,
   tavily_api_key: "tvly****3456",
   tavily_api_key_set: true,
   searxng_url: "",

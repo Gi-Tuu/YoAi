@@ -283,7 +283,7 @@ class RuntimeModelMixin:
             patch: dict[str, Any] = {}
             if isinstance(cmd.get("patch"), dict):
                 patch.update(cmd["patch"])
-            for key in ("tavily_enabled", "tavily_api_key", "searxng_url",
+            for key in ("tavily_enabled", "duckduckgo_enabled", "tavily_api_key", "searxng_url",
                         "serper_api_key", "brave_api_key", "exa_api_key",
                         "querit_api_key", "custom_providers", "mcp_search_sources",
                         "jina_mode", "jina_api_key", "language"):

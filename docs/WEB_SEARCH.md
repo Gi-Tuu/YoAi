@@ -9,6 +9,7 @@
 | 字段 | 说明 |
 |---|---|
 | `tavily_enabled` / `tavily_api_key` | 默认开启。不填 key 走 Tavily Keyless（`X-Tavily-Access-Mode: keyless`，限速）；填 key 自动升级为正式额度（免费 1000 credits/月） |
+| `duckduckgo_enabled` | 默认开启的免 Key 公共源（走 `lite.duckduckgo.com` POST/GET，支持环境代理；国内需代理才能连通）。内置 Cookie 会话复用、默认 2s 最小请求间隔节流（`YOAI_DDG_MIN_INTERVAL_S` 可调）；遇 202 反爬页自动换 GET 重试一次，仍拦截则进入 120s 专属冷却（`YOAI_DDG_COOLDOWN_S` 可调）并自动换其他源，不拖慢聚合 |
 | `searxng_url` | 可选，自建 SearXNG 地址，配置后优先级最高。需要实例 `settings.yml` 的 `search.formats` 包含 `json` |
 | `serper_api_key` | 可选，Google 结果代理；仅填 key 才启用 |
 | `brave_api_key` | 可选，Brave 独立索引 |
@@ -121,6 +122,6 @@ docker run -d --name searxng -p 8888:8080 `
 ## 5. 调试与测试
 
 - 环境变量 `YOAI_SEARCH_TIMEOUT` 可调单 provider 超时（秒，默认 12）。
-- 后端单测：`tests/test_web_search.py`（覆盖配置脱敏、RRF 去重、改写重试、兜底、SSRF 拦截、Jina fallback），以及 `tests/test_search_mcp_and_cross.py`（覆盖 MCP 模板/解析/连接复用与冷却、交叉验证判定）。
+- 后端单测：`tests/test_web_search.py`（覆盖配置脱敏、RRF 去重、改写重试、兜底、SSRF 拦截、Jina fallback），`tests/test_search_mcp_and_cross.py`（覆盖 MCP 模板/解析/连接复用与冷却、交叉验证判定），以及 `tests/test_duckduckgo_source.py`（覆盖 lite/html 双结构解析、`uddg` 链接解码、反爬 202 冷却与跳过、节流）。
 - 前端设置页测试：`apps/desktop-tauri/tests/search-settings.test.tsx`。
 - runtime IPC 测试：`apps/desktop-tauri/tests/test_runtime_protocol.py::test_runtime_search_config_roundtrip_and_test`。

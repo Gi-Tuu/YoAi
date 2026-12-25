@@ -47,6 +47,7 @@ export interface McpSearchSourceInfo {
 
 export interface SearchConfigInfo {
   tavily_enabled: boolean;
+  duckduckgo_enabled: boolean;
   tavily_api_key: string;
   tavily_api_key_set?: boolean;
   searxng_url: string;
@@ -66,7 +67,7 @@ export interface SearchConfigInfo {
 }
 
 export type SearchConfigPatch = Partial<Pick<SearchConfigInfo,
-  "tavily_enabled" | "tavily_api_key" | "searxng_url" | "serper_api_key" |
+  "tavily_enabled" | "duckduckgo_enabled" | "tavily_api_key" | "searxng_url" | "serper_api_key" |
   "brave_api_key" | "exa_api_key" | "jina_mode" | "jina_api_key" | "language" |
   "custom_providers" | "mcp_search_sources">>;
 

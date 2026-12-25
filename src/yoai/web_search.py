@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import html
+from html.parser import HTMLParser
 import ipaddress
 import json
 import logging
@@ -46,6 +47,7 @@ _UA = "Mozilla/5.0 (compatible; YoAi/1.0; +https://github.com/Gi-Tuu/YoAi)"
 
 _DEFAULTS: dict[str, Any] = {
     "tavily_enabled": True,
+    "duckduckgo_enabled": True,
     "tavily_api_key": "",
     "searxng_url": "",
     "serper_api_key": "",
@@ -294,6 +296,7 @@ class SearchConfig:
     def _normalized(self, raw: dict[str, Any]) -> dict[str, Any]:
         cfg: dict[str, Any] = dict(_DEFAULTS)
         cfg["tavily_enabled"] = bool(raw.get("tavily_enabled", True))
+        cfg["duckduckgo_enabled"] = bool(raw.get("duckduckgo_enabled", True))
         cfg["language"] = _normalize_language(raw.get("language", "auto"))
         for key in _KEY_FIELDS:
             cfg[key] = str(raw.get(key, "") or "").strip()
@@ -323,6 +326,8 @@ class SearchConfig:
         raw_patch = patch if isinstance(patch, dict) else {}
         if "tavily_enabled" in raw_patch:
             current["tavily_enabled"] = bool(raw_patch.get("tavily_enabled"))
+        if "duckduckgo_enabled" in raw_patch:
+            current["duckduckgo_enabled"] = bool(raw_patch.get("duckduckgo_enabled"))
         if "language" in raw_patch:
             current["language"] = _normalize_language(raw_patch.get("language"))
         for key in _KEY_FIELDS:
@@ -416,6 +421,12 @@ class SearchConfig:
                 "id": "tavily", "label": "Tavily（有 key）" if keyed else "Tavily Keyless",
                 "configured": True, "priority": len(providers) + 1,
                 "note": "已使用 API Key 额度" if keyed else "免 Key 限速模式；填 key 后自动升级到 1000 credits/月",
+            })
+        if cfg["duckduckgo_enabled"]:
+            providers.append({
+                "id": "duckduckgo", "label": "DuckDuckGo（免Key）",
+                "configured": True, "priority": len(providers) + 1,
+                "note": "免 Key 公共网页搜索源；触发反爬限速会自动冷却换源",
             })
         providers.append({"id": "freeserp", "label": "freeserp（兜底）",
                           "configured": True, "priority": len(providers) + 1,
@@ -796,6 +807,162 @@ def _provider_freeserp(query: str, size: int, cfg: dict[str, Any],
     return out
 
 
+class _DuckDuckGoHtmlParser(HTMLParser):
+    """解析 DuckDuckGo lite / html 两种结果页结构，不依赖第三方库。"""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.items: list[dict[str, str]] = []
+        self._mode = ""          # "title" | "snippet" | ""
+        self._end_tag = ""
+        self._depth = 0
+        self._buf: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        ad = dict(attrs or [])
+        classes = (ad.get("class") or "").split()
+        if self._mode:
+            if tag == self._end_tag:
+                self._depth += 1
+            return
+        if tag == "a" and ({"result__a", "result-link"} & set(classes)):
+            self._mode = "title"
+            self._end_tag = "a"
+            self._depth = 1
+            self._buf = []
+            url = _unwrap_ddg_href(ad.get("href") or "")
+            self.items.append({"title": "", "url": url, "snippet": "", "published_at": ""})
+        elif (tag == "td" and "result-snippet" in classes) or (tag == "a" and "result__snippet" in classes):
+            if self.items and not self.items[-1]["snippet"]:
+                self._mode = "snippet"
+                self._end_tag = tag
+                self._depth = 1
+                self._buf = []
+
+    def handle_endtag(self, tag: str) -> None:
+        if not self._mode or tag != self._end_tag:
+            return
+        self._depth -= 1
+        if self._depth > 0:
+            return
+        text = " ".join("".join(self._buf).split()).strip()
+        if self._mode == "title" and self.items:
+            self.items[-1]["title"] = text
+        elif self._mode == "snippet" and self.items:
+            self.items[-1]["snippet"] = text
+        self._mode = ""
+        self._buf = []
+
+    def handle_data(self, data: str) -> None:
+        if self._mode:
+            self._buf.append(data)
+
+
+def _unwrap_ddg_href(href: str) -> str:
+    raw = html.unescape(str(href or "").strip())
+    if not raw:
+        return ""
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(raw).query)
+    if qs.get("uddg"):
+        raw = qs["uddg"][0]
+    if raw.startswith("//"):
+        raw = "https:" + raw
+    return raw if raw.startswith(("http://", "https://")) else ""
+
+
+def parse_duckduckgo_html(page_html: str, size: int) -> list[dict[str, str]]:
+    parser = _DuckDuckGoHtmlParser()
+    parser.feed(str(page_html or ""))
+    out: list[dict[str, str]] = []
+    for it in parser.items:
+        if it.get("url") and (it.get("title") or it.get("snippet")):
+            out.append(it)
+        if len(out) >= max(1, int(size or 5)):
+            break
+    return out
+
+
+_DDG_STATE_LOCK = threading.RLock()
+_DDG_LAST_TS = [0.0]
+_DDG_COOKIE_JAR = None  # 懒初始化 CookieJar
+_DDG_OPENER = None      # 带 CookieJar 的 opener（默认走环境代理）
+
+
+def _ddg_throttle() -> None:
+    raw = os.environ.get("YOAI_DDG_MIN_INTERVAL_S", "").strip()
+    try:
+        gap = float(raw) if raw else 2.0
+    except ValueError:
+        gap = 2.0
+    with _DDG_STATE_LOCK:
+        now = time.time()
+        wait = _DDG_LAST_TS[0] + max(0.0, gap) - now
+        if wait > 0:
+            time.sleep(wait)
+        _DDG_LAST_TS[0] = time.time()
+
+
+def _ddg_get_opener():
+    global _DDG_COOKIE_JAR, _DDG_OPENER
+    with _DDG_STATE_LOCK:
+        if _DDG_OPENER is None:
+            import http.cookiejar
+            _DDG_COOKIE_JAR = http.cookiejar.CookieJar()
+            _DDG_OPENER = urllib.request.build_opener(
+                urllib.request.HTTPCookieProcessor(_DDG_COOKIE_JAR)
+            )
+        return _DDG_OPENER
+
+
+def _ddg_http_page(url: str, data: bytes | None, timeout: float) -> tuple[int, str]:
+    _ddg_throttle()
+    req = urllib.request.Request(url, data=data, method="POST" if data is not None else "GET", headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Accept": "text/html,application/xhtml+xml",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    })
+    try:
+        with _ddg_get_opener().open(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", 200) or 200)
+            page = resp.read(2_000_000).decode("utf-8", errors="replace")
+            return status, page
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"HTTP {exc.code} DuckDuckGo 请求失败") from exc
+
+
+def _provider_duckduckgo(query: str, size: int, cfg: dict[str, Any],
+                         timeout: float) -> list[dict[str, Any]]:
+    params: dict[str, Any] = {"q": query}
+    if str(cfg.get("language") or "") == "en":
+        params["kl"] = "us-en"
+    # lite POST 为主；遇 202 反爬页带 Cookie 换 GET 重试一次；仍拦截则报 429 走冷却换源
+    attempts = [
+        ("https://lite.duckduckgo.com/lite/", urllib.parse.urlencode(params).encode("utf-8")),
+        ("https://lite.duckduckgo.com/lite/?" + urllib.parse.urlencode(params), None),
+    ]
+    last_status = 0
+    last_page = ""
+    for idx, (url, body) in enumerate(attempts):
+        status, page = _ddg_http_page(url, body, timeout)
+        items = parse_duckduckgo_html(page, size)
+        if items:
+            return items
+        last_status, last_page = status, page
+        low = page.lower()
+        blocked = (status == 202 or "anomaly-modal__title" in page or "challenge-form" in page
+                   or "bots used duckduckgo" in low or "verify you are human" in low)
+        if blocked and idx + 1 < len(attempts):
+            time.sleep(1.2)
+            continue
+        if not blocked:
+            return []
+    raise RuntimeError(
+        f"HTTP 429 rate_limit ddg_challenge: DuckDuckGo 出口 IP 触发反爬验证（status={last_status}），已自动换源/稍后重试"
+    )
+
+
 def _provider_mcp(pid: str, query: str, size: int, cfg: dict[str, Any],
                   timeout: float) -> list[dict[str, Any]]:
     entry = next((p for p in cfg.get("mcp_search_sources") or []
@@ -815,6 +982,7 @@ _PROVIDERS: dict[str, Callable[[str, int, dict[str, Any], float], list[dict[str,
     "exa": _provider_exa,
     "querit": _provider_querit,
     "tavily": _provider_tavily,
+    "duckduckgo": _provider_duckduckgo,
     "freeserp": _provider_freeserp,
 }
 
@@ -839,6 +1007,8 @@ def _selected_providers(cfg: dict[str, Any]) -> list[str]:
         selected.append("querit")
     if cfg.get("tavily_enabled", True):
         selected.append("tavily")
+    if cfg.get("duckduckgo_enabled", True):
+        selected.append("duckduckgo")
     return selected
 
 
@@ -1076,7 +1246,14 @@ def _is_rate_limit_error(text: str) -> bool:
 
 def _record_cooldown(provider: str, error_text: str) -> None:
     if _is_rate_limit_error(error_text):
-        secs = _cooldown_seconds()
+        if provider == "duckduckgo" and "ddg_challenge" in error_text:
+            raw = os.environ.get("YOAI_DDG_COOLDOWN_S", "").strip()
+            try:
+                secs = float(raw) if raw else 120.0
+            except ValueError:
+                secs = 120.0
+        else:
+            secs = _cooldown_seconds()
         if secs > 0:
             with _COOLDOWN_LOCK:
                 _COOLDOWNS[provider] = time.time() + secs

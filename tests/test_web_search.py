@@ -140,7 +140,8 @@ def test_querit_provider_request_mapping_and_selection(monkeypatch):
         "published_at": "2026-12-20T00:00:00Z",
     }]
     selected = ws._selected_providers({"querit_api_key": "q-key"})
-    assert selected == ["querit", "tavily"]
+    assert selected == ["querit", "tavily", "duckduckgo"]
+    assert "duckduckgo" not in ws._selected_providers({"querit_api_key": "q-key", "duckduckgo_enabled": False})
 
 
 def test_querit_error_code_raises(monkeypatch):
