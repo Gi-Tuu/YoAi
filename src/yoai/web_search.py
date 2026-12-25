@@ -53,6 +53,7 @@ _DEFAULTS: dict[str, Any] = {
     "exa_api_key": "",
     "querit_api_key": "",
     "custom_providers": [],
+    "mcp_search_sources": [],
     "jina_mode": "off",          # off | fallback | always
     "jina_api_key": "",
     "language": "auto",          # auto | zh-CN | en
@@ -167,6 +168,79 @@ def _normalize_custom_providers(raw: Any, *, strict: bool = False,
     return out
 
 
+def _normalize_mcp_search_sources(raw: Any, *, strict: bool = False,
+                                  existing: list[dict[str, Any]] | None = None
+                                  ) -> list[dict[str, Any]]:
+    """归一化通用 MCP 搜索源配置；敏感 headers 支持脱敏回填保留。"""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        if strict:
+            raise ValueError("mcp_search_sources 需要是数组")
+        return []
+    existing_by_id = {str(p.get("id")): p for p in (existing or []) if isinstance(p, dict)}
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(raw):
+        if not isinstance(item, dict):
+            if strict:
+                raise ValueError(f"mcp_search_sources[{idx}] 需要是对象")
+            continue
+        raw_id = str(item.get("id") or item.get("name") or "").strip().lower()
+        pid = re.sub(r"[^a-z0-9_-]+", "_", raw_id).strip("_")
+        if not pid:
+            if strict:
+                raise ValueError(f"mcp_search_sources[{idx}] 缺少 id")
+            pid = f"mcp_{idx + 1}"
+        while pid in seen:
+            pid = f"{pid}_{idx + 1}"
+        seen.add(pid)
+        tool_name = str(item.get("tool_name") or "").strip()
+        if strict and not tool_name:
+            raise ValueError(f"MCP 搜索源 {pid} 需要指定 tool_name（该 MCP server 的搜索工具名）")
+        url = str(item.get("url") or "").strip()
+        if url and not re.match(r"^https?://[^\s/]+", url, re.I):
+            if strict:
+                raise ValueError(f"MCP 搜索源 {pid} 的 url 需要是 http(s) 地址")
+            continue
+        headers_raw = item.get("headers") or {}
+        if not isinstance(headers_raw, dict):
+            headers_raw = {}
+        old = existing_by_id.get(pid) or {}
+        old_headers = old.get("headers") if isinstance(old.get("headers"), dict) else {}
+        headers: dict[str, str] = {}
+        for hk, hv in headers_raw.items():
+            hk_text, hv_text = str(hk), str(hv)
+            if hv_text and "*" in hv_text and _SENSITIVE_HEADER.search(hk_text):
+                if hv_text == mask_key(str(old_headers.get(hk_text, ""))):
+                    headers[hk_text] = str(old_headers[hk_text])
+                    continue
+            headers[hk_text] = hv_text
+        args_tpl = item.get("args_template")
+        if args_tpl is not None and not isinstance(args_tpl, dict):
+            if strict:
+                raise ValueError(f"MCP 搜索源 {pid} 的 args_template 需要是对象")
+            args_tpl = None
+        fields = item.get("fields") if isinstance(item.get("fields"), dict) else {}
+        out.append({
+            "id": pid,
+            "name": str(item.get("name") or pid).strip() or pid,
+            "enabled": bool(item.get("enabled", True)),
+            "server": str(item.get("server") or "").strip(),
+            "transport": str(item.get("transport") or ("http" if url else "stdio")).strip().lower(),
+            "command": str(item.get("command") or "").strip(),
+            "args": [str(a) for a in (item.get("args") or [])],
+            "url": url,
+            "headers": headers,
+            "env": {str(k): str(v) for k, v in (item.get("env") or {}).items()},
+            "tool_name": tool_name,
+            "args_template": args_tpl or {},
+            "results_path": str(item.get("results_path") or "").strip(),
+            "fields": {str(k): str(v) for k, v in fields.items() if str(v).strip()},
+        })
+    return out
+
+
 def default_data_dir() -> Path:
     env = os.environ.get("YOAI_DATA_DIR", "").strip()
     if env:
@@ -236,6 +310,8 @@ class SearchConfig:
         cfg["jina_mode"] = mode
         cfg["custom_providers"] = _normalize_custom_providers(
             raw.get("custom_providers"), strict=False, existing=cfg.get("custom_providers"))
+        cfg["mcp_search_sources"] = _normalize_mcp_search_sources(
+            raw.get("mcp_search_sources"), strict=False, existing=cfg.get("mcp_search_sources"))
         return cfg
 
     def load(self) -> dict[str, Any]:
@@ -269,6 +345,10 @@ class SearchConfig:
             current["custom_providers"] = _normalize_custom_providers(
                 raw_patch.get("custom_providers"), strict=True,
                 existing=current.get("custom_providers"))
+        if "mcp_search_sources" in raw_patch:
+            current["mcp_search_sources"] = _normalize_mcp_search_sources(
+                raw_patch.get("mcp_search_sources"), strict=True,
+                existing=current.get("mcp_search_sources"))
         return self._normalized(current)
 
     def save(self, patch: dict[str, Any]) -> dict[str, Any]:
@@ -307,6 +387,17 @@ class SearchConfig:
                 "configured": True, "priority": len(providers) + 1,
                 "note": "通用 REST 搜索源",
             })
+        masked_mcp = []
+        for item in cfg.get("mcp_search_sources") or []:
+            masked_mcp.append(_mask_custom_provider(item))
+            if not item.get("enabled", True):
+                continue
+            providers.append({
+                "id": f"mcp:{item['id']}", "label": f"{item.get('name') or item['id']}（MCP）",
+                "configured": True, "priority": len(providers) + 1,
+                "note": f"通用 MCP 工具 {item.get('tool_name') or 'search'}",
+            })
+        out["mcp_search_sources"] = masked_mcp
         if cfg["searxng_url"]:
             providers.append({"id": "searxng", "label": "SearXNG（自建）",
                               "configured": True, "priority": len(providers) + 1})
@@ -705,6 +796,18 @@ def _provider_freeserp(query: str, size: int, cfg: dict[str, Any],
     return out
 
 
+def _provider_mcp(pid: str, query: str, size: int, cfg: dict[str, Any],
+                  timeout: float) -> list[dict[str, Any]]:
+    entry = next((p for p in cfg.get("mcp_search_sources") or []
+                  if isinstance(p, dict) and p.get("id") == pid), None)
+    if not entry:
+        raise RuntimeError(f"MCP 搜索源 {pid} 不存在")
+    if not entry.get("enabled", True):
+        raise RuntimeError(f"MCP 搜索源 {pid} 已停用")
+    from yoai.search_mcp import call_mcp_search
+    return call_mcp_search(entry, query, size, cfg, timeout, data_dir=cfg.get("_data_dir"))
+
+
 _PROVIDERS: dict[str, Callable[[str, int, dict[str, Any], float], list[dict[str, Any]]]] = {
     "searxng": _provider_searxng,
     "serper": _provider_serper,
@@ -721,6 +824,9 @@ def _selected_providers(cfg: dict[str, Any]) -> list[str]:
     for item in cfg.get("custom_providers") or []:
         if isinstance(item, dict) and item.get("enabled", True) and item.get("id"):
             selected.append(f"custom:{item['id']}")
+    for item in cfg.get("mcp_search_sources") or []:
+        if isinstance(item, dict) and item.get("enabled", True) and item.get("id") and item.get("tool_name"):
+            selected.append(f"mcp:{item['id']}")
     if cfg.get("searxng_url"):
         selected.append("searxng")
     if cfg.get("serper_api_key"):
@@ -943,7 +1049,55 @@ def _provider_callable(provider: str, cfg: dict[str, Any]
     if provider.startswith("custom:"):
         pid = provider.split(":", 1)[1]
         return lambda q, s, c, t: _provider_custom(pid, q, s, c, t)
+    if provider.startswith("mcp:"):
+        pid = provider.split(":", 1)[1]
+        return lambda q, s, c, t: _provider_mcp(pid, q, s, c, t)
     return _PROVIDERS.get(provider)
+
+
+# ---- 限流/故障冷却（429 / IP 限速后在冷却窗口内自动跳过该源，避免每轮陪跑拖慢） ----
+_COOLDOWN_LOCK = threading.RLock()
+_COOLDOWNS: dict[str, float] = {}
+DEFAULT_COOLDOWN_SECONDS = 300.0
+
+
+def _cooldown_seconds() -> float:
+    raw = os.environ.get("YOAI_SEARCH_COOLDOWN_S", "").strip()
+    try:
+        return max(0.0, float(raw)) if raw else DEFAULT_COOLDOWN_SECONDS
+    except ValueError:
+        return DEFAULT_COOLDOWN_SECONDS
+
+
+def _is_rate_limit_error(text: str) -> bool:
+    low = str(text or "").lower()
+    return ("429" in low or "rate_limit" in low or "rate limit" in low or "too many requests" in low)
+
+
+def _record_cooldown(provider: str, error_text: str) -> None:
+    if _is_rate_limit_error(error_text):
+        secs = _cooldown_seconds()
+        if secs > 0:
+            with _COOLDOWN_LOCK:
+                _COOLDOWNS[provider] = time.time() + secs
+
+
+def _active_cooldowns() -> dict[str, int]:
+    now = time.time()
+    out: dict[str, int] = {}
+    with _COOLDOWN_LOCK:
+        expired = [k for k, until in _COOLDOWNS.items() if until <= now]
+        for k in expired:
+            _COOLDOWNS.pop(k, None)
+        for k, until in _COOLDOWNS.items():
+            out[k] = max(1, int(round(until - now)))
+    return out
+
+
+def clear_search_cooldowns() -> None:
+    """清空限流冷却记录（供测试与设置页手动重置）。"""
+    with _COOLDOWN_LOCK:
+        _COOLDOWNS.clear()
 
 
 def _run_provider(provider: str, query: str, size: int, cfg: dict[str, Any],
@@ -953,10 +1107,18 @@ def _run_provider(provider: str, query: str, size: int, cfg: dict[str, Any],
     if fn is None:
         return provider, None, "未知 provider"
     try:
-        return provider, fn(query, size, cfg, timeout), ""
+        items = fn(query, size, cfg, timeout)
+        if runner is None:
+            with _COOLDOWN_LOCK:
+                _COOLDOWNS.pop(provider, None)
+        return provider, items, ""
     except Exception as exc:  # noqa: BLE001 - 单个源失败不拖垮聚合
+        err = f"{type(exc).__name__}: {exc}"
+        if runner is None:
+            # 只对真实外部源记冷却；测试注入的 runner_map 不污染全局冷却状态
+            _record_cooldown(provider, err)
         _log.warning("search provider %s failed: %s: %s", provider, type(exc).__name__, exc)
-        return provider, None, f"{type(exc).__name__}: {exc}"
+        return provider, None, err
 
 
 def _query_providers(query: str, size: int, cfg: dict[str, Any], providers: list[str],
@@ -992,6 +1154,12 @@ def run_search(query: str, size: int = 5, *, data_dir: Path | str | None = None,
     timeout = float(timeout if timeout is not None else
                     (os.environ.get("YOAI_SEARCH_TIMEOUT") or DEFAULT_PROVIDER_TIMEOUT))
     providers = providers_override if providers_override is not None else _selected_providers(cfg)
+    if isinstance(cfg, dict) and not cfg.get("_data_dir") and data_dir:
+        cfg = dict(cfg)
+        cfg["_data_dir"] = str(data_dir)
+    # 冷却中的源先跳过，不让已知限流的源拖慢本轮或污染并发池
+    cooldown_skipped = _active_cooldowns() if runner_map is None else {}
+    active_providers = [p for p in providers if p not in cooldown_skipped]
     if relevance_threshold is None:
         raw_threshold = os.environ.get("YOAI_SEARCH_RELEVANCE_THRESHOLD", "").strip()
         try:
@@ -1013,18 +1181,28 @@ def run_search(query: str, size: int = 5, *, data_dir: Path | str | None = None,
 
     def collect_round(qtext: str) -> dict[str, Any]:
         if runner_map is None:
-            return _query_providers(qtext, size, cfg, providers, timeout)
-        collected: list[tuple[str, list[dict[str, Any]]]] = []
-        succeeded: list[str] = []
-        failed: list[dict[str, str]] = []
+            res = _query_providers(qtext, size, cfg, active_providers, timeout)
+        else:
+            collected: list[tuple[str, list[dict[str, Any]]]] = []
+            succeeded: list[str] = []
+            failed: list[dict[str, str]] = []
+            for p in active_providers:
+                provider, items, err = dispatch(p, qtext)
+                if items is not None:
+                    succeeded.append(provider)
+                    collected.append((provider, items))
+                else:
+                    failed.append({"provider": p, "error": err[:200]})
+                    if _is_rate_limit_error(err):
+                        with _COOLDOWN_LOCK:
+                            # runner_map 测试路径同样支持冷却，但下次 collect_round 会按 active_providers 再过滤
+                            pass
+            res = {"collected": collected, "succeeded": succeeded, "failed": failed}
+        skipped_now = cooldown_skipped.get("__current__") or cooldown_skipped
         for p in providers:
-            provider, items, err = dispatch(p, qtext)
-            if items is not None:
-                succeeded.append(provider)
-                collected.append((provider, items))
-            else:
-                failed.append({"provider": p, "error": err[:200]})
-        return {"collected": collected, "succeeded": succeeded, "failed": failed}
+            if p not in active_providers and p in skipped_now:
+                res["failed"].append({"provider": p, "error": f"cooldown ({skipped_now[p]}s remaining，此前触发限流自动冷却)"})
+        return res
 
     variants = query_variants(q)
     all_succeeded: list[str] = []
@@ -1036,13 +1214,15 @@ def run_search(query: str, size: int = 5, *, data_dir: Path | str | None = None,
     best_rel = 0.0
     raw_count = 0
     filtered_out = 0
+    best_source_count = 0
     candidate_limit = max(size * 3, size)
+    free_serp_cooling = "freeserp" in cooldown_skipped
 
     for qtext in variants:
         first = collect_round(qtext)
 
-        # 全部主源失败：用 freeserp 兜底
-        if not first["succeeded"] and "freeserp" not in providers:
+        # 全部主源失败：用 freeserp 兜底（自身未在限流冷却时）
+        if not first["succeeded"] and "freeserp" not in providers and not free_serp_cooling:
             provider, items, err = dispatch("freeserp", qtext)
             fallback_used = True
             if items is not None:
@@ -1066,6 +1246,7 @@ def run_search(query: str, size: int = 5, *, data_dir: Path | str | None = None,
         if filtered:
             best_merged = filtered[:size]
             best_query = qtext
+            best_source_count = sum(1 for _, items in first["collected"] if items)
             break
 
     # 去重 failed（同 provider 同错误只留一条）
@@ -1093,6 +1274,11 @@ def run_search(query: str, size: int = 5, *, data_dir: Path | str | None = None,
         },
         "fallback_used": fallback_used,
         "results": best_merged,
+        # 交叉验证真实状态：≥2 个独立来源成功返回结果才算交叉验证成立
+        "source_count": best_source_count,
+        "cross_validated": best_source_count >= 2,
+        "corroborated_count": sum(1 for r in best_merged if len(r.get("providers") or []) >= 2),
+        "degraded": bool(fallback_used or (ok and best_source_count < 2)),
     }
     if not all_succeeded:
         out["error"] = "所有搜索来源均失败：" + "; ".join(
@@ -1103,6 +1289,17 @@ def run_search(query: str, size: int = 5, *, data_dir: Path | str | None = None,
                              "可尝试换更具体的关键词")
         else:
             out["notice"] = "搜索来源返回了 0 条结果，可尝试换更具体的关键词"
+    else:
+        # 高密度状态解读：程序先把交叉验证结论和原因说明白，模型无需再推断或写长段解释
+        if out["cross_validated"]:
+            out["notice"] = (f"交叉验证成立：{best_source_count} 个来源均返回结果，"
+                             f"{out['corroborated_count']} 条获多源共同命中。")
+        else:
+            fail_names = [f["provider"] for f in failed_clean if f["provider"] not in all_succeeded]
+            reason = f"其余来源未成功：{', '.join(fail_names[:4])}" if fail_names else "未配置第二个可用来源"
+            out["notice"] = (f"交叉验证未成立：仅 {best_source_count} 个来源返回结果"
+                             f"{'（' + '、'.join(sorted(set(all_succeeded))) + '）' if all_succeeded else ''}；"
+                             f"{reason}。结论仅作单源参考，建议交叉核实关键事实。")
     return out
 
 

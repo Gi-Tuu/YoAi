@@ -388,7 +388,7 @@ goal.propose 带 ticket、id、updated_at、prompt、drafts，通过当前模型
 goal.save 携带 expedition 操作，要求当前 id 与 updated_at。start 在下一个未完成站点创建 2 至 4 条支线；toggle 按队伍 ID 与 lane、step 切换子步骤；join 要求所有必经路线完成并推进一站；retire 仅归档。分队期间主线完成、改道和改步骤受限。team 保存当前队伍，expeditions 为归档，reel 为桌面只读历史快照。回放不重发任务，不修改进度，旧目标从第一份可用快照起回放。
 
 ### 联网搜索配置
-search.config_get 返回 search.config（config 为脱敏视图，API Key 只保留前后少量字符并附 *_set 标记），search.config_set 带 patch 保存到数据目录 search_config.json 并回 search.config_ack（保存即生效，工具每次调用重新读取），search.config_test 带 patch 与可选 query 做一次草稿测试，回 search.config_ack 并携带 test 摘要（count、providers.succeeded/failed、queries_tried、elapsed_ms、results 预览）。回传脱敏 key 视为未修改；空串会清除已保存 key。Jina Reader 默认关闭，启用后结果附带隐私提示；内网与 localhost 地址始终拒绝。
+search.config_get 返回 search.config（config 为脱敏视图，API Key 只保留前后少量字符并附 *_set 标记），search.config_set 带 patch 保存到数据目录 search_config.json 并回 search.config_ack（保存即生效，工具每次调用重新读取），search.config_test 带 patch 与可选 query 做一次草稿测试，回 search.config_ack 并携带 test 摘要（count、providers.succeeded/failed、queries_tried、elapsed_ms、results 预览，以及交叉验证字段 cross_validated/source_count/corroborated_count 与 notice）。自定义源支持两类：custom_providers 接任意 REST 搜索 API（GET/POST + {query}/{size}/{language} 占位符 + results_path/fields 字段映射），mcp_search_sources 接任意 MCP server 的搜索工具（引用已配置 server 名或直接填 url/command，指定 tool_name 与可选 args_template/results_path/fields）。429 限流源自动进入冷却换源。回传脱敏 key 视为未修改；空串会清除已保存 key。Jina Reader 默认关闭，启用后结果附带隐私提示；内网与 localhost 地址始终拒绝。
 
 ### 更新旅程
 updater://progress 下载阶段最高 99%，无总大小时不展示比例。验签通过后 installing 携带 100% 与 ticket，前端播放落锤或点火后调用 updater_scene_done。安装最多等待 2400ms，关动画时立即确认。目标版本首次收到运行时 ready 时设置一次性抵达标记，主窗口开屏结束后调用 take_update_arrival 消费。安装器启动不代表更新成功。

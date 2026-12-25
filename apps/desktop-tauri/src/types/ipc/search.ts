@@ -28,6 +28,23 @@ export interface CustomSearchProvider {
   };
 }
 
+export interface McpSearchSourceInfo {
+  id: string;
+  name?: string;
+  enabled?: boolean;
+  server?: string;
+  transport?: "stdio" | "http";
+  command?: string;
+  args?: string[];
+  url?: string;
+  headers?: Record<string, string>;
+  env?: Record<string, string>;
+  tool_name: string;
+  args_template?: Record<string, unknown>;
+  results_path?: string;
+  fields?: Record<string, string>;
+}
+
 export interface SearchConfigInfo {
   tavily_enabled: boolean;
   tavily_api_key: string;
@@ -44,19 +61,22 @@ export interface SearchConfigInfo {
   jina_api_key_set?: boolean;
   language: "auto" | "zh-CN" | "en";
   custom_providers?: CustomSearchProvider[];
+  mcp_search_sources?: McpSearchSourceInfo[];
   providers?: SearchProviderInfo[];
 }
 
 export type SearchConfigPatch = Partial<Pick<SearchConfigInfo,
   "tavily_enabled" | "tavily_api_key" | "searxng_url" | "serper_api_key" |
   "brave_api_key" | "exa_api_key" | "jina_mode" | "jina_api_key" | "language" |
-  "custom_providers">>;
+  "custom_providers" | "mcp_search_sources">>;
 
 export interface SearchTestResult {
   ok: boolean;
   query: string;
   queries_tried: string[];
   count: number;
+  cross_validated?: boolean;
+  source_count?: number;
   providers: { succeeded: string[]; failed: { provider: string; error: string }[] };
   elapsed_ms: number;
   results: { title?: string; url?: string; providers?: string[]; relevance?: number }[];

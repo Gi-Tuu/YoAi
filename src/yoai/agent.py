@@ -420,6 +420,12 @@ class YoAiAgent:
             install_focus_guard(self.core)
         except Exception as exc:  # noqa: BLE001 - 护栏失败不影响主体
             _log.debug("focus guard install failed: %s", exc)
+        # 透明按需装载（漏预载工具点名直达自动装载，审批/参数校验照旧）+ 错误高密度摘要回传
+        try:
+            from yoai.lazy_executor import install_lazy_executor
+            install_lazy_executor(self)
+        except Exception as exc:  # noqa: BLE001 - 增强失败不影响主体
+            _log.debug("lazy executor install failed: %s", exc)
         # OS 与命令语言前置环境卡：固定瞬态块注入尾部，不进持久化历史、不破坏前缀缓存
         try:
             from yoai.os_env_prompt import install_os_env_provider
@@ -752,7 +758,7 @@ class YoAiAgent:
         from yai_core import build_spec
 
         def list_tools() -> str:
-            """列出当前会话可用工具（名称+简介，标注是否已装载）；不确定能用什么时先查，不要猜。"""
+            """列出当前会话可用工具（名称+简介，标注是否已装载）。已知未装载工具名也可直接调用（会自动装载执行）。"""
             from yoai.tool_resilience import tool_disclosure_enabled
             from yoai.tool_router import tool_route_v2_enabled
             disclosure = (

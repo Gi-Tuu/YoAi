@@ -100,7 +100,7 @@ _RULES: tuple[tuple[str, float, tuple[str, ...], tuple[str, ...]], ...] = (
     ("web_fetch", 4.0, ("web_fetch",),
      ("抓取网页", "网页正文", "这个链接", "这个网址", "打开链接", "读一下网页", "看看这个网页", "读取网页",
       "总结这篇文章", "文章正文", "http://", "https://", "正文抓下来", "链接的正文", "网页内容", "链接看看",
-      "网页并分析")),
+      "网页并分析", "抓一下这篇", "博客的正文", "正文内容")),
     ("open_url", 5.2, ("open_url",),
      ("用浏览器打开", "浏览器打开网页", "用系统浏览器", "打开官网")),
     ("file_read", 3.2, ("file_read",),
@@ -116,7 +116,8 @@ _RULES: tuple[tuple[str, float, tuple[str, ...], tuple[str, ...]], ...] = (
       "文件名匹配", "在哪几个文件")),
     ("grep_search", 4.2, ("grep_search", "file_read"),
      ("代码里哪里", "哪里定义", "在哪定义", "哪里用了", "哪里调用", "搜代码", "代码里搜", "全局搜",
-      "全文搜索", "搜索文本", "正则搜", "grep", "这个函数在哪", "哪些文件包含", "关键字搜", "搜一下代码")),
+      "全文搜索", "搜索文本", "正则搜", "正则", "正则表达式", "按正则", "grep", "这个函数在哪",
+      "哪些文件包含", "关键字搜", "搜一下代码", "文本行")),
     ("file_create", 4.4, ("file_create", "proj_write", "file_patch"),
      ("新建文件", "创建文件", "建个文件", "写一个文件", "写个文件", "生成文件", "保存成文件",
       "保存到文件", "写入新文件", "另存为", "保存这段代码", "新建一个 hello", "写一个新函数",
@@ -151,7 +152,8 @@ _RULES: tuple[tuple[str, float, tuple[str, ...], tuple[str, ...]], ...] = (
       "帮我提交一下", "把代码 push", "用命令行执行")),
     ("run_tests", 4.6, ("run_tests", "shell_run"),
      ("跑测试", "运行测试", "跑一下测试", "pytest", "单元测试", "回归测试", "测试套件", "npm test",
-      "测试过了没有", "跑一下单元测试", "检查刚才的改动")),
+      "测试过了没有", "跑一下单元测试", "检查刚才的改动", "仓库测试", "测试用例", "失败的用例",
+      "测试失败", "跑测试用例")),
     ("now", 4.0, ("now",),
      ("现在几点", "当前时间", "现在什么时间", "今天日期", "今天几号", "现在的时间")),
     ("kb_query", 4.3, ("kb_query",),
@@ -308,6 +310,9 @@ _COMBOS: tuple[tuple[str, float, tuple[str, ...], tuple[str, ...]], ...] = (
     ("combo_readonly_file", 4.6, ("file_read",), ("只读", "文件")),
     ("combo_pc_open_app", 4.4, ("computer_task", "computer_action"), ("电脑", "打开")),
     ("combo_save_proj_file", 4.6, ("file_create", "proj_write"), ("存到", "项目文件")),
+    ("combo_run_test_word", 4.5, ("run_tests", "shell_run"), ("测试", "有没有失败")),
+    ("combo_run_test_exec", 4.4, ("run_tests",), ("测试", "运行")),
+    ("combo_run_test_exec2", 4.4, ("run_tests",), ("测试", "跑一下")),
 )
 
 # 工具族成对规则：命中主工具时一并带入同伴，消除“相近常驻替代隐藏工具”
@@ -542,7 +547,7 @@ def _session_key(agent: Any) -> str:
     return sid or f"__default__{id(agent)}"
 
 
-def route_tool_names(agent: Any, task: str, *, soft_cap: int = 34) -> set[str]:
+def route_tool_names(agent: Any, task: str, *, soft_cap: int = 26) -> set[str]:
     """为当前任务计算本轮注入 registry 的工具名集合（含会话只增不删与核心元工具）。"""
     scores, meta = score_task_tools(task, agent)
     all_specs = list(getattr(agent, "_all_tool_specs", None) or [])
@@ -568,12 +573,13 @@ def route_tool_names(agent: Any, task: str, *, soft_cap: int = 34) -> set[str]:
         for n in TASK_COORD_TOOLS:
             if n not in forbidden and n in all_names:
                 selected.add(n)
-        # 得分 >= 2.5 的工具全部进入首轮真实 schema；按分数排序后取 Top 18（非元工具）
+        # 得分 >= 2.5 的候选保留召回；主预载收紧为 Top 12（非元工具）+ Top 6 同伴，
+        # 其余靠透明按需装载/find_tools 零额外轮次兜底，减少小模型首轮选择干扰。
         ranked = sorted(
             ((n, sc) for n, sc in scores.items() if sc >= 2.5 and n not in forbidden and n not in selected),
             key=lambda kv: (-kv[1], kv[0]),
         )
-        picked = [n for n, _ in ranked[:18]]
+        picked = [n for n, _ in ranked[:12]]
         # 工具族成对补齐（同伴在池内且非禁止项）
         pair_added: list[str] = []
         neg_blocked: set[str] = set()
@@ -593,7 +599,7 @@ def route_tool_names(agent: Any, task: str, *, soft_cap: int = 34) -> set[str]:
                     continue
                 if peer not in forbidden and peer in all_names and peer not in picked and peer not in pair_added:
                     pair_added.append(peer)
-        for n in picked + pair_added[:10]:
+        for n in picked + pair_added[:6]:
             selected.add(n)
         # 超长工具结果句柄回读小工具（只读、极短 schema）随任务模式常驻，保证折叠存根随时可读回
         if "read_tool_output" in all_names and "read_tool_output" not in forbidden:

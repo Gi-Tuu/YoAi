@@ -68,4 +68,18 @@ def build_tools():
 ## 测试
 
 `tests/test_tool_hotload.py` 8 项：新增/热替换/工厂导出/坏插件/重名保护/
-registry 缺失补回/无目录零开销/astream 自动加载。全量 257 passed。
+registry 缺失补回/无目录零开销/astream 自动加载。
+
+## 透明按需装载与报错解读摘要（2026-12-25）
+
+工具路由 V2 首轮只预载最相关的 Top 12（主工具）+ Top 6（同伴工具）、软上限 26；未预载工具模型知道名字即可直接点名调用：
+
+- **透明按需装载（`src/yoai/lazy_executor.py`）**：包装 `agent.core.executor.execute`。当模型直接调用一个未在首轮 registry 里、但在 `agent._all_tool_specs` 全量目录中的工具时，自动 `register` 进当前会话并加入 `_dynamic_tools`（后续轮持续可见），随后走 Core 原生执行流程——参数 schema 校验、权限审批、gate、审计事件全部保留，模型无需先 `find_tools` 再 `load_tools` 多绕两轮。
+- **安全边界**：
+  - 高危或必须先看清 schema 的工具不自动懒装载：`kb_delete`、`computer_action`、`computer_task`、`forget_fact`（仍走 `find_tools`/`load_tools` 显式装载）；
+  - 显式 `tool_filter`、技能白名单 `_skill_whitelist`、无人值守硬策略 `_hard_policy_allowed` 不允许穿透；已有插件工具同名时不覆盖。
+  - 开关：默认开启，`YOAI_LAZY_TOOL_LOAD=0` 可关闭（回退为必须 `load_tools` 装载）。
+- **报错解读与压缩（`src/yoai/error_digest.py`）**：工具失败（`ok=False`）、长 Traceback、或返回「错误：… / `{"ok": false}`」软失败文本时，先由程序本地分类解读（限流 429 IP 级 vs 配额、上游模型维护/503、HTTP 401/403 认证、500/502/503/504 上游异常、超时、网络连接失败、代码运行 Traceback 提取文件:行号与最后一条异常、参数校验失败并附参数签名提示、路径不存在、权限不足），返回 100~350 字的高密度短摘要「`[类别] 根因｜建议｜原文: read_tool_output(handle=...)`」，避免模型拿 2KB 的 HTML/Traceback 反复试错。
+  - 完整原文同时保留在 Core `tool_events`（UI 与审计看到完整错误）和本地工具输出仓库；模型需要具体堆栈时调 `read_tool_output(handle="...")` 回读原文。
+  - 开关：默认开启，`YOAI_ERROR_DIGEST=0` 可关闭。
+- 测试：`tests/test_error_digest_lazy.py`、`tests/test_schema_mode_bench.py`，对比脚本 `tools/schema_mode_bench.py`（21 题真模型 full vs compact A/B）。

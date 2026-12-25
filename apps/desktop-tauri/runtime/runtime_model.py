@@ -285,7 +285,7 @@ class RuntimeModelMixin:
                 patch.update(cmd["patch"])
             for key in ("tavily_enabled", "tavily_api_key", "searxng_url",
                         "serper_api_key", "brave_api_key", "exa_api_key",
-                        "querit_api_key", "custom_providers",
+                        "querit_api_key", "custom_providers", "mcp_search_sources",
                         "jina_mode", "jina_api_key", "language"):
                 if key in cmd:
                     patch[key] = cmd[key]

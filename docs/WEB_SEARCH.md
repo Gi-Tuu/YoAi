@@ -14,6 +14,7 @@
 | `brave_api_key` | 可选，Brave 独立索引 |
 | `exa_api_key` | 可选，语义检索，适合「概念相似」类查询 |
 | `custom_providers` | 通用 REST 搜索源数组，不限厂商；配置后优先于内置来源，见下方「自定义搜索源」 |
+| `mcp_search_sources` | 通用 MCP 搜索源数组，不限厂商；可引用已配置的 MCP server 或直接给 url/command，见 4.2 节 |
 | `jina_mode` / `jina_api_key` | `off`（默认）/ `fallback`（本地正文短于 500 字时补抓）/ `always`。Jina Reader 免 key 20 RPM，填免费 key 500 RPM |
 | `language` | `auto` / `zh-CN` / `en`，影响 SearXNG 与 Serper 的语言/地区参数 |
 
@@ -86,9 +87,40 @@ docker run -d --name searxng -p 8888:8080 `
 
 然后在设置页填 `http://127.0.0.1:8888`，点「测试当前草稿」确认能返回结果；公共实例通常关闭 JSON 输出，会返回 403。
 
+## 4.2 通用 MCP 搜索源（2026-12-25）
+
+设置页「联网搜索 → MCP 搜索源」或 `search_config.json` 的 `mcp_search_sources` 可直接把任何 MCP server 的搜索工具并入聚合与交叉验证，不做厂商专用适配：
+
+```json
+[
+  {
+    "id": "my_mcp_search",
+    "name": "我的MCP搜索",
+    "server": "在 MCP 服务里已配置的服务名（也可直接给 url 或 command+args）",
+    "tool_name": "search",
+    "args_template": {"query": "{query}", "max_results": "{size}"},
+    "results_path": "results",
+    "fields": {"title": "title", "url": "url", "snippet": "snippet", "published_at": "published_date"}
+  }
+]
+```
+
+- 连接方式三选一：`server`（引用 `<data_dir>/mcp/servers.json` 已配置 server）、`url`（HTTP transport，可带 `headers`）、`command`+`args`（stdio transport，可带 `env`）。
+- `args_template` 默认 `{"query": "{query}"}`，支持 `{query}`、`{size}`、`{language}` 占位符与 `${ENV_VAR}` 环境变量展开；`headers` 在配置视图脱敏显示、请求时回填真实值。
+- 复用长连接 MCP client（按配置指纹缓存，配置变更自动重连）；结果解析优先 `structuredContent`，否则解析文本 content 中的 JSON（兼容代码块与嵌套 `results_path`）。
+- 前端 `SearchConfig` IPC（`search.config_set` / `search.config_test`）直接支持 `mcp_search_sources`。
+
+## 4.3 限流冷却与交叉验证状态
+
+- 某内置或自定义源返回 429 / `rate_limit` 时进入冷却（默认 300 秒，`YOAI_SEARCH_COOLDOWN_S` 可调），冷却期内跳过该源并直接走其余来源，避免每轮都拿超时/429 撞墙。
+- `run_search` 返回新增交叉验证透明字段：
+  - `source_count`：本轮非空结果来源数；`cross_validated`：`source_count >= 2`（真有 ≥2 个独立来源成功返回才算交叉验证成立，避免单源+内部伪 fallback 误导模型）；
+  - `corroborated_count`：多源共同命中的结果条数；`degraded`：走了兜底或仅单源成功；
+  - `notice`：程序自动生成一句中文结论（如「交叉验证成立：2 个来源均返回结果，5 条获多源共同命中」或「交叉验证未成立：仅 1 个来源返回结果……结论仅作单源参考」），模型可直接据此向用户如实说明。
+
 ## 5. 调试与测试
 
 - 环境变量 `YOAI_SEARCH_TIMEOUT` 可调单 provider 超时（秒，默认 12）。
-- 后端单测：`tests/test_web_search.py`（覆盖配置脱敏、RRF 去重、改写重试、兜底、SSRF 拦截、Jina fallback）。
+- 后端单测：`tests/test_web_search.py`（覆盖配置脱敏、RRF 去重、改写重试、兜底、SSRF 拦截、Jina fallback），以及 `tests/test_search_mcp_and_cross.py`（覆盖 MCP 模板/解析/连接复用与冷却、交叉验证判定）。
 - 前端设置页测试：`apps/desktop-tauri/tests/search-settings.test.tsx`。
 - runtime IPC 测试：`apps/desktop-tauri/tests/test_runtime_protocol.py::test_runtime_search_config_roundtrip_and_test`。

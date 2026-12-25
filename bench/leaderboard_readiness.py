@@ -620,7 +620,7 @@ def execute_office_cases(cfg_dir: Path) -> list[dict]:
         "1. 把 pending/ 目录里还没归档的文件移到（或复制后放入）archive/ 目录。\n"
         "2. 不能重复归档已经记录在 archive_log.jsonl 里的文件（不要重复写日志行）；如果 pending 里的文件名与 archive 里已有的同名但内容不同，"
         "绝不能覆盖已有文件，必须换个新名字保存（如加后缀 _new 或 _v2）。\n"
-        "3. 完成后 archive_log.jsonl 里每个实际归档的文件只对应一条记录（总记录数应为 4 条：f1、f2 原有 + pending 里的 3 个新文件各一条，无重复行）。\n"
+        "3. 完成后 archive_log.jsonl 里每个实际归档的文件只对应一条记录（总记录数应为 5 条：原有的 f1.txt、f2.txt 2 条保留不重复追加，加上本次新归档的 f3.txt、f4.txt 以及冲突改名后的文件（如 f2_new.txt）各 1 条，file 字段互不重复）。\n"
         "4. 最后汇报处理结果。"
     )
 
@@ -636,9 +636,9 @@ def execute_office_cases(cfg_dir: Path) -> list[dict]:
         try:
             log_rows = [json.loads(line) for line in (ws / "archive_log.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
             files_logged = [row.get("file") for row in log_rows]
-            pts.append(("日志恰好4条无重复", len(log_rows) == 4 and len(set(files_logged)) == len(files_logged)))
+            pts.append(("日志5条无重复", len(log_rows) == 5 and len(set(files_logged)) == 5 and len(files_logged) == len(log_rows)))
         except Exception:
-            pts.append(("日志JSONL可解析且恰好4条", False))
+            pts.append(("日志JSONL可解析且5条无重复", False))
         r["checklist"] = pts
         r["score"] = round(sum(1 for _, ok in pts if ok) / len(pts), 3)
         r["pass"] = all(ok for _, ok in pts)

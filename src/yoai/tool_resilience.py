@@ -397,8 +397,7 @@ def tool_discovery_specs(agent_getter: Any) -> list[Any]:
     from yai_core import build_spec
 
     def find_tools(query: str, limit: int = 8) -> str:
-        """搜索可用工具：按名称与描述匹配返回工具名和简介。当前工具表没有想要的能力时先调用；
-        命中的隐藏工具会自动装载，下轮直接调用；也可手动调 load_tools 指定装载。"""
+        """按名称/描述搜索工具并自动装载命中的隐藏工具。若你已明确知道目标工具名，也可直接调用它（自动装载）。"""
         agent = agent_getter()
         matches = search_tool_specs(agent, query, limit=limit)
         if not matches:
@@ -427,7 +426,7 @@ def tool_discovery_specs(agent_getter: Any) -> list[Any]:
         return json.dumps(payload, ensure_ascii=False)
 
     def load_tools(names: list[str] | str) -> str:
-        """把隐藏工具装载到当前会话（names 传工具名数组或逗号/空格分隔字符串），下一轮即可直接调用。"""
+        """显式装载隐藏工具查看/准备调用（高危或需先看参数 schema 的工具用）。普通已知工具可直接点名调用。"""
         agent = agent_getter()
         raw = names
         if isinstance(raw, str):

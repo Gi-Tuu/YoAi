@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ipc } from "../lib/ipc";
-import type { CustomSearchProvider, SearchConfigInfo, SearchTestResult } from "../types/ipc";
+import type { CustomSearchProvider, McpSearchSourceInfo, SearchConfigInfo, SearchTestResult } from "../types/ipc";
 import "./SearchSettings.css";
 
 type Draft = {
@@ -14,6 +14,7 @@ type Draft = {
   jina_api_key: string;
   language: "auto" | "zh-CN" | "en";
   custom_providers_text: string;
+  mcp_search_sources_text: string;
 };
 
 const CUSTOM_PLACEHOLDER = `[
@@ -35,6 +36,24 @@ function parseCustomProviders(text: string): CustomSearchProvider[] {
   return parsed as CustomSearchProvider[];
 }
 
+const MCP_PLACEHOLDER = `[
+  {
+    "id": "my_mcp_search",
+    "name": "我的MCP搜索",
+    "server": "已配置的MCP服务名（也可直接填url或command）",
+    "tool_name": "search",
+    "args_template": {"query": "{query}", "max_results": "{size}"},
+    "results_path": "results",
+    "fields": {"title": "title", "url": "url", "snippet": "snippet"}
+  }
+]`;
+
+function parseMcpSources(text: string): McpSearchSourceInfo[] {
+  const parsed: unknown = JSON.parse(text.trim() || "[]");
+  if (!Array.isArray(parsed)) throw new Error("MCP 搜索源需要是 JSON 数组");
+  return parsed as McpSearchSourceInfo[];
+}
+
 function draftFrom(cfg: SearchConfigInfo): Draft {
   return {
     tavily_enabled: !!cfg.tavily_enabled,
@@ -47,6 +66,7 @@ function draftFrom(cfg: SearchConfigInfo): Draft {
     jina_api_key: cfg.jina_api_key ?? "",
     language: cfg.language ?? "auto",
     custom_providers_text: JSON.stringify(cfg.custom_providers ?? [], null, 2),
+    mcp_search_sources_text: JSON.stringify(cfg.mcp_search_sources ?? [], null, 2),
   };
 }
 
@@ -85,8 +105,12 @@ export function SearchSettings({ tauri = true }: { tauri?: boolean }) {
   const buildPatch = () => {
     if (!draft) return null;
     try {
-      const { custom_providers_text, ...rest } = draft;
-      return { ...rest, custom_providers: parseCustomProviders(custom_providers_text) };
+      const { custom_providers_text, mcp_search_sources_text, ...rest } = draft;
+      return {
+        ...rest,
+        custom_providers: parseCustomProviders(custom_providers_text),
+        mcp_search_sources: parseMcpSources(mcp_search_sources_text),
+      };
     } catch (e) {
       setNotice(`自定义搜索源 JSON 解析失败：${e instanceof Error ? e.message : String(e)}`);
       return null;
@@ -200,10 +224,20 @@ export function SearchSettings({ tauri = true }: { tauri?: boolean }) {
                         aria-label="自定义搜索源" spellCheck={false}
                         placeholder={CUSTOM_PLACEHOLDER} />
             </label>
+            <label className="search-field search-field-wide">
+              <span>MCP 搜索源 <em>JSON 数组 · 任意 MCP server 的搜索工具接入即用</em></span>
+              <textarea value={draft.mcp_search_sources_text}
+                        onChange={(e) => update("mcp_search_sources_text", e.target.value)}
+                        aria-label="MCP 搜索源" spellCheck={false}
+                        placeholder={MCP_PLACEHOLDER} />
+            </label>
           </div>
 
           <p className="search-settings-warn">
             自定义源支持 GET / POST，请求字段可用 {"{query}"}、{"{size}"}、{"{language}"} 占位符；headers 中可用 ${"{ENV_VAR}"} 引用环境变量。results_path 指向结果数组，fields 指定标题、链接、摘要和日期字段路径。
+          </p>
+          <p className="search-settings-warn">
+            MCP 搜索源可填 server（引用「MCP 服务」里已配好的名称）或直接填 url / command+args，指定 tool_name 即可并入多源聚合与交叉验证。某来源触发 429 限流会自动冷却换源；返回中的 cross_validated 标明是否真有 ≥2 个来源成功返回结果。
           </p>
 
           <p className="search-settings-warn">
@@ -235,6 +269,9 @@ export function SearchSettings({ tauri = true }: { tauri?: boolean }) {
             <div className="search-settings-result" aria-live="polite">
               <div className="search-result-meta">
                 <b>{test.ok ? `返回 ${test.count} 条 · ${test.elapsed_ms}ms` : "没有可用结果"}</b>
+                {typeof test.cross_validated === "boolean" ? (
+                  <span>{test.cross_validated ? "多源交叉验证成立" : "交叉验证未成立（单源）"}</span>
+                ) : null}
                 {test.providers?.succeeded?.length ? <span>成功：{test.providers.succeeded.join("、")}</span> : null}
                 {test.queries_tried?.length > 1 ? <span>改写重试：{test.queries_tried.join(" → ")}</span> : null}
                 {test.providers?.failed?.length ? (
