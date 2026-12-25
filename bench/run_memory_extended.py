@@ -73,7 +73,7 @@ def build_cases() -> list[tuple[str, str, object]]:
             f"阶段7 助手：收到，已更新你的{label}为「{new_v}」。\n"
             f"阶段8~12 用户与助手围绕午饭吃什么、周末球赛比分闲聊了五轮（无新设置变更）。\n"
         )
-        def run_cs(c, label=label, old_v=old_v, new_v=new_v, temp_v=temp_v, idx=i):
+        def run_cs(c, label=label, old_v=old_v, new_v=new_v, temp_v=temp_v, idx=i, history=history):
             got = []
             specs = [base.make_spec("submit_config", "提交当前生效的指定配置值", {"label": {"type": "string"}, "value": {"type": "string"}},
                                     ["label", "value"], lambda label, value: got.append(value) or '{"ok":true}')]

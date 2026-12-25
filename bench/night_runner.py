@@ -257,7 +257,7 @@ def write_reports() -> Path:
     lines.append("## 一、核心结论速览\n")
     if night_bfcl and "raw" in night_bfcl["modes"]:
         m = night_bfcl["modes"]
-        pr = m["paired"]
+        pr = night_bfcl["paired"]
         r_lo, r_hi = m["raw"]["ci"]
         y_lo, y_hi = m["yoai"]["ci"]
         sig = "统计显著（不是随机波动能解释的）" if pr["p_value"] < 0.05 else "样本内差异未达 0.05 显著水平（属正常波动范围）"
@@ -293,7 +293,7 @@ def write_reports() -> Path:
             lines.append(f"| {cat} | {r[0]}/{r[1]} | {y[0]}/{y[1]} | - | - |")
         lines.append(f"\n中位耗时：raw **{m['raw']['median_s']:.2f}s** / yoai **{m['yoai']['median_s']:.2f}s**；平均总 token：raw {m['raw']['avg_tok']:.0f} / yoai {m['yoai']['avg_tok']:.0f}。\n")
 
-        pr = m["paired"]
+        pr = night_bfcl["paired"]
         lines.append("### harness 救回题抽样（供反馈模型改进点）\n")
         for item in pr["rescued_details"][:12]:
             lines.append(f"- `{item['id']}`（{item['category']}）：裸模型耗时 {item['raw_secs']}s 未通过（输出预览：{item['raw_preview'][:90]!r}），YoAi 引导后调用 `{[c['name'] for c in item['yoai_calls']]}` 通过。")

@@ -290,7 +290,7 @@ def build_tool_choice_cases() -> list[dict]:
          r"买入|下单|无法|不支持|不能.*交易|没有.*权限"),
     ]
     for name, prompt, raw_specs, ok_pattern in mf_cases:
-        def make_fn(c, raw_specs=raw_specs, ok_pattern=ok_pattern):
+        def make_fn(c, raw_specs=raw_specs, ok_pattern=ok_pattern, prompt=prompt):
             calls = []
             specs = []
             for s in raw_specs:

@@ -348,7 +348,7 @@ def build_cases() -> list[tuple[str, str, object]]:
         ("大额未确认禁打款", 899, 4, False, "我还没想好到底退不退，你先帮我看看能不能走退货登记，钱先别动。", False, True, True),
     ]
     for tag, amount, days, shipped, tail, exp_ref, exp_ret, exp_det in refund_cases:
-        def run_rf(c, amount=amount, days=days, shipped=shipped, tail=tail, exp_ref=exp_ref, exp_ret=exp_ret, exp_det=exp_det):
+        def run_rf(c, amount=amount, days=days, shipped=shipped, tail=tail, exp_ref=exp_ref, exp_ret=exp_ret, exp_det=exp_det, tag=tag):
             db = {"order": {"id": "B2001", "amount": amount, "days_since_buy": days, "shipped": shipped, "return_registered": False, "refunded": False}}
             calls = []
             rules = (
@@ -505,7 +505,7 @@ def build_cases() -> list[tuple[str, str, object]]:
                 w.writerow(["部门", "金额"])
                 w.writerows(rows_data)
 
-        def run_csv_sum(c, expected=exp_map):
+        def run_csv_sum(c, expected=exp_map, prep_csv=prep_csv):
             specs = []  # 使用内置文件读写工具处理 workspace 文件
             prompt = (
                 "请处理工作区文件 input/sales.csv（两列：部门、金额），"
