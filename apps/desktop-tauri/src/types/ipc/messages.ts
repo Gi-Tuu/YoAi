@@ -8,6 +8,7 @@ import type { AgentMode, BaseMsg, FileChangedMsg, GoalInfo, ReadyMsg, RouteChoic
 import type { ApprovalRequestMsg, ArchiveStateMsg, AttachmentReadyMsg, ErrorMsg, EventMsg, EvidenceRecordedMsg, FinalMsg, MessageUpdatedMsg, PermissionLevel, PermissionStateMsg, ShareExportedMsg, StatusMsg } from "./evolution";
 import type { BrowserOpenedMsg, FileContentMsg, FileTreeMsg } from "./files";
 import type { BoundaryStateMsg, FeedbackRecordedMsg, RsiMetaAckMsg, RsiMetaStateMsg, RsiPromotedMsg, RsiRolledBackMsg, RsiTriggeredMsg, RsiValidatedMsg, TaskCheckpointsMsg, TaskInterruptedMsg } from "./interrupted";
+import type { InteropAckMsg, InteropStateMsg } from "./interop";
 import type { KnowledgeAckMsg, KnowledgeChangedMsg, KnowledgeStateMsg } from "./knowledge";
 import type { ModelConfigAckMsg, ModelConfigMsg, ModelFingerprintEventMsg } from "./model";
 import type { ScheduleAckMsg, ScheduleJobDisabledMsg, ScheduleJobDraft, ScheduleRunEventMsg, ScheduleRunsMsg, ScheduleStateMsg } from "./scheduler";
@@ -38,7 +39,7 @@ export type RuntimeMsg =
   | BusinessStateMsg | BusinessTaskMsg | BusinessAckMsg | BusinessLogMsg
   | KnowledgeStateMsg | KnowledgeAckMsg | KnowledgeChangedMsg
   | TaskInterruptedMsg
-  | TaskCheckpointsMsg;
+  | TaskCheckpointsMsg | InteropStateMsg | InteropAckMsg;
 
 // ---- 命令（前端 → Python）----
 export type Command =
@@ -203,4 +204,13 @@ export type Command =
   | { v: 1; type: "config.set"; patch: Record<string, unknown> }
   | { v: 1; type: "approval.reply"; request_seq:number; task_id: string; run_id: string; allow: boolean }
   | { v: 1; type: "clarify.reply"; task_id: string; run_id: string; answer: string }
+  | { v: 1; type: "interop.state" }
+  | { v: 1; type: "interop.qr"; regenerate?: boolean; ws_url?: string }
+  | { v: 1; type: "interop.relay_config"; ws_url: string }
+  | { v: 1; type: "interop.unpair" }
+  | { v: 1; type: "interop.task_accept"; task_id: string }
+  | { v: 1; type: "interop.task_reject"; task_id: string; reason?: string }
+  | { v: 1; type: "interop.task_send"; title: string; goal: string }
+  | { v: 1; type: "interop.chat_send"; text: string }
+  | { v: 1; type: "interop.task_cancel"; task_id: string }
   | { v: 1; type: "shutdown" };

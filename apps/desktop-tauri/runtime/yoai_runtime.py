@@ -94,6 +94,7 @@ from runtime_agent import RuntimeAgentMixin
 from runtime_model import RuntimeModelMixin
 from runtime_sessions import RuntimeSessionMixin
 from runtime_comms import RuntimeCommsMixin
+from runtime_interop import RuntimeInteropMixin
 from runtime_evolution import RuntimeEvolutionMixin
 from runtime_chat import RuntimeChatMixin
 from runtime_tasks import RuntimeTaskMixin
@@ -119,6 +120,7 @@ class Runtime(
     RuntimeHandleToolsMixin,
     RuntimeHandleMiscMixin,
     RuntimeKnowledgeMixin,
+    RuntimeInteropMixin,
 ):
     def __init__(self) -> None:
         self.seq = Seq()
@@ -361,6 +363,11 @@ async def amain() -> None:
                 await rt.scheduler.shutdown()
             except Exception as exc:  # noqa: BLE001
                 _log(f"scheduler shutdown failed: {exc}")
+        if hasattr(rt, "_interop_shutdown"):
+            try:
+                await rt._interop_shutdown()
+            except Exception as exc:  # noqa: BLE001
+                _log(f"interop shutdown failed: {exc}")
         if getattr(rt, "channel_host", None) is not None:
             try:
                 await rt.channel_host.shutdown()

@@ -17,4 +17,5 @@ export * from "./usage";
 export * from "./files";
 export * from "./model";
 export * from "./search";
+export * from "./interop";
 export * from "./messages";

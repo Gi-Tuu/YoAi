@@ -133,6 +133,33 @@ export class IpcClient {
   }
 
   // ---- v1 扩展：通讯 ----
+  async interopState(): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "interop.state" });
+  }
+  async interopQr(regenerate = false, wsUrl?: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "interop.qr", regenerate, ws_url: wsUrl });
+  }
+  async interopRelayConfig(wsUrl: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "interop.relay_config", ws_url: wsUrl });
+  }
+  async interopUnpair(): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "interop.unpair" });
+  }
+  async interopAccept(taskId: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "interop.task_accept", task_id: taskId });
+  }
+  async interopReject(taskId: string, reason?: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "interop.task_reject", task_id: taskId, reason });
+  }
+  async interopSendTask(title: string, goal: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "interop.task_send", title, goal });
+  }
+  async interopChatSend(text: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "interop.chat_send", text });
+  }
+  async interopCancelTask(taskId: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "interop.task_cancel", task_id: taskId });
+  }
   async chatState(): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "chat.state" });
   }

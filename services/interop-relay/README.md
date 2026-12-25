@@ -20,9 +20,15 @@ python server.py --port 8080
 ```bash
 flyctl auth login
 cd services/interop-relay
-flyctl launch --no-deploy --copy-config --name your-unique-yoai-relay --region hkg
-# 如果提示 app 名或区域冲突，改 fly.toml 里的 app 名和 primary_region（如 sin）
-flyctl deploy
+# 注意：hkg（香港）已被 Fly 官方弃用无法新建机器，请用 sin（新加坡）等可用区域
+flyctl launch --no-deploy --copy-config --name your-unique-yoai-relay --region sin
+flyctl deploy --remote-only --ha=false  # 务必 --ha=false，避免默认起 2 台超 Free plan 配额
 ```
 
 部署完成后公网地址为 `wss://<你的-app-名>.fly.dev/ws`。
+
+## 当前已上线实例
+
+- 地址：`wss://yoai-interop-relay.fly.dev/ws`（健康检查 `https://yoai-interop-relay.fly.dev/healthz`）
+- 区域：`sin`（新加坡），1 台 `shared-cpu-1x · 256MB`，共享 IPv4（免费），无卷、无数据库。
+- 已通过公网端到端真实链路测试：加密握手、设备 ID 核验、手机派任务→电脑待确认门控（`waiting_approval`）→本机 accept→执行→`task_result` 加密回传。

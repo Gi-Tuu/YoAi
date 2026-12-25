@@ -12,6 +12,9 @@ import type {
   ChatTaskFilePayload, ChatTaskStatus, ConversationInfo, ExternalAgentInfo,
 } from "../types/ipc";
 import { ModalConfirm, ModalInput, ModalSelect } from "./Dialog";
+import { InteropPanel } from "./InteropPanel";
+
+const PHONE_TARGET = "__phone__";
 
 type DialogState =
   | { kind: "newGroup" }
@@ -406,7 +409,7 @@ export function CommsPage() {
           const opened = m.opened_target;
           setTarget(opened);
           void ipc.chatHistory(opened);
-        } else if (targetRef.current && !m.conversations.some((c) => c.id === targetRef.current)) {
+        } else if (targetRef.current && targetRef.current !== PHONE_TARGET && !m.conversations.some((c) => c.id === targetRef.current)) {
           setTarget("");
         }
       } else if (m.type === "chat.msg") {
@@ -522,6 +525,11 @@ export function CommsPage() {
       <div className="comms-left">
         <header className="comm-directory"><h2>通讯</h2><span>{(state?.external??[]).filter(e=>e.enabled&&e.available).length} 个智能体可用</span></header>
         <input className="comm-search" type="search" aria-label="搜索会话或智能体" placeholder="搜索会话或智能体" value={search} onChange={e=>setSearch(e.target.value)}/>
+        <button className={`conv-item interop-entry ${target === PHONE_TARGET ? "active" : ""}`}
+                onClick={() => { setTarget(PHONE_TARGET); setTip(""); }}>
+          <span className="conv-mark">📱</span>
+          <span className="comm-who">我的手机<small>扫码配对 · 远程派活</small></span>
+        </button>
         <div className="comms-label">会话 · {conversations.length}</div>
         <div className="comms-list">
           {conversations.map((c) => (
@@ -597,6 +605,7 @@ export function CommsPage() {
         </div>
       </div>
 
+      {target === PHONE_TARGET ? <InteropPanel /> : (
       <div className="comms-right">
         <div className="comms-target-row">
           <div className="comms-target">{current ? current.name : "选择一个会话"}</div>
@@ -697,6 +706,7 @@ export function CommsPage() {
           <button className="primary" disabled={!target || !input.trim()} onClick={send}>发送</button>
         </div>
       </div>
+      )}
 
       {dialog?.kind === "newGroup" && (
         <ModalInput title="建群" placeholder="群名称"

@@ -81,6 +81,7 @@ class InteropClient:
         self._stopping = False
         self._last_inbound_ts = 0.0
         self._preauth_buffer: list[dict[str, Any]] = []
+        self._last_state_sig: tuple[str, bool] | None = None
 
     # ---- 生命周期 -----------------------------------------------------
 
@@ -117,6 +118,17 @@ class InteropClient:
             except Exception:
                 pass
 
+    async def _emit_state(self) -> None:
+        sig = (self.state, bool(self.peer_online))
+        if sig == self._last_state_sig:
+            return
+        self._last_state_sig = sig
+        if self.on_event:
+            cb = self.on_event({"type": "_state", "state": self.state,
+                                "peer_online": self.peer_online, "ts": time.time()})
+            if isinstance(cb, Awaitable):
+                await cb
+
     async def _run_loop(self) -> None:
         import websockets
         backoff = 1.0
@@ -144,6 +156,7 @@ class InteropClient:
                 pass
             finally:
                 await self._close_ws()
+            await self._emit_state()
             if not self._stopping:
                 await asyncio.sleep(backoff)
                 backoff = min(15.0, backoff * 2.0)
@@ -195,6 +208,7 @@ class InteropClient:
                     "state": "online", "ts": time.time(),
                 })
                 await self._flush_offline_outbox()
+            await self._emit_state()
         elif kind == "peer_left":
             self.peer_online = False
             self._ws.session_key = None
@@ -202,6 +216,7 @@ class InteropClient:
             self._ws.authenticated_peer = False
             self._preauth_buffer.clear()
             self.state = "connected"
+            await self._emit_state()
         elif kind == "peer_offline":
             self.peer_online = False
         elif kind == "enc":
@@ -238,6 +253,7 @@ class InteropClient:
                 await self._handle_inner(item)
             # 刚收到 presence 说明对端刚上线或重连，补发离线缓存
             await self._flush_offline_outbox()
+            await self._emit_state()
             return
 
         # 业务帧只在接受对端身份后处理（未收到 presence 前暂存，防时序竞态丢消息）
@@ -400,3 +416,14 @@ class InteropClient:
             "type": "task_result", "task_id": str(task_id), "ok": bool(ok),
             "summary": str(summary or "")[:4000], "artifacts": out_artifacts, "ts": time.time(),
         })
+
+    async def send_chat(self, text: str) -> bool:
+        """向已配对对端发送一条端到端加密文本消息。"""
+        body = str(text or "").strip()
+        if not body:
+            return False
+        await self._safe_send_inner({
+            "type": "chat", "text": body[:8000],
+            "from_name": self.config.device_name, "ts": time.time(),
+        })
+        return True

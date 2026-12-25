@@ -1,6 +1,6 @@
 # Fly.io 部署配置（护住 Free plan 每月 $5 预算：单机、256MB、无卷、无数据库、不买独立 IPv4）
 app = "yoai-interop-relay"
-primary_region = "hkg" # 优先香港节点；若所在账号区域无 hkg 容量可改 sin / nrt
+primary_region = "sin" # 优先香港节点；若所在账号区域无 hkg 容量可改 sin / nrt
 
 [build]
   dockerfile = "Dockerfile"
@@ -26,3 +26,5 @@ primary_region = "hkg" # 优先香港节点；若所在账号区域无 hkg 容�
 [[vm]]
   size = "shared-cpu-1x"
   memory = "256mb"
+
+

@@ -197,7 +197,14 @@ class RuntimeHandleMiscMixin:
                 await self.send({"v": PROTOCOL_VERSION, "type": "business.ack",
                                  "command": typ, "ok": False,
                                  "message": "业务任务模块未加载"})
+        elif typ.startswith("interop."):
+            return await self._handle_interop(typ, cmd)
         elif typ == "shutdown":
+            if hasattr(self, "_interop_shutdown"):
+                try:
+                    await self._interop_shutdown()
+                except Exception:
+                    pass
             if self.scheduler is not None:
                 try:
                     await self.scheduler.shutdown()
