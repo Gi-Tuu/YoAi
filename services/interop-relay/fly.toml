@@ -1,0 +1,28 @@
+# Fly.io 部署配置（护住 Free plan 每月 $5 预算：单机、256MB、无卷、无数据库、不买独立 IPv4）
+app = "yoai-interop-relay"
+primary_region = "hkg" # 优先香港节点；若所在账号区域无 hkg 容量可改 sin / nrt
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8080"
+  RELAY_MAX_CONNECTIONS = "500"
+  RELAY_MAX_PER_IP = "20"
+  RELAY_MAX_FRAME_BYTES = "65536"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"      # 长连接中继不能随意自动停机，保持 min 1 台常驻
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "connections"
+    hard_limit = 500
+    soft_limit = 450
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
