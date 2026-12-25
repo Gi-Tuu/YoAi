@@ -65,7 +65,7 @@ def _is_commitment_sentence(sentence: str) -> bool:
 
 
 def is_stall_text(text: str) -> bool:
-    """判断输出是否为「只承诺行动、没有实际结果」的过渡语（含长句末尾承诺）。"""
+    """判断输出是否为「只承诺行动、没有实际结果」的过渡语（含带宾语的短行动承诺）。"""
     value = str(text or "").strip()
     if not value:
         return False
@@ -74,6 +74,20 @@ def is_stall_text(text: str) -> bool:
         if any(h in value for h in _GENERATIVE_CONTEXT_HINTS) and not _TOOL_ACTION_WORDS.search(value):
             return False
         return True
+    # 带宾语的即时行动过渡语：「我先查一下您之前记录的房东账号」「我去打开那个配置文件看看」。
+    # 整句 ≤45 字、非问句/建议/条件句、无完成态字样，且是明确的第一人称立即执行语气。
+    if len(value) <= 45 and not any(h in value for h in _NON_COMMITMENT_HINTS + ("请问", "告诉", "你想", "哪一", "哪个")):
+        m = re.match(
+            r"^(?:好的|行|嗯|收到|明白)?[，,。\s]*"
+            r"(?:我(?:先|去|来|马上|这就|现在)?|让我)\s*"
+            r"(?:查|看|试|确认|检查|打开|运行|执行|搜索|搜|找|重试|再查|重新查)"
+            r"(?:一下|一次|看|试)?"
+            r"[：:，,\s]*[^。！!？!?\n]{0,22}[。！!~…\s]*$",
+            value,
+        )
+        if m and not any(d in value for d in _DONE_HINTS):
+            if not (any(h in value for h in _GENERATIVE_CONTEXT_HINTS) and not _TOOL_ACTION_WORDS.search(value)):
+                return True
     # 按逗号/句号也切分：支持“刚才失败了，我马上再跑一次。”取最后短分句。
     clauses = [p.strip() for p in re.split(r"[，,。；;：:！？!?\n]+", value) if p.strip()]
     if not clauses:

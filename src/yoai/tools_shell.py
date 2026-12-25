@@ -37,10 +37,27 @@ _WINDOWS_POSIX_ALIASES = {
 }
 
 
-def _failure_hint(command: str, argv: list[str]) -> str:
+def _failure_hint(command: str, argv: list[str], output: str = "") -> str:
     """命令失败时给模型一条可直接照做的替代命令，避免误判 shell_run 不可用。"""
     first = argv[0].lower() if argv else ""
     has_shell_syntax = bool(_SHELL_SYNTAX.search(command))
+    out_l = str(output or "").lower()
+    if "no module named 'openpyxl'" in out_l or 'no module named "openpyxl"' in out_l:
+        return (
+            "当前 python 解释器未安装 openpyxl，不要反复重试同一 import 或盲目 pip 安装。"
+            "可用替代路线：① 纯表格数据读写直接用标准库 csv 模块；② 必须生成/修改 .xlsx 时，"
+            "用 LibreOffice 无头转换（soffice --headless --convert-to xlsx，Windows 常见路径 "
+            "C:\\Program Files\\LibreOffice\\program\\soffice.exe）或用其自带 python.exe 走 UNO 接口写公式；"
+            "③ 简单新表也可用 Python 标准库 zipfile+xml.etree.ElementTree 直接写最小 OOXML。"
+        )
+    if ("type_e_cantloadlibrary" in out_l or "0x80029c4a" in out_l
+            or "error loading type library" in out_l or "-2147319779" in out_l):
+        return (
+            "本机 Microsoft Office 的 COM 类型库加载失败（环境损坏），重复 CreateObject COM 无效。"
+            "请立即改用 LibreOffice UNO 通道（C:\\Program Files\\LibreOffice\\program\\python.exe "
+            "连接 headless soffice）或直接操作 OOXML（系统 python 若有 python-docx/python-pptx 可直接用，"
+            "或用 zipfile+xml）；若残留了无窗口后台 Office 进程请清理后勿再启动无界面 COM 实例。"
+        )
     if os.name == "nt":
         if first in _WINDOWS_POSIX_ALIASES or has_shell_syntax:
             prefix = ("检测到 && / | / > 等 shell 语法，本工具默认不走 shell；"
@@ -141,7 +158,7 @@ def shell_tool_specs(root: str | Path) -> list[Any]:
         }
         # 非零退出码（参数写错/别名不可执行）同样附一次纠偏提示，帮模型一次改对而非盲目重试
         if proc.returncode != 0:
-            hint = _failure_hint(command, argv)
+            hint = _failure_hint(command, argv, output=out)
             if hint:
                 payload["hint"] = hint
         return json.dumps(payload, ensure_ascii=False)
@@ -167,15 +184,16 @@ def _model_visible_shell_texts(is_nt: bool | None = None) -> tuple[str, str]:
     nt = (os.name == "nt") if is_nt is None else bool(is_nt)
     if nt:
         return (
-            "在沙箱目录执行外部程序命令（Windows 非 shell 直跑：不能用 ls/dir/pwd 别名，"
-            "不支持裸管道|/重定向>/&&）。列目录/读文件优先用免审批 file_list/file_read。",
+            "执行外部程序命令（Windows 非 shell 直跑：不能用 ls/dir/pwd 别名，不支持裸管道|/重定向>/&&）。"
+            "列目录/读文件优先用免审批 file_list/file_read。cwd 为默认工作区，处理指定位置文件请写完整绝对路径。",
             "可执行文件+参数。Windows 示例：'cmd /c dir'、"
             "'powershell -NoProfile -Command \"Get-ChildItem -Force\"'、'python script.py'。"
-            "勿写裸 'ls -la' 或裸 && / |；列目录/读文件优先改用 file_list/file_read。",
+            "访问指定位置文件时用完整绝对路径并注意引号配对；列目录/读文件优先用 file_list/file_read。",
         )
     return (
-        "在沙箱目录执行外部程序命令（非 shell 直跑 argv，不支持裸管道|/重定向>/&&）。"
-        "列目录/读文件优先用免审批 file_list/file_read；需 shell 语法用 'sh -c ...'。",
+        "执行外部程序命令（非 shell 直跑 argv，不支持裸管道|/重定向>/&&）。"
+        "列目录/读文件优先用免审批 file_list/file_read；需 shell 语法用 'sh -c ...'。"
+        "访问指定位置文件请写完整绝对路径。",
         "可执行文件+参数。示例：'python3 script.py' 或 'sh -c \"ls -la\"'（注意引号配对）。"
         "列目录/读文件优先改用 file_list/file_read。",
     )

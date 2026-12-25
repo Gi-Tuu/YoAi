@@ -283,3 +283,15 @@ def test_runtime_marks_done_error_as_failed_without_final(tmp_path, monkeypatch)
     assert failed_status, out
     # 错误正文进 run 事件，前端能直接看到（不是空白气泡）
     assert any(m["type"] == "event" and m.get("event") == "error" for m in out)
+
+
+def test_stall_detects_promise_with_object_but_ignores_questions():
+    from yoai.models.stall import is_stall_text
+    # 带具体宾语的短行动承诺（旧正则只认光秃结尾，漏检导致“说查一下就没下文”）
+    assert is_stall_text("我先查一下您之前记录过的房东收款信息。")
+    assert is_stall_text("我去打开那个配置文件看看。")
+    # 追问用户、条件建议、已完成陈述绝不能误判为 stall
+    assert not is_stall_text("请问你想设明天早上几点的闹钟？")
+    assert not is_stall_text("告诉我具体订单号，我才能帮你退款。")
+    assert not is_stall_text("如果你愿意，我可以帮你查一下天气。")
+    assert not is_stall_text("已经帮你查到邮箱了。")

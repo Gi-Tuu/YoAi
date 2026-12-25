@@ -25,13 +25,13 @@ def os_env_card(os_name: str | None = None, platform_name: str | None = None) ->
     plat = str(platform_name or sys.platform).lower()
     if name == "nt":
         return (
-            "当前系统 Windows（非 Linux/macOS），脚本与代码默认用 PowerShell/cmd/Python 语法；"
-            "读写文件优先 file_list/file_read，shell 命令规则见 shell_run 工具说明。"
+            "当前系统 Windows（非 Linux），用 PowerShell 语法；文件优先 file_list/file_read，新建用 file_create，"
+            "命令规则见 shell_run。副作用工具缺关键参数先追问，禁自填默认值。"
         )
     label = "macOS" if ("darwin" in plat or "mac" in plat) else "Linux"
     return (
-        f"当前系统 {label}（POSIX 路径用 /），脚本与命令默认用 {label} 兼容语法；"
-        "读写文件优先 file_list/file_read，shell 规则见 shell_run 工具说明。"
+        f"当前系统 {label}（POSIX 路径用 /），用兼容语法；文件优先 file_list/file_read，新建用 file_create，"
+        "规则见 shell_run。副作用工具缺关键参数先追问，禁自填默认值。"
     )
 
 

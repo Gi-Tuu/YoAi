@@ -340,6 +340,13 @@ class GatewayModelProvider:
                 "detail": "网关调用失败", "status": "error", "http_status": None, "kind": "error",
             })
             return response
+
+        # 网关偶发返回空正文且无 tool_calls：若不重试，Core 会把空串当最终答案提前终止整轮任务。
+        if not response.tool_calls and not (response.content or "").strip():
+            retried_empty, failed_empty = await self._ask_once(messages, tools)
+            if not failed_empty and ((retried_empty.content or "").strip() or retried_empty.tool_calls):
+                response = retried_empty
+
         if not self.reask_on_stall or not tools or response.tool_calls:
             return response
 

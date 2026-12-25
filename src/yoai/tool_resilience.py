@@ -410,7 +410,7 @@ def tool_discovery_specs(agent_getter: Any) -> list[Any]:
         v2 = tool_route_v2_enabled() and getattr(agent, "tool_filter", None) is None
         if tool_disclosure_enabled() or v2:
             visible = _visible_names(agent)
-            hidden = [m["name"] for m in matches if m["name"] not in visible][:(3 if v2 else 2)]
+            hidden = [m["name"] for m in matches if m["name"] not in visible][:(6 if v2 else 3)]
             if hidden:
                 auto_loaded = _load_dynamic_names(agent, hidden)
                 visible = _visible_names(agent)
@@ -420,7 +420,10 @@ def tool_discovery_specs(agent_getter: Any) -> list[Any]:
         payload: dict[str, Any] = {"matches": matches}
         if auto_loaded:
             payload["auto_loaded"] = auto_loaded
-            payload["hint"] = "命中的隐藏工具已自动装载，下一轮直接调用即可，无需再调 load_tools。"
+            payload["hint"] = (
+                "命中的工具已自动装载（见 auto_loaded），下一轮请直接按名字调用目标工具；"
+                "不要就同一意图再次重复调用 find_tools 或 load_tools。"
+            )
         return json.dumps(payload, ensure_ascii=False)
 
     def load_tools(names: list[str] | str) -> str:

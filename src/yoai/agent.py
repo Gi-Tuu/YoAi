@@ -571,10 +571,15 @@ class YoAiAgent:
                 print(f"[yoai] blender tools failed: {exc}", file=_sys.stderr, flush=True)
         # MCP：标准协议外部 server 暴露的工具，经 Core ToolSpec(source=mcp) 同构注册。
         # 配置无 server 时零开销；坏 server 不影响其它工具。
+        self._external_tool_names: set[str] = set()
         manager = getattr(self, "mcp_manager", None)
         if manager is not None:
             try:
-                specs = specs + manager.tool_specs()
+                mcp_specs = list(manager.tool_specs() or [])
+                specs = specs + mcp_specs
+                self._external_tool_names.update(
+                    str(getattr(s, "name", "") or "") for s in mcp_specs
+                )
             except Exception as exc:  # noqa: BLE001
                 import sys as _sys
                 print(f"[yoai] mcp discovery failed: {exc}", file=_sys.stderr, flush=True)
@@ -591,7 +596,11 @@ class YoAiAgent:
         if extra is not None:
             try:
                 items = extra() if callable(extra) else extra
-                specs = specs + list(items or [])
+                extra_list = list(items or [])
+                specs = specs + extra_list
+                self._external_tool_names.update(
+                    str(getattr(s, "name", "") or "") for s in extra_list
+                )
             except Exception as exc:  # noqa: BLE001
                 import sys as _sys
                 print(f"[yoai] extra tools failed: {exc}", file=_sys.stderr, flush=True)

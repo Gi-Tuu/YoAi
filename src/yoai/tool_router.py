@@ -119,7 +119,8 @@ _RULES: tuple[tuple[str, float, tuple[str, ...], tuple[str, ...]], ...] = (
       "全文搜索", "搜索文本", "正则搜", "grep", "这个函数在哪", "哪些文件包含", "关键字搜", "搜一下代码")),
     ("file_create", 4.4, ("file_create", "proj_write", "file_patch"),
      ("新建文件", "创建文件", "建个文件", "写一个文件", "写个文件", "生成文件", "保存成文件",
-      "保存到文件", "写入新文件", "另存为", "保存这段代码", "新建一个 hello", "写一个新函数")),
+      "保存到文件", "写入新文件", "另存为", "保存这段代码", "新建一个 hello", "写一个新函数",
+      "生成", "写入", "保存为", "导出", "交付物", "简报", "纪要", "汇总表", ".docx", ".xlsx", ".pptx")),
     ("patch_text", 4.5, ("patch_text", "file_patch", "file_read"),
      ("精确替换", "局部修改", "改这几行", "改这一行", "改成", "改为", "替换这段", "更新文件",
       "帮我改", "改一下文件")),
@@ -385,6 +386,7 @@ _WEAK_MATCH_STOP_TOKENS = frozenset({
     "文件", "文件夹", "目录", "路径", "命令", "终端", "执行", "运行", "查看", "看看", "列出",
     "内容", "工具", "系统", "当前", "相关", "数据", "修改", "删除", "创建",
     "操作", "处理", "使用", "返回", "支持", "如果", "需要",
+    "用户", "记录", "信息", "列表", "查询", "设置", "状态", "成功", "指定",
 })
 
 
@@ -457,15 +459,29 @@ def score_task_tools(task: str, agent: Any = None) -> tuple[dict[str, float], di
         if len(name) >= 4 and name.lower() in low_text and name not in NEVER_PRELOAD:
             scores[name] = max(scores.get(name, 0.0), 8.0)
 
-    # 未命中专门规则的宿主/插件工具：描述子串弱匹配兜底（不在闲聊与否定拒绝目标上触发）。
-    # 排除“文件/命令/查看”等跨工具通用高频词后再统计 >=3 个有效重叠词：
-    # 既保住靠领域词（如“正文/抓取”）的变体说法召回，又避免仅凭“文件+命令+查看”卡线挤进预载。
+    # 未命中专门规则的宿主/插件/MCP 工具：描述+工具名分词弱匹配兜底。
+    # 外部业务工具描述往往只有 6~12 个字，若要求 >=3 个重叠词几乎永远进不了首轮预载，
+    # 模型只能连调多轮 find_tools/list_tools 白白烧掉工具轮次预算。这里放宽到 >=1 有效词
+    # 并按重叠数梯度给分，受 Top 18 名额与 soft_cap 双重约束，不会让上下文无限膨胀。
     if specs and not is_light_smalltalk(text) and len(text) >= 6:
         from yoai.tool_resilience import _tokenize
         q_tokens = {
             t for t in _tokenize(text)
             if len(t) >= 2 and t.lower() not in _WEAK_MATCH_STOP_TOKENS
         }
+        external_names = set(getattr(agent, "_external_tool_names", None) or ())
+        # 当外部工具池本身很小（≤6 个）且非纯闲聊时，直接把外部工具放进候选预载：
+        # 3~4 个业务小 schema 仅几百字符，却省掉 find_tools→load_tools 的 2~6 轮空转（上千字符历史+高延迟）。
+        # 外部工具很多（如接了大量 MCP 服务器）时仍按词面重叠取 Top 6，避免上下文膨胀。
+        _is_light_meta = is_light_smalltalk(text)
+        if external_names and len(external_names) <= 6 and not _is_light_meta:
+            for n in sorted(external_names):
+                if n in scores or n in NEVER_PRELOAD or n not in all_names:
+                    continue
+                if (neg_write and n in _NEG_WRITE_TOOLS) or (neg_test and n in _NEG_TEST_TOOLS) or (neg_search and n == "web_search"):
+                    continue
+                add((n,), 3.4)
+        weak_ext: list[tuple[int, str]] = []
         for s in specs:
             name = str(getattr(s, "name", "") or "")
             if not name or name in scores or name in NEVER_PRELOAD:
@@ -473,9 +489,21 @@ def score_task_tools(task: str, agent: Any = None) -> tuple[dict[str, float], di
             if (neg_write and name in _NEG_WRITE_TOOLS) or (neg_test and name in _NEG_TEST_TOOLS) or (neg_search and name == "web_search"):
                 continue
             desc = str(getattr(s, "description", "") or "")[:80].lower()
-            overlap = sum(1 for t in q_tokens if t.lower() in desc)
-            if overlap >= 3:
-                add((name,), 2.5)
+            if name in external_names:
+                # 外部 MCP / 宿主插件工具：描述短，放宽到 >=1 领域词重叠即可预载
+                hay = (name.replace("_", " ").lower() + " " + desc)
+                overlap = sum(1 for t in q_tokens if t.lower() in hay)
+                if overlap >= 1:
+                    weak_ext.append((overlap, name))
+            else:
+                # 内置工具维持原 >=3 词门槛，避免 lsp / blender 等无关内置工具被泛词蹭进首轮
+                overlap = sum(1 for t in q_tokens if t.lower() in desc)
+                if overlap >= 3:
+                    add((name,), 2.5)
+        weak_ext.sort(key=lambda item: (-item[0], item[1]))
+        for overlap, name in weak_ext[:6]:
+            weight = 4.0 if overlap >= 3 else (3.6 if overlap == 2 else 3.1)
+            add((name,), weight)
 
     if neg_search:
         scores.pop("web_search", None)
