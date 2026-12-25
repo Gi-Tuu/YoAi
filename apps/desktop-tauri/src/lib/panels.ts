@@ -1,3 +1,4 @@
+import {notesEnabled} from "./notesExtension";
 import type { Delivery } from "../components/FileChanges";
 import type { QueueAction, QueueView } from "../components/Queue";
 import { useEffect, useRef, useSyncExternalStore, type SetStateAction } from "react";
@@ -42,7 +43,7 @@ function mark(id:string,open:boolean) {
   try {localStorage.setItem(layoutKey, JSON.stringify(detached));} catch { /* session only */ }
 }
 export async function popOut(id:string, frame:Frame, restore=false) {
-  if (!nativePanels || pending.has(id)) return;
+  if (!nativePanels || pending.has(id) || (id==="wb-notes"&&!notesEnabled())) return;
   pending.add(id);
   try {
     let bounds=frame;

@@ -73,6 +73,36 @@ fn find_python(app: &AppHandle) -> String {
     std::env::var("YOAI_PYTHON").unwrap_or_else(|_| "python".into())
 }
 
+fn notes_flag(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().app_local_data_dir().map(|p| p.join("notes.enabled"))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn notes_extension(window: tauri::WebviewWindow, enabled: bool) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("请在主窗口设置应用扩展".into());
+    }
+    let app = window.app_handle();
+    let path = notes_flag(app)?;
+    if enabled {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(path, b"on").map_err(|e| e.to_string())?;
+    } else {
+        if let Some(notes) = app.get_webview_window("panel-wb-notes") {
+            notes.close().map_err(|e| e.to_string())?;
+        }
+        match std::fs::remove_file(path) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
 fn ensure_bridge(app: &AppHandle, state: &WorkbenchState) -> Result<String, String> {
     let mut guard = state.inner.lock().map_err(|_| "工作台状态锁失败".to_string())?;
     if let Some(entry) = guard.as_mut() {
@@ -87,6 +117,7 @@ fn ensure_bridge(app: &AppHandle, state: &WorkbenchState) -> Result<String, Stri
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .env("YOAI_NOTES_FLAG", notes_flag(app)?)
         .env("PYTHONUNBUFFERED", "1");
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);

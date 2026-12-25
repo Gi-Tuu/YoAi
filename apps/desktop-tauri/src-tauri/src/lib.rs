@@ -1000,6 +1000,7 @@ pub fn run() {
             panels::panel_move,
             panels::panel_return,
             workbench::workbench_url,
+            workbench::notes_extension,
             ipc_send,
             runtime_status,
             get_autostart,

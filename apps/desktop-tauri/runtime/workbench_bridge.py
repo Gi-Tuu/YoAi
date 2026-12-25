@@ -221,10 +221,27 @@ EMBED_SCRIPT = """
 """
 
 
+def notes_enabled():
+    flag = os.environ.get("YOAI_NOTES_FLAG")
+    return bool(flag and Path(flag).is_file())
+
+
+class WorkbenchServer(ThreadingHTTPServer):
+    def service_actions(self):
+        super().service_actions()
+        host = self.RequestHandlerClass.notes_host
+        if host.process is not None and not notes_enabled():
+            host.close()
+
+
 def make_handler(mod):
     class EmbedHandler(mod.Handler):
+        notes_host = mod.NOTES
+
         def do_GET(self):  # noqa: N802
             parsed = urlsplit(self.path)
+            if parsed.path.startswith("/api/notes/") and not notes_enabled():
+                return self._json({"running": False, "error": "微信便利贴已停用"}, 403)
             scroll_asset = {
                 "/embed/scroll-light.svg": "scroll-light.svg",
                 "/embed/scroll-dark.svg": "scroll-dark.svg",
@@ -277,7 +294,7 @@ def main() -> None:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     mod.HTTP_PORT = port
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(mod))
+    server = WorkbenchServer(("127.0.0.1", port), make_handler(mod))
     url = f"http://127.0.0.1:{port}"
     print(url, flush=True)
     try:

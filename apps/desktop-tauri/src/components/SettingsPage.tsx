@@ -1,3 +1,4 @@
+import {useNotesEnabled,setNotesEnabled} from "../lib/notesExtension";
 import { useContext, useLayoutEffect, type MutableRefObject } from "react";
 import { Calm } from "../app/DisplayMode";
 import { GuardSettings, sections, parent, matchesSetting } from "../lib/settingsIndex";
@@ -157,11 +158,33 @@ function NightOrbit({motion}:{motion:boolean}){
   </g>;
 }
 
-const extensionTabs=[["mcp","MCP 扩展"],["skill","技能包"],["webSearch","联网搜索"]] as const;
+const extensionTabs=[["mcp","MCP 扩展"],["skill","技能包"],["webSearch","联网搜索"],["apps","应用扩展"]] as const;
 const evolutionTabs=[["experiments","进化记录"],["meta","元策略"],["boundary","能力边界"]] as const;
 type InlineTab=(typeof extensionTabs|typeof evolutionTabs)[number][0];
 
 import { useRailDrag } from "./ProjectPanel";
+
+function AppExtensions(){
+  const enabled=useNotesEnabled();
+  const [busy,setBusy]=useState(false);
+  const [error,fail]=useState("");
+  async function toggle(next:boolean){
+    setBusy(true);fail("");
+    try{await setNotesEnabled(next)}
+    catch{fail("未能更改便利贴状态，请重试。")}
+    finally{setBusy(false)}
+  }
+  return <section aria-label="应用扩展">
+    <div className="settings-row">
+      <div><h3>微信便利贴</h3>
+        <p>查看微信待办与提醒。需要本机已配置微信通知服务。</p>
+        <small role="status">{busy?"正在切换…":enabled?"已加入右侧工具箱，打开时启动服务。":"已停用，保留本地数据。"}</small>
+      </div>
+      <Switch label="微信便利贴" checked={enabled} disabled={busy} onChange={toggle}/>
+    </div>
+    {error&&<p role="alert">{error}</p>}
+  </section>;
+}
 
 function PinManager({pins,toggle,reorder}:{pins:Destination[];toggle:(id:Destination)=>void;reorder?:(items:Destination[])=>void}){
   const [adding,setAdding]=useState(false);
@@ -548,6 +571,10 @@ export function SettingsPage({ guardRef, onLocate, sharedDock, initialTarget="ge
           control: null,
         },
         {
+          title: "微信便利贴", desc:"应用扩展 · 微信待办与提醒",
+          keywords:"应用扩展 便利贴 微信 提醒 待办 wechat notes", control:null,
+        },
+        {
           title: "联网搜索",
           desc: "配置搜索来源、结果排序和网页正文读取。",
           keywords: "search web 搜索 web_search web_fetch tavily keyless searxng serper brave exa jina reader 搜索源 聚合 去重 重排 补抓",
@@ -740,7 +767,7 @@ export function SettingsPage({ guardRef, onLocate, sharedDock, initialTarget="ge
         setInlineTab(shortcut==="meta"||shortcut==="boundary"?shortcut:"experiments");
         setVisitedTabs([]);
       }else if(id==="extensions"){
-        setInlineTab(title==="联网搜索"?"webSearch":shortcut==="skill"?"skill":"mcp");
+        setInlineTab(title==="微信便利贴"?"apps":title==="联网搜索"?"webSearch":shortcut==="skill"?"skill":"mcp");
         setVisitedTabs([]);
       }
       if(id==="model"){
@@ -841,7 +868,7 @@ export function SettingsPage({ guardRef, onLocate, sharedDock, initialTarget="ge
                     </svg>
                   </div>
                   <div className="model-heading">
-                    <div className="settings-title">{pinDot(category.id==="model"?modelTab:category.id==="extensions"||category.id==="experiments"?inlineTab:category.id)}<h1>{groupTitle}</h1></div>
+                    <div className="settings-title">{pinDot(category.id==="model"?modelTab:category.id==="extensions"||category.id==="experiments"?(inlineTab==="apps"?"extensions":inlineTab):category.id)}<h1>{groupTitle}</h1></div>
                     {category.id==="model"&&<span className="model-summary" data-setting="当前模型">{category.rows[0]!.control}</span>}
                   </div>
                   <p>{category.subtitle}</p>
@@ -886,7 +913,7 @@ export function SettingsPage({ guardRef, onLocate, sharedDock, initialTarget="ge
                   </div>
                   {(category.id==="experiments"?evolutionTabs:extensionTabs).map(([id])=>(inlineTab===id||visitedTabs.includes(id))&&
                     <div className="extension-panel" key={id} hidden={inlineTab!==id}>
-                      {id==="experiments"?<EvolutionJournal onLocate={onLocate}/>:id==="webSearch"?<SearchSettings tauri={tauri}/>:
+                      {id==="apps"?<AppExtensions/>:id==="experiments"?<EvolutionJournal onLocate={onLocate}/>:id==="webSearch"?<SearchSettings tauri={tauri}/>:
                         <ManagementPage id={id} onSession={sid=>protect(()=>onSession(sid))}/>}
                     </div>)}
                 </div>:category.id==="channels"?

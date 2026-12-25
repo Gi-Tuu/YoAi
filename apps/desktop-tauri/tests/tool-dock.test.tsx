@@ -5,6 +5,7 @@ import { render, screen, fireEvent, waitFor, act } from "@testing-library/react"
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => {}) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
+import {setNotesEnabled, migrateNotes} from "../src/lib/notesExtension";
 import { ToolDock } from "../src/components/ToolDock";
 import { ipc } from "../src/lib/ipc";
 import type { RunState } from "../src/hooks/useTaskStream";
@@ -173,16 +174,17 @@ it("右栏分屏共享宽度，调整高度后重载保留顺序和比例", () =
   expect(parseFloat(panel("内置浏览器").style.height)).toBeGreaterThan(height+12);
 });
 
-it("保存布局后能恢复文件和终端分屏",()=>{
+it("移除内置预设后仍能保存和恢复文件分屏",()=>{
   render(<ToolDock runs={new Map()} ready={false} onRunCommand={()=>""}/>);
   const toggle=()=>fireEvent.click(screen.getByLabelText("工作区布局"));
   toggle();
-  fireEvent.click(screen.getByText("开发"));
-  fireEvent.click(screen.getByLabelText("收起终端"));
+  for(const name of ["开发","调研","写作","自由"])expect(screen.queryByText(name)).toBeNull();
+  toggle();
+  fireEvent.click(tile("文件"),{shiftKey:true});
   toggle();
   fireEvent.change(screen.getByLabelText("布局名称"),{target:{value:"文件布局"}});
   fireEvent.click(screen.getByText("保存"));
-  fireEvent.click(screen.getByText("调研"));
+  fireEvent.click(screen.getByLabelText("重置布局"));
   toggle();
   fireEvent.click(screen.getByText("文件布局"));
   expect(document.querySelector(".ws-panel[data-split=true] .tool-files")).toBeTruthy();
@@ -230,7 +232,7 @@ it("上下键能在工具间切换焦点而不打开窗口",()=>{
   expect(document.querySelector(".ws-panel")).toBeNull();
 });
 
-it("移除预设需确认，保留当前窗口和未保存的布局名",()=>{
+it("移除自定义布局需确认，保留当前窗口和未保存的布局名",()=>{
   const key="yoai.workspace.saved";
   localStorage.setItem(key,JSON.stringify([{name:"小窗",windows:[],external:[]}]));
   try {
@@ -266,12 +268,34 @@ it("工具箱可固定、取消固定和打开工具",()=>{
   expect(screen.queryByLabelText("隐藏窗口")).toBeNull();
   fireEvent.click(tile("工具箱"));
   expect(screen.queryByText("额度")).toBeNull();
-  const button=screen.getByLabelText("固定便利贴");
+  expect(screen.queryByLabelText("固定便利贴")).toBeNull();
+  const button=screen.getByLabelText("固定备忘");
   fireEvent.click(button);
-  expect(document.querySelector('[data-tile="wb-notes"]')).toBeTruthy();
+  expect(document.querySelector('[data-tile="wb-memos"]')).toBeTruthy();
   fireEvent.click(button);
-  expect(document.querySelector('[data-tile="wb-notes"]')).toBeNull();
+  expect(document.querySelector('[data-tile="wb-memos"]')).toBeNull();
   fireEvent.click(document.querySelector('.desk-tools button[title^="运行命令"]')!);
   expect(screen.getByRole("region",{name:"终端"})).toBeTruthy();
   localStorage.removeItem("yoai.toolbox.pins");
+});
+
+it("旧布局中的便利贴保留启用，停用后旧布局不能重新拉起它",async()=>{
+  const key="yoai.workspace.saved";
+  const layout=[{name:"原有布局",external:[],windows:[{id:"wb-notes",width:340,height:360,left:0,top:0}]}];
+  localStorage.setItem(key,JSON.stringify(layout));
+  try{
+    await migrateNotes();
+    render(<ToolDock runs={new Map()} ready={false} onRunCommand={()=>""}/>);
+    fireEvent.click(tile("工具箱"));
+    expect(screen.getByLabelText("固定便利贴")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("工作区布局"));
+    fireEvent.click(screen.getByText("原有布局"));
+    expect(screen.getByRole("region",{name:"便利贴"})).toBeTruthy();
+    await act(()=>setNotesEnabled(false));
+    expect(screen.queryByRole("region",{name:"便利贴"})).toBeNull();
+    fireEvent.click(screen.getByLabelText("工作区布局"));
+    fireEvent.click(screen.getByText("原有布局"));
+    expect(screen.queryByRole("region",{name:"便利贴"})).toBeNull();
+    expect(localStorage.getItem(key)).toBe(JSON.stringify(layout));
+  }finally{localStorage.removeItem(key);localStorage.removeItem("yoai.extension.notes")}
 });

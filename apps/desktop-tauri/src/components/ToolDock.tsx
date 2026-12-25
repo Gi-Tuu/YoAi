@@ -1,3 +1,4 @@
+import {useNotesEnabled} from "../lib/notesExtension";
 import { DeskScene } from "./DeskMark";
 import { Approval } from "./Approval";
 import { FileDesk,Reader } from "./FileDesk";
@@ -59,6 +60,7 @@ function formatResult(value: unknown): string {
 }
 
 export function ToolDock({ onGoals, snap = null, runs, ready, onRunCommand, onError, dark = false }: Props) {
+  const notes=useNotesEnabled();
   const [filesOpen, setFilesOpen] = useState(false);
   const [notice, setNotice] = useState("");
 
@@ -133,7 +135,7 @@ export function ToolDock({ onGoals, snap = null, runs, ready, onRunCommand, onEr
     { id:"delivery",title:"产物与改动",icon:"▤",width:448,height:430,dockHidden:true,body:<DeliveryPanel/> },
     { id:"queue",title:"待发送队列",icon:"≡",width:368,height:265,dockHidden:true,body:<QueueList/> },
     { id: "tools", title: "工具箱", icon: "⚒", width: 326, height: 310, body: <></> },
-    ...WORKBENCH_TOOLS.map(tool => ({
+    ...WORKBENCH_TOOLS.filter(tool=>notes||tool.id!=="wb-notes").map(tool => ({
       id: tool.id, title: tool.title, toolHint:tool.hint, icon: tool.icon, width: tool.width, height: tool.height,
       dockHidden: true, body: <WorkbenchEmbed view={tool.view} dark={dark} />,
     })),

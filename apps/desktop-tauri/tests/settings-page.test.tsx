@@ -1,6 +1,6 @@
 /** 设置中心：分类切换、搜索与返回。 */
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
 import { SettingsPage } from "../src/components/SettingsPage";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => {}) }));
@@ -271,4 +271,17 @@ it("版本更新保留搜索定位，在关于页直接操作",()=>{
   fireEvent.change(screen.getByLabelText("搜索设置"),{target:{value:"版本更新"}});
   fireEvent.click(screen.getByText("自动更新"));
   expect(screen.getByRole("button",{name:"检查更新"})).toBeTruthy();
+});
+
+it("从搜索进入应用扩展，便利贴默认关闭，可启用并再次停用",async()=>{
+  setup();
+  fireEvent.change(screen.getByLabelText("搜索设置"),{target:{value:"便利贴"}});
+  fireEvent.click(screen.getByText("微信便利贴"));
+  expect(screen.getByRole("button",{name:"应用扩展"}).getAttribute("aria-current")).toBe("page");
+  const toggle=screen.getByRole("switch",{name:"微信便利贴"});
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  for(const state of ["true","false"]){
+    fireEvent.click(toggle);
+    await waitFor(()=>expect(toggle.getAttribute("aria-checked")).toBe(state));
+  }
 });

@@ -1,3 +1,4 @@
+import { migrateNotes } from "./lib/notesExtension";
 import { DeliveryContext } from "./components/FileChanges";
 import { FloatingControls } from "./components/FloatingControls";
 import { QueueContext } from "./components/Queue";
@@ -39,7 +40,10 @@ function Root() {
   return <App />;
 }
 
-if (!panelId && !overlay && "__TAURI_INTERNALS__" in window) installWindowMotion();
+if (!panelId && !overlay && "__TAURI_INTERNALS__" in window) {
+  installWindowMotion();
+  void migrateNotes().catch(console.error);
+}
 
 function syncSceneVisibility() {
   document.documentElement.toggleAttribute("data-scene-sleep", document.hidden);

@@ -161,20 +161,18 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
       if(p&&!detached.includes(id))void popOut(id,{width:p.width,height:p.height},true).catch(e=>setFailure("无法打开独立窗口 · "+String(e)));
     }
   }
-  function preset(ids:string[],desktop=false){
-    const list=ids.flatMap((id,i)=>{
-      const c=cards.find(item=>item.id===id);
-      if(!c)return [];
-      return [{...initial(c),top:i*38,left:Math.max(0,W-(c.width??380)-i*42),
-        split:desktop?undefined:.47,slot:i,weight:1}];
-    });
-    arrange(list,desktop?ids:[]);
-  }
   const [failure,setFailure] = useState("");
   const queue=useContext(QueueContext);
   const count=queue?.items.length??0;
   const queueCard=cards.find(c=>c.id==="queue");
-  const local = panels.filter(p=>!detached.includes(p.id) && (p.id!=="queue" || count>0));
+  const allowNotes=cards.some(c=>c.id==="wb-notes");
+  useEffect(()=>{
+    if(!allowNotes){
+      setPanels(old=>old.some(p=>p.id==="wb-notes")?old.filter(p=>p.id!=="wb-notes"):old);
+      setPreview(id=>id==="wb-notes"?"":id);
+    }
+  },[allowNotes]);
+  const local = panels.filter(p=>(allowNotes||p.id!=="wb-notes")&&!detached.includes(p.id) && (p.id!=="queue" || count>0));
   const visible = hidden ? [] : local;
   const [tabIds,setTabs]=useState<Record<string,string>>({});
   const groupTab=(id:string)=>tabIds[id]??(id==="fileHub"?"files":"facts");
@@ -387,7 +385,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
   }
   // 指针捕获期间不重排节点，否则 WebView 会中断拖动并重新加载 iframe。
   const shown = local.map(p=>moving && p.id===moving.id ? moving : p);
-  if (moving && !shown.includes(moving)) shown.push(moving);
+  if (moving && (allowNotes||moving.id!=="wb-notes") && !shown.includes(moving)) shown.push(moving);
   if (!moving && preview && !shown.some(p=>p.id===preview)) {
     const c=cards.find(c=>c.id===preview);
     if (c) shown.push(initial(c));
@@ -572,10 +570,6 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
       <strong>工作区布局</strong>
       <small className="ws-shortcut">Shift + 单击工具可切换分屏</small>
       <button title="重置布局，收起工作区内的窗口" disabled={!local.length} aria-label="重置布局" onClick={()=>{showMenu(false);clear();setPanels(panels.filter(p=>detached.includes(p.id)));setPreview("");setHidden(false);}}><DeskMark compact id="reset"/> 重置布局</button>
-      <button onClick={()=>preset(["files","terminal"])}>开发 <small>文件 / 终端</small></button>
-      <button onClick={()=>preset(["browser"])}>调研 <small>浏览器</small></button>
-      <button onClick={()=>preset(["files"])}>写作 <small>文件与预览</small></button>
-      {nativePanels&&<button onClick={()=>preset(["browser","terminal"],true)}>自由 <small>桌面独立窗口</small></button>}
       {presets.map(l=><div key={l.name}><button onClick={()=>arrange(l.windows,l.external)}>{l.name}</button>
         <button aria-label={"移除布局 "+l.name} title="移除已保存的布局" onClick={()=>remove(l)}>×</button></div>)}
       <form onSubmit={e=>{e.preventDefault();saveLayout()}}>
