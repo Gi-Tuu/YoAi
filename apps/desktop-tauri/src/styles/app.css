@@ -374,9 +374,10 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 }
 .md-body hr { border: none; border-top: 1px solid var(--rule); margin: var(--sp-4) 0; }
 .md-body code { font-size: 0.94em; background: var(--surface-2); padding: 1px 4px; }
-.code-block { border: 1px solid var(--rule); margin: var(--sp-2) 0; background: var(--surface); }
+.code-block { border: 1px solid var(--rule); margin: var(--sp-2) 0; background: var(--surface); border-radius: 12px; overflow: clip; }
 .code-head {
-  display: flex; justify-content: space-between; align-items: center; padding: 3px 10px;
+  position: sticky; top: 0; z-index: 4;
+  display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 5px 10px;
   font-family: var(--mono); font-size: var(--fs-cap); color: var(--weak);
   border-bottom: 1px solid var(--rule); background: var(--surface-2);
 }

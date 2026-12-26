@@ -1,0 +1,20 @@
+{
+  "name": "js-3d-modeling",
+  "version": "0.1.0",
+  "description": "Three.js / JS 高质量 3D 建模：轮廓环放样 Loft、Frenet 曲线圆管、Lathe/Extrude/RoundedBox 造型、MeshPhysicalMaterial 绒感材质与 RoomEnvironment 环境反射、视觉自检闭环。",
+  "prompt": "你在写 Three.js / JS / WebGL 3D 建模或 3D 角色网页时按这个流程走：\n1) 先调用 skill(action='resource', name='js-3d-modeling', path='playbook.md') 读建模手册，必要时用 skill(action='resource', name='js-3d-modeling', path='three_loft_starter.html') 拉取实测渲染通过的放样小猫完整 HTML 模板直接改参数。\n2) 牢记坐标系：Three.js 是 Y 向上、角色正面朝 +Z，五官越往外凸 z 越大（写 z 减小会把瞳孔藏进眼球背面）。\n3) 有机角色躯干用截面环放样（Catmull-Rom 插值加密环 + computeVertexNormals + 法线朝外自检），斜向尾巴/四肢用 CatmullRomCurve3 + Frenet 标架圆管，配色用顶点渐变 vertexColors 平滑过渡，不要球体圆柱硬拼。\n4) 质感必配：MeshPhysicalMaterial（roughness/sheen 或 clearcoat）+ PMREMGenerator + RoomEnvironment 环境反射 + ACESFilmicToneMapping + PCFSoftShadowMap 软阴影 + 圆角展台，用 OrbitControls 支持鼠标拖拽旋转。\n5) 保存为单文件 HTML（importmap 指向 three@0.160.0 jsdelivr CDN），末尾立即渲染第一帧。写完必须调用 preview_file(path='<html路径>', question='法线/五官/穿模/造型缺陷', wait_ms=6000) 无头截图做视觉自检，按挑错意见改 1 轮以上再交付。",
+  "tools": [
+    "file_create",
+    "file_patch",
+    "preview_file",
+    "browser_ctl",
+    "skill"
+  ],
+  "enforce_tools": false,
+  "scripts": [],
+  "resources": [
+    "playbook.md",
+    "three_loft_starter.html"
+  ],
+  "requirements": []
+}

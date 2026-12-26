@@ -31,3 +31,14 @@ export interface FileContentMsg extends BaseMsg {
   truncated: boolean;
 }
 
+export interface FilePreviewDataMsg extends BaseMsg {
+  type: "file.preview_data" | "file.open_preview";
+  ticket: string;
+  path: string;
+  ok: boolean;
+  content?: string;
+  data_url?: string;
+  mtime?: number;
+  error?: string;
+}
+

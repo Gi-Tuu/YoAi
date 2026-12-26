@@ -5,24 +5,62 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 
+import { langPreviewKind } from "../lib/previewFile";
+import { RenderSurface } from "./FileRenderPreview";
+import { fileType } from "./diffLines";
+
+function extractText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(extractText).join("");
+  if (node && typeof node === "object" && "props" in node) {
+    const ch = (node as { props?: { children?: ReactNode } }).props?.children;
+    return extractText(ch);
+  }
+  return "";
+}
+
 function CodeBlock({ lang, children }: { lang: string; children: ReactNode }) {
   const block = useRef<HTMLPreElement>(null);
   const [copied, setCopied] = useState(false);
   const [wrap,setWrap]=useState(false);
   const [fold,setFold]=useState(false);
+  const [fullH,setFullH]=useState(false);
+  const raw = extractText(children).replace(/\n$/, "");
+  const kind = langPreviewKind(lang, raw);
+  const [mode, setMode] = useState<"code" | "preview">("code");
+  const ft = fileType(lang ? `x.${lang}` : "x.txt");
+  const firstLine = raw.split("\n")[0] || "";
+  const nameMatch = /^(?:\s*(?:#|\/\/|<!--|--)\s*)([\w./\\-]+\.[A-Za-z]{1,6})\s*(?:-->)?$/.exec(firstLine);
+  const label = nameMatch?.[1] || (kind === "svg" ? "SVG 矢量图" : kind === "html" ? "HTML 页面" : lang || "code");
+  const isLong = raw.split("\n").length > 12;
   const copy = async () => {
-    try { await navigator.clipboard.writeText((block.current?.textContent ?? "").replace(/\n$/, "")); setCopied(true); setTimeout(() => setCopied(false), 1200); }
+    try { await navigator.clipboard.writeText(raw || (block.current?.textContent ?? "").replace(/\n$/, "")); setCopied(true); setTimeout(() => setCopied(false), 1200); }
     catch { /* 剪贴板不可用时静默 */ }
   };
   return (
-    <div className="code-block">
+    <div className="code-block" data-mode={mode}>
       <div className="code-head">
-        <span>{lang || "code"}</span>
-        <button aria-pressed={wrap} onClick={()=>setWrap(!wrap)}>换行</button>
-        <button aria-expanded={!fold} onClick={()=>setFold(!fold)}>{fold?"展开":"折叠"}</button>
+        <span className="code-title" title={nameMatch?.[1] || label}>
+          <i className="code-badge" style={ft.color ? { background: `${ft.color}26`, color: ft.color, borderColor: `${ft.color}55` } : undefined}>{kind === "html" ? "HTML" : kind === "svg" ? "SVG" : ft.badge}</i>
+          <b>{label}</b>
+        </span>
+        {kind !== "none" && (
+          <button className="code-preview-btn" aria-pressed={mode === "preview"} onClick={() => { setFold(false); setMode(mode === "preview" ? "code" : "preview"); }}>
+            {mode === "preview" ? "源码" : "预览"}
+          </button>
+        )}
+        {isLong && mode === "code" && !fold && (
+          <button aria-pressed={fullH} onClick={() => setFullH(!fullH)}>{fullH ? "限高" : "全高"}</button>
+        )}
+        {mode === "code" && <button aria-pressed={wrap} onClick={()=>setWrap(!wrap)}>换行</button>}
+        {mode === "code" && <button aria-expanded={!fold} onClick={()=>setFold(!fold)}>{fold?"展开":"折叠"}</button>}
         <button data-copied={copied} onClick={copy}>{copied ? "已复制" : "复制"}</button>
       </div>
-      <pre ref={block} hidden={fold} data-wrap={wrap}>{children}</pre>
+      {mode === "preview" && kind !== "none" ? (
+        <RenderSurface kind={kind} content={raw} path={label} />
+      ) : (
+        <pre ref={block} hidden={fold} data-wrap={wrap} data-fullh={fullH}>{children}</pre>
+      )}
     </div>
   );
 }

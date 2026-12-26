@@ -6,7 +6,7 @@ import type { ChannelAckMsg, ChannelConfigMsg, ChannelConfigPatch, ChannelStateM
 import type { ChatAckMsg, ChatAgentPayload, ChatMsgMsg, ChatMsgUpdatedMsg, ChatStateMsg, ChatTaskCreatePayload } from "./chat";
 import type { AgentMode, BaseMsg, FileChangedMsg, GoalInfo, ReadyMsg, RouteChoice } from "./core";
 import type { ApprovalRequestMsg, ArchiveStateMsg, AttachmentReadyMsg, ErrorMsg, EventMsg, EvidenceRecordedMsg, FinalMsg, MessageUpdatedMsg, PermissionLevel, PermissionStateMsg, ShareExportedMsg, StatusMsg } from "./evolution";
-import type { BrowserOpenedMsg, FileContentMsg, FileTreeMsg } from "./files";
+import type { BrowserOpenedMsg, FileContentMsg, FilePreviewDataMsg, FileTreeMsg } from "./files";
 import type { BoundaryStateMsg, FeedbackRecordedMsg, RsiMetaAckMsg, RsiMetaStateMsg, RsiPromotedMsg, RsiRolledBackMsg, RsiTriggeredMsg, RsiValidatedMsg, TaskCheckpointsMsg, TaskInterruptedMsg } from "./interrupted";
 import type { InteropAckMsg, InteropStateMsg } from "./interop";
 import type { KnowledgeAckMsg, KnowledgeChangedMsg, KnowledgeStateMsg } from "./knowledge";
@@ -33,7 +33,7 @@ export type RuntimeMsg =
   | (BaseMsg & {type:"goal.proposals";ticket:string;options?:RouteChoice[];error?:string})
   | (BaseMsg & {type:"goal.saved";ticket:string;id?:string;error?:string})
   | (BaseMsg & { type:"project.file";project_id:string;ticket:string;result:FileTreeMsg|FileContentMsg|ErrorMsg })
-  | FileChangedMsg | BrowserOpenedMsg | FileTreeMsg | FileContentMsg
+  | FileChangedMsg | BrowserOpenedMsg | FileTreeMsg | FileContentMsg | FilePreviewDataMsg
   | AttachmentReadyMsg | MessageUpdatedMsg | ShareExportedMsg | FeedbackRecordedMsg
   | BoundaryStateMsg | RsiTriggeredMsg | RsiValidatedMsg | RsiPromotedMsg
   | UsageStateMsg
@@ -73,6 +73,7 @@ export type Command =
   | { v: 1; type: "chat.task.cancel"; target: string; task_id: string }
   | { v: 1; type: "chat.task.retry"; target: string; task_id: string }
   | { v: 1; type: "chat.file.open"; path: string }
+  | { v: 1; type: "file.preview_data" | "file.open_preview"; path: string; ticket: string }
   | { v: 1; type: "chat.new_group"; name: string; members?: string[] }
   | { v: 1; type: "chat.add_member"; target: string; peer_id: string }
   | { v: 1; type: "chat.add_external"; target: string; name?: string; id?: string }

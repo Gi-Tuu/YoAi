@@ -47,6 +47,56 @@ class RuntimeHandleFilesMixin:
     async def _handle_files_commands(self, cmd: dict[str, Any], typ: str,
                            task_id: str, run_id: str) -> bool | None:
         """文件、附件、消息编辑与分享导出命令。返回 None 表示不属于本组。"""
+        if typ in ("file.preview_data", "file.open_preview"):
+            # 前端渲染预览专用只读接口：带 ticket 独立回包不污染其他面板状态。
+            # file.preview_data 读取白名单文本/图片内容；file.open_preview 用系统默认浏览器打开安全预览文件。
+            ticket = str(cmd.get("ticket", ""))
+            raw_path = str(cmd.get("path", "") or "").strip()
+            reply: dict[str, Any] = {"v": PROTOCOL_VERSION, "type": typ, "ticket": ticket,
+                                     "path": raw_path, "ok": False}
+            try:
+                p = Path(raw_path).expanduser()
+                if not p.is_absolute():
+                    root, _ = self._file_root()
+                    p = Path(root) / raw_path
+                target = p.resolve()
+                ext = target.suffix.lower()
+                if not target.is_file():
+                    reply["error"] = "文件不存在或已被移动"
+                elif typ == "file.open_preview":
+                    if ext not in (".html", ".htm", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf"):
+                        reply["error"] = "该后缀不支持直接浏览器预览"
+                    else:
+                        if sys.platform.startswith("win"):
+                            os.startfile(str(target))  # type: ignore[attr-defined]
+                        else:
+                            import subprocess as _sp
+                            _sp.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(target)],
+                                      stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+                        reply["ok"] = True
+                else:
+                    _TEXT_EXTS = {".html", ".htm", ".svg", ".md", ".markdown", ".txt", ".css", ".js", ".mjs",
+                                  ".ts", ".tsx", ".jsx", ".py", ".json", ".vue", ".xml", ".yaml", ".yml"}
+                    _IMG_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+                    if ext in _IMG_EXTS and target.stat().st_size <= 6 * 1024 * 1024:
+                        import base64
+                        mime = "image/jpeg" if ext in (".jpg", ".jpeg") else f"image/{ext.lstrip('.')}"
+                        reply["ok"] = True
+                        reply["data_url"] = f"data:{mime};base64," + base64.b64encode(target.read_bytes()).decode("ascii")
+                        reply["mtime"] = target.stat().st_mtime
+                    elif ext in _TEXT_EXTS and target.stat().st_size <= 1024 * 1024:
+                        raw = target.read_bytes()[:400_000]
+                        reply["ok"] = True
+                        reply["content"] = raw.decode("utf-8", errors="replace")
+                        reply["mtime"] = target.stat().st_mtime
+                    elif ext in _IMG_EXTS or ext in _TEXT_EXTS:
+                        reply["error"] = "文件过大，请点「浏览器打开」查看完整内容"
+                    else:
+                        reply["error"] = f"暂不支持该文件类型的内嵌预览（{ext or '无后缀'}）"
+            except Exception as exc:  # noqa: BLE001
+                reply["error"] = f"预览失败：{exc}"
+            await self.send(reply)
+            return True
         if typ == "file.revert":
             # UI 撤销按钮：按 change_id 撤销一条文件改动（与模型工具 revert_file_change 同一
             # store.apply_revert 逻辑：内容核对 → 恢复/删除 → revert 记录 → 推 file.changed）。

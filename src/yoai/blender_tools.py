@@ -538,20 +538,95 @@ if P.get("frame"):
 
 _t0 = time.time()
 bpy.ops.render.render(write_still=True)
+_sheet_info = {{"view_files": {{}}}}
+if P.get("views") and str(P.get("views")).strip().lower() not in ("single", "none"):
+    try:
+        _pts = []
+        for _o in bpy.data.objects:
+            if _o.type == "MESH":
+                _pts += [_o.matrix_world @ Vector(c) for c in _o.bound_box]
+        if _pts:
+            _mn = Vector((min(p.x for p in _pts), min(p.y for p in _pts), min(p.z for p in _pts)))
+            _mx = Vector((max(p.x for p in _pts), max(p.y for p in _pts), max(p.z for p in _pts)))
+            _center = (_mn + _mx) / 2.0
+            _diag = max((_mx - _mn).length, 1e-4)
+            import os as _os
+            _out_dir = _os.path.dirname(_out)
+            _stem = _os.path.splitext(_os.path.basename(_out))[0]
+            _orig_cam = _sc.camera
+            _orig_res = (_sc.render.resolution_x, _sc.render.resolution_y)
+            _cam_data = bpy.data.cameras.new("YoAiMultiCam")
+            _vcam = bpy.data.objects.new("YoAiMultiCam", _cam_data)
+            _sc.collection.objects.link(_vcam)
+            _sc.camera = _vcam
+            _sc.render.resolution_x = 640
+            _sc.render.resolution_y = 640
+            _angles = (("iso", (0.85, -1.0, 0.65)), ("front", (0.0, -1.0, 0.12)),
+                       ("side", (1.0, -0.05, 0.12)), ("top", (0.02, -0.15, 1.0)))
+            _vf = {{}}
+            for _tag, _dv in _angles:
+                _d = Vector(_dv).normalized()
+                _vcam.location = _center + _d * _diag * 1.65
+                _vcam.rotation_euler = (_center - _vcam.location).to_track_quat("-Z", "Y").to_euler()
+                _cam_data.lens = 45
+                _cam_data.clip_end = max(100.0, _diag * 20.0)
+                _vp = _os.path.join(_out_dir, f"{{_stem}}__{{_tag}}.png")
+                _sc.render.filepath = _vp
+                bpy.ops.render.render(write_still=True)
+                if _os.path.isfile(_vp):
+                    _vf[_tag] = _vp
+            _sc.camera = _orig_cam
+            _sc.render.resolution_x, _sc.render.resolution_y = _orig_res
+            _sc.render.filepath = _out
+            bpy.data.objects.remove(_vcam, do_unlink=True)
+            _sheet_info["view_files"] = _vf
+    except Exception as _vex:
+        _sheet_info["views_error"] = str(_vex)
 print("<<<YOAI_JSON>>>" + json.dumps({{"ok": True, "output": _out, "engine": _sc.render.engine,
     "resolution": _res, "camera": _sc.camera.name if _sc.camera else None,
-    "render_s": round(time.time() - _t0, 2)}}, ensure_ascii=False) + "<<<END_YOAI_JSON>>>")
+    "render_s": round(time.time() - _t0, 2), **_sheet_info}}, ensure_ascii=False) + "<<<END_YOAI_JSON>>>")
 '''
 
 
+def _make_contact_sheet(view_files: dict[str, str], main_png: Path) -> str:
+    """用 PIL 把多视角 PNG 拼成 2x2 总览图（带英文小标签），失败返回空串。"""
+    if not view_files:
+        return ""
+    try:
+        from PIL import Image, ImageDraw
+        order = [("iso", "iso (main 3/4)"), ("front", "front"), ("side", "side"), ("top", "top")]
+        cells = [tag for tag, _ in order if tag in view_files]
+        if len(cells) < 2:
+            return ""
+        cell_px = 640
+        pad = 28
+        canvas = Image.new("RGB", (cell_px * 2 + pad * 3, (cell_px + 34) * 2 + pad * 3), (32, 34, 40))
+        draw = ImageDraw.Draw(canvas)
+        labels = dict(order)
+        for idx, tag in enumerate(cells[:4]):
+            r, c = divmod(idx, 2)
+            x0 = pad + c * (cell_px + pad)
+            y0 = pad + r * (cell_px + 34 + pad)
+            with Image.open(view_files[tag]) as im:
+                im = im.convert("RGB").resize((cell_px, cell_px))
+                canvas.paste(im, (x0, y0 + 26))
+            draw.text((x0 + 6, y0 + 6), labels.get(tag, tag), fill=(230, 232, 238))
+        sheet_path = main_png.with_name(main_png.stem + "_sheet.png")
+        canvas.save(sheet_path, format="PNG")
+        return str(sheet_path)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def blender_render(blend: str, output: str = "", camera: str = "", resolution: int = 800,
-                   engine: str = "", samples: int = 0, frame: int = 1, timeout: int = 240) -> str:
-    """渲染一张预览图（PNG）供查看/自查外观。
+                   engine: str = "", samples: int = 0, frame: int = 1, timeout: int = 240,
+                   views: str = "") -> str:
+    """渲染一张预览图（PNG）供查看/自查外观；views='multi' 时额外输出四视角拼图。
 
     blend：根内 .blend 工程。output：输出 PNG 路径（相对生效根；留空落输出目录的 renders/）。
     camera：指定相机名（留空用场景当前相机；场景没有相机时自动取景并补一盏太阳光）。
     resolution：正方形边长像素（256-2048）；engine 留空用场景默认引擎；
-    samples>0 时设置 EEVEE 渲染采样。会执行脚本 → 需用户确认。"""
+    samples>0 时设置 EEVEE 渲染采样；views 传 'multi' 自动多渲 iso/front/side/top 四个角度并拼成 sheet 总览图（强烈建议交付前用 multi + preview_file 自检）。会执行脚本 → 需用户确认。"""
     root = _root_dir()
     target = _resolve_in_root(root, blend)
     if target is None:
@@ -570,6 +645,7 @@ def blender_render(blend: str, output: str = "", camera: str = "", resolution: i
         params = json.dumps({
             "output": str(out_path), "camera": str(camera or ""), "resolution": resolution,
             "engine": str(engine or ""), "samples": int(samples or 0), "frame": int(frame or 1),
+            "views": str(views or ""),
         }, ensure_ascii=False)
         script_path = _temp_script_path("render")
         script_path.write_text(_RENDER_SCRIPT.format(params_json=params), encoding="utf-8")
@@ -593,6 +669,16 @@ def blender_render(blend: str, output: str = "", camera: str = "", resolution: i
             "engine": meta.get("engine", ""), "camera": meta.get("camera", ""),
             "render_s": meta.get("render_s"),
         })
+        _vf = meta.get("view_files") or {}
+        if isinstance(_vf, dict) and _vf:
+            result["view_files"] = _vf
+            _sheet = _make_contact_sheet(_vf, out_path)
+            if _sheet:
+                result["sheet"] = _sheet
+                result["self_check_hint"] = (
+                    f"请立刻调用 preview_file(path='{_sheet}', question='多角度检查模型比例、对称、悬空、穿模、部件缺失') "
+                    "看图自检，确认无明显缺陷后再交付给用户。"
+                )
     else:
         result["error"] = meta.get("error") or _tail(errtext or out, 1200)
         result["stderr_tail"] = _tail(errtext, 1500)
@@ -644,4 +730,6 @@ def blender_tool_specs(root: str | Path, out_dir: str | Path | None = None) -> l
                 props["blend"]["description"] = "要渲染的 .blend 文件路径（需先由 blender_run 的 save_as 保存生成）"
             if "output" in props:
                 props["output"]["description"] = "输出 PNG 路径（相对生效根；留空自动落到输出目录 renders/）"
+            if "views" in props:
+                props["views"]["description"] = "传 'multi' 额外渲染 iso/front/side/top 四个视角并自动拼成 2x2 总览图（返回 sheet 路径，建议配合 preview_file 看图自检）；留空只渲主视角"
     return specs

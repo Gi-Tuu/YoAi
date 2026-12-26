@@ -1,6 +1,8 @@
 import {memo,useEffect,useLayoutEffect,useRef,useState} from "react";
 import type {FileChangeRecord as RecordItem} from "../types/ipc";
 import {DiffLines,fileType} from "./diffLines";
+import {FilePreviewBox} from "./FileRenderPreview";
+import {previewKindOf} from "../lib/previewFile";
 import "./inlineChanges.css";
 
 type Actions={download:(r:RecordItem)=>void;revert?:(id:string)=>void};
@@ -19,6 +21,8 @@ function Card({r,auto,motion,download,revert,manual,onToggle}:Actions&{
   const type=fileType(r.path);
   const file=r.path.split(/[\\/]/).pop()||r.path;
   const created=r.action==="create";
+  const canPreview=previewKindOf(r.path)!=="none";
+  const [showPreview,setShowPreview]=useState(canPreview&&created&&(previewKindOf(r.path)==="html"||previewKindOf(r.path)==="svg"));
   useLayoutEffect(()=>{
     if(open){mount(true);return}
     if(!mounted)return;
@@ -40,28 +44,41 @@ function Card({r,auto,motion,download,revert,manual,onToggle}:Actions&{
   function inspect(){
     if(open&&manual===undefined)onToggle(true);
   }
+  function togglePreview(e:{stopPropagation:()=>void}){
+    e.stopPropagation();
+    const next=!showPreview;
+    setShowPreview(next);
+    if(next&&!open)onToggle(true);
+  }
   return <section className="ink-change" data-open={open} data-auto={auto&&manual===undefined}>
     <div className="ink-top">
-      <button className="ink-toggle" onClick={()=>onToggle(!open)} aria-expanded={open} title={r.path}>
-        <span className="ink-icon" style={{color:type.color}} aria-hidden="true">{type.badge}</span>
-        <span className="ink-path"><span>{r.path.slice(0,-file.length)}</span><b>{file}</b></span>
-        {created&&<small>新建</small>}
-        <span className="ink-plus">+{r.added}</span><span className="ink-minus">−{r.removed}</span>
-        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5" fill="none" stroke="currentColor" strokeWidth="1.6"/></svg>
-      </button>
+      <div className="ink-top-row">
+        <button className="ink-toggle" onClick={()=>onToggle(!open)} aria-expanded={open} title={r.path}>
+          <span className="ink-icon" style={{color:type.color}} aria-hidden="true">{type.badge}</span>
+          <span className="ink-path"><span>{r.path.slice(0,-file.length)}</span><b>{file}</b></span>
+          {created&&<small className="ink-new-tag">新建</small>}
+          <span className="ink-plus">+{r.added}</span><span className="ink-minus">−{r.removed}</span>
+        </button>
+        <div className="ink-quick">
+          {canPreview&&<button className="ink-qbtn ink-preview-q" aria-pressed={showPreview&&open} title="渲染预览文件实际效果" onClick={togglePreview}>{showPreview&&open?"代码":"预览"}</button>}
+          {open&&code.length>0&&!created&&<button className="ink-qbtn" aria-pressed={split} title="左右对照" onClick={()=>compare(!split)}>{split?"合并查看":"左右对照"}</button>}
+          {open&&(!!code.length||r.after!=null)&&<button className="ink-qbtn" title="复制内容" onClick={()=>void copy()}>{copied||"复制"}</button>}
+          {open&&created&&<button className="ink-qbtn" title="下载文件" disabled={r.after==null} onClick={()=>download(r)}>下载</button>}
+          {open&&revert&&<button className="ink-qbtn" title="撤销这次改动" onClick={()=>revert(r.id)}>撤销</button>}
+          <button className="ink-chevron" onClick={()=>onToggle(!open)} aria-label={open?"收起":"展开"} aria-expanded={open}>
+            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5" fill="none" stroke="currentColor" strokeWidth="1.6"/></svg>
+          </button>
+        </div>
+      </div>
+      {open&&(auto&&manual===undefined||manual)&&<div className="ink-top-meta">
+        {auto&&manual===undefined?<button onClick={()=>onToggle(true)}>保持展开</button>:<span>已保持展开</span>}
+      </div>}
     </div>
     <div className="ink-fold" aria-hidden={!open}>
       <div>
       {(open||mounted)&&<div className="ink-sheet" onPointerDown={inspect} onWheel={inspect}
         ref={el=>{if(el)el.inert=!open}}>
-        <div className="ink-actions">
-          {auto&&manual===undefined&&<button onClick={()=>onToggle(true)} onPointerDown={e=>e.stopPropagation()}>保持展开</button>}
-          {manual&&<span>已保持展开</span>}
-          {code.length>0&&!created&&<button aria-pressed={split} onClick={()=>compare(!split)}>{split?"合并查看":"左右对照"}</button>}
-          {!!code.length&&<button onClick={copy}>{copied||(created?"复制内容":"复制差异")}</button>}
-          {created&&<button disabled={r.after==null} onClick={()=>download(r)}>下载</button>}
-          {revert&&<button onClick={()=>revert(r.id)}>撤销</button>}
-        </div>
+        {showPreview&&canPreview?<FilePreviewBox path={r.path} fallbackAfter={r.after}/>:<>
         <div className="ink-scroll" ref={scroll} tabIndex={open?0:-1} aria-label={file+" 改动"}>
           {split&&<div className="ink-pair ink-labels"><span>修改前</span><span>修改后</span></div>}
           {code.length?<Diff ops={code} language={type.language} split={split} limit={limit} context={context}
@@ -70,6 +87,7 @@ function Card({r,auto,motion,download,revert,manual,onToggle}:Actions&{
               if(box&&change)box.scrollTop=Math.max(0,change.offsetTop-90);
             })}}/>:<div className="ink-empty">{created?r.after??"未提供文件内容":"没有可展示的行级差异"}</div>}
         </div>
+        </>}
       </div>}
       </div>
     </div>

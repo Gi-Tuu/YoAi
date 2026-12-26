@@ -1,6 +1,6 @@
 [package]
 name = "yoai-desktop-tauri"
-version = "0.2.24"
+version = "0.2.25"
 description = "YoAi next-gen desktop client"
 authors = ["YoAi"]
 edition = "2021"

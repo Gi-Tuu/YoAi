@@ -196,6 +196,10 @@ def _safe_url(url: str) -> str:
     if u == "about:blank":
         return u
     parsed = urllib.parse.urlparse(u)
+    # Windows 盘符绝对路径（如 E:\daily\cat.html）会被 urlparse 误判为 scheme='e'：自动转 file://
+    if len(u) >= 3 and u[1] == ":" and u[0].isalpha() or u.startswith("\\\\"):
+        u = __import__("pathlib").Path(u).resolve().as_uri()
+        parsed = urllib.parse.urlparse(u)
     if parsed.scheme not in ("http", "https"):
         if parsed.scheme == "file":
             from pathlib import Path

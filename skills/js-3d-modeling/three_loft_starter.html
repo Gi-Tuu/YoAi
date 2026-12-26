@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>YoAi Three.js 放样小猫</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: radial-gradient(circle at 50% 35%, #3d4250 0%, #1b1e26 100%); }
+  #app { width: 100vw; height: 100vh; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// Three.js 坐标系：Y 向上（+Y 头顶），正面朝 +Z（脸在 +Z 方向）！不要把 Blender 的 Z 轴习惯带过来。
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(32, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(4.6, 3.8, 8.2);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.getElementById('app').appendChild(renderer.domElement);
+
+// 免外部 HDRI 棚拍环境反射：质感从哑光塑料升级为手办搪胶的关键
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 1.75, 0);
+controls.enableDamping = true;
+controls.minDistance = 3;
+controls.maxDistance = 22;
+
+// ---------- 材质：MeshPhysicalMaterial 加 sheen 模拟绒毛边缘光泽 ----------
+const furMat = new THREE.MeshPhysicalMaterial({ color: 0xe4a461, roughness: 0.62, sheen: 0.8, sheenRoughness: 0.55, sheenColor: new THREE.Color(0xffe4bf), clearcoat: 0.05 });
+const creamMat = new THREE.MeshPhysicalMaterial({ color: 0xf7efe0, roughness: 0.65, sheen: 0.7, sheenColor: new THREE.Color(0xffffff) });
+const pinkMat = new THREE.MeshPhysicalMaterial({ color: 0xe89a99, roughness: 0.55, sheen: 0.3 });
+const noseMat = new THREE.MeshPhysicalMaterial({ color: 0xd95a63, roughness: 0.25, clearcoat: 0.6 });
+const irisMat = new THREE.MeshPhysicalMaterial({ color: 0x4d8c48, roughness: 0.15, clearcoat: 1, clearcoatRoughness: 0.05 });
+const pupilMat = new THREE.MeshPhysicalMaterial({ color: 0x0a0a0d, roughness: 0.08, clearcoat: 1 });
+const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+const lineMat = new THREE.MeshStandardMaterial({ color: 0x3d1f14, roughness: 0.7 });
+const stageMat = new THREE.MeshStandardMaterial({ color: 0x474d5c, roughness: 0.75, metalness: 0.1 });
+
+function smoothMask(v, lo, hi) {
+  const t = Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
+  return t * t * (3 - 2 * t);
+}
+
+// ---------- 核心几何：轮廓环放样 loft（与 Blender loft 同源思路，环按高度递增） ----------
+// rings: [{x, y, z, rx, ry}]（y 为高度），自动两端极点球面收口 + 连续平滑法线
+// 用 Catmull-Rom 对环参数做平滑插值（y, rx, ry 二阶连续变化，消除相邻环线性插值产生的台阶折痕）
+function catmull1D(vals, t) {
+  const n = vals.length;
+  const x = Math.max(0, Math.min(n - 1.00001, t * (n - 1)));
+  const i = Math.floor(x), f = x - i;
+  const p0 = vals[Math.max(0, i - 1)], p1 = vals[i], p2 = vals[Math.min(n - 1, i + 1)], p3 = vals[Math.min(n - 1, i + 2)];
+  return 0.5 * ((2 * p1) + (-p0 + p2) * f + (2 * p0 - 5 * p1 + 4 * p2 - p3) * f * f + (-p0 + 3 * p1 - 3 * p2 + p3) * f * f * f);
+}
+
+function buildLoftGeometry(inputRings, seg = 48, samples = 64) {
+  const rings = [];
+  for (let s = 0; s < samples; s++) {
+    const t = s / (samples - 1);
+    rings.push({
+      x: catmull1D(inputRings.map(r => r.x || 0), t),
+      y: catmull1D(inputRings.map(r => r.y), t),
+      z: catmull1D(inputRings.map(r => r.z || 0), t),
+      rx: Math.max(0.015, catmull1D(inputRings.map(r => r.rx), t)),
+      ry: Math.max(0.015, catmull1D(inputRings.map(r => r.ry), t)),
+    });
+  }
+  const pos = [];
+  const idx = [];
+  const n = rings.length;
+  for (const r of rings) {
+    for (let j = 0; j < seg; j++) {
+      const a = (2 * Math.PI * j) / seg;
+      pos.push(r.x + r.rx * Math.cos(a), r.y, r.z + r.ry * Math.sin(a));
+    }
+  }
+  const bIdx = pos.length / 3;
+  pos.push(rings[0].x, rings[0].y - Math.min(rings[0].rx, rings[0].ry) * 0.35, rings[0].z);
+  const tIdx = pos.length / 3;
+  const last = rings[n - 1];
+  pos.push(last.x, last.y + Math.min(last.rx, last.ry) * 0.35, last.z);
+  for (let i = 0; i < n - 1; i++) {
+    for (let j = 0; j < seg; j++) {
+      const jn = (j + 1) % seg;
+      // 逆时针外法线（Y 向上右手系）
+      const a0 = i * seg + j, a1 = i * seg + jn, b0 = (i + 1) * seg + j, b1 = (i + 1) * seg + jn;
+      idx.push(a0, b0, a1, a1, b0, b1);
+    }
+  }
+  for (let j = 0; j < seg; j++) {
+    const jn = (j + 1) % seg;
+    idx.push(bIdx, j, jn);
+    idx.push(tIdx, (n - 1) * seg + jn, (n - 1) * seg + j);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  // 注意：若顶点绕序导致法线朝内，渲染会发黑/消失；可用几何法线自检或 renderSide 兜底修正
+  g.computeVertexNormals();
+  // 用法线方向自检：拿一个环面中点检查 (normal · (p - ringCenter)) 是否为正
+  const p0 = new THREE.Vector3().fromBufferAttribute(g.attributes.position, seg * 2);
+  const n0 = new THREE.Vector3().fromBufferAttribute(g.attributes.normal, seg * 2);
+  const refRing = rings[2];
+  const out = new THREE.Vector3(p0.x - refRing.x, 0, p0.z - refRing.z);
+  if (n0.dot(out) < 0) {
+    const arr = g.index.array;
+    for (let i = 0; i < arr.length; i += 3) { const t = arr[i]; arr[i] = arr[i + 2]; arr[i + 2] = t; }
+    g.computeVertexNormals();
+  }
+  return g;
+}
+
+// 给几何写入 vertexColors：按局部坐标函数算双色平滑混色（肚皮/嘴套/袜口渐晕，绝不用硬切材质块）
+function applyVertexTint(geo, colorA, colorB, weightFn) {
+  const pos = geo.attributes.position;
+  const cols = new Float32Array(pos.count * 3);
+  const a = new THREE.Color(colorA), b = new THREE.Color(colorB), tmp = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const w = Math.max(0, Math.min(1, weightFn(pos.getX(i), pos.getY(i), pos.getZ(i))));
+    tmp.copy(a).lerp(b, w);
+    cols[i * 3] = tmp.r; cols[i * 3 + 1] = tmp.g; cols[i * 3 + 2] = tmp.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+}
+
+const group = new THREE.Group();
+scene.add(group);
+
+// 1. 躯干 + 头颈一体放样（y 从臀底 0.2 到头顶 3.42）
+const bodyRings = [
+  { x: 0, y: 0.20, z: 0.08, rx: 0.40, ry: 0.42 },
+  { x: 0, y: 0.24, z: 0.10, rx: 0.85, ry: 0.88 },
+  { x: 0, y: 0.40, z: 0.11, rx: 1.12, ry: 1.16 },
+  { x: 0, y: 0.80, z: 0.12, rx: 1.22, ry: 1.28 },
+  { x: 0, y: 1.22, z: 0.10, rx: 1.13, ry: 1.18 },
+  { x: 0, y: 1.65, z: 0.06, rx: 1.00, ry: 1.03 },
+  { x: 0, y: 2.05, z: 0.02, rx: 1.01, ry: 1.02 },
+  { x: 0, y: 2.32, z: -0.01, rx: 0.92, ry: 0.89 },
+  { x: 0, y: 2.48, z: -0.03, rx: 0.95, ry: 0.91 },
+  { x: 0, y: 2.64, z: -0.04, rx: 1.03, ry: 0.96 },
+  { x: 0, y: 2.86, z: -0.05, rx: 1.07, ry: 0.98 },
+  { x: 0, y: 3.12, z: -0.04, rx: 0.94, ry: 0.86 },
+  { x: 0, y: 3.32, z: -0.03, rx: 0.64, ry: 0.58 },
+  { x: 0, y: 3.42, z: -0.03, rx: 0.28, ry: 0.26 },
+  { x: 0, y: 3.45, z: -0.03, rx: 0.06, ry: 0.06 },
+];
+const bodyGeo = buildLoftGeometry(bodyRings, 64);
+applyVertexTint(bodyGeo, 0xe4a461, 0xf8f0e1, (x, y, z) => {
+  const belly = smoothMask(y, 0.3, 0.62) * (1 - smoothMask(y, 1.85, 2.2)) * (1 - smoothMask(z, 0.2, 0.8)) * (1 - smoothMask(Math.abs(x), 0.45, 0.85));
+  const mz = ((y - 2.57) / 0.19) ** 2 + (x / 0.35) ** 2;
+  const muzzle = z > 0.7 ? Math.max(0, 1 - mz) * 1.5 : 0;
+  return Math.max(belly, muzzle);
+});
+const furVertexMat = furMat.clone(); furVertexMat.vertexColors = true;
+const body = new THREE.Mesh(bodyGeo, furVertexMat);
+body.castShadow = true; body.receiveShadow = true;
+group.add(body);
+
+// 2. 圆润猫耳：三角锥环放样（y 从耳基 3.2 到耳尖 3.9），正面贴一片薄粉色内耳曲面
+for (const s of [-1, 1]) {
+  const earRings = [
+    { x: s * 0.58, y: 3.18, z: 0.02, rx: 0.34, ry: 0.23 },
+    { x: s * 0.67, y: 3.36, z: 0.01, rx: 0.31, ry: 0.20 },
+    { x: s * 0.76, y: 3.55, z: -0.01, rx: 0.23, ry: 0.15 },
+    { x: s * 0.85, y: 3.73, z: -0.03, rx: 0.14, ry: 0.09 },
+    { x: s * 0.91, y: 3.86, z: -0.04, rx: 0.05, ry: 0.04 },
+  ];
+  const ear = new THREE.Mesh(buildLoftGeometry(earRings, 32), furMat);
+  ear.castShadow = true;
+  group.add(ear);
+  // 粉色内耳薄椭球：嵌在外耳前侧曲面内（z 略靠内，scale 小一圈，不凸出外轮廓）
+  const inner = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), pinkMat);
+  inner.position.set(s * 0.73, 3.52, 0.11);
+  inner.scale.set(0.19, 0.29, 0.07);
+  inner.rotation.z = -s * 0.32;
+  group.add(inner);
+}
+
+// 3. 大眼睛（内嵌不凸出：脸表面在 z≈0.85~0.95 处，眼球 z 放 0.77）
+function ball(r, mat, x, y, z, sx = 1, sy = 1, sz = 1) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(r, 32, 24), mat);
+  m.position.set(x, y, z); m.scale.set(sx, sy, sz);
+  m.castShadow = true;
+  group.add(m);
+  return m;
+}
+for (const s of [-1, 1]) {
+  const ex = s * 0.42, ey = 2.96, ez = 0.78;
+  // 注意：正面朝 +Z，所有外层部件 z 依次递增（越靠外 z 越大），写反会把瞳孔藏到眼球背面！
+  ball(1, creamMat, ex, ey, ez, 0.25, 0.27, 0.12);
+  ball(1, irisMat, ex, ey, ez + 0.055, 0.21, 0.24, 0.11);
+  ball(1, pupilMat, ex + s * 0.01, ey, ez + 0.145, 0.105, 0.145, 0.035);
+  ball(1, sparkMat, ex - s * 0.055, ey + 0.08, ez + 0.175, 0.044, 0.044, 0.02);
+}
+
+// 4. 鼻头 + ω 嘴曲线 + 胡须（CatmullRomCurve3 + TubeGeometry，圆润平滑）
+function tube(points, radius, mat) {
+  const curve = new THREE.CatmullRomCurve3(points.map(p => new THREE.Vector3(...p)));
+  const m = new THREE.Mesh(new THREE.TubeGeometry(curve, 32, radius, 12, false), mat);
+  m.castShadow = true;
+  group.add(m);
+  return m;
+}
+ball(1, noseMat, 0, 2.71, 0.98, 0.12, 0.085, 0.08);
+for (const s of [-1, 1]) {
+  tube([[0, 2.66, 1.0], [s * 0.12, 2.575, 0.99], [s * 0.24, 2.60, 0.94]], 0.02, lineMat);
+  for (const dz of [0.06, 0, -0.06]) {
+    tube([[s * 0.44, 2.65 + dz, 0.92], [s * 0.82, 2.67 + dz * 1.3, 0.86], [s * 1.18, 2.62 + dz * 2, 0.76]], 0.009, creamMat);
+  }
+}
+
+// 5. 前腿肉柱放样 + 橘渐白袜口
+for (const s of [-1, 1]) {
+  const legGeo = buildLoftGeometry([
+    { x: s * 0.46, y: 0.24, z: 1.44, rx: 0.27, ry: 0.30 },
+    { x: s * 0.46, y: 0.46, z: 1.40, rx: 0.23, ry: 0.25 },
+    { x: s * 0.45, y: 0.88, z: 1.26, rx: 0.24, ry: 0.26 },
+    { x: s * 0.45, y: 1.38, z: 1.02, rx: 0.27, ry: 0.28 },
+    { x: s * 0.45, y: 1.50, z: 0.96, rx: 0.16, ry: 0.17 },
+    { x: s * 0.45, y: 1.55, z: 0.93, rx: 0.05, ry: 0.05 },
+  ], 32, 40);
+  applyVertexTint(legGeo, 0xe4a461, 0xf8f0e1, (x, y) => 1 - smoothMask(y, 0.34, 0.56));
+  const leg = new THREE.Mesh(legGeo, furVertexMat);
+  leg.castShadow = true;
+  group.add(leg);
+}
+
+// 6. 尾巴：沿三维 CatmullRomCurve3 + Frenet 标架自建圆管放样（法向/副法向张成圆截面，永不变扁）
+function buildCurveTube(curve, radiusFn, tubSegs = 64, radSegs = 24) {
+  const frames = curve.computeFrenetFrames(tubSegs, false);
+  const pos = [], idx = [];
+  for (let i = 0; i <= tubSegs; i++) {
+    const t = i / tubSegs;
+    const c = curve.getPointAt(t);
+    const N = frames.normals[i], B = frames.binormals[i];
+    const r = radiusFn(t);
+    for (let j = 0; j < radSegs; j++) {
+      const a = (2 * Math.PI * j) / radSegs;
+      pos.push(c.x + (Math.cos(a) * N.x + Math.sin(a) * B.x) * r,
+               c.y + (Math.cos(a) * N.y + Math.sin(a) * B.y) * r,
+               c.z + (Math.cos(a) * N.z + Math.sin(a) * B.z) * r);
+    }
+  }
+  for (let i = 0; i < tubSegs; i++) {
+    for (let j = 0; j < radSegs; j++) {
+      const jn = (j + 1) % radSegs;
+      const a = i * radSegs + j, b = (i + 1) * radSegs + j, c = (i + 1) * radSegs + jn, d = i * radSegs + jn;
+      idx.push(a, d, b, d, c, b);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  // 法线朝外自检：取第 2 环第 0 点，法线若背离径向（指向管心）则翻转全部三角形绕序，避免外表面被背面剔除显成纸片
+  const pTest = new THREE.Vector3().fromBufferAttribute(g.attributes.position, radSegs * 2);
+  const nTest = new THREE.Vector3().fromBufferAttribute(g.attributes.normal, radSegs * 2);
+  const cTest = curve.getPointAt(2 / tubSegs);
+  if (nTest.dot(pTest.clone().sub(cTest)) < 0) {
+    const arr = g.index.array;
+    for (let i = 0; i < arr.length; i += 3) { const t = arr[i]; arr[i] = arr[i + 2]; arr[i + 2] = t; }
+    g.computeVertexNormals();
+  }
+  return { geometry: g, radialSegs: radSegs, tubSegs };
+}
+const tailCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0.05, 0.45, -1.05), new THREE.Vector3(0.4, 0.30, -1.5),
+  new THREE.Vector3(1.1, 0.24, -1.4), new THREE.Vector3(1.58, 0.32, -0.95),
+  new THREE.Vector3(1.72, 0.68, -0.48), new THREE.Vector3(1.56, 1.12, -0.40), new THREE.Vector3(1.40, 1.36, -0.42),
+]);
+const tubeData = buildCurveTube(tailCurve, (t) => 0.21 * (1 - 0.45 * t) * (1 - 0.35 * smoothMask(t, 0.92, 1)), 64, 24);
+{
+  const posT = tubeData.geometry.attributes.position;
+  const colsT = new Float32Array(posT.count * 3);
+  const co = new THREE.Color(0xe4a461), cc = new THREE.Color(0xf8f0e1), ctCol = new THREE.Color();
+  for (let i = 0; i < posT.count; i++) {
+    const ringIdx = Math.min(tubeData.tubSegs, Math.floor(i / tubeData.radialSegs));
+    const t = ringIdx / tubeData.tubSegs;
+    ctCol.copy(co).lerp(cc, smoothMask(t, 0.62, 0.80));
+    colsT[i * 3] = ctCol.r; colsT[i * 3 + 1] = ctCol.g; colsT[i * 3 + 2] = ctCol.b;
+  }
+  tubeData.geometry.setAttribute('color', new THREE.BufferAttribute(colsT, 3));
+}
+const tail = new THREE.Mesh(tubeData.geometry, furVertexMat);
+tail.castShadow = true;
+group.add(tail);
+// 尾尖圆润收口小球（封住圆管末端开口，消除平切面）
+const tailEnd = tailCurve.getPoint(1);
+ball(1, creamMat, tailEnd.x, tailEnd.y, tailEnd.z, 0.075, 0.075, 0.075);
+tail.castShadow = true;
+group.add(tail);
+
+// 7. 圆角地台 + 软阴影 + 三点布光
+const stage = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.3, 0.24, 96), stageMat);
+stage.position.y = 0.02; stage.receiveShadow = true;
+scene.add(stage);
+
+scene.add(new THREE.HemisphereLight(0xfff5e8, 0x353b4d, 0.7));
+const key = new THREE.DirectionalLight(0xfff2df, 2.4);
+key.position.set(-4.5, 7.5, 5.5); key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.camera.left = -5; key.shadow.camera.right = 5; key.shadow.camera.top = 6; key.shadow.camera.bottom = -5;
+key.shadow.bias = -0.0004;
+scene.add(key);
+const rim = new THREE.DirectionalLight(0xffd9a8, 1.3); rim.position.set(3, 5, -5); scene.add(rim);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+function tick() {
+  requestAnimationFrame(tick);
+  controls.update();
+  renderer.render(scene, camera);
+}
+renderer.render(scene, camera); // 立即渲染首帧，保证无头截图也能拍到
+tick();
+window.__YOAI_READY__ = true;
+</script>
+</body>
+</html>

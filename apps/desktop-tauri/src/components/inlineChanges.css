@@ -5,22 +5,31 @@
 .ink-change,.ink-group{border-top:1px solid var(--rule);position:relative}
 .ink-change button,.ink-group{background:none;color:var(--dim);font:inherit;border:0;cursor:pointer}
 .ink-group,.ink-more{display:block;width:100%;padding:7px;text-align:center;color:var(--trace)}
-.ink-toggle{width:100%;display:flex;align-items:center;gap:11px;padding:10px 14px;text-align:left;font-variant-numeric:tabular-nums!important}
+.ink-top{position:sticky;top:0;z-index:5;background:var(--surface);border-radius:10px 10px 0 0;box-shadow:0 3px 10px rgba(15,23,42,.05)}
+.ink-top-row{display:flex;align-items:center;gap:6px;padding-right:10px}
+.ink-toggle{flex:1;min-width:0;display:flex;align-items:center;gap:9px;padding:9px 8px 9px 14px;text-align:left;font-variant-numeric:tabular-nums!important}
 .ink-toggle>*{flex:none}
 .ink-toggle .ink-path{flex:1;min-width:0;display:flex;align-items:baseline;color:var(--dim)}
 .ink-path>*{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ink-path span{flex:0 10 auto;direction:rtl;text-align:left;unicode-bidi:plaintext}
 .ink-path b{color:var(--ink);font-weight:550}
 .ink-icon{display:grid;place-items:center;min-width:24px;height:23px;border-radius:5px;background:color-mix(in srgb,currentColor 11%,transparent);font:700 10px var(--mono);padding:0 3px}
+.ink-new-tag{font-size:11px;color:var(--trace);flex:none}
 .ink-plus{color:var(--plus)}
 .ink-minus{color:var(--minus)}
-.ink-change[data-open=true] .ink-toggle svg{rotate:180deg}
+.ink-quick{display:inline-flex;align-items:center;gap:3px;flex:none}
+.ink-quick button.ink-qbtn{padding:3px 7px;border-radius:6px;font-size:12px;color:var(--dim);background:transparent;border:0;cursor:pointer}
+.ink-quick button.ink-qbtn:hover{background:color-mix(in srgb,var(--trace) 10%,transparent);color:var(--trace)}
+.ink-quick button.ink-qbtn[aria-pressed=true]{color:var(--trace);background:color-mix(in srgb,var(--trace) 13%,transparent);font-weight:600}
+.ink-quick button.ink-preview-q{color:var(--trace);font-weight:600}
+.ink-quick button.ink-chevron{display:inline-grid;place-items:center;padding:5px;border-radius:6px;background:none;border:0;color:var(--dim);cursor:pointer}
+.ink-change[data-open=true] .ink-chevron svg{rotate:180deg}
+.ink-top-meta{display:flex;justify-content:flex-end;padding:0 10px 4px;font-size:11px}
+.ink-top-meta button{padding:2px 7px;font-size:11px;border-radius:5px;background:none;border:0;color:var(--dim);cursor:pointer}
+.ink-top-meta span{color:var(--trace)}
 .ink-fold{display:grid;grid-template-rows:0fr;opacity:0}
 .ink-fold>div{min-height:0;overflow:hidden}
 .ink-change[data-open=true] .ink-fold{grid-template-rows:1fr;opacity:1}
-.ink-actions{display:flex;align-items:center;justify-content:flex-end;gap:3px;flex-wrap:wrap;padding:4px 10px;background:var(--surface);font-size:12px}
-.ink-actions button,.ink-actions span{padding:4px 8px;border-radius:6px}
-.ink-actions span{margin-right:auto;color:var(--trace)}
 .ink-scroll{position:relative;max-height:min(44vh,390px);overflow:auto;user-select:text;padding-block:5px;font:13px/1.72 var(--mono);font-variant-numeric:tabular-nums}
 .ink-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
 .ink-pair>:last-child{border-left:1px solid var(--rule)}

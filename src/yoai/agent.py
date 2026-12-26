@@ -624,6 +624,16 @@ class YoAiAgent:
             except Exception as exc:  # noqa: BLE001
                 import sys as _sys
                 print(f"[yoai] blender tools failed: {exc}", file=_sys.stderr, flush=True)
+        # 本地渲染预览与视觉回看（HTML/SVG 无头截图 + 图片视觉检查）：默认开启，YOAI_PREVIEW_FILE=0 可关。
+        if builtin_tools and os.environ.get("YOAI_PREVIEW_FILE", "1").strip().lower() not in ("0", "off", "false", "no"):
+            try:
+                from yoai.tools_preview import preview_tool_specs
+                from yoai.tools_builtin import DEFAULT_WORKSPACE
+                _pv_root = project_root or workspace_root or DEFAULT_WORKSPACE
+                specs = specs + preview_tool_specs(_pv_root)
+            except Exception as exc:  # noqa: BLE001
+                import sys as _sys
+                print(f"[yoai] preview tools failed: {exc}", file=_sys.stderr, flush=True)
         # MCP：标准协议外部 server 暴露的工具，经 Core ToolSpec(source=mcp) 同构注册。
         # 配置无 server 时零开销；坏 server 不影响其它工具。
         self._external_tool_names: set[str] = set()

@@ -1,4 +1,6 @@
 import { InlineChanges } from "./InlineChanges";
+import { FilePreviewBox } from "./FileRenderPreview";
+import { previewKindOf } from "../lib/previewFile";
 import { EmptyState } from "./EmptyState";
 /** 产物 / 文件改动卡片（对齐主流 IDE Agent 的 change set UI）。
  *  - 产物：新建文件，可预览/下载（图1）
@@ -137,12 +139,13 @@ function Product({record:r,onRevert}:{record:FileChangeRecord;onRevert?:(id:stri
           <span className="product-page">{ext}</span>
           {Array.from({length:16},(_,i)=><i key={i} style={{transform:"rotate("+i*137+"deg) translateX("+(22+i%5*5)+"px)",animationDelay:i*13+"ms"}}/>)}
         </span>
-        <span className="artifact-meta"><strong>{name}</strong><small>{r.after==null?"内容未提供":r.after.length.toLocaleString()+" 字符"} · {open?"收起":"预览"}</small></span>
+        <span className="artifact-meta"><strong>{name}</strong><small>{r.after==null?"内容未提供":r.after.length.toLocaleString()+" 字符"} · {open?"收起":(previewKindOf(r.path)!=="none"?"预览效果":"预览源码")}</small></span>
       </button>
       {onRevert&&<button className="artifact-download" title="撤销（删除这个新建文件）" onClick={()=>{toggle(true);onRevert(r.id)}}>↩</button>}
       <button className="artifact-download" title="下载产物" disabled={r.after==null} onClick={()=>download(r)}>↓</button>
     </div>
-    {open&&<div className="product-content"><code>{r.path}</code>
+    {open&&previewKindOf(r.path)!=="none"&&<FilePreviewBox path={r.path} fallbackAfter={r.after}/>}
+    {open&&previewKindOf(r.path)==="none"&&<div className="product-content"><code>{r.path}</code>
       <pre>{r.after==null?"未提供文件内容":r.after||"空文件"}</pre></div>}
   </div>;
 }

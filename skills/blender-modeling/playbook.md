@@ -1,7 +1,51 @@
 # Blender 代码驱动建模手册（Blender 5.3 实测）
 
-这份手册配合 `blender_info / blender_inspect / blender_run / blender_render` 使用。
-目标不是「跑通一个脚本」，而是**渲出一张看起来像真实产品、结构站得住的图**。
+这份手册配合 `blender_info / blender_inspect / blender_run / blender_render / preview_file` 使用。
+
+## 0. 有机角色/卡通动物建模（核心方法论：放样 Loft + 细分曲面 + 视觉自检）
+
+> **血泪教训**：用一堆独立 UV 球 + 圆柱拼小猫/小狗/小人，出来的永远是「球体积木」，衔接生硬、关节露缝、颜值低。有机角色必须用**连续轮廓环放样（Loft）+ Catmull-Clark 细分曲面（SUBSURF）**做出无接缝曲面身体，五官只做精致点缀。
+
+### 0.1 造型三件套
+1. **躯干 + 头颈一体放样**：沿 Z 轴从臀底到头顶放 12~20 个椭圆截面环 `(cx, cy, cz, rx, ry)`（**颈部要微收，臀部/双腮要饱满**，首尾各加密 4 层按 sqrt 递减的小半径环收圆极点，不要直接大环接尖点——会出头顶尖角折痕！）。连接相邻环成四边面，加 `SUBSURF`（`levels=2, render_levels=2`）后 `bpy.ops.object.shade_smooth()`。
+2. **斜向细长器官（尾巴/角/触手/弯曲手臂）用三维样条线扫掠放样**：沿 Catmull-Rom 中心线采样 50 个点，每点以切线 `tangent` 叉乘参考方向构造局部 `u, v` 正交基生成圆截面环——不要水平叠椭圆环（斜线处会被压扁！），尾巴粗细用 `radius_fn(t)` 渐缩。
+3. **圆润曲线点缀用 Curve bevel**：胡须、嘴线、装饰线用 `CURVE` 的 `BEZIER` 样条（`handle_left_type='AUTO'`）+ `bevel_depth`，胡须用 `bp.radius` 从 1 渐变到 0.2 收尖。
+
+### 0.2 材质与配色（拒绝方块锯齿硬边）
+- 橘白肚皮、手套袜口、内耳粉橘过渡**禁止按多边形面硬分配材质索引**（Subsurf 后会呈马赛克方块边）。正确做法二选一：
+  - **顶点属性渐变**：建 `me.attributes.new('cream_mask', 'FLOAT', 'POINT')`，每个顶点按位置写 0~1 权重（配合 smoothstep），材质里 `ShaderNodeAttribute` 的 `Fac` 接 `ShaderNodeMix`（RGBA）混合两种颜色——边界自然渐变。
+  - 或单材质节点用 Geometry Position 分离坐标做 smoothstep 遮罩。
+- **内耳粉**：直接在同一耳朵放样 mesh 里给朝向内前侧的扇面分面 `material_index=1`（内耳粉色材质），不要另外摆粉色椭球——位置稍偏就会像两颗珠子飘在头顶！
+- **毛发/绒感质感**：Principled BSDF 设 `Subsurface Weight=0.14`（次表面透光显软嫩）、`Roughness=0.52`、`Coat Weight=0.06`，再用 `Noise Texture (Scale=65)` → `Bump (Strength=0.06, Distance=0.015)` 接 `Normal` 做细微绒感。
+- **眼睛有神三件套**：虹膜球（Roughness 0.12, Coat Weight 0.8）+ 略凸出的深色瞳孔球 + 左上角白色自发光小高光球（`Emission Strength=2.0`）；眼睛要**嵌进头骨里**（别像弹珠浮在脸上），外圈加一圈奶油色眼窝底托过渡。
+- 新建材质默认已启用节点（**不要写 `m.use_nodes=True`**，5.3 会刷 DeprecationWarning）；Principled BSDF 参数用 `Base Color`/`Subsurface Weight`/`Transmission Weight`/`Coat Weight`/`Specular IOR Level` 等 5.3 实测名。
+
+### 0.3 现成可跑通的小猫放样模板（Blender 5.3 实测通过）
+直接拉取完整可运行模板脚本，改 `body_rings` 比例或耳高、配色就能衍生兔子（长耳环更高）、小狗（吻部前伸凸出）、柴犬等：
+```
+skill(action='resource', name='blender-modeling', path='cat_loft_example.py')
+```
+拿到源码后直接把整段作为 `blender_run` 的 `script` 执行（记得**从零建模时 `blend` 留空 `""`，`save_as` 填如 `cat.blend`**），然后按下面 0.4 自检迭代。
+
+### 0.4 强制视觉自检闭环（以前盲写代码是建模丑的根源）
+1. 建模保存后，必须渲染多视角总览：`blender_render(blend='cat.blend', output='cat_render.png', resolution=960, views='multi')`。
+   - `views='multi'` 会返回 `sheet` 字段（自动拼好的 iso/front/side/top 2×2 四视角图路径）。
+2. **立刻用 `preview_file` 真的看图**：
+   ```
+   preview_file(path='<返回的 sheet 路径>', question='这只猫哪里不像猫？重点检查眼睛凸出、耳朵粘连、四肢僵硬、尾巴穿模和比例失调')
+   ```
+   `preview_file` 会把图片交给视觉模型看真实像素，返回具体缺陷清单（这一步最多花几秒，不花用户闲聊 token，免费 Dots 视觉即可跑）。
+3. **根据视觉反馈改 1~2 轮**：每次只修视觉模型指出的前 2~3 个最影响颜值的问题（比如「眼球太凸」就调眼球中心 y 坐标，「腿是直圆柱」就把腿改成上粗下细或带袜口渐变），改完重新 `blender_render` + `preview_file` 确认，再交付！
+4. 交付时给出 `.blend` 路径、最终预览图路径，并提示用户在聊天卡片里直接点「预览」查看大图。
+
+### 0.5 Metaball 与布尔避坑（真机踩过）
+- **慎用 Metaball 做精细小部件**：MetaBall 元素 `radius`/`stiffness` 或场景 `threshold` 不合适时，转网格后小部件会**完全消失（0 顶点）**（真机出现过 4 个脚趾 0 顶点）。若必须用，`bpy.ops.object.convert(target='MESH')` 后务必 `assert len(obj.data.vertices) > 50` 检查，或干脆改用放样肉柱。
+- 布尔 `BOOLEAN` 前先 `transform_apply(scale=True)`，布尔后重算法线防黑面，硬边再用 Bevel + `shade_smooth_by_angle`。
+
+---
+
+
+## 附：工业/产品硬表面建模进阶（杯子/耳机/3C 外壳）
 
 ## 0. 工具契约
 
@@ -188,7 +232,7 @@ def setup_studio(target=(0, 0, 0.05), dist=0.45):
 - 渲染引擎：本机 5.3 `--factory-startup` 下枚举只有 `BLENDER_EEVEE`（实测），直接用默认引擎即可；EEVEE 出图快，足够做造型/材质迭代。
 - 色彩管理保持默认 AgX/Filmic 类，别把曝光拉到过曝；渲染后看高光是否死白、暗部是否死黑。
 
-## 5. 渲染回看自查清单（每次改完必须过一遍）
+## 5. 渲染回看自查清单（每次改完必须过一遍，配合 views='multi' + preview_file 自动看图）
 
 1. 轮廓：剪影是否能一眼认出是什么？比例是否接近真实物体？
 2. 落地与接触：所有部件是否贴地/贴合，有没有悬浮 1–2mm 的缝？
