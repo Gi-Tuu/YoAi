@@ -913,6 +913,7 @@ export default function App() {
   return (
     <div className="app-shell" data-launch-ready={ready || !!err}
          data-panel-covered={panelCovered ? "true" : undefined}>
+      <div className="window-drag-strip" data-tauri-drag-region aria-hidden="true" />
       {finder}
       {sharing&&<ShareStudio messages={sharing.rows} only={sharing.only} dark={theme==="dark"} close={path=>{
         setSharing(null);
@@ -958,7 +959,6 @@ export default function App() {
 
       {windowControls}
       <div className="main-col" {...(settingsOpen?{inert:""}:{})}>
-        <div className="window-drag-strip" data-tauri-drag-region aria-hidden="true" />
 
         {err ? (
           <div className="error-bar" role="alert">
