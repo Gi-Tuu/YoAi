@@ -44,17 +44,29 @@ function CodeBlock({ lang, children }: { lang: string; children: ReactNode }) {
           <i className="code-badge" style={ft.color ? { background: `${ft.color}26`, color: ft.color, borderColor: `${ft.color}55` } : undefined}>{kind === "html" ? "HTML" : kind === "svg" ? "SVG" : ft.badge}</i>
           <b>{label}</b>
         </span>
-        {kind !== "none" && (
-          <button className="code-preview-btn" aria-pressed={mode === "preview"} onClick={() => { setFold(false); setMode(mode === "preview" ? "code" : "preview"); }}>
-            {mode === "preview" ? "源码" : "预览"}
+        <span className="code-actions">
+          {kind !== "none" && (
+            <button className="code-preview-btn" aria-pressed={mode === "preview"} title={mode === "preview" ? "返回源代码" : "查看实际渲染效果"} onClick={() => { setFold(false); setMode(mode === "preview" ? "code" : "preview"); }}>
+              {mode === "preview" ? "源码" : "预览"}
+            </button>
+          )}
+          {isLong && mode === "code" && !fold && (
+            <button className="code-icon-btn" aria-label={fullH ? "限高" : "全高"} title={fullH ? "恢复限高滚动" : "展开完整代码高度"} aria-pressed={fullH} onClick={() => setFullH(!fullH)}>
+              <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M4.5 5.5 8 2l3.5 3.5M4.5 10.5 8 14l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
+            </button>
+          )}
+          {mode === "code" && <button className="code-icon-btn" aria-label="换行" title="自动换行" aria-pressed={wrap} onClick={()=>setWrap(!wrap)}>
+            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h8.5a2.5 2.5 0 010 5H5m0 0 2.2-2.2M5 9l2.2 2.2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
+          </button>}
+          {mode === "code" && <button className="code-icon-btn" aria-label={fold ? "展开" : "折叠"} title={fold ? "展开代码" : "折叠代码"} aria-expanded={!fold} onClick={()=>setFold(!fold)}>
+            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" style={{transform: fold ? "rotate(180deg)" : undefined}}><path d="m4 10 4-4 4 4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
+          </button>}
+          <button className="code-icon-btn" aria-label={copied ? "已复制" : "复制"} title={copied ? "已复制" : "复制代码"} data-copied={copied} onClick={copy}>
+            {copied
+              ? <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-6.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/></svg>
+              : <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="7.5" height="8" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4"/><path d="M10.5 5.5V4a1.5 1.5 0 00-1.5-1.5H4A1.5 1.5 0 002.5 4v5A1.5 1.5 0 004 10.5h1.5" fill="none" stroke="currentColor" strokeWidth="1.4"/></svg>}
           </button>
-        )}
-        {isLong && mode === "code" && !fold && (
-          <button aria-pressed={fullH} onClick={() => setFullH(!fullH)}>{fullH ? "限高" : "全高"}</button>
-        )}
-        {mode === "code" && <button aria-pressed={wrap} onClick={()=>setWrap(!wrap)}>换行</button>}
-        {mode === "code" && <button aria-expanded={!fold} onClick={()=>setFold(!fold)}>{fold?"展开":"折叠"}</button>}
-        <button data-copied={copied} onClick={copy}>{copied ? "已复制" : "复制"}</button>
+        </span>
       </div>
       {mode === "preview" && kind !== "none" ? (
         <RenderSurface kind={kind} content={raw} path={label} />

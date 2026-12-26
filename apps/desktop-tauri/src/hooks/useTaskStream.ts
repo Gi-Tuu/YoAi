@@ -25,7 +25,7 @@ export interface RunState {
   events: ProcEvent[];
   thinking: string;                  // 累积思考（默认折叠）
   finalText: string;
-  receipt?: {seq:number; tool:string; allow:boolean; at:number};
+  receipt?: {seq:number; tool:string; allow:boolean; at:number; question?:string; detail?:string};
   approval: { seq:number; tool: string; question: string; detail: string } | null;
   evidenceId: string;          // 证据落盘确认后回填（""=未确认）
   evidenceRecorded: boolean;   // 收到 evidence.recorded 且 recorded=true
@@ -93,7 +93,7 @@ export function useTaskStream(messages: RuntimeMsg[]) {
             if (!a || a.seq !== e.data.request_seq || run.taskId !== e.task_id) continue;
             const at = Date.now();
             next.set(e.run_id, {...run, approval:null,
-              receipt:{seq:a.seq, tool:a.tool, allow:e.data.allow === true, at},
+              receipt:{seq:a.seq, tool:a.tool, allow:e.data.allow === true, at, question:a.question, detail:a.detail},
               events:[...run.events,{seq:e.seq,name:e.event,data:e.data,at}]});
           } else if (e.event === "thinking") {
             next.set(e.run_id, { ...run, thinking: run.thinking + String(e.data.text ?? "") });

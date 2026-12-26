@@ -38,15 +38,17 @@
 [data-theme=dark] .reading blockquote:before{clip-path:none;filter:none;background:var(--accent);width:2px;box-shadow:0 0 8px var(--accent)}
 .reading .md-body code{border-radius:5px}
 .reading .code-block{border-radius:13px;overflow:clip;margin:1em 0}
-.reading .code-head{position:sticky;top:0;z-index:4;padding:7px 12px;gap:6px;flex-wrap:nowrap;color:var(--dim);background:var(--surface-2);box-shadow:0 2px 6px rgba(0,0,0,.06)}
+.reading .code-head{position:sticky;top:0;z-index:6;padding:6px 10px 6px 12px;gap:8px;flex-wrap:nowrap;color:var(--dim);background:var(--surface-2);border-bottom:1px solid var(--rule);box-shadow:0 4px 10px rgba(0,0,0,.08)}
+.app-shell .chat-scroll .code-head{top:-38px}
 .reading .code-head .code-title{margin-right:auto;display:inline-flex;align-items:center;gap:7px;min-width:0;color:var(--ink);font-family:var(--mono);font-size:12px}
 .reading .code-title b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .reading .code-badge{font-style:normal;font-size:10px;font-weight:700;padding:2px 5px;border-radius:5px;background:var(--surface);color:var(--dim);border:1px solid var(--rule);letter-spacing:.3px}
-.reading .code-head button{position:relative;padding:3px 7px;color:var(--dim);border-radius:6px;white-space:nowrap;flex-shrink:0}
-.reading .code-head button.code-preview-btn{color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent);font-weight:600}
+.reading .code-actions{display:inline-flex;align-items:center;gap:2px;flex:none}
+.reading .code-head button{position:relative;padding:4px 6px;color:var(--dim);border-radius:6px;white-space:nowrap;flex-shrink:0;display:inline-grid;place-items:center;border:0;background:transparent;cursor:pointer}
+.reading .code-head button.code-preview-btn{padding:3px 11px;color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);font-weight:600;border-radius:7px;margin-right:3px}
 .reading .code-head button:is(:hover,[aria-pressed=true]){background:var(--surface);color:var(--accent)}
 .reading .code-head button.code-preview-btn[aria-pressed=true]{background:var(--accent);color:var(--bg)}
-.reading .code-block pre{padding:16px;line-height:1.68;max-height:min(50vh,440px);overflow:auto}
+.reading .code-block pre{padding:14px 16px;line-height:1.68;max-height:min(50vh,440px);overflow:auto}
 .reading .code-block pre[data-fullh=true]{max-height:none}
 .reading pre[data-wrap=true],.reading pre[data-wrap=true] code{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
 .reading .read-table{overflow:auto;margin:1em 0;border:1px solid var(--rule);border-radius:11px}
