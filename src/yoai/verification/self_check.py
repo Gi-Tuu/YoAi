@@ -20,7 +20,7 @@ from typing import Any
 # 这里保留一份默认值，便于 Core 侧单测直接调用）。
 DEFAULT_HIGH_RISK_TOOLS: frozenset[str] = frozenset({
     "shell_run", "computer_action", "computer_batch", "computer_task",
-    "blender_run", "blender_render",
+    "blender_run", "blender_render", "model_compose_blender", "model_compose_web3d",
     "file_create", "file_patch", "proj_write", "proj_patch",
     "forget_fact", "forget_event",
 })
@@ -186,7 +186,9 @@ def _check_hints(high: list[str]) -> list[str]:
     if any(t in {"computer_action", "computer_batch", "computer_task"} for t in high):
         hints.append("- 用 computer_inspect(action='capture' / 'tree' / 'windows') 查看当前桌面，确认动作产生的界面状态符合预期。")
     if any(t in {"blender_run", "blender_render"} for t in high):
-        hints.append("- 用 blender_inspect 检查场景对象/变换，必要时重新渲染预览确认输出。")
+        hints.append("- 若主回答宣称『渲染图/预览图已生成』，必须确认对应 PNG 文件真实存在（用 shell_run(Test-Path) 或 file_list 查目录），严禁只查 .blend 存在就声称渲染图已生成。确有需要再用 blender_render 重渲。")
+    if any(t in {"model_compose_blender", "model_compose_web3d"} for t in high):
+        hints.append("- model_compose_blender / model_compose_web3d 返回 ok=true 且 render_path/sheet/screenshot 非空即代表模型与图已真实落盘；若其 vision_ok=true 且 analysis 非空，说明已在工具内完成视觉模型看图检查。只需核对文件路径真实存在即可，不要重复建模渲染；回复正文保持干净，绝不粘贴代码脚本或工具标签。")
     if any(t in {"forget_fact", "forget_event"} for t in high):
         hints.append("- 用 memory_query(mode='facts' / 'recent') 确认要删的内容确实不在了。")
     if any(t.startswith("mcp__") for t in high):

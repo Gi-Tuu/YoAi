@@ -636,6 +636,18 @@ class YoAiAgent:
             except Exception as exc:  # noqa: BLE001
                 import sys as _sys
                 print(f"[yoai] preview tools failed: {exc}", file=_sys.stderr, flush=True)
+        # 结构化参数化 3D 建模（model_compose_blender / model_compose_web3d）：工具层保证几何法线/防扭转/
+        # 材质灯光/自动取景，并内置生成后渲染截图 + 自动视觉分析返回，替代手写裸 bpy/Three.js + 堆手册。
+        # 按需由 tool_router 预载，不撑闲聊首轮。YOAI_COMPOSE=0 可关。
+        if builtin_tools and os.environ.get("YOAI_COMPOSE", "1").strip().lower() not in ("0", "off", "false", "no"):
+            try:
+                from yoai.model_compose_web3d import compose_tool_specs
+                from yoai.tools_builtin import DEFAULT_WORKSPACE
+                _cm_root = project_root or workspace_root or DEFAULT_WORKSPACE
+                specs = specs + compose_tool_specs(_cm_root)
+            except Exception as exc:  # noqa: BLE001
+                import sys as _sys
+                print(f"[yoai] compose tools failed: {exc}", file=_sys.stderr, flush=True)
         # MCP：标准协议外部 server 暴露的工具，经 Core ToolSpec(source=mcp) 同构注册。
         # 配置无 server 时零开销；坏 server 不影响其它工具。
         self._external_tool_names: set[str] = set()

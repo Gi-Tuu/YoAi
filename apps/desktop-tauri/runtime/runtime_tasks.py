@@ -645,14 +645,20 @@ class RuntimeTaskMixin:
                                 text = base_text
                                 _log("guard[self_check]: 自检未完成/异常，保留原主回答")
                             else:
-                                if not base_text:
+                                if rg <= 0:
+                                    # 自检轮未调用任何工具（rg<=0）时，其结论未经独立核查，绝不以「收尾核查：」拼进正文误导用户，
+                                    # 保留原主回答并仅追加未独立核查声明（与既有测试契约一致）。
+                                    if not base_text:
+                                        text = g_text
+                                    else:
+                                        text = base_text
+                                    text = (text.rstrip() + "\n\n" + SELF_CHECK_CAVEAT).strip()
+                                elif not base_text:
                                     text = g_text
                                 elif g_text == base_text or g_text in base_text:
                                     text = base_text
                                 else:
                                     text = f"{base_text}\n\n收尾核查：{g_text}"
-                                if rg <= 0:
-                                    text = (text.rstrip() + "\n\n" + SELF_CHECK_CAVEAT).strip()
                     else:
                         turn_receipts = rg
                         if tg:

@@ -44,7 +44,7 @@ NEVER_UNATTENDED = frozenset({
     "skill_run", "ct_anchor",      # 执行技能脚本 / 向外提交
     # 电脑操作执行类 / Blender 执行：无人值守绝不动用户桌面或跑建模脚本
     "computer_action", "computer_batch", "computer_task",
-    "blender_run", "blender_render",
+    "blender_run", "blender_render", "model_compose_blender", "model_compose_web3d",
 })
 
 DEFAULT_UNATTENDED = READ_ONLY_TOOLS | MEMORY_WRITE_TOOLS

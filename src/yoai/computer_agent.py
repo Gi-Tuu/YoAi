@@ -409,7 +409,8 @@ def _messages_with_image(messages: list[dict[str, Any]], image_path: str) -> lis
 
 
 def _vision_model_call(messages: list[dict[str, Any]], *,
-                       deadline_monotonic: float | None = None) -> str:
+                       deadline_monotonic: float | None = None, max_tokens: int = 3000,
+                       disable_thinking: bool = False) -> str:
     """调用视觉网关（OpenAI 兼容 chat/completions，非流式，受剩余预算约束）。"""
     global _LAST_MODEL_META
     from yoai.models.http_base import post_json
@@ -434,7 +435,10 @@ def _vision_model_call(messages: list[dict[str, Any]], *,
             }
             raise RuntimeError("模型调用超时：剩余时间预算不足")
         timeout_s = max(0.5, min(timeout_s, remaining))
-    payload = {"model": cfg["model"], "messages": messages, "max_tokens": 3000}
+    payload = {"model": cfg["model"], "messages": messages, "max_tokens": int(max_tokens or 3000)}
+    if disable_thinking:
+        # Dots 等带思考链模型在限制字数时会逐字数字数烧光 token 导致 content 为空；关闭 thinking 后 3 秒内直出结论
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
     try:
         data = post_json(cfg["base"] + "/chat/completions", payload,
                          {"Authorization": "Bearer " + cfg["key"]}, timeout_s)

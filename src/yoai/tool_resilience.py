@@ -316,6 +316,8 @@ PRELOAD_KEYWORDS: dict[str, tuple[str, ...]] = {
     "skill": ("技能列表", "已安装", "有哪些技能", "可用技能", "skill"),
     "skill_run": ("运行技能", "技能脚本"),
     "lsp": ("lsp", "语言服务器", "诊断错误", "类型错误", "hover", "跳转定义", "调用层级"),
+    "model_compose_blender": ("blender建模", "3d建模", "参数化建模", "三维模型", "柴犬", "手办"),
+    "model_compose_web3d": ("网页3d", "three建模", "3d网页", "跑车建模", "网页模型"),
     "blender_run": ("blender", "建模脚本", "bpy"),
     "blender_render": ("渲染", "预览图"),
     "blender_inspect": ("blend", "场景信息", "面数", "材质"),

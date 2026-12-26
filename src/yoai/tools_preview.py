@@ -152,7 +152,15 @@ def _vision_analyze(image_path: Path, question: str, target_desc: str) -> tuple[
         ],
     }]
     try:
-        text = _vision_model_call(messages)
+        import time as _t
+        try:
+            text = _vision_model_call(
+                messages, deadline_monotonic=_t.monotonic() + 28.0,
+                max_tokens=1200, disable_thinking=True,
+            )
+        except TypeError:
+            # 兼容只接受 messages 的测试替身
+            text = _vision_model_call(messages)
         return True, str(text or "").strip()
     except Exception as exc:  # noqa: BLE001
         return False, f"{type(exc).__name__}: {exc}"

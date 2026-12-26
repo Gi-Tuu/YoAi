@@ -17,17 +17,15 @@ def modeling_guide_card(text: str) -> str:
         return ""
     is_blender = "blender" in t or any(k in t for k in _BLENDER_TERMS[1:]) or ("建模" in t and any(k in t for k in ("狗", "猫", "车", "角色", "产品", "雕塑", "动物", "生物")))
     is_js = any(k in t for k in _JS_TERMS)
-    if is_js and not ("blender" in t):
+    if is_js and "blender" not in t:
         return (
-            "网页 3D 建模规范：先调 skill(action='resource', name='js-3d-modeling', path='playbook.md') 读手册"
-            "（含车身/产品比例与曲面造型方法），按手册造型而非方块圆筒乱拼；写完 HTML 必须调 preview_file(path=..., wait_ms=5000) 看图自检，"
-            "按视觉意见改到满意后再交付真实文件路径，严禁把未执行的工具标签当结果交付。"
+            "网页 3D 建模指引：优先调用 model_compose_web3d(name=..., blueprint={...}) 填语义蓝图（四足萌宠 blueprint={'type':'quadruped','animal':'柴犬'}，汽车跑车 blueprint={'type':'car','car_kind':'supercar','body_color':'red'}），"
+            "工具自动算好五官/车轮/对称坐标与离线 HTML、自动四视角截图并返回视觉点评 analysis。只需按 analysis 改 blueprint 里 1~2 个数值（如 roof_height/leg_height）再调 1~2 次即可交付真实 html 路径，不要手写几百个坐标或把 HTML 代码贴进正文。"
         )
     if is_blender:
         return (
-            "Blender 建模规范：先调 skill(action='resource', name='blender-modeling', path='playbook.md') 读手册"
-            "（角色可参考 cat_loft_example.py 轮廓环放样模板），禁止球体圆柱拼积木；"
-            "交付前必须 blender_render(blend=..., views='multi') 出四视角图并用 preview_file(path=...) 看图自检改到满意，只按工具返回的真实文件路径交付。"
+            "3D 建模指引：优先调用 model_compose_blender(name=..., blueprint={...}) 填语义蓝图（四足萌宠 blueprint={'type':'quadruped','animal':'柴犬'}，汽车 blueprint={'type':'car','car_kind':'supercar'}），"
+            "工具自动算好五官贴合/四肢对称/卷尾朝向/材质灯光并一次返回 .blend + 渲染图 + 四视角拼图 + 视觉点评 analysis。只需按 analysis 调整 blueprint 里 1~2 个数值参数（如 leg_height/snout_length/head_radius）迭代 1~2 轮即可交付，不要把代码或工具标签写进正文。"
         )
     return ""
 

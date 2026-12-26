@@ -53,6 +53,7 @@ TOOL_TAGS_EXACT: dict[str, str] = {
     # Blender 建模工具链 → modeling 桶
     "blender_info": "modeling", "blender_inspect": "modeling",
     "blender_run": "modeling", "blender_render": "modeling",
+    "model_compose_blender": "modeling", "model_compose_web3d": "modeling",
 }
 TOOL_TAG_PREFIXES: tuple[tuple[str, str], ...] = (
     ("file_", "files"),      # file_list / file_read / file_create / file_patch / file_ro_*

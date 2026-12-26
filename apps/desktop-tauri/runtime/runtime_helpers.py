@@ -90,7 +90,7 @@ def _gate_blocked_tools(agent: Any) -> tuple[str, ...]:
 _HIGH_RISK_TOOLS = frozenset({
     "shell_run", "computer_batch", "computer_task",
     "mouse_action", "key_action", "window_action",
-    "blender_run", "blender_render",
+    "blender_run", "blender_render", "model_compose_blender", "model_compose_web3d",
     "file_create", "file_patch", "proj_write", "proj_patch", "revert_file_change",
     "forget_fact", "forget_event",
 })
