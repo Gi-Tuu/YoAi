@@ -61,7 +61,17 @@ class RuntimeModelMixin:
     def _snapshot(self) -> dict[str, Any]:
         from yoai.bootstrap import clean_final_text
         from yai_core.kernel.context import Context
-        context = Context("")
+        loop = getattr(getattr(self.agent, "core", None), "_loop", None)
+        _raw_loop_mt = getattr(loop, "context_max_tokens", None)
+        _loop_max_tokens = int(_raw_loop_mt if _raw_loop_mt is not None else (getattr(self.agent, "_context_max_tokens", 0) or 0))
+        _raw_loop_mc = getattr(loop, "context_max_chars", None)
+        _loop_max_chars = int(_raw_loop_mc if _raw_loop_mc is not None else (getattr(self.agent, "_context_max_chars", 0) or 120000))
+        try:
+            # 快照计量必须用真实预算且 trim_on_add=False，否则默认 24000 字符上限会把长历史边塞边截断，
+            # 造成「23,809 / 24,000 字符 99%」的假满提示（真实模型窗口远大于此）。
+            context = Context("", max_chars=max(1, _loop_max_chars), max_tokens=_loop_max_tokens, trim_on_add=False)
+        except Exception:  # noqa: BLE001
+            context = Context("", trim_on_add=False)
         sessions = [s.to_dict() for s in self.sessions.list_sessions()]
         current = self.sessions.current
         history: list[dict[str, Any]] = []
@@ -169,8 +179,8 @@ class RuntimeModelMixin:
         state["model_id"] = self.model_id
         state["model_options"] = [{"id": key, "label": label} for key, label in self.model_options.items()]
         _ctx_max_tokens = int(getattr(context, "max_tokens", 0) or 0)
+        _comp_policy = getattr(loop, "compaction_policy", None) or getattr(self.agent, "_compaction_policy", None)
         if _ctx_max_tokens > 0:
-            _comp_policy = getattr(self.agent, "_compaction_policy", None)
             _trigger_tokens = int(getattr(_comp_policy, "max_tokens", 0) or 0) or int(
                 int(getattr(self.agent, "_context_max_tokens", _ctx_max_tokens) or _ctx_max_tokens) * 0.85)
             state["context_usage"] = {
@@ -179,9 +189,10 @@ class RuntimeModelMixin:
                 "unit": "tokens",
             }
         else:
+            _trigger_chars = int(getattr(_comp_policy, "hard_max_chars", 0) or 0) or int(int(context.max_chars) * 0.85)
             state["context_usage"] = {
-                "used": min(context.total_chars(), context.max_chars),
-                "limit": context.max_chars,
+                "used": int(context.total_chars()),
+                "limit": max(1, _trigger_chars),
                 "unit": "chars",
             }
         # 会话工作模式 + 按模型对齐的上下文预算（2026-12-16）
