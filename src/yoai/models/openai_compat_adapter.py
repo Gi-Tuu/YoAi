@@ -234,6 +234,7 @@ class OpenAICompatAdapter(PeerAdapter):
         tools: list[dict[str, Any]] | None = None,
         messages: list[dict[str, Any]] | None = None,
         deadline_monotonic: float | None = None,
+        max_tokens: int | None = None,
     ) -> AdapterResult:
         """发送。tools 为 OpenAI 形状工具 schema；messages 为完整对话（含 tool 结果）。
 
@@ -260,10 +261,18 @@ class OpenAICompatAdapter(PeerAdapter):
             return AdapterResult(False, level=self.level,
                                  detail="缺少 OPENAI_BASE_URL / API_KEY / LLM_MODEL 配置",
                                  meta={"call": call})
+        effective_max_tokens = self.max_tokens
+        if max_tokens is not None:
+            try:
+                mt = int(max_tokens)
+                if mt > 0:
+                    effective_max_tokens = mt
+            except (TypeError, ValueError):
+                pass
         payload: dict[str, Any] = {
             "model": model,
             "messages": messages if messages is not None else [{"role": "user", "content": message}],
-            "max_tokens": self.max_tokens,
+            "max_tokens": effective_max_tokens,
         }
         if self.temperature is not None:
             payload["temperature"] = self.temperature
@@ -353,15 +362,22 @@ class OpenAICompatAdapter(PeerAdapter):
                                  meta={"call": call, "timeout": is_timeout,
                                        "attempts": attempts, "deadline_hit": deadline_hit})
 
-        text, usage = _extract_text(data)
+        finish_reason = ""
+        _choices = data.get("choices") if isinstance(data, dict) else None
+        if isinstance(_choices, list) and _choices and isinstance(_choices[0], dict):
+            finish_reason = str(_choices[0].get("finish_reason") or "")
+        text, usage = _extract_text(data, finish_reason=finish_reason)
         tool_calls = _extract_tool_calls(data)
         self.add_usage(usage)   # 旁路统计，不影响答题
         self.last_status = "ok"
         call = self._record_call(ok=True, status="ok", started=started,
                                  attempts=attempts, timeout_s=attempt_timeout, ttft_ms=None,
                                  deadline_hit=deadline_hit, stream=False)
-        meta = {"usage": usage, "call": call}
+        meta: dict[str, Any] = {"usage": usage, "call": call, "finish_reason": finish_reason}
         if not text and not tool_calls:
+            if finish_reason == "length":
+                meta["truncated_reasoning"] = True
+                return AdapterResult(True, text="", level=self.level, meta=meta, tool_calls=[])
             return AdapterResult(False, level=self.level, detail="网关返回空文本", meta=meta)
         return AdapterResult(True, text=text, level=self.level, meta=meta,
                              tool_calls=tool_calls)
@@ -405,6 +421,7 @@ class OpenAICompatAdapter(PeerAdapter):
         reasoning_parts: list[str] = []
         tool_calls: dict[int, dict[str, Any]] = {}
         usage: dict[str, Any] = {}
+        finish_reason = ""
         last_http_error: ModelHTTPError | None = None
         last_transport_error: Exception | None = None
 
@@ -425,6 +442,7 @@ class OpenAICompatAdapter(PeerAdapter):
             reasoning_parts = []
             tool_calls = {}
             usage = {}
+            finish_reason = ""
             first_delta_at: float | None = None
             outbox_mark = (len(self.text_outbox), len(self.thinking_outbox))
             try:
@@ -446,6 +464,9 @@ class OpenAICompatAdapter(PeerAdapter):
                         if not choices:
                             continue
                         delta = (choices[0] or {}).get("delta") or {}
+                        fr = (choices[0] or {}).get("finish_reason")
+                        if fr:
+                            finish_reason = str(fr)
                         text = delta.get("content") or ""
                         reasoning = delta.get("reasoning_content") or ""
                         delta_calls = delta.get("tool_calls") or []
@@ -557,23 +578,36 @@ class OpenAICompatAdapter(PeerAdapter):
                                  meta={"call": call, "timeout": is_timeout,
                                        "attempts": attempts, "deadline_hit": deadline_hit})
 
-        # 聚合：content 缺失时用 reasoning_content（与非流式 _extract_text 同语义）
-        full_text = "".join(content_parts).strip() or "".join(reasoning_parts).strip()
+        # 聚合：正常 finish 且 content 为空时才降级用 reasoning_content（兼容 deepseek 思考模型）；
+        # 但 finish_reason == "length"（思考撞 max_tokens 截断）时，半截 reasoning 绝不是最终答复，
+        # 绝不冒充正文（否则 Gateway 会把思考草稿当正式回复交给用户且跳过重试）。
+        body_text = "".join(content_parts).strip()
+        full_text = body_text or ("" if finish_reason == "length" else "".join(reasoning_parts).strip())
         calls = flatten_stream_tool_calls(tool_calls)
         usage_norm = _normalize_usage(usage)
         self.add_usage(usage_norm)
         self.last_status = "ok"
+        meta: dict[str, Any] = {"usage": usage_norm, "finish_reason": finish_reason}
+        if finish_reason == "length" and not body_text and not calls:
+            meta["truncated_reasoning"] = True
         if not full_text and not calls:
+            if finish_reason == "length":
+                call = self._record_call(ok=True, status="ok", started=started,
+                                         attempts=attempts, timeout_s=attempt_timeout, ttft_ms=ttft_ms,
+                                         deadline_hit=deadline_hit, stream=True)
+                meta["call"] = call
+                return AdapterResult(True, text="", level=self.level, meta=meta, tool_calls=[])
             call = self._record_call(ok=False, status="empty", started=started,
                                      attempts=attempts, timeout_s=attempt_timeout, ttft_ms=ttft_ms,
                                      deadline_hit=deadline_hit, stream=True)
-            return AdapterResult(False, level=self.level, detail="网关返回空文本",
-                                 meta={"usage": usage_norm, "call": call})
+            meta["call"] = call
+            return AdapterResult(False, level=self.level, detail="网关返回空文本", meta=meta)
         call = self._record_call(ok=True, status="ok", started=started,
                                  attempts=attempts, timeout_s=attempt_timeout, ttft_ms=ttft_ms,
                                  deadline_hit=deadline_hit, stream=True)
+        meta["call"] = call
         return AdapterResult(True, text=full_text, level=self.level,
-                             meta={"usage": usage_norm, "call": call}, tool_calls=calls)
+                             meta=meta, tool_calls=calls)
 
     def drain_text(self) -> list[tuple[int, str]]:
         """取走并清空流式文本增量 [(round, delta), ...]（UI 逐字显示用）。"""
@@ -588,15 +622,17 @@ class OpenAICompatAdapter(PeerAdapter):
         return items
 
 
-def _extract_text(data: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+def _extract_text(data: dict[str, Any], *, finish_reason: str = "") -> tuple[str, dict[str, Any]]:
     choices = data.get("choices", []) if isinstance(data, dict) else []
+    if not finish_reason and choices and isinstance(choices[0], dict):
+        finish_reason = str(choices[0].get("finish_reason") or "")
     text = ""
     if choices and isinstance(choices[0], dict):
         msg = choices[0].get("message", {})
         if isinstance(msg, dict):
             content = msg.get("content", "")
             text = content if isinstance(content, str) else ""
-            if not text.strip():
+            if not text.strip() and finish_reason != "length":
                 # 思考模型（deepseek-v4.1-flash 等）有时把 content 留成 None，
                 # 把最终回答写进 reasoning_content。此时若直接判"空文本"会白丢一轮。
                 # 仅在正式 content 缺失时降级到 reasoning，有 content 绝不取思考过程。
@@ -716,13 +752,23 @@ def _extract_tool_calls(data: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         args = fn.get("arguments", "{}")
         if isinstance(args, str):
-            import json
             try:
                 args = json.loads(args)
             except (ValueError, TypeError):
-                args = {}
+                repaired = _repair_truncated_json(args)
+                args = repaired if repaired is not None else {
+                    "_parse_error": (
+                        "tool_calls arguments JSON 解析失败（疑似 max_tokens 截断）："
+                        f"{args[:120]!r}…（原始长度 {len(args)}）"
+                    )
+                }
         if not isinstance(args, dict):
-            args = {}
+            args = {
+                "_parse_error": (
+                    f"tool_calls arguments 不是 JSON 对象而是 {type(args).__name__}，"
+                    "请按函数参数 schema 重新输出 JSON 对象参数"
+                )
+            }
         out.append({
             "id": str(call.get("id", "")),
             "name": str(fn["name"]),

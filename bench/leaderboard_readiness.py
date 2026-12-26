@@ -109,6 +109,9 @@ class CaseRunner:
             kwargs["workspace_root"].mkdir(parents=True, exist_ok=True)
             kwargs["search_data_dir"] = self.cfg_dir
             kwargs["policy"] = AllowlistPolicy(mode="allow_all")
+            # 评测沙盒单次模型生成总时长上限（正常工具调用轮约 10~40s），防单轮推理挂起拖垮整题；
+            # 仅作用于 CaseRunner 沙盒实例，不影响桌面默认 None 配置。
+            kwargs.setdefault("model_timeout", min(120.0, float(self.timeout_s)))
             if self.workspace_preparer:
                 self.workspace_preparer(kwargs["workspace_root"])
 
@@ -141,9 +144,22 @@ class CaseRunner:
                         self.events_summary.append(compact)
                     elif t == "delta":
                         final += str(d.get("text") or "")
+                    self.final_text = final
                 return final
 
-            self.final_text = asyncio.run(asyncio.wait_for(_drive(), timeout=self.timeout_s))
+            # 手动管理 event loop：超时取消后不调用 shutdown_default_executor 死等底层
+            # 阻塞式流式 HTTP 线程自然结束（否则 150s 超时会被拖成 450s 且丢失已产出文本）。
+            loop = asyncio.new_event_loop()
+            try:
+                asyncio.set_event_loop(loop)
+                self.final_text = loop.run_until_complete(
+                    asyncio.wait_for(_drive(), timeout=self.timeout_s)
+                ) or self.final_text
+            finally:
+                try:
+                    loop.close()
+                finally:
+                    asyncio.set_event_loop(None)
         except Exception as e:
             self.error = f"{type(e).__name__}: {e}"
         self.secs = round(time.time() - t0, 2)

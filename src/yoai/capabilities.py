@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from yoai.context import PersonalContext
 from yoai.goals import VALID_STATUS, GoalManager
@@ -57,9 +57,9 @@ class PersonalCapabilities:
         self._tmem = temporal_memory
 
     # --- Personal Context 工具 ---
-    def remember_fact(self, key: str, value: str, tag: str = "") -> str:
-        """记住一条关于用户的个人事实或偏好，例如暗色主题、常用项目。"""
-        return self._context.remember(key, value, tag=tag)
+    def remember_fact(self, key: str, value: str, tag: str = "", mode: Literal["replace", "append"] = "replace") -> str:
+        """记住一条关于用户的个人事实或偏好（如居住城市、常用工具）。更新已有事实前先用 recall_fact/memory_query 读旧值确认原键名与内容（不要凭猜测另建近义键）；单值变更用默认 mode='replace' 覆盖，给书单/购物清单/计划新增条目用 mode='append' 自动合并旧值去重（不要只写新增项覆盖旧清单）。"""
+        return self._context.remember(key, value, tag=tag, mode=mode)
 
     def recall_fact(self, key: str) -> str:
         """按名称取回一条已记住的个人事实。"""

@@ -97,6 +97,7 @@ class GatewayModelProvider:
         self.adapter = adapter
         self.include_system = include_system
         self.reask_on_stall = bool(reask_on_stall)
+        self._last_finish_reason = ""
         self.calls = 0
         self.tool_mode = "tool_calls" in adapter.capabilities()
         # 最近一次 achat 的失败信息（供多模型故障转移判断是否换供应商）。
@@ -151,12 +152,17 @@ class GatewayModelProvider:
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None,
+        *,
+        max_tokens: int | None = None,
     ) -> tuple[ModelResponse, bool]:
-        """发一次请求。返回 (响应, 网关是否出错)。"""
+        """发一次请求。返回 (响应, 网关是否出错)。max_tokens 可选单次预算覆盖（用于截断恢复）。"""
+        import inspect as _inspect
+
         self.calls += 1
         self._attempt_error = None
         self.last_call_meta = {}
         self.last_governance = {}
+        self._last_finish_reason = ""
         tools = clean_outbound_tools(tools)
         messages = self._govern_outbound(messages, tools=tools)
         started = time.monotonic()
@@ -169,8 +175,18 @@ class GatewayModelProvider:
         try:
             if self.tool_mode:
                 # 工具模式：透传完整对话与工具 schema，保留 tool 结果轮次
+                send_kwargs: dict[str, Any] = {"tools": tools, "messages": messages}
+                if max_tokens is not None:
+                    try:
+                        params = _inspect.signature(self.adapter.send).parameters
+                        if "max_tokens" in params or any(
+                            p.kind == _inspect.Parameter.VAR_KEYWORD for p in params.values()
+                        ):
+                            send_kwargs["max_tokens"] = max_tokens
+                    except (TypeError, ValueError):
+                        pass
                 result = await asyncio.to_thread(
-                    self.adapter.send, "", tools=tools, messages=messages,
+                    self.adapter.send, "", **send_kwargs,
                 )
             else:
                 prompt = self._render(messages)
@@ -260,6 +276,8 @@ class GatewayModelProvider:
             for tc in result.tool_calls
             if isinstance(tc, dict) and tc.get("name")
         ]
+        if isinstance(result.meta, dict):
+            self._last_finish_reason = str(result.meta.get("finish_reason") or "")
         self._record_ledger_entry(
             tools_chars=tools_chars, latency_ms=latency_ms, ok=True,
             status="ok", http_status=None,
@@ -346,6 +364,27 @@ class GatewayModelProvider:
                 "detail": "网关调用失败", "status": "error", "http_status": None, "kind": "error",
             })
             return response
+
+        # 输出撞 max_tokens 被截断（finish_reason=length）：
+        # 有些模型把推理直接写进 content 消耗预算，导致只发出 1 个残缺的 tool_call 或纯思考草稿
+        # 就被 length 砍断（并行少发典型根因）。被砍断的输出都不完整，提预算恢复一次。
+        if self._last_finish_reason == "length":
+            try:
+                cur_max = int(getattr(self.adapter, "max_tokens", 2048) or 2048)
+            except (TypeError, ValueError):
+                cur_max = 2048
+            boost_max = min(max(cur_max * 2, 4096), max(cur_max, 32768))
+            nudge_messages = list(messages) + [{
+                "role": "user",
+                "content": (
+                    "上一轮回复因长度上限被截断（思考过程过长导致内容/工具调用未完整输出）。"
+                    "请不要再输出推理草稿，直接一次性完整输出所有所需的工具调用（tool_calls）或简洁的最终答复。"
+                ),
+            }]
+            recovered, rec_failed = await self._ask_once(nudge_messages, tools, max_tokens=boost_max)
+            if not rec_failed and (recovered.tool_calls or (recovered.content or "").strip()):
+                return recovered
+            # 恢复失败时保留原响应（若原响应至少有部分 tool_calls 比空响应更有用）
 
         # 网关偶发返回空正文且无 tool_calls：若不重试，Core 会把空串当最终答案提前终止整轮任务。
         if not response.tool_calls and not (response.content or "").strip():

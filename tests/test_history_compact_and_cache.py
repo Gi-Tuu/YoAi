@@ -143,7 +143,7 @@ async def test_fixed_catalog_and_append_only_registry_order(tmp_path) -> None:
     reg = agent.core.registry
     cat = reg.catalog_text()
     assert "find_tools" in cat and "tools" in cat
-    assert len(cat) < 120  # 固定短指引，不含全部工具逐条列表
+    assert len(cat) < 300  # 固定短指引（含防幻觉铁律，约 254 字），不含全部工具逐条列表
 
     # 第 1 轮搜索 → 预装 web_search
     _ = [e async for e in agent.astream("帮我搜一下蜜雪冰城主题曲")]

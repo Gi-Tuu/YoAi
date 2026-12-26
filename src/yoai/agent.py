@@ -728,7 +728,9 @@ class YoAiAgent:
         # 相近工具区分提示（2026-12-21）：只在 YoAi 侧改写描述，不动 Core。
         try:
             from yoai.tool_resilience import apply_disambiguation_hints
-            specs = apply_disambiguation_hints(specs)
+            specs = apply_disambiguation_hints(
+                specs, external_names=getattr(self, "_external_tool_names", None),
+            )
         except Exception as exc:  # noqa: BLE001
             import sys as _sys
             print(f"[yoai] tool hints failed: {exc}", file=_sys.stderr, flush=True)

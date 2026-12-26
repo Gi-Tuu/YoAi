@@ -226,14 +226,74 @@ DISAMBIGUATION_HINTS: dict[str, str] = {
 }
 
 
-def apply_disambiguation_hints(specs: list[Any]) -> list[Any]:
-    """给易混淆的内置工具描述加上区分提示（幂等，放在首句，保证 Core 目录 summary 也能看到）。"""
+def _is_write_like_tool(name: str) -> bool:
+    n = name.lower()
+    return n.startswith(("set_", "write_", "save_", "update_", "put_", "append_")) or any(
+        tok in n for tok in ("_set", "_write", "_save", "_update", "_append", "_put")
+    )
+
+
+def _is_read_like_tool(name: str) -> bool:
+    n = name.lower()
+    return n.startswith(("get_", "list_", "query_", "read_")) or any(
+        tok in n for tok in ("_get", "_list", "_query", "_read")
+    )
+
+
+def external_store_hints(external_names: Any) -> dict[str, str]:
+    """当宿主提供了成对的外部业务读写工具（小型工具组）时，生成「专用存储优先 + 先读后写」提示。
+
+    背景：外部只传 kv_list/kv_get/kv_set 这类业务工具时，模型常因用户说「改居住城市/记书单」
+    而误去调常驻的 memory_query 查个人记忆库，随后不读原键名直接写新中文键，或覆盖掉列表旧项。
+    这里只在确认有配套读写工具时加通用描述引导，不影响纯内置桌面会话，也不改工具参数与判分。
+    """
+    ext = sorted({str(n).strip() for n in (external_names or ()) if str(n or "").strip()})
+    if not ext or len(ext) > 8:
+        return {}
+    write_ext = [n for n in ext if _is_write_like_tool(n)]
+    read_ext = [n for n in ext if _is_read_like_tool(n)]
+    if not write_ext or not read_ext:
+        return {}
+    examples = "、".join(ext[:4])
+    read_examples = "、".join(read_ext[:2])
+    write_hint = (
+        f"先读后写：修改或追加前先用配套读取/列表工具（如 {read_examples}）查明现有键名与旧值；"
+        "修改已有字段必须沿用原键名（不要自造近义新键）；给清单或计划新增条目时，"
+        "先把旧值读出合并成完整值再写入，不要只写新增项覆盖旧值。"
+    )
+    return {
+        **{name: write_hint for name in write_ext},
+        "memory_query": (
+            f"当前会话的专用业务存储工具（{examples}）是这些业务记录的事实来源："
+            "查询或修改这些数据时请直接用其列表/读取工具查明，不要先用个人记忆查询代替。"
+        ),
+        "remember_fact": (
+            f"属于当前专用业务存储工具（{examples}）的数据变更，请调用其配套写入工具并沿用原键名，"
+            "不要写入个人长期记忆代替。"
+        ),
+        "file_list": (
+            f"若当前任务要查改的是专用业务存储工具（{examples}）中的配置或记录，"
+            "请优先用业务读取工具，不要翻本地目录文件代替。"
+        ),
+    }
+
+
+def apply_disambiguation_hints(specs: list[Any], *, external_names: Any = None) -> list[Any]:
+    """给易混淆的内置工具与外部读写工具描述加上区分提示（幂等，放首句让目录 summary 也能看到）。"""
+    ext_hints = external_store_hints(external_names)
     out: list[Any] = []
     for spec in specs:
-        hint = DISAMBIGUATION_HINTS.get(str(getattr(spec, "name", "")))
+        name = str(getattr(spec, "name", ""))
         desc = str(getattr(spec, "description", "") or "")
+        prefix_parts: list[str] = []
+        hint = DISAMBIGUATION_HINTS.get(name, "")
+        ext_hint = ext_hints.get(name, "")
+        if ext_hint and ext_hint not in desc:
+            prefix_parts.append(ext_hint)
         if hint and hint not in desc:
-            spec = replace(spec, description=(hint.rstrip() + "\n" + desc.strip()).strip())
+            prefix_parts.append(hint)
+        if prefix_parts:
+            spec = replace(spec, description=("\n".join(prefix_parts) + "\n" + desc.strip()).strip())
         out.append(spec)
     return out
 

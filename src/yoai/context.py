@@ -10,12 +10,51 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from yoai.shared_state import SharedJsonFile, synced
+
+_ITEM_SPLIT_RE = re.compile(r"[,，、;；\n]+")
+
+
+def _split_items(val: Any) -> list[str]:
+    if isinstance(val, (list, tuple)):
+        return [str(x).strip() for x in val if str(x).strip()]
+    s = str(val or "").strip()
+    if not s:
+        return []
+    return [p.strip() for p in _ITEM_SPLIT_RE.split(s) if p.strip()]
+
+
+def _pick_joiner(old: str) -> str:
+    for sep in ("\n", "、", "，", ",", "；", ";"):
+        if sep in old:
+            return sep
+    return "、"
+
+
+def _merge_append_value(old: Any, new: Any) -> tuple[Any, int]:
+    """把新增项追加合并进旧值并去重（保序）；返回 (合并后的值, 总项数)。"""
+    old_items = _split_items(old)
+    new_items = _split_items(new)
+    if not new_items:
+        # 新值不是可拆分的列表项（如整段新文本），直接拼接避免误拆
+        sep = _pick_joiner(str(old)) if old else ""
+        merged_text = f"{old}{sep}{new}" if old and new else str(old or new)
+        return merged_text, max(1, len(old_items) + len(new_items))
+    merged: list[str] = []
+    seen: set[str] = set()
+    for item in old_items + new_items:
+        marker = item.strip()
+        if marker and marker not in seen:
+            seen.add(marker)
+            merged.append(item)
+    joiner = _pick_joiner(str(old)) if isinstance(old, str) else "、"
+    return joiner.join(merged), len(merged)
 
 
 class PersonalContext(SharedJsonFile):
@@ -65,18 +104,34 @@ class PersonalContext(SharedJsonFile):
         self._mark_saved()
 
     @synced
-    def remember(self, key: str, value: Any, *, tag: str = "") -> str:
-        """记住一条个人事实。key 为名称，value 为内容，tag 可选分类。"""
+    def remember(self, key: str, value: Any, *, tag: str = "", mode: str = "replace") -> str:
+        """记住一条个人事实。key 为名称，value 为内容，tag 可选分类；mode=append 时与旧值合并去重。"""
         now = datetime.now(timezone.utc).isoformat()
-        prev = self._facts.get(key)
-        self._facts[key] = {
+        real_key = str(key)
+        prev = self._facts.get(real_key)
+        if prev is None and real_key.strip():
+            # 仅当忽略大小写/首尾空白后完全同名时复用已有键名，避免 "City"/"city" 重复并存；
+            # 不同语义键绝不盲目合并（如「城市」与「学校」互不影响）。
+            norm = real_key.strip().lower()
+            for existing in self._facts:
+                if existing.strip().lower() == norm:
+                    real_key = existing
+                    prev = self._facts[existing]
+                    break
+        m = str(mode or "replace").strip().lower()
+        merged_count: int | None = None
+        if m == "append" and prev is not None and prev.get("value") is not None:
+            value, merged_count = _merge_append_value(prev.get("value"), value)
+        self._facts[real_key] = {
             "value": value,
             "tag": tag,
             "created_at": prev["created_at"] if prev else now,
             "updated_at": now,
         }
         self._save()
-        return f"已记住：{key}"
+        if merged_count is not None:
+            return f"已记住：{real_key}（已合并旧值，共 {merged_count} 项）：{str(value)[:200]}"
+        return f"已记住：{real_key}"
 
     @synced
     def recall(self, key: str) -> Any | None:
