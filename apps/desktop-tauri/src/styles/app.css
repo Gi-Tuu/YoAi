@@ -376,11 +376,15 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 .md-body code { font-size: 0.94em; background: var(--surface-2); padding: 1px 4px; }
 .code-block { border: 1px solid var(--rule); margin: var(--sp-2) 0; background: var(--surface); border-radius: 12px; overflow: clip; }
 .code-head {
-  position: relative; z-index: 2;
+  position: sticky; top: 0; z-index: 6;
   display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 5px 10px;
   font-family: var(--mono); font-size: var(--fs-cap); color: var(--weak);
   border-bottom: 1px solid var(--rule); background: var(--surface-2);
 }
+/* 吸顶位置对齐原生 24px 渐隐终点（内容区起点 y=38，top:-14px 即屏幕 y=24）：
+   顶栏本身是实色接在渐隐带下沿，代码被顶栏实色挡住不在上方露半截；顶栏上方只剩原版 24px 渐隐，0-20px 拖动区也不受影响 */
+.app-shell .chat-scroll .code-head,
+.app-shell .chat-scroll .ink-top { top: -14px; }
 .code-head button {
   border: none; background: transparent; padding: 0; color: var(--accent);
   font-family: var(--mono); font-size: var(--fs-cap);
