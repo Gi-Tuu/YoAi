@@ -46,6 +46,18 @@ _QUESTION = re.compile(
     r"为什么|为何|什么是|怎么|如何|哪些|哪个|哪种|是否|是不是|有没有|多少|多久|多长"
     r"|[？?]"
 )
+# 2026-12-26 真实案例：「用 save_as 保存为 cat.blend」里的「保存」命中 _REMEMBER_WORDS，
+# 抽出文件名 cat.blend 去查个人事实表 → 当然不存在 → 假 verified_failure → guard[repair] 强行写
+# remember_fact 被记忆门拒绝 → 覆盖了本来「搞定 ✅」的正确主回答。文件/产物落盘不是长期记忆意图。
+_FILE_SAVE_CONTEXT = re.compile(
+    r"save_as|另存为|保存(?:为|到|在|至|成)?\s*[^\s，,。；;]*\.[A-Za-z0-9]{2,5}"
+    r"|保存(?:文件|工程|项目|脚本|代码|图片|文档|表格|模型|结果到)"
+    r"|[A-Za-z]:\\[^\s，,。；;]+"
+)
+_FILE_NAME_LIKE = re.compile(
+    r"\.(?:blend|png|jpe?g|svg|py|txt|md|json|csv|xlsx?|pdf|docx|pptx|html|mp4|mp3|obj|stl|glb|zip)$",
+    re.IGNORECASE,
+)
 
 
 def _goal_for_assertion(goal: str) -> str:
@@ -63,6 +75,9 @@ def make_context_assertion(context: Any):
         goal_clean = _goal_for_assertion(goal)
         if not any(w in goal_clean for w in _REMEMBER_WORDS):
             return ("not_verifiable", "目标无可硬验证的记忆意图，状态断言跳过", 0.0)
+        # 文件/路径「保存」是产物落盘，不是个人事实写入（除非用户同时明确说了「记住/牢记」）
+        if _FILE_SAVE_CONTEXT.search(goal_clean) and not any(w in goal_clean for w in ("记住", "牢记", "记下")):
+            return ("not_verifiable", "目标是文件/产物保存而非个人事实写入，状态断言跳过", 0.0)
         # 疑问句不是写入要求："讲讲为什么聊天记录需要脱敏"里的"记录"是普通名词。
         # 不排除的话会抽出整句问句当待核对的值 → 个人事实里没有 → 假的失败。
         if _QUESTION.search(goal_clean):
@@ -93,6 +108,9 @@ def make_context_assertion(context: Any):
         for pattern in _VALUE_PATTERNS:
             candidates.extend(re.findall(pattern, goal_clean))
         candidates = [c.strip("。；;，, ") for c in candidates if c.strip()]
+        # 候选值若全是文件名/路径形态，属于产物标识而非个人事实值，跳过个人事实断言
+        if candidates and all(_FILE_NAME_LIKE.search(c) or "\\" in c or "/" in c for c in candidates):
+            return ("not_verifiable", "候选值为文件/路径标识而非个人事实值，状态断言跳过", 0.0)
 
         if not candidates:
             # 无法从目标抽出具体值 → 不硬判失败（可能模型自由发挥），诚实跳过

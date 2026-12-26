@@ -306,3 +306,23 @@ def test_assertion_question_check_does_not_hide_real_failures():
     assert r.status == "verified_failure", r.reason
     r = asyncio.run(v.verify("记住：偏好是深色主题", evidence=[]))
     assert r.status == "verified_failure", r.reason
+
+
+
+def test_context_assertion_skips_file_save_paths():
+    """保存为 .blend/.png 是文件落盘，不能当成个人事实未写入而误伤。"""
+    ctx = FakeContext({"城市": "杭州"})
+    v = StateAssertionVerifier(make_context_assertion(ctx))
+    for goal in (
+        "用 Blender 重新帮我建一只小猫，用 save_as 保存为 cat.blend 并渲染到 blender/cat_from_yoai.png",
+        "把表格保存到 E:\\daily\\out\\report.xlsx",
+        "记住这个文件的位置 cat.blend 保存好",  # 候选值是文件名形态也跳过
+    ):
+        r = asyncio.run(v.verify(goal, evidence=[_receipt("blender_run", "succeeded", True)]))
+        assert r.status == "not_verifiable", (goal, r.status, r.reason)
+    # 真正的记忆要求不受影响
+    v_empty = StateAssertionVerifier(make_context_assertion(FakeContext({})))
+    r = asyncio.run(v_empty.verify("记住我的城市是杭州", evidence=[]))
+    assert r.status == "verified_failure"
+    r = asyncio.run(v_empty.verify("记住：我的宠物叫雪球", evidence=[]))
+    assert r.status == "verified_failure"

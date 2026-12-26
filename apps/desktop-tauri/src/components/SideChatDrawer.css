@@ -89,3 +89,11 @@
   background: rgba(127, 127, 127, 0.08); border: 1px solid var(--rule, #ddd8ce);
 }
 .branch-banner button { font-size: 12px; }
+
+/* 长会话早期消息折叠提示条 */
+.history-fold-bar {
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px;
+  margin: 6px auto 12px; padding: 6px 12px; font-size: 12px; border-radius: 8px; width: fit-content; max-width: 100%;
+  color: var(--ink-soft, #6b665e); background: rgba(127, 127, 127, 0.08); border: 1px solid var(--rule, #ddd8ce);
+}
+.history-fold-bar button { font-size: 12px; padding: 2px 8px; }

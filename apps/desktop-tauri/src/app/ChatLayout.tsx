@@ -1,4 +1,4 @@
-import { useMemo, useEffect } from "react";
+import { useMemo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { matchHistory } from "../lib/historyMatch";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { createPortal } from "react-dom";
@@ -21,6 +21,9 @@ import type { CheckpointItem, FileChangeRecord, InterruptedTurn, SnapshotMsg } f
 import { ChatRun, HistoryRun, UserMessage } from "./chatRuns";
 
 type HistoryRow = SnapshotMsg["history"][number];
+
+const INITIAL_VISIBLE_COUNT = 40;
+const HISTORY_PAGE_STEP = 30;
 
 export interface ChatLayoutProps {
   children: ReactNode;
@@ -94,6 +97,41 @@ export function ChatLayout(props: ChatLayoutProps) {
   const liveOffset = (i: number) => history.length + runList.slice(0, i).reduce(
     (n, r) => n + (r.finalText && r.state === "done" ? 2 : 1), 0);
 
+  // 历史消息渲染窗口化：默认只挂载末尾 40 条，向上滚动到顶或点击顶部条时向前扩页。
+  // 注意 history/thinking/lastAssistantIdx/shareConversation 均按完整数组原始下标对齐。
+  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_COUNT);
+  const pendingAdjust = useRef<{ height: number; top: number } | null>(null);
+  const lastAutoLoadAt = useRef(0);
+  useEffect(() => {
+    pendingAdjust.current = null;
+    setVisibleCount(INITIAL_VISIBLE_COUNT);
+  }, [snap?.current_id]);
+  const startIdx = Math.max(0, history.length - visibleCount);
+  const hiddenCount = startIdx;
+
+  const loadEarlier = (count: number = HISTORY_PAGE_STEP) => {
+    const el = chatScrollRef.current;
+    if (el) pendingAdjust.current = { height: el.scrollHeight, top: el.scrollTop };
+    setVisibleCount((c) => Math.min(history.length, c + count));
+  };
+  useLayoutEffect(() => {
+    const adj = pendingAdjust.current;
+    const el = chatScrollRef.current;
+    if (!adj || !el) return;
+    pendingAdjust.current = null;
+    el.scrollTop = adj.top + (el.scrollHeight - adj.height);
+  });
+  const handleHistoryScroll = () => {
+    onChatScroll();
+    const el = chatScrollRef.current;
+    if (!el || pendingAdjust.current || hiddenCount <= 0) return;
+    const now = Date.now();
+    if (el.scrollTop < 90 && now - lastAutoLoadAt.current > 350) {
+      lastAutoLoadAt.current = now;
+      loadEarlier(HISTORY_PAGE_STEP);
+    }
+  };
+
   useEffect(()=>{
     const log=chatScrollRef.current;
     const shell=log?.closest<HTMLElement>(".app-shell");
@@ -120,9 +158,16 @@ export function ChatLayout(props: ChatLayoutProps) {
       <div className="chat-col">
         <ChatAtlas viewport={chatScrollRef} session={snap?.current_id ?? ""} history={snap?.history}
                    dark={theme === "dark"} motion={motion} enabled={!settingsOpen && !finding} onError={setErr}>
-        <div id="chat-log" className="chat-scroll" ref={chatScrollRef} onScroll={onChatScroll}
+        <div id="chat-log" className="chat-scroll" ref={chatScrollRef} onScroll={handleHistoryScroll}
              onDragStart={onChatDragStart}>
           <div className="chat-content">
+          {hiddenCount > 0 && (
+            <div className="history-fold-bar" data-testid="history-fold-bar">
+              <span>上方已折叠 {hiddenCount} 条早期消息（当前仅加载最近 {history.length - hiddenCount} 条，减少卡顿）</span>
+              <button type="button" className="ghost-btn" onClick={() => loadEarlier(HISTORY_PAGE_STEP)}>加载更早 30 条</button>
+              <button type="button" className="ghost-btn" onClick={() => loadEarlier(history.length)}>全部展开</button>
+            </div>
+          )}
           {(() => {
             const cur = sessions.find(s => s.id === snap?.current_id);
             if (!cur || !cur.parent_session_id) return null;
@@ -134,14 +179,18 @@ export function ChatLayout(props: ChatLayoutProps) {
               </div>
             );
           })()}
-          {/* 历史消息（当前会话持久化历史） */}
-          {history.map((h, i) => {
-            const latest = !runList.length && h === lastUser && h.idx !== undefined;
-            if (h.role === "user") return <UserMessage latest={!runList.length && h===lastUser} key={`h${i}`} text={h.text} at={h.at}
-              idx={h.idx} onCopy={copyText} onShare={() => shareConversation(i)}
-              onEdit={latest ? startEdit : undefined} onRetract={latest ? retract : undefined} onFeedback={recordFeedback} />;
+          {/* 历史消息（当前会话持久化历史；仅渲染窗口内片段，key 绑定底层稳定 idx 避免 prepend 重挂载） */}
+          {history.slice(startIdx).map((h, k) => {
+            const i = startIdx + k;
+            const stableKey = h.idx !== undefined ? `h${h.idx}` : `p${h.at ?? ""}_${h.text.slice(0, 12)}_${i}`;
+            if (h.role === "user") {
+              const latest = !runList.length && h === lastUser && h.idx !== undefined;
+              return <UserMessage latest={latest} key={stableKey} text={h.text} at={h.at}
+                idx={h.idx} onCopy={copyText} onShare={() => shareConversation(i)}
+                onEdit={latest ? startEdit : undefined} onRetract={latest ? retract : undefined} onFeedback={recordFeedback} />;
+            }
             const think = thinking[i];
-            return <HistoryRun key={`h${i}`} text={h.text} thinking={think} durationMs={think?.duration_ms} at={h.at}
+            return <HistoryRun key={stableKey} text={h.text} thinking={think} durationMs={think?.duration_ms} at={h.at}
               runTrace={h.run_trace} isError={h.is_error}
               idx={h.idx} canRegenerate={!runList.length && i === lastAssistantIdx}
               onCopy={copyText} onShare={() => shareConversation(i)} onRegenerate={regenerate}

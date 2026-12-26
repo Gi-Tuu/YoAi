@@ -5,7 +5,7 @@
 
 ## 0. 工具契约
 
-- `blender_run(script, blend="", save_as="", timeout=120)`：在后台跑一段完整 bpy 脚本；`blend` 给已有工程路径则在其上继续改，`save_as` 填相对路径就把结果存成 .blend（都在工作区/blender 下）。返回值里带脚本 stdout 和错误。
+- `blender_run(script, blend="", save_as="", timeout=120)`：在后台跑一段完整 bpy 脚本；`blend` 给已有工程路径则在其上继续改，`save_as` 填相对路径就存到生效根下该相对路径（如 `cat.blend` → `<生效根>/cat.blend`，父目录自动创建，无需 shell 建目录）；`blend` 仅在基于已存在工程继续修改时填，填不存在的路径会直接报错。返回值里带脚本 stdout 和错误。
 - `blender_render(blend, output="", camera="", resolution=800, engine="", samples=0)`：渲染预览 PNG（800px 起步检查，定稿可 1200）。没有相机/灯光时会自动补一个，但**自动布光只够看形状，不够交付**，正式出图请自己摆灯和相机。
 - `blender_inspect(blend)`：核对对象清单、尺寸、面数、材质、相机、灯光。
 - 每次只改一个主题（比例 → 细节 → 材质 → 灯光），保存后再改下一步，方便回退。
@@ -110,7 +110,7 @@ Blender 5.3 的 Principled BSDF 输入名已实测：`Base Color / Metallic / Ro
 def make_mat(name, color, metallic=0.0, roughness=0.5, transmission=0.0,
              coat=0.0, emission=None, emission_strength=0.0):
     m = bpy.data.materials.get(name) or bpy.data.materials.new(name)
-    m.use_nodes = True
+    # Blender 5.3 新建材质默认 use_nodes=True 且 node_tree 已存在，不要再赋值 m.use_nodes=True（会刷弃用警告）
     b = m.node_tree.nodes.get("Principled BSDF")
     b.inputs["Base Color"].default_value = (*color, 1.0)
     b.inputs["Metallic"].default_value = metallic
@@ -204,5 +204,5 @@ def setup_studio(target=(0, 0, 0.05), dist=0.45):
 - **单位与缩放没应用**：`transform_apply(scale=True)` 后再加 Bevel，否则倒角宽度会被缩放系数搞乱。
 - **法线朝里**：布尔/镜像后表面发黑，用 edit 模式重算法线。
 - **自动相机的局限**：`blender_render` 没相机时会自动取景，但只是「能看清」，交付图必须自己布光。
-- **保存位置**：`save_as` 用相对路径（如 `mug.blend`），会落在 `blender/` 输出目录；不要写绝对路径到生效根之外。
+- **保存位置**：`save_as` 用相对路径（如 `cat.blend` 或 `output/cat.blend`），落在生效根下对应相对路径并自动建父目录；只有 `blender_render` 的 `output` 留空时才自动落到输出目录 `renders/`；不要写生效根之外的绝对路径。
 - **迭代节奏**：第一轮只求形状对，第二轮加材质灯光，第三轮只修最明显的 1–2 个问题；每轮都 `blender_render` 留图对比。

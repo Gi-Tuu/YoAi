@@ -189,11 +189,69 @@ def _temp_script_path(prefix: str) -> Path:
 
 
 def _blender_cmd(blender: str, root: Path, blend: Path | None, script: Path) -> list[str]:
-    cmd = [blender, "--background", "--factory-startup"]
+    # --python-exit-code 1：Blender 默认脚本抛异常时进程退出码仍为 0，必须显式要求非零退出码。
+    cmd = [blender, "--background", "--factory-startup", "--python-exit-code", "1"]
     if blend is not None:
         cmd += ["--disable-autoexec", str(blend)]
     cmd += ["--python", str(script)]
     return cmd
+
+
+def _clean_stderr_noise(text: str) -> str:
+    """去掉 Blender 5.x 的 DeprecationWarning 行及其缩进代码回显，避免刷屏挤掉真正的 Traceback。"""
+    kept: list[str] = []
+    skip_next_indent = False
+    for ln in (text or "").splitlines():
+        if "DeprecationWarning:" in ln:
+            skip_next_indent = True
+            continue
+        if skip_next_indent:
+            skip_next_indent = False
+            if ln.startswith((" ", "\t")) and ln.strip():
+                continue
+        kept.append(ln)
+    return "\n".join(kept)
+
+
+def _run_error_details(out: str, errtext: str, user_script_lines: int) -> tuple[str, str, str]:
+    """返回 (简短 error, 干净 Traceback 尾部, 出错代码行)。优先用 stderr 的堆栈，退回 stdout。"""
+    clean_err = _clean_stderr_noise(errtext)
+    blob = clean_err if "Traceback" in clean_err else ((clean_err + "\n" + (out or "")) if "Traceback" in (out or "") else (clean_err or out or ""))
+    pos = blob.rfind("Traceback (most recent call last):")
+    tb = blob[pos:] if pos >= 0 else blob.strip()
+    tb = tb.replace("Error: script failed, file:", "\nError: script failed, file:").strip()
+    lines = [ln.rstrip() for ln in tb.splitlines() if ln.strip()]
+    # 去掉 Blender 附加的 Error: script failed 行（不含异常细节）
+    lines = [ln for ln in lines if not ln.startswith("Error: script failed")]
+    tb_clean = "\n".join(lines)
+    exc_line = ""
+    code_line = ""
+    for ln in reversed(lines):
+        st = ln.strip()
+        if not st or st.startswith(("File ", "^", "Traceback")) or set(st) <= {"~", "^", " "}:
+            continue
+        if "Error" in st or "Exception" in st or "Interrupt" in st:
+            exc_line = st
+            break
+        if not exc_line:
+            exc_line = st
+            break
+    if lines:
+        last_file = max((i for i, ln in enumerate(lines) if ln.strip().startswith("File ")), default=-1)
+        for ln in lines[last_file + 1:]:
+            st = ln.strip()
+            if not st:
+                continue
+            if st == exc_line or st.startswith("File "):
+                break
+            if set(st) <= {"~", "^", " "}:
+                continue
+            code_line = st
+            break
+    summary = exc_line or _tail(tb_clean, 200)
+    if code_line:
+        summary = f"{summary}｜出错代码：{code_line[:80]}"
+    return summary, _tail(tb_clean, 1400), code_line
 
 
 def _require_blender() -> tuple[str, str]:
@@ -228,6 +286,12 @@ def blender_info() -> str:
         "ok": True, "available": True, "path": blender, "version": version or "unknown",
         "duration_s": round(elapsed, 2),
         "tools": sorted(BLENDER_TOOL_NAMES),
+        "api_notes": (
+            "Blender 4.0+/5.x 速记：新建材质默认已启用节点（不要写 m.use_nodes=True，会触发弃用警告）；"
+            "Principled BSDF 输入用 Base Color / Metallic / Roughness / Specular IOR Level / Transmission Weight / Subsurface Weight / Coat Weight"
+            "（老名 Specular、Transmission、Clearcoat 会 KeyError）；平滑用 bpy.ops.object.shade_smooth_by_angle()（勿用已删除的 mesh.use_auto_smooth）；"
+            "渲染引擎用 BLENDER_EEVEE。完整流程与代码模板先读 skill(action='resource', name='blender-modeling', path='playbook.md')。"
+        ),
     })
 
 
@@ -340,11 +404,12 @@ _yoai_finish()
 
 
 def blender_run(script: str, blend: str = "", save_as: str = "", timeout: int = 120) -> str:
-    """在 Blender 后台执行一段 bpy 脚本（建模主入口）。
+    """在 Blender 后台执行一段 bpy 脚本（建模主入口）。新建模型时 blend 留空、save_as 填保存路径。
 
     script：完整 bpy/Python 脚本，例如 ``import bpy; bpy.ops.mesh.primitive_uv_sphere_add()``。
-    blend：可选，基于根内哪个 .blend 工程执行；留空则以出厂默认场景起步。
-    save_as：可选，脚本成功执行后另存为根内该路径（.blend）。会执行代码 → 需用户确认。"""
+    blend：可选，基于生效根内【已存在】的 .blend 工程继续修改；从零建模务必留空。
+    save_as：可选，脚本成功执行后另存为生效根内该路径（.blend），父目录会自动创建，无需先用 shell 建目录。
+    会执行代码 → 需用户确认。"""
     root = _root_dir()
     if not str(script or "").strip():
         return _err("script 不能为空")
@@ -356,7 +421,11 @@ def blender_run(script: str, blend: str = "", save_as: str = "", timeout: int = 
         if blend_path is None:
             return _err(f"blend 路径越界（必须在生效根 {root} 内）：{blend}")
         if not blend_path.is_file():
-            return _err(f"找不到 .blend 文件：{blend}")
+            return _err(
+                f"找不到 .blend 文件：{blend}",
+                hint="blend 参数只接受已存在的工程文件。若是从零新建模型：请把 blend 留空，并用 save_as 填要保存的 .blend 路径（会自动创建父目录，不要用 shell_run 建目录）；若刚建过文件，先用 file_list 核对真实文件名。",
+                available_to_create=True,
+            )
     save_path: Path | None = None
     if str(save_as or "").strip():
         save_path = _resolve_in_root(root, save_as)
@@ -378,18 +447,29 @@ def blender_run(script: str, blend: str = "", save_as: str = "", timeout: int = 
     ok = code == 0 and not _has_traceback(out, errtext)
     meta = extract_json(out) or {}
     saved = meta.get("saved") or (str(save_path) if save_path and save_path.is_file() else "")
-    result: dict[str, Any] = {
-        "ok": bool(ok),
+    if not ok:
+        summary, tb_clean, _code_line = _run_error_details(out, errtext, len(script.splitlines()))
+        # error 字段紧跟 ok，保证前 200 字预览与摘要提取都能直接看到真实异常而非启动横幅
+        result: dict[str, Any] = {
+            "ok": False,
+            "error": summary,
+            "traceback": tb_clean,
+            "exit_code": code,
+            "saved": "",
+            "objects": None,
+            "duration_s": round(elapsed, 2),
+            "stdout_tail": _tail(out, 800),
+            "hint": "请按 error / traceback 中最后一行的异常类型与脚本行号修正该处代码；不确定 Blender 5.3 API 时先读内置手册 skill(action='resource', name='blender-modeling', path='playbook.md')，或先用 20 行以内短脚本验证该 API。",
+        }
+        return _json(result)
+    return _json({
+        "ok": True,
         "exit_code": code,
         "saved": saved,
         "objects": meta.get("objects"),
         "duration_s": round(elapsed, 2),
         "stdout_tail": _tail(out),
-    }
-    if not ok:
-        result["error"] = _tail(errtext or out, 1200)
-        result["stderr_tail"] = _tail(errtext, 1500)
-    return _json(result)
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -535,8 +615,33 @@ def blender_tool_specs(root: str | Path, out_dir: str | Path | None = None) -> l
     global _ROOT
     _ROOT = Path(root).resolve()
     set_output_dir(Path(out_dir).resolve() if out_dir else _ROOT / "blender")
-    return [
-        build_spec(blender_inspect),
-        build_spec(blender_run),
-        build_spec(blender_render),
-    ]
+    specs = [build_spec(blender_inspect), build_spec(blender_run), build_spec(blender_render)]
+    # build_spec 只取 docstring 首行且不带参数描述，显式补齐契约避免模型误传 blend/save_as 或凭旧记忆写 API
+    for s in specs:
+        schema = getattr(s, "input_schema", None)
+        if not isinstance(schema, dict):
+            continue
+        props = schema.setdefault("properties", {})
+        if s.name == "blender_run":
+            s.description = (
+                "后台执行 bpy 脚本建模（从零新建 blend 留空、save_as 填保存路径，自动建目录）。"
+                "复杂建模前先读内置手册 skill(action='resource', name='blender-modeling', path='playbook.md')；"
+                "长脚本分阶段（每阶段保存后用 blend 加载继续），报错按返回的 error/traceback 行号精准改。"
+            )
+            if "script" in props:
+                props["script"]["description"] = "完整 bpy Python 源码（写脚本文件传给 --python 执行，无命令行长度限制；顶部无需手动设 m.use_nodes=True）"
+            if "blend" in props:
+                props["blend"]["description"] = "可选：已存在的 .blend 工程路径（相对生效根）。仅用于在已有工程上继续修改；从零建模请留空 \"\"，不要填还没创建的文件名！"
+            if "save_as" in props:
+                props["save_as"]["description"] = "可选：建模成功后另存的 .blend 路径（如 cat.blend 或 output/cat.blend），父目录自动创建"
+            if "timeout" in props:
+                props["timeout"]["description"] = "超时秒数（默认 120，最大 900）"
+        elif s.name == "blender_inspect":
+            if "blend" in props:
+                props["blend"]["description"] = "mode=scene 时必填：已存在的 .blend 文件路径（相对生效根）；mode=info 时留空"
+        elif s.name == "blender_render":
+            if "blend" in props:
+                props["blend"]["description"] = "要渲染的 .blend 文件路径（需先由 blender_run 的 save_as 保存生成）"
+            if "output" in props:
+                props["output"]["description"] = "输出 PNG 路径（相对生效根；留空自动落到输出目录 renders/）"
+    return specs

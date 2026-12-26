@@ -107,34 +107,84 @@ def _extract_http_status(text: str) -> int | None:
     return None
 
 
+def _traceback_search_text(raw: str) -> str:
+    """工具（如 blender_run）常把 Traceback 包在 JSON 的 error/stderr 字段里（整行转义换行）。
+    直接对 JSON 原串 splitlines 只得一行，会丢掉异常行；这里解开 JSON 取出堆栈文本。"""
+    s = str(raw or "")
+    candidates: list[str] = []
+    obj: Any = None
+    t = s.strip()
+    if t.startswith("{") and t.endswith("}"):
+        try:
+            obj = json.loads(t)
+        except ValueError:
+            obj = None
+    if isinstance(obj, dict):
+        for key in ("traceback", "error", "stderr", "stderr_tail"):
+            v = obj.get(key)
+            if isinstance(v, str) and v.strip():
+                candidates.append(v)
+    if candidates:
+        merged = "\n".join(candidates)
+        # 过滤 JSON 顶层 error 里的短提示，优先返回含 Traceback 的那段完整堆栈
+        for c in candidates:
+            if "Traceback (most recent call last)" in c:
+                return c
+        return merged
+    return s
+
+
 def _extract_python_failure(text: str) -> tuple[str, str] | None:
-    if "Traceback (most recent call last)" not in text and not _PY_EXC_LINE_RE.search(text.strip()):
+    search = _traceback_search_text(text)
+    if "Traceback (most recent call last)" not in search and not _PY_EXC_LINE_RE.search(search.strip()):
         return None
-    files = _FILE_LINE_RE.findall(text)
+    # 只取最后一段 Traceback（避免前面重复的警告或历史报错干扰）
+    tb_pos = search.rfind("Traceback (most recent call last):")
+    tb = search[tb_pos:] if tb_pos >= 0 else search
+    files = _FILE_LINE_RE.findall(tb)
     loc = ""
     if files:
         fname, line_no = files[-1]
         short = fname.replace("\\", "/").split("/")[-1]
-        loc = f"{short}:{line_no}"
+        # 临时脚本名对模型没意义，标明是脚本行号即可
+        loc = f"脚本第 {line_no} 行" if short.startswith(("run_", "render_", "inspect_")) and short.endswith(".py") else f"{short}:{line_no}"
+    raw_lines = [ln for ln in tb.splitlines()]
+    lines = [ln.strip() for ln in raw_lines if ln.strip()]
     exc_msg = ""
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     for ln in reversed(lines):
-        if ln.startswith("File ") or ln.startswith("^"):
+        if ln.startswith("File ") or ln.startswith("^") or set(ln) <= {"~", "^", " "}:
             continue
         m = _PY_EXC_LINE_RE.match(ln)
         if m:
             exc_msg = f"{m.group(1)}: {m.group(2)}".strip()
             break
+    code_line = ""
+    if files and len(raw_lines) >= 1:
+        # 从 Traceback 最后一个 File 行后面紧跟的缩进源码行提取出错语句
+        last_file_idx = max(i for i, ln in enumerate(raw_lines) if _FILE_LINE_RE.search(ln))
+        for ln in raw_lines[last_file_idx + 1:]:
+            st = ln.strip()
+            if not st:
+                continue
+            if st.startswith("File "):
+                break
+            if _PY_EXC_LINE_RE.match(st) or st.startswith("Error:"):
+                break
+            if not set(st) <= {"~", "^", " "}:
+                code_line = st
+            break
     if not exc_msg:
-        # 最后一行非栈帧文本兜底
         for ln in reversed(lines):
-            if not ln.startswith(("File ", "|", "^", "Traceback")):
+            if not ln.startswith(("File ", "|", "^", "Traceback")) and not set(ln) <= {"~", "^", " "} and not ln.startswith("Error: script failed"):
                 exc_msg = ln[:120]
                 break
     if not exc_msg and not loc:
         return None
-    cause = (f"{exc_msg}" + (f"（出错位置 {loc}）" if loc else "")).strip()
-    return cause, "检查该行的参数类型/变量值与调用契约，修正后再重试；不要盲目原样重跑。"
+    cause = f"{exc_msg}" + (f"（{loc}）" if loc else "")
+    if code_line:
+        cause += f"｜出错代码：{code_line[:70]}"
+    action = "按报错行与异常类型修正对应语句（如键名/属性名/参数类型）后重跑；不要盲目原样重跑整段长脚本。"
+    return cause, action
 
 
 def _unquote_json_string(s: str) -> str:

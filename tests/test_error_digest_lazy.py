@@ -135,3 +135,29 @@ def test_lazy_executor_respects_never_preload_and_filters(tmp_path, monkeypatch)
     asyncio.run(agent.core.executor.execute("kb_delete", {}))
     # 显式白名单 + NEVER_PRELOAD 双重保护：不得被懒装载
     assert not agent.core.registry.has("kb_delete")
+
+
+
+def test_json_wrapped_blender_traceback_keeps_exception_and_code(tmp_path):
+    import json as _json
+    inner_tb = (
+        "E:\\ws\\m.py:4: DeprecationWarning: 'Material.use_nodes' is expected to be removed\n"
+        "  m.use_nodes = True\n"
+        "Traceback (most recent call last):\n"
+        "  File \"E:\\ws\\run_x.py\", line 7, in <module>\n"
+        "    bsdf.inputs['Specular'].default_value = 0.5\n"
+        "KeyError: 'bpy_prop_collection[key]: key \"Specular\" not found'\n"
+    )
+    raw = _json.dumps({
+        "ok": False, "exit_code": 0, "saved": "", "objects": None, "duration_s": 1.2,
+        "stdout_tail": "Blender 5.3.0 (hash 02f0899d78e3)\n\nBlender quit\n",
+        "error": inner_tb, "stderr_tail": inner_tb,
+    }, ensure_ascii=False)
+    out = compact_error_text("blender_run", raw, session_id="s_bl", data_dir=tmp_path)
+    assert "KeyError" in out and "Specular" in out
+    assert "脚本第 7 行" in out
+    assert "bsdf.inputs" in out
+    assert "read_tool_output" in out
+    # 根因不能退化成 JSON 开头的 exit_code / 启动横幅
+    assert "exit_code" not in out
+    assert len(out) < 380, out

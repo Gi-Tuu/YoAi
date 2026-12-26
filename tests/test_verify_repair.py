@@ -229,3 +229,21 @@ def test_runtime_no_repair_in_plan_mode(tmp_path, monkeypatch):
 
     assert len(agent.tasks) == 1, agent.tasks
     assert len([m for m in out if m["type"] == "final"]) == 1
+
+
+def test_runtime_repair_failed_claim_keeps_main_answer(tmp_path, monkeypatch):
+    first = [("tool_result", {"tool": "blender_run", "ok": True}),
+             ("done", {"final_text": "搞定 ✅ 小猫已保存为 cat.blend 并渲染成功。", "verification": {
+                 "status": "verified_failure",
+                 "reason": "状态断言失败：目标值 cat.blend 未出现在真实个人事实中",
+                 "evidence": [],
+             }})]
+    second = [("tool_result", {"tool": "remember_fact", "ok": False}),
+              ("done", {"status": "ok", "final_text": "文件状态正常，但个人事实中仍不包含 cat.blend，remember_fact 被拒绝。"})]
+    rt, agent = _runtime_with_scripted_agent([first, second], tmp_path, monkeypatch)
+    out = _run_task(rt)
+    assert len(agent.tasks) == 2
+    finals = [m for m in out if m["type"] == "final"]
+    assert len(finals) == 1
+    assert "搞定" in finals[0]["text"] and "cat.blend" in finals[0]["text"]
+    assert "仍不包含" not in finals[0]["text"]

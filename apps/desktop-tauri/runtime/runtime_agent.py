@@ -78,6 +78,11 @@ class RuntimeAgentMixin:
         from yoai.skills import SkillMarket, SkillStore
         self.mcp_manager = McpManager(data_dir)
         self.skill_store = SkillStore(data_dir)
+        try:
+            from yoai.builtin_skills import ensure_builtin_skills
+            ensure_builtin_skills(data_dir, self.skill_store)
+        except Exception as _bs_exc:  # noqa: BLE001
+            _log(f"builtin skills bootstrap failed: {_bs_exc}")
         self.skill_market = SkillMarket(data_dir, self.skill_store)
         channel_cb = make_sidecar_channel(self._request_host)
         # 用户在配置页保存的模型网关 → 注入环境变量（仅内存），再枚举可用模型

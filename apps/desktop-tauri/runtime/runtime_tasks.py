@@ -609,10 +609,21 @@ class RuntimeTaskMixin:
                     if guard_kind in ("self_check", "repair"):
                         receipts += rg
                         if guard_kind == "repair":
-                            if tg:
-                                text, done_data, done_seq = tg, (dg or done_data), sg
-                            elif not (text or "").strip():
-                                text = tg or ""
+                            g_text = (tg or "").strip()
+                            base_text = (text or "").strip()
+                            g_status = str((dg or {}).get("status") or "ok")
+                            # 返工子轮若自己失败/报错「未写入/被拒绝/部分失败」且原回答非空，
+                            # 保留原主回答与原状态，不用失败解释覆盖掉用户本已拿到的成果。
+                            repair_failed_claim = bool(re.search(
+                                r"部分失败|失败原因|未能|无法|被拒绝|尚未写入|仍不包含|不包含.{0,12}事实|返回错误",
+                                g_text,
+                            ))
+                            if g_text and not (base_text and (g_status != "ok" or repair_failed_claim)):
+                                text, done_data, done_seq = g_text, (dg or done_data), sg
+                            elif base_text:
+                                _log("guard[repair]: 返工未有效达成且原回答非空，保留原主回答")
+                            elif g_text:
+                                text = g_text
                         else:
                             # self_check 只做核查补充，绝不覆盖主回答；
                             # 自检自身网关失败/超时时保留主回答及其成功状态，不拖累整轮判失败。

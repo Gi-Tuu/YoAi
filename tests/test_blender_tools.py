@@ -384,3 +384,34 @@ def test_real_blender_modeling_roundtrip(tmp_path):
     ren = json.loads(_call(specs["blender_render"], blend="mug.blend", resolution=320, timeout=180))
     assert ren["ok"] is True, ren
     assert Path(ren["path"]).is_file() and ren["bytes"] > 1000
+
+
+def test_run_error_field_first_and_no_warning_noise(tmp_path, monkeypatch):
+    specs = _specs(tmp_path)
+    monkeypatch.setattr(bt, "find_blender", lambda: "/fake/blender")
+    err = (
+        "E:\\s.py:2: DeprecationWarning: 'Material.use_nodes' is expected to be removed in Blender 6.0\n"
+        "  m.use_nodes = True\n"
+        "Traceback (most recent call last):\n"
+        "  File \"E:\\s.py\", line 4, in <module>\n"
+        "    bsdf.inputs['Specular'].default_value = 0.5\n"
+        "KeyError: 'Specular' not found\n"
+    )
+    seen_cmd = []
+    def fake_exec(cmd, timeout):
+        seen_cmd.extend(cmd)
+        return 1, "Blender 5.3.0\nBlender quit\n", err, 1.0
+    monkeypatch.setattr(bt, "_exec", fake_exec)
+    out = json.loads(_call(specs["blender_run"], script="print(1)"))
+    assert out["ok"] is False
+    assert "--python-exit-code" in seen_cmd and seen_cmd[seen_cmd.index("--python-exit-code") + 1] == "1"
+    assert list(out.keys()).index("error") < list(out.keys()).index("stdout_tail")
+    assert "KeyError" in out["error"] and "Specular" in out["error"] and "bsdf.inputs" in out["error"]
+    assert "DeprecationWarning" not in out["traceback"]
+
+    schema = specs["blender_run"].input_schema
+    for key in ("script", "blend", "save_as"):
+        assert schema["properties"][key].get("description"), key
+    assert "playbook.md" in specs["blender_run"].description
+    miss = json.loads(_call(specs["blender_run"], script="print(1)", blend="missing.blend"))
+    assert "hint" in miss and "save_as" in miss["hint"]
