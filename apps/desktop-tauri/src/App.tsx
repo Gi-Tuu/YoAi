@@ -744,7 +744,11 @@ export default function App() {
   }
   usePanelHost({delivery,revert,snap,ready,theme,runs,queue:queueView,queueAction,run:runTerminalCommand,answer:answerApproval,error:setErr,
     returned:id=>{
-      if(id.startsWith("comm-")){
+      if(id.startsWith("today-")){
+        if(page!=="chat"&&page!=="workHome"){
+          if(settingsOpen)openSettings(null,()=>navigate("workHome"));else navigate("workHome");
+        }else if(settingsOpen)openSettings(null);
+      }else if(id.startsWith("comm-")){
         if(settingsOpen) openSettings(null,()=>navigate("comms")); else navigate("comms");
       }else setPage("chat");
       if(floating) void setCapsuleMode(false); }});

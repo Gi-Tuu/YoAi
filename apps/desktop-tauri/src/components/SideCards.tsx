@@ -8,7 +8,8 @@ const GOAL_MARKS: Record<string, string> = {
   pending: "○", active: "●", done: "✓", cancelled: "×",
 };
 
-export function SideCards({ onGoals, snap, extraCards = [], onFilesOpen, toolNotice }: {
+export function SideCards({ ready=false,onGoals, snap, extraCards = [], onFilesOpen, toolNotice }: {
+  ready?:boolean;
   onGoals?:(id?:string)=>void;
   snap: SnapshotMsg | null;
   extraCards?: Card[];
@@ -68,5 +69,5 @@ export function SideCards({ onGoals, snap, extraCards = [], onFilesOpen, toolNot
     const card = cards.find(c=>c.id===panelId);
     return card ? <DesktopPanel card={card} onFilesOpen={onFilesOpen} notice={toolNotice} /> : null;
   }
-  return <Workspace cards={cards} onFilesOpen={onFilesOpen} toolNotice={toolNotice} />;
+  return <Workspace today={{snap,ready}} cards={cards} onFilesOpen={onFilesOpen} toolNotice={toolNotice} />;
 }

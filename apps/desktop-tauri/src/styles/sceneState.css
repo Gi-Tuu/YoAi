@@ -1,7 +1,7 @@
 :is(html[data-scene-sleep], .main-col[inert], .toc[inert])
-:is(.home-scene, .dawn-art, .horizon-stars, .horizon-geese, .goal-journey, .team-scout, .settings-gear, .send-dark-stars),
+:is(.home-scene, .dream-defs, .dawn-art, .horizon-stars, .horizon-geese, .goal-journey, .team-scout, .settings-gear, .send-dark-stars),
 :is(html[data-scene-sleep], .main-col[inert], .toc[inert])
-:is(.home-scene, .dawn-art, .horizon-stars, .horizon-geese, .goal-journey, .team-scout, .settings-gear, .send-dark-stars) * {
+:is(.home-scene, .dream-defs, .dawn-art, .horizon-stars, .horizon-geese, .goal-journey, .team-scout, .settings-gear, .send-dark-stars) * {
   animation-play-state: paused !important;
 }
 

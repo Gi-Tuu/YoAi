@@ -1,3 +1,4 @@
+import {DreamFrame} from "../components/DreamFrame";
 import {memo, useId} from "react";
 
 export function period(hour:number) {
@@ -87,7 +88,7 @@ export const DayScene=memo(function DayScene({hour,dark,flight,growth,finale,see
   const ink=dark?"#100f15":"#294d46";
   const x=660+Math.sin((hour-12)*Math.PI/12)*50;
   const y=moon?76:110-Math.cos((hour-12)*.2)*44;
-  return <svg className="today-art" viewBox="0 0 900 260" preserveAspectRatio="xMaxYMid slice" aria-hidden="true" data-phase={phase}>
+  return <DreamFrame className="today-art" phase={phase}><svg width="100%" height="100%" viewBox="0 0 900 260" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
     <defs>
       <linearGradient id={id+"sky"} x2="0" y2="1">
         <stop stopColor={dark?skyColor:tint}/><stop offset=".71" stopColor={dark?"#a16a52":"#f7e7ce"} stopOpacity={dark?.44:.46}/>
@@ -135,5 +136,5 @@ export const DayScene=memo(function DayScene({hour,dark,flight,growth,finale,see
     </g>
     <Keepsakes seed={seed} growth={growth} dark={dark} pine={id+"pine"}/>
     {flight>0&&<Flight key={flight} dark={dark} finale={finale}/>}
-  </svg>
+  </svg></DreamFrame>
 });

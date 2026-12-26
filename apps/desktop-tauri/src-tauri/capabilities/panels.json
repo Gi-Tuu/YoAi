@@ -1,7 +1,7 @@
 {
   "identifier": "workspace-panels",
   "description": "本地独立工具窗口的事件与窗口控制",
-  "windows": ["panel-comm-rooms","panel-comm-agents","panel-reader","panel-delivery","panel-queue","panel-facts","panel-goals","panel-memory","panel-browser","panel-terminal","panel-files","panel-tools","panel-wb-traffic","panel-wb-notes","panel-wb-keys","panel-wb-memos"],
+  "windows": ["panel-today-1","panel-today-2","panel-today-3","panel-today-4","panel-today-5","panel-today-6","panel-today-7","panel-today-8","panel-comm-rooms","panel-comm-agents","panel-reader","panel-delivery","panel-queue","panel-facts","panel-goals","panel-memory","panel-browser","panel-terminal","panel-files","panel-tools","panel-wb-traffic","panel-wb-notes","panel-wb-keys","panel-wb-memos"],
   "permissions": [
     "core:event:default","core:window:default","core:window:allow-set-always-on-top",
     "core:window:allow-toggle-maximize","core:window:allow-minimize","core:window:allow-close"

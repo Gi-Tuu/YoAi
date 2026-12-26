@@ -198,5 +198,5 @@ export function ToolDock({ onGoals, snap = null, runs, ready, onRunCommand, onEr
       <div key={c.id}><button onClick={()=>void popOut(c.id,{width:c.width,height:c.height}).catch(e=>setNotice(String(e)))}><DeskMark id={c.id}/>{c.title}</button></div>
     )}</div>;
   }
-  return <SideCards onGoals={onGoals} snap={snap} extraCards={[{id:"fileHub",title:"文件",body:null,width:540,height:496,tabs:[find("files"),find("reader"),find("delivery")]},...toolCards]} onFilesOpen={setFilesOpen} toolNotice={notice} />;
+  return <SideCards ready={ready} onGoals={onGoals} snap={snap} extraCards={[{id:"fileHub",title:"文件",body:null,width:540,height:496,tabs:[find("files"),find("reader"),find("delivery")]},...toolCards]} onFilesOpen={setFilesOpen} toolNotice={notice} />;
 }

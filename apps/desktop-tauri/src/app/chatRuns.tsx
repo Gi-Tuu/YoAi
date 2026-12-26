@@ -71,12 +71,6 @@ export function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate,
         </header>
         <ProcessPanel events={events} thinking={thinking?.text ?? ""} live={false}
                       elapsed={runTrace.duration_ms != null ? runTrace.duration_ms : durationMs} />
-        {events.filter((e) => e.name === "error" || e.name === "permission_denied" || e.name === "budget_exceeded")
-          .map((e) => (
-            <div key={`err-${e.seq}`} className="run-error">
-              ⚠️ {String(e.data.error ?? e.data.reason ?? e.data.message ?? "执行出错")}
-            </div>
-          ))}
         <div className="final-answer"><Markdown text={text} /></div>
         <MessageActions idx={idx} role="assistant" onCopy={() => onCopy(text)} onShare={() => onShare(text)}
           onRegenerate={idx === undefined || !canRegenerate ? undefined : () => onRegenerate(idx, text)}
@@ -144,14 +138,6 @@ export function ChatRun({ assistantIndex, run, motion, revealing, finish, follow
 
       {/* 产物（新建文件）与文件改动（+X/-Y，可开展行级 diff）*/}
       <FileGroup key={"changes-"+run.runId} records={run.fileChanges} inline live={run.state==="running"&&!run.finalText} motion={motion}/>
-
-      {/* 错误必须进正文（旧端静默失败修复语义） */}
-      {run.events.filter((e) => e.name === "error" || e.name === "permission_denied" || e.name === "budget_exceeded")
-        .map((e) => (
-          <div key={`err-${e.seq}`} className="run-error">
-            ⚠️ {String(e.data.error ?? e.data.reason ?? e.data.message ?? "执行出错")}
-          </div>
-        ))}
 
       {/* 多模型编排：自动故障转移时在对话里直接给出提示 */}
       {run.events.filter((e) => e.name === "model_failover").map((e) => {

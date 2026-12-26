@@ -197,6 +197,16 @@ function ToolElapsed({ since, live }: { since: number; live: boolean }) {
   );
 }
 
+function ProcessWarning({event}:{event:ProcEvent}){
+  const [open,toggle]=useState(false);
+  const {label,text}=describe(event);
+  return <div className="route-node" data-phase="failure">
+    <button type="button" className="process-toggle process-warning" aria-expanded={open}
+      onClick={()=>toggle(!open)}>{label} · {open?"收起原因":"查看原因"}</button>
+    {open&&<div className="run-error">{text||"执行出错"}</div>}
+  </div>;
+}
+
 function ProgressFeed({ events, live, awaiting }: { events: ProcEvent[]; live: boolean; awaiting?:boolean }) {
   const [all, setAll] = useState(false);
   const steps = events.filter(e => EVENT_LABELS[e.name] &&
@@ -237,7 +247,9 @@ function ProgressFeed({ events, live, awaiting }: { events: ProcEvent[]; live: b
         : "";
       const label = result ? (failed ? "工具出错" : "工具完成") : EVENT_LABELS[event.name];
       const decision=event.name==="approval_resolved";
-      const bad=failed||["error","permission_denied","budget_exceeded"].includes(event.name)||(decision&&!event.data.allow);
+      if(["error","permission_denied","budget_exceeded"].includes(event.name))
+        return <ProcessWarning key={event.seq} event={event}/>;
+      const bad=failed||(decision&&!event.data.allow);
       return <div className="route-node" data-phase={bad?"failure":"done"} key={event.seq}>
         {typeof note === "string" && <p>{note}</p>}
         <div className="progress-action" title={result && failed && event.data.error ? String(event.data.error) : tool || failoverText}>

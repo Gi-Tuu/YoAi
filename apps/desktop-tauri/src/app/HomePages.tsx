@@ -1,3 +1,5 @@
+import {TodayHandle,rowDrag} from "./TodayWindows";
+import {Workspace} from "../components/Workspace";
 import {Approval,GoalActions,ScheduleActions,TodayGroup,useTodayCommand} from "./TodayActions";
 import {DayScene} from "./DayScene";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
@@ -125,12 +127,13 @@ export function HomePages({snap,go,dark,motion,ready,history,view}:{view?:Overvi
   function section(label:string,rows:ReactElement[],id:Destination){
     return <TodayGroup label={label} rows={rows} more={()=>go(id)} motion={motion}/>;
   }
-  function row(id:Destination,key:string,title:string,tag:string,note?:string,actions?:ReactNode,disabled=false){
+  function row(id:"business"|"schedule"|"goals",key:string,title:string,tag:string,note?:string,actions?:ReactNode,disabled=false){
     const uid=id+":"+key;
     const open=expanded===uid;
     return <article key={uid} className="today-item">
       <div className="today-line">
-        <button className="home-row" aria-expanded={open} onClick={()=>expand(open?"":uid)}>
+        <TodayHandle kind={id} item={key} label={title}/>
+        <button className="home-row" onPointerDown={rowDrag(id,key)} aria-expanded={open} onClick={()=>expand(open?"":uid)}>
           <small>{tag}</small><span>{title}{note&&<small>{note}</small>}</span><i aria-hidden="true">›</i>
         </button>
         <button aria-label={"打开详情 · "+title} className="today-link" onClick={()=>go(id,key)}>↗</button>
@@ -147,7 +150,7 @@ export function HomePages({snap,go,dark,motion,ready,history,view}:{view?:Overvi
   const greeting=hour<5?"夜深了":hour<11?"早上好":hour<14?"中午好":hour<18?"下午好":"晚上好";
   const summary=approvals.length?`${approvals.length} 项审批等你确认`:loading?
     (slow?"部分数据还未返回，请刷新重试":"正在同步…"):count?`今天还有 ${count} 件事待跟进` :growth?"今天的事都忙完了，辛苦了。":"今天没有待办，留点时间给自己。";
-  return <main ref={viewport} className="home-page" data-night={dark} data-motion={motion} aria-label="今日概览">
+  return <div className="today-stage"><main ref={viewport} className="home-page" data-night={dark} data-motion={motion} aria-label="今日概览">
     <div className="home-inner">
       <div className="home-scene">
         <DayScene seed={Math.floor(Date.parse(today)/86400000)} hour={hour} dark={dark} flight={flight} growth={growth} finale={finale}/>
@@ -157,7 +160,7 @@ export function HomePages({snap,go,dark,motion,ready,history,view}:{view?:Overvi
           <div role="status">{summary}</div>
         </header>
         <div className="today-stats">
-          <button onClick={()=>go("knowledge")}><span>个人事实</span><b>{snap?Object.keys(snap.facts).length:"—"}</b></button>
+          <div className="today-memory"><TodayHandle kind="knowledge" item="facts" label="个人事实"/><button onPointerDown={rowDrag("knowledge","facts")} onClick={()=>go("knowledge")}><span>个人事实</span><b>{snap?Object.keys(snap.facts).length:"—"}</b></button></div>
           <button onClick={()=>go("galaxy")}><span>候选分支</span><b>{nodes?.filter(n=>n.lifecycle==="candidate").length??"—"}</b></button>
           <button onClick={()=>go("boundary")}><span>薄弱项</span><b>{weak??"—"}</b></button>
           <button onClick={()=>go("experiments")}>进化管理 <i>↗</i></button>
@@ -173,7 +176,7 @@ export function HomePages({snap,go,dark,motion,ready,history,view}:{view?:Overvi
         <ScheduleActions key={j.next_fire_at} job={j} send={send}/>,!jobs?.enabled)),"schedule")}
       {jobs?.enabled===false&&<p>定时任务已关闭</p>}
       {section("业务跟进",running.map(t=>row("business",t.id,t.title,t.status==="failed"?"未完成":t.status==="queued"?"排队中":"执行中",
-        t.last_error||`${t.steps_done} / ${t.steps_total} 步`,<div>{t.description||t.last_error||t.title}</div>)),"business")}
+        t.last_error||`${t.steps_done??0} / ${t.steps_total??0} 步`,<div>{t.description||t.last_error||t.title}</div>)),"business")}
       {section("下一步",goals.map(g=>row("goals",g.id,g.title,g.due?.slice(0,10)===today?"今日到期":g.due&&g.due.slice(0,10)<today?"已过期":"长期目标",
         g.steps?.find((_,i)=>!g.checked?.[i]),<GoalActions goal={g} send={send}/>)),"goals")}
       {latest.length>0&&<details open={branches} onToggle={e=>showBranches(e.currentTarget.open)}>
@@ -181,5 +184,5 @@ export function HomePages({snap,go,dark,motion,ready,history,view}:{view?:Overvi
           <small>{phases[n.lifecycle]||n.lifecycle}</small><span>{n.name||n.id}<small>{n.created_at.slice(0,10)}</small></span><i>↗</i>
         </button>)}</details>}
     </div>
-  </main>
+  </main><Workspace cards={[]} today={{snap,ready,biz,jobs}}/></div>
 }

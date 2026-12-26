@@ -1,3 +1,5 @@
+import {todayCards,type TodayData,type TodayLaunch} from "../app/TodayWindows";
+import {chooseSlot,readSubject} from "../lib/todaySlots";
 import { mergePins } from "../lib/sidebar";
 import { captureStack, landPanels, lift, type Transfer } from "./panelTransfer";
 import { PanelDeck } from "./PanelDeck";
@@ -16,7 +18,7 @@ type Panel = Box & { id: string; split?: number; slot?: number; weight?: number;
 type Target = "split" | "return" | "desktop" | null;
 type Gesture = {
   pointer: number; x: number; y: number; edge: string; original: Panel;
-  start: Box; next?: Panel; target?: Target; fromTile: boolean;
+  start: Box; next?: Panel; target?: Target; fromTile: boolean; today?:boolean;quickSplit?:boolean;
 };
 export interface Card {
   id: string; title: string; panelTitle?: string; count?: number;
@@ -50,7 +52,7 @@ const directions = ["n","ne","e","se","s","sw","w","nw"];
 function load(cards: Card[], storageKey:string): Panel[] {
   try {
     const list: Panel[] = JSON.parse(localStorage.getItem(storageKey) ?? "[]");
-    return list.filter(p => !["reader","delivery"].includes(p.id) && cards.some(c => c.id === p.id) &&
+    return list.filter(p => !["reader","delivery"].includes(p.id) && cards.some(c => c.id === p.id) && (!p.id.startsWith("today-")||readSubject(p.id)) &&
       [p.left,p.top,p.width,p.height,p.split ?? 0,p.slot ?? 0,p.weight ?? 1].every(Number.isFinite));
   } catch { return []; }
 }
@@ -60,10 +62,13 @@ function snap(n: number, stops: number[]) {
     (best === n || Math.abs(v-n) < Math.abs(best-n)) ? v : best, n);
 }
 
-export function Workspace({ cards, onFilesOpen, toolNotice }: {
-  cards: Card[]; onFilesOpen?: (opened: boolean) => void; toolNotice?: string;
+export function Workspace({ cards:base,today, onFilesOpen, toolNotice }: {
+  today?:TodayData;cards: Card[]; onFilesOpen?: (opened: boolean) => void; toolNotice?: string;
 }) {
+  const overview=!!today&&!base.length;
+  const cards=today?[...base,...todayCards(today)]:base;
   const root = useRef<HTMLElement>(null);
+  const seeds=useRef(new Map<string,HTMLElement>());
   const drag = useRef<Gesture | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const skipClick = useRef(false);
@@ -183,7 +188,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
       .catch(e=>setFailure("无法打开独立窗口 · "+String(e)))
       .finally(()=>flight?.cancel());
   }
-  function outside(e:PointerEvent) {
+  function outside(e:Pick<PointerEvent,"clientX"|"clientY">) {
     return nativePanels && (e.clientX<0 || e.clientY<0 || e.clientX>=window.innerWidth || e.clientY>=window.innerHeight);
   }
   const capacity = canSplit ? Math.floor((H+gap)/(minHeight+gap)) : 0;
@@ -201,7 +206,11 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
   useEffect(() => onFilesOpen?.(filesOpen), [filesOpen, onFilesOpen]);
   useEffect(() => {
     if (adjusting) return;
-    try { localStorage.setItem(storageKey, JSON.stringify(panels)); } catch { /* 临时布局 */ }
+    try {
+      // The overview edits only its own entries in the shared chat layout.
+      const rest:Panel[]=overview?JSON.parse(localStorage.getItem(storageKey)??"[]").filter((p:Panel)=>!p.id.startsWith("today-")):[];
+      localStorage.setItem(storageKey, JSON.stringify([...rest,...panels]));
+    } catch { /* 临时布局 */ }
   }, [panels,adjusting]);
   useLayoutEffect(() => {
     const el = root.current!;
@@ -213,7 +222,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     return () => observer.disconnect();
   }, []);
   useLayoutEffect(() => {
-    const layout = root.current?.closest<HTMLElement>(".chat-layout,.comm-stage");
+    const layout = root.current?.closest<HTMLElement>(".chat-layout,.comm-stage,.today-stage");
     if (!layout) return;
     if (reserved) layout.style.setProperty("--split-space", reserved + 76 + "px");
     return () => { layout.style.removeProperty("--split-space"); };
@@ -238,7 +247,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     if (row) {
       return { left: W-reserved, top: row.top, width: reserved, height: row.height };
     }
-    const tool = cards.find(c => c.id === p.id)?.icon;
+    const tool = p.id.startsWith("today-")||cards.find(c => c.id === p.id)?.icon;
     const width = clamp(p.width,W,tool ? 272 : 216);
     const height = clamp(p.height,H,tool ? 174 : 96);
     return { width, height, left: clamp(p.left,W-width), top: clamp(p.top,H-height) };
@@ -316,10 +325,29 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     clear(); skipClick.current = false;
     drag.current = { pointer:e.pointerId, x:e.clientX, y:e.clientY, original:p,
       start:fit(p), edge, fromTile };
-    const handle=p.id==="delivery"&&fromTile&&!(e.currentTarget as Element)?.closest?.(".memory-tabs")?root.current:e.currentTarget;
-    handle?.setPointerCapture(e.pointerId);
+    const handle=p.id.startsWith("today-")&&fromTile?root.current:p.id==="delivery"&&fromTile&&!(e.currentTarget as Element)?.closest?.(".memory-tabs")?root.current:e.currentTarget;
+    handle?.setPointerCapture?.(e.pointerId);
   }
   useLayoutEffect(()=>{
+    function fromOverview(event:Event){
+      if(!overview||drag.current||divider.current)return;
+      const detail=(event as CustomEvent<TodayLaunch>).detail;
+      const id=chooseSlot(detail,[...panels.map(p=>p.id),...detached]);
+      if(!id){setFailure("已打开 8 个概览小窗，先收起一个再拖出");return}
+      const card=cards.find(c=>c.id===id)!;
+      const p=panels.find(c=>c.id===id)??initial(card);
+      if(detached.includes(id)){detach(p);return}
+      if(!panels.some(panel=>panel.id===id))seeds.current.set(id,detail.source);
+      if(detail.pointer){
+        start(detail.pointer,p,"",true);
+        const gesture=drag.current as Gesture|null;
+        if(gesture){
+          gesture.today=true;gesture.quickSplit=detail.split;
+          if(detail.firstMove)move(detail.firstMove);
+        }
+      }else pin(detail.split&&stack.length<capacity?{...p,max:false,split:split?.split??.46}:p);
+    }
+    window.addEventListener("yoai:today-window",fromOverview);
     function launch(event:Event){
       const {mode,pointer}=(event as CustomEvent<DeliveryCommand>).detail;
       const card=cards.find(c=>c.id==="delivery");
@@ -342,9 +370,9 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     }
     window.addEventListener("yoai:read",read);
     window.addEventListener("yoai:delivery",launch);
-    return ()=>{window.removeEventListener("yoai:delivery",launch);window.removeEventListener("yoai:read",read)};
+    return ()=>{window.removeEventListener("yoai:today-window",fromOverview);window.removeEventListener("yoai:delivery",launch);window.removeEventListener("yoai:read",read)};
   });
-  function move(e: PointerEvent) {
+  function move(e: PointerEvent|globalThis.PointerEvent) {
     const d=divider.current;
     if (d && d.pointer===e.pointerId) { resizePair(d.index,e.clientY-d.y,d.before); return; }
     const g = drag.current;
@@ -366,7 +394,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
         top:snap(top,[0,H-free.height,...others.flatMap(o=>[o.top,o.top+o.height+8,o.top-free.height-8])]) };
       if (outside(e)) hit="desktop";
       else if (x>W+8 && !g.fromTile) hit="return";
-      else if (x>=W-44 && x<=W+8 && rows.filter(row=>row.id!==p.id).length<capacity) {
+      else if (x>=W-44 && (x<=W+8||g.today) && rows.filter(row=>row.id!==p.id).length<capacity) {
         hit="split";
         setInsert(rows.filter(row=>row.id!==p.id && y>row.top+row.height/2).length);
       }
@@ -394,7 +422,9 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
     const g=drag.current;
     if (!g || g.pointer!==e.pointerId) return;
     drag.current=null;
+    if(cancel)seeds.current.delete(g.original.id);
     if (!g.next) {
+      if(g.today&&!cancel)pin(g.quickSplit&&stack.length<capacity?{...g.original,max:false,split:split?.split??.46}:g.original);
       if(!cancel&&g.fromTile&&g.original.id==="delivery"&&!(e.target as Element).closest?.(".memory-tabs"))pin(g.original);
       return;
     }
@@ -408,7 +438,15 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
         detach(g.next,[gripX,gripY,e.clientX,e.clientY]);
       }
       else if (g.target==="return") close(g.original.id);
-      else if (g.target==="split") pin({...g.next,split:split?.split??.46,weight:g.original.weight},insert);
+      else if (g.target==="split") {
+        const host=root.current;
+        const panel=host?.querySelector<HTMLElement>('[data-window-id="'+g.original.id+'"]');
+        if(host&&panel&&!panel.dataset.flying){
+          const b=panel.getBoundingClientRect();
+          setTransfer({id:g.original.id,rect:[b.left,b.top,b.width,b.height,e.clientY],before:captureStack(host)});
+        }
+        pin({...g.next,split:split?.split??.46,weight:g.original.weight},insert);
+      }
       else pin(g.next);
     }
     setMoving(undefined); setTarget(null);
@@ -522,7 +560,7 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
   useEffect(()=>{if(!opened.length)showMenu(false)},[opened.length]);
   const dockVisible=!!working.length||!!lingering.length||fixed||!!arrival||locked||near||!!moving||!!preview||menu||adjusting;
   return <>
-  <aside ref={root} className="workspace" aria-label={comms?"通讯工具":"会话资料与工具"}
+  <aside ref={root} className="workspace" aria-label={overview?"今日概览小窗":comms?"通讯工具":"会话资料与工具"}
     onPointerOver={e=>{
       if(!(e.target instanceof Element)||!e.target.closest(".edge-grip,.ws-dock"))return;
       window.clearTimeout(leaveTimer.current);approach(true);
@@ -625,11 +663,15 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
           }
         }}/>
     )}
-    <PanelDeck root={root} skip={[...detached,...dockOrigins.keys(),transfer?.id??"",allowNotes?"":"wb-notes"]}>
+    <PanelDeck seeds={seeds.current} root={root} skip={[...detached,...dockOrigins.keys(),transfer?.id??"",allowNotes?"":"wb-notes"]}>
     {shown.map(p=>{
       const c=cards.find(item=>item.id===p.id)!;
       const pinned=visible.some(q=>q.id===p.id);
       const box=fit(p);
+      if(reserved&&p.id.startsWith("today-")&&!p.split&&!p.max&&!moving){
+        box.width=Math.min(box.width,W-reserved-12);
+        box.left=Math.min(box.left,W-reserved-box.width-12);
+      }
       const concealed=hidden && p.id!==preview && p.id!==moving?.id;
       const docked=!!p.split && rows.some(r=>r.id===p.id);
       const maximize=()=>pin({...p,max:!p.max});
@@ -641,7 +683,6 @@ export function Workspace({ cards, onFilesOpen, toolNotice }: {
         onPointerEnter={clear} onPointerLeave={()=>{if(!pinned) hover("");}}
         onClick={()=>pin(p)} onPointerDown={()=>{if(!drag.current) pin(p);}}
         onFocus={()=>{clear(); if(!pinned) pin(p);}}>
-        <span className="ws-seed" aria-hidden="true"><DeskMark compact id={c.id}/></span>
         <div className="side-card-surface">
           <header onPointerDown={e=>start(e,p)} title="拖动移动 · 双击放大"
             onDoubleClick={e=>{if(!(e.target as Element).closest("button")) maximize();}}>

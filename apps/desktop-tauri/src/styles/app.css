@@ -331,8 +331,9 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 }
 .history-think .think-link:hover { color: var(--ink); }
 
+.process-panel .process-warning {color:var(--bad)}
 .run-error {
-  color: var(--bad); border: 1px solid var(--bad); border-left-width: 3px;
+  color:var(--dim);border-left:2px solid var(--bad);
   padding: var(--sp-2) var(--sp-3); margin: var(--sp-2) 0; font-size: var(--fs-note);
   font-family: var(--mono); white-space: pre-wrap; word-break: break-word;
 }

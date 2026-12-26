@@ -1,3 +1,4 @@
+import {todayIds,readSubject} from "./todaySlots";
 import {notesEnabled} from "./notesExtension";
 import type { Delivery } from "../components/FileChanges";
 import type { QueueAction, QueueView } from "../components/Queue";
@@ -8,7 +9,7 @@ import type { RunState } from "../hooks/useTaskStream";
 import type { SnapshotMsg } from "../types/ipc";
 
 
-const ids = ["comm-rooms","comm-agents","reader","delivery","queue","facts","goals","memory","browser","terminal","files","tools","wb-traffic","wb-notes","wb-keys","wb-memos"];
+const ids = [...todayIds,"comm-rooms","comm-agents","reader","delivery","queue","facts","goals","memory","browser","terminal","files","tools","wb-traffic","wb-notes","wb-keys","wb-memos"];
 const query = new URLSearchParams(location.search).get("panel") ?? "";
 export const panelId = ids.includes(query) ? query : "";
 export const nativePanels = "__TAURI_INTERNALS__" in window && typeof BroadcastChannel !== "undefined";
@@ -135,6 +136,9 @@ function publish(id:string,host:Host,init=false) {
   if(id==="files")value.snap.current_id=snap?.current_id;
   if(id==="delivery") value.delivery=host.delivery;
   if(id==="queue") value.queue=host.queue;
+  const subject=readSubject(id);
+  if(subject?.kind==="goals")value.snap.goals=snap?.goals?.filter(g=>g.id===subject.key);
+  if(subject?.kind==="knowledge")value.snap.facts=snap?.facts;
   if(id==="facts") value.snap.facts=snap?.facts;
   if(id==="goals") value.snap.goals=snap?.goals;
   if(id==="memory") value.snap.write_stats=snap?.write_stats;

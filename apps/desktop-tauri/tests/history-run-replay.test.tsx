@@ -1,6 +1,6 @@
 import {describe, it, expect, vi} from "vitest";
 import {render, screen, fireEvent} from "@testing-library/react";
-import {HistoryRun} from "../src/app/chatRuns";
+import {ChatRun, HistoryRun} from "../src/app/chatRuns";
 import {matchHistory} from "../src/lib/historyMatch";
 
 const baseProps = {
@@ -8,6 +8,21 @@ const baseProps = {
 };
 
 describe("重启后历史回放", () => {
+  it("实时拒绝原因按需查看，结束后随执行记录收起", () => {
+    const turn = (endedAt?: number) => <ChatRun {...baseProps} run={{
+      taskId:"t",runId:"p",input:"读取文件",state:endedAt?"done":"running",startedAt:1,endedAt,
+      events:[{name:"permission_denied",data:{reason:"路径越界或非法"},seq:1,at:1}],
+      fileChanges:[],thinking:"",finalText:"",detail:"",approval:null,evidenceId:"",evidenceRecorded:false,
+    }} motion={false} revealing={false} finish={vi.fn()} follow={vi.fn()} onApproval={vi.fn()}/>;
+    const {rerender} = render(turn());
+    expect(screen.queryByText("路径越界或非法")).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"拒绝授权 · 查看原因"}));
+    expect(screen.getByText("路径越界或非法")).toBeTruthy();
+    rerender(turn(1200));
+    expect(screen.queryByText("路径越界或非法")).toBeNull();
+    expect(screen.getByText("部分失败")).toBeTruthy();
+  });
+
   it("带 run_trace 的历史消息恢复执行过程、工具步骤与失败状态徽标和时间戳", () => {
     render(
       <HistoryRun
@@ -31,16 +46,20 @@ describe("重启后历史回放", () => {
     const toggle = screen.getByTitle(/执行过程 · 2 条记录/);
     expect(toggle.textContent).toContain("用时");
     expect(toggle.textContent).toContain("1 步");
-    // 失败状态徽标与错误红字
+    // 失败状态保留，原始错误随执行记录折叠
     expect(screen.getByText("失败").className).toBe("state");
-    expect(screen.getByText(/⚠️ model_maintenance 503/)).toBeTruthy();
+    expect(screen.queryByText(/model_maintenance 503/)).toBeNull();
     // 时间戳 <time> 存在且可解析
     const times = document.querySelectorAll("time.run-time");
     expect(times.length).toBeGreaterThan(0);
     // 展开执行过程后能看到具体工具调用与搜索参数
     fireEvent.click(toggle);
     expect(document.querySelector('[title="web_search"]')).not.toBeNull();
+    expect(screen.queryByText(/model_maintenance 503/)).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"出错 · 查看原因"}));
     expect(screen.getByText(/model_maintenance 503/)).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(screen.queryByText(/model_maintenance 503/)).toBeNull();
   });
 
   it("老会话没有 run_trace 时仍回退显示思考与用时", () => {

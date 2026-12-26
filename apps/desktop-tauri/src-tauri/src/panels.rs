@@ -4,6 +4,7 @@ use tauri::{
 
 fn title(id: &str) -> Result<&'static str, String> {
     match id {
+        "today-1" | "today-2" | "today-3" | "today-4" | "today-5" | "today-6" | "today-7" | "today-8" => Ok("今日概览"),
         "reader" => Ok("文件预览"),
         "delivery" => Ok("产物与改动"),
         "comm-rooms" => Ok("会话"),

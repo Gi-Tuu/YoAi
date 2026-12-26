@@ -23,6 +23,7 @@
 | 设置持久化 | 旧设置页 → config.json | ⏳ 待迁移 | `config.get/set` 命令已定义，设置页 UI 待补 |
 | 悬浮模式 | 旧 QML 悬浮窗 | 🟡 部分迁移 | 胶囊形态 + 点击展开已实现；**拖动/位置记忆/DPI 待补** |
 | 系统托盘 | Qt QSystemTrayIcon | ✅ 已迁移 | Tauri `TrayIconBuilder` + 菜单 |
+| 今日概览小窗 | 概览任务与个人事实 | ✅ 已接通 | `TodayWindows` 和对话共享 `Workspace` 布局。拖动条目或图标，靠右分屏，拖出应用独立。原生端只开放 `today-1` 至 `today-8`，布局仅保存类型与记录 ID，正文由运行时提供。 |
 | 窗口生命周期 | 单实例守卫 + 退出清理 | ✅ 已迁移 | Rust 管理子进程；`shutdown` + kill/wait |
 | 后台进程退出 | 旧进程残留 bug 已修 | ✅ 已迁移 | Destroyed 事件发 shutdown + kill/wait |
 | 多显示器/DPI | Qt 默认处理 | ⏳ 待迁移 | Tauri 需显式处理（阶段 D 未完成项） |

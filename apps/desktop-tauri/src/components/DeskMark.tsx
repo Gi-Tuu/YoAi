@@ -1,6 +1,9 @@
+import {readSubject} from "../lib/todaySlots";
 const paths:Record<string,string>={
   "comm-rooms":"M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H10l-6 4v-4H3V5ZM7 9h10M7 13h6",
   "comm-agents":"M15 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM3 21q0-6 8-6t8 6M18 4q6 4 0 8M20 15l2 4",
+  business:"M3 7h18v14H3zM8 7V3h8v4M3 12h18M10 12v2h4v-2",
+  schedule:"M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 6v6l4 2",
   facts:"M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2q0-4 8-4t8 4v2",
   goals:"M3 20l7-13 4 7 2-4 5 10zM10 7V2h6l-2 2 2 2h-6",
   memoryHub:"M3 9l9-5 9 5-9 5zM3 13l9 5 9-5M3 17l9 5 9-5",
@@ -30,6 +33,10 @@ const paths:Record<string,string>={
   reader:"M3 5q5-2 9 1 4-3 9-1v14q-5-2-9 1-4-3-9-1zM12 6v14",
 };
 export function DeskMark({id,compact}:{id:string;compact?:boolean}){
+  if(id.startsWith("today-")){
+    id=readSubject(id)?.kind??id.slice(6);
+    if(id==="knowledge")id="facts";
+  }
   if(!paths[id])return null;
   return <svg className={compact?"ws-glyph":"desk-mark"} viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor"
     strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[id]}/></svg>

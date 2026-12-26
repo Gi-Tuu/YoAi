@@ -1,16 +1,17 @@
+import {DreamFrame} from "./DreamFrame";
 import {memo,useEffect,useLayoutEffect,useRef,useState,type ReactNode} from "react";
 import {Landscape} from "./Landscape";
 import "./reading.css";
 
 const Sky=memo(function Sky({dark}:{dark:boolean}){
   const noise=(i:number)=>Math.abs(Math.sin(i*135.9)*391.37)%1;
-  return <div className="dawn-art" aria-hidden="true">
+  return <DreamFrame className="dawn-art">
     {dark?<><div className="dawn-dust"/>
       {Array.from({length:96},(_,i)=><i key={i} style={{left:noise(i)*100+"%",top:noise(i+101)*94+"%",
-        opacity:.25+noise(i+201)*.72,animationDuration:2+noise(i+310)*5+"s",animationDelay:-noise(i+413)*7+"s"}}/>)}
-      <div className="dawn-world"/><div className="dawn-comet"/></>
+        opacity:.25+noise(i+201)*.72}}/>)}
+      <div className="dawn-world"/></>
       :<><Landscape dark={false}/><div className="dawn-mist"/></>}
-  </div>;
+  </DreamFrame>;
 });
 
 export function Welcome({active,dark,motion,children}:{active:boolean;dark:boolean;motion:boolean;children:ReactNode}){
@@ -33,12 +34,7 @@ export function Welcome({active,dark,motion,children}:{active:boolean;dark:boole
   if(!active&&!shown)return null;
   const greeting=hour<5?"夜深了":hour<11?"早上好":hour<14?"中午好":hour<18?"下午好":"晚上好";
   return <div ref={root} className="empty dawn" data-leaving={!active} data-moving={motion}
-    data-time={hour<10?"morning":hour>=17?"dusk":"day"} aria-hidden={!active}
-    onPointerMove={e=>{
-      if(!motion||e.pointerType!=="mouse")return;
-      const r=e.currentTarget.getBoundingClientRect();
-      e.currentTarget.style.setProperty("--drift",((e.clientX-r.left)/r.width-.5)*16+"px");
-    }} onPointerLeave={e=>e.currentTarget.style.removeProperty("--drift")}>
+    data-time={hour<10?"morning":hour>=17?"dusk":"day"} aria-hidden={!active}>
     <Sky dark={dark}/>
     <div className="dawn-copy">
       <p className="empty-title">{greeting}，{hour<5?"还有什么想法？":"今天想做点什么？"}</p>

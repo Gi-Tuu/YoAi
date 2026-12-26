@@ -1,3 +1,4 @@
+import {todayCards} from "./app/TodayWindows";
 import { CommsPage } from "./components/CommsPage";
 import { migrateNotes } from "./lib/notesExtension";
 import { DeliveryContext } from "./components/FileChanges";
@@ -8,7 +9,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { panelId } from "./lib/panels";
 import { ToolDock } from "./components/ToolDock";
-import { usePanelPacket } from "./components/DesktopPanel";
+import { DesktopPanel,usePanelPacket } from "./components/DesktopPanel";
 import App from "./App";
 import { OverlayBar, OverlayHighlightWindow } from "./components/OverlayBar";
 import "./styles/app.css";
@@ -27,6 +28,7 @@ if (overlay === "bar" || overlay === "highlight") {
 
 function PanelRoot() {
   const props = usePanelPacket();
+  if(panelId.startsWith("today-"))return <DesktopPanel card={todayCards(props).find(c=>c.id===panelId)!}/>;
   if(panelId.startsWith("comm-")) return <CommsPage/>;
   return <QueueContext.Provider value={props.queue?{...props.queue,act:queueFromPanel}:null}>
     <DeliveryContext.Provider value={{view:props.delivery??null,revert:revertFromPanel}}>
