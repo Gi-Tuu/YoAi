@@ -37,7 +37,7 @@
 .reading blockquote:before{content:"";position:absolute;inset:0 auto 0 0;width:4px;background:var(--dim);clip-path:polygon(16% 2%,76% 0,98% 78%,36% 100%,28% 89%,0 98%);filter:url(#ink-edge)}
 [data-theme=dark] .reading blockquote:before{clip-path:none;filter:none;background:var(--accent);width:2px;box-shadow:0 0 8px var(--accent)}
 .reading .md-body code{border-radius:5px}
-.reading .code-block{border-radius:13px;overflow:clip;margin:1em 0}
+.reading .code-block{width:88%;margin:1em auto;border-radius:13px;overflow:clip}
 .reading .code-head{position:sticky;top:0;z-index:6;padding:6px 10px 6px 12px;gap:8px;flex-wrap:nowrap;color:var(--dim);background:var(--surface-2);border-bottom:1px solid var(--rule)}
 .reading .code-head .code-title{margin-right:auto;display:inline-flex;align-items:center;gap:7px;min-width:0;color:var(--ink);font-family:var(--mono);font-size:12px}
 .reading .code-title b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
