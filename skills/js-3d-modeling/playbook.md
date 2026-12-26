@@ -45,6 +45,42 @@ scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 - 地台：`CylinderGeometry` 或圆角方块做展台，`receiveShadow = true` 接住软阴影，立刻有落地感不悬浮。
 - 镜头：`PerspectiveCamera(32, ...)`（32° 小视角长焦，避免广角畸变拉变形）+ `OrbitControls` 设 `target` 在角色胸口高度、`enableDamping = true`。
 
+## 5.5 汽车 / 机械 / 硬表面产品造型（以超跑为例，禁止圆筒+圆环乱拼）
+
+### 比例与坐标铁律（先定好这几个数再动手）
+统一约定：**车头朝 +X，车宽沿 Z，Y 向上，地面在 y=0**。用真实超跑比例（单位米）：
+- 车长 `L = 4.4`，车宽 `W = 1.98`，车高 `H = 1.22`（车顶最高处不超过 1.25，低趴流线！）。
+- 轴距 = `0.58 * L ≈ 2.55`：前轮中心 `x = +1.28`，后轮中心 `x = -1.28`。
+- 左右车轮中心 `z = ±0.86`，车轮外半径 `r = 0.34`（轮胎中心 `y = r = 0.34`，刚好贴地）。
+- **车轮朝向大坑**：`THREE.CylinderGeometry` 默认轴向沿 **Y**（竖着的圆饼），车轮必须绕 X 转 90°：`wheel.rotation.x = Math.PI / 2`（轮胎截面圆环朝前后、轴线沿 Z），**绝不直接放一个平躺的 TorusGeometry 当车轮**（圆环竖直朝侧后方看起来像救生圈）。
+
+### 流线车身做法（优先截面放样，次选带倒角的侧视挤出）
+- **不要用 BoxGeometry 或半圆柱做车身**！推荐沿车长 X 取 10~14 个截面环做放样（复用 `buildLoftGeometry` 的思路，环平面改为 (z=横向, y=高度)，按 x 排布）：
+  - 车头前鼻 `x=+2.2` 处低而窄（半宽 0.78、高度从 0.22 到 0.52），前盖 `x=+1.4` 处抬升到 0.78，风挡底 `x=+0.7` 处高 0.86；
+  - 车顶峰值 `x=-0.15` 处高 1.22，溜背到车尾 `x=-2.1` 处降到 0.86 并略上翘做鸭尾；
+  - 每个截面用超椭圆/圆角梯形环（底部略平、肩部外扩、顶部圆润，宽随 x 首尾收窄），Catmull-Rom 插值相邻截面环，必须 `computeVertexNormals()` 并做**法线朝外自检**（点积朝外 <0 翻转绕序，否则车漆会被背面剔除显透明！）。
+- 简化替代方案：侧视 `THREE.Shape`（平面坐标 `x=车长`、`y=高度`）画低趴闭合侧轮廓，`ExtrudeGeometry(shape, {depth: 1.56, bevelEnabled: true, bevelThickness: 0.2, bevelSize: 0.16, bevelSegments: 5, curveSegments: 24})` 后 `geometry.translate(0, 0, -0.78)` 让 Z 居中——shape 的 x 本来就是车长，**不要再 rotateY 把车转成沿 Z**！
+- **玻璃座舱**：单独一层略窄的车身中上段曲面（深色玻璃材质 `color:0x0a0e16, roughness:0.06, metalness:0.3, clearcoat:1`），不要拿黑盒子贴在顶上。
+
+### 细节克制（少而精，别堆圆球）
+- **灯组**：前大灯是两侧细长锐利的斜灯带（薄扁小方块旋转一点角度，`MeshStandardMaterial({color:0xffffff, emissive:0xdfefff, emissiveIntensity:2.2})`），尾灯用一条横贯车尾的红色细灯带（`emissive:0xff1a2a, emissiveIntensity:2.5`）——**严禁用两颗粉色/红色圆球当车灯**！
+- **轮毂**：深色 5 辐轮毂（小圆柱+5 根细辐条，整体 `rotation.x = Math.PI/2` 对齐 Z 轴），放进轮拱位置。
+- **套件**：前铲、侧裙、后扩散器、尾翼用薄扁深灰碳纤维材质（`color:0x1a1c20, roughness:0.45, metalness:0.5`，厚度 0.03–0.06）。
+
+### 车漆材质与摄影棚布光（车漆发黑/发闷的解药）
+- **必须配 PMREM 环境贴图，否则金属漆没有反射会像暗红塑料/猪肝色**：
+  ```js
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.85; // 别只把 canvas 画渐变色 CanvasTexture 当 environment（模糊渐变反射等于没有）
+  ```
+  注意 `RoomEnvironment` 需要从 `three/addons/environments/RoomEnvironment.js` 导入（importmap 已配 `three/addons/`）。
+- 车漆推荐：`new THREE.MeshPhysicalMaterial({ color: 0xc4161c, metalness: 0.55, roughness: 0.24, clearcoat: 1.0, clearcoatRoughness: 0.06 })`（红/蓝/银灰都可，金属度 0.5~0.65、clearcoat 拉满）。
+- 布光：半球环境光 `HemisphereLight(0xdfe8ff, 0x20242c, 0.9)` 提亮暗部 + 主光 `DirectionalLight(0xffffff, 2.2)` 在 `(4, 7, 5)` 投射软阴影 + 补光 `( -5, 4, -3 )` 强度 0.8 + **顶部两条长条形白色发光灯板（MeshBasicMaterial 亮白长条，不必加入渲染只作反光也可）放在车上方两侧，让车漆表面出现修长的高光带**（超跑质感的关键）。地面用深灰哑光圆台或平面 `receiveShadow = true` 接住阴影。
+
+### 展示相机（默认 3/4 斜前视角，一眼看出流线型）
+- `PerspectiveCamera(36, w/h, 0.1, 100)` 放在 **`(4.8, 2.1, 4.6)`**，`controls.target.set(0, 0.55, 0)`——斜前 3/4 视角能同时看到车头灯、前盖曲线和侧面溜背线条；**不要正对正后方或正侧面拍**（正后视只剩一坨方块看不出任何流线）。
+
 ## 6. 交付与强制视觉自检闭环
 1. 单文件 HTML 放模板同款 importmap（`three@0.160.0` + `three/addons/` 指向 `https://cdn.jsdelivr.net/npm/three@0.160.0/...`），保存到工作区如 `cat_3d.html`（`file_create`）。
 2. 脚本末尾**立即渲染第一帧**（`renderer.render(scene, camera);` 不要只放在 `requestAnimationFrame` 里等下一帧），并暴露 `window.__YOAI_READY__ = true`。
@@ -52,5 +88,5 @@ scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
    ```
    preview_file(path='<html 绝对或相对路径>', question='3D 角色法线是否正常、五官有没有藏在球体后面、四肢是否被身体吞掉、尾巴有没有变形', wait_ms=6000)
    ```
-   `preview_file` 会用本机浏览器无头渲染 WebGL 截图并交给视觉模型看真实画面，返回具体问题。**必须根据反馈改代码再复查至少 1 轮**（重点查：瞳孔是否在虹膜前面、前腿有没有露在肚皮外、尾巴是不是圆润圆管）。
+   `preview_file` 会用本机浏览器无头渲染 WebGL 截图并交给视觉模型看真实画面（`wait_ms` 传数字如 `5000`，不要加引号）。**必须根据反馈改代码再复查至少 1 轮**（重点查：瞳孔是否在虹膜前面、前腿有没有露在肚皮外、尾巴是不是圆润圆管）。
 4. 交付时告诉用户：文件路径 + 可以在回复卡片上直接点「预览」在界面里旋转查看，或点「浏览器打开」全屏交互。也可以主动用 `preview_file(path=..., open_for_user=True)` 帮用户打开。

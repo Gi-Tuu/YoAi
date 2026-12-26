@@ -436,6 +436,8 @@ class YoAiAgent:
         try:
             from yoai.os_env_prompt import install_os_env_provider
             install_os_env_provider(self)
+            from yoai.modeling_prompt import install_modeling_guide_provider
+            install_modeling_guide_provider(self)
         except Exception:  # noqa: BLE001
             pass
         # 固定 system 工具目录占位：避免 registry 白名单变化改写首条 system 消息而打断前缀缓存

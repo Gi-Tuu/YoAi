@@ -292,12 +292,17 @@ class SkillStore:
             return "action 只能是 list / load / resource"
 
         return [
-            ToolSpec(name="skill", description="技能统一入口：列出、加载技能或读取技能资源（只读）。action=list/load/resource。",
+            ToolSpec(name="skill",
+                     description=(
+                         "技能统一入口：列出(action=list)、加载技能(action=load)或读取技能资源/建模手册(action='resource')（只读）。"
+                         "读手册示例：skill(action='resource', name='blender-modeling', path='playbook.md')（Blender 3D 建模手册与放样模板）；"
+                         "Three.js 网页 3D 建模手册用 name='js-3d-modeling', path='playbook.md'。"
+                     ),
                      input_schema={"type": "object", "properties": {
                          "action": {"type": "string", "enum": ["list", "load", "resource"],
-                                    "description": "list 列出全部；load 加载技能；resource 读资源文件"},
-                         "name": {"type": "string", "description": "技能名称（load/resource 必填）"},
-                         "path": {"type": "string", "description": "资源文件路径（resource 必填）"}},
+                                    "description": "list 列出全部可用技能；load 加载技能；resource 读取手册/资源文件（如 playbook.md）"},
+                         "name": {"type": "string", "description": "技能名称（load/resource 必填），例如 'blender-modeling' 或 'js-3d-modeling'"},
+                         "path": {"type": "string", "description": "技能资源文件路径（resource 必填），建模手册固定传 'playbook.md'"}},
                          "required": ["action"]},
                      handler=skill, source="native", version="v1"),
             ToolSpec(name="skill_run", description="运行技能脚本包中的一个脚本。",

@@ -185,6 +185,10 @@ def preview_file(path: str, question: str = "", open_for_user: bool = False, wai
     wait_ms：HTML/SVG 截图前的页面渲染预算毫秒数（默认 2500，Three.js 建议 4000-6000）。"""
     import json
 
+    try:
+        wait_ms = float(wait_ms or 2500)
+    except (TypeError, ValueError):
+        wait_ms = 2500.0
     target = _resolve_target(path)
     if target is None or not target.is_file():
         return json.dumps({"ok": False, "error": f"文件不存在：{path}"}, ensure_ascii=False)

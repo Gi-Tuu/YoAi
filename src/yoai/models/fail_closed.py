@@ -12,9 +12,103 @@ Core ReAct 看到「纯文本、无 tool_calls」会把它当正常最终答复�
 """
 from __future__ import annotations
 
+import json
+import re
+import uuid
+from dataclasses import replace
 from typing import Any
 
-from yai_core.types import ModelResponse
+from yai_core.types import ModelResponse, ToolCallRequest
+
+_DOTS_BLOCK_RE = re.compile(r"<dots_function_call>(.*?)</dots_function_call>", re.S)
+_INVOKE_RE = re.compile(r"<invoke\s+name\s*=\s*[\"']([^\"']+)[\"']\s*>(.*?)</invoke>", re.S)
+_PARAM_RE = re.compile(r"<parameter\s+name\s*=\s*[\"']([^\"']+)[\"']\s*>(.*?)</" + "parameter>", re.S)
+
+GATEWAY_ERROR_PREFIX = "[模型网关错误]"
+
+
+def _tool_names_from_schemas(tools: list[dict[str, Any]] | None) -> set[str]:
+    names: set[str] = set()
+    for t in tools or []:
+        if not isinstance(t, dict):
+            continue
+        fn = t.get("function")
+        if isinstance(fn, dict) and isinstance(fn.get("name"), str):
+            names.add(fn["name"])
+        elif isinstance(t.get("name"), str):
+            names.add(t["name"])
+    return names
+
+
+def _coerce_param(raw: str) -> Any:
+    s = raw.strip()
+    if not s:
+        return ""
+    try:
+        return json.loads(s)
+    except Exception:  # noqa: BLE001
+        pass
+    if (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'")):
+        return s[1:-1]
+    return s
+
+
+def _normalize_inline_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """纠正模型在文本伪调用中常见的参数别名（保守白名单，仅确定等价项）。"""
+    out = dict(args)
+    if tool_name == "blender_render":
+        if "blend" not in out and "blend_path" in out:
+            out["blend"] = out.pop("blend_path")
+        if "resolution" not in out:
+            rx = out.get("resolution_x")
+            if isinstance(rx, int) and rx > 0:
+                out["resolution"] = rx
+        out.pop("resolution_x", None)
+        out.pop("resolution_y", None)
+    return out
+
+
+def parse_inline_tool_calls(content: str, allowed: set[str]) -> tuple[str, list[ToolCallRequest]]:
+    """解析 Dots 等模型漏进正文的 <dots_function_call><invoke ...> 私有标签为正式 tool_calls。
+
+    安全与展示约束：
+    - 只把当前请求 tools 白名单内的完整调用提升为正式 tool_calls；
+    - 无论能否提升，凡带 <dots_function_call> 标记的块（含未闭合截断块、参数引号不规范块）
+      一律从面向用户的正文剥离——绝不让内部协议标签和几 KB 代码糊在聊天正文里。
+    """
+    if "<dots_function_call>" not in content:
+        return content, []
+    calls: list[ToolCallRequest] = []
+
+    def _handle_block(m: re.Match[str]) -> str:
+        block = m.group(1)
+        local_calls: list[ToolCallRequest] = []
+        for inv in _INVOKE_RE.finditer(block):
+            name = inv.group(1).strip()
+            if name not in allowed:
+                continue
+            body = inv.group(2)
+            args: dict[str, Any] = {}
+            for pm in _PARAM_RE.finditer(body):
+                args[pm.group(1).strip()] = _coerce_param(pm.group(2))
+            args = _normalize_inline_args(name, args)
+            local_calls.append(ToolCallRequest(id="inline_" + uuid.uuid4().hex[:12], name=name, arguments=args))
+        if local_calls:
+            calls.extend(local_calls)
+        return " "  # 无论解析成功与否，标签块本身都不进入正文
+
+    cleaned = _DOTS_BLOCK_RE.sub(_handle_block, content)
+    # 未闭合到末尾的 <dots_function_call>（超长输出被截断最常见）整段剥离
+    cleaned = re.sub(r"<dots_function_call>[\s\S]*$", " ", cleaned, count=1)
+    # 清理正文外残留的闭合标签碎片
+    close_tag = "<" + "/" + "dots_function_call>"
+    param_close = "<" + "/" + "parameter>"
+    invoke_close = "<" + "/" + "invoke>"
+    cleaned = cleaned.replace(close_tag, " ").replace(param_close, "").replace(invoke_close, "")
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    if not calls and not cleaned:
+        cleaned = "未完成：本轮工具调用格式异常未能执行（单次脚本过长或标签格式中断）。可回复「继续」让我分步写入文件执行。"
+    return cleaned, calls
 
 GATEWAY_ERROR_PREFIX = "[模型网关错误]"
 
@@ -82,7 +176,7 @@ class FailClosedModelProvider:
         except Exception:  # noqa: BLE001
             return None
 
-    def _check(self, response: ModelResponse) -> ModelResponse:
+    def _check(self, response: ModelResponse, tools: list[dict[str, Any]] | None = None) -> ModelResponse:
         content = str(getattr(response, "content", "") or "")
         has_calls = bool(getattr(response, "tool_calls", None))
         if not has_calls and is_gateway_error_text(content):
@@ -94,6 +188,10 @@ class FailClosedModelProvider:
                 if isinstance(self._last_error(), dict) else "",
                 http_status=http_status,
             )
+        if not has_calls and "<dots_function_call>" in content:
+            allowed = _tool_names_from_schemas(tools)
+            cleaned, inline_calls = parse_inline_tool_calls(content, allowed)
+            return replace(response, content=cleaned, tool_calls=inline_calls)
         return response
 
     async def achat(
@@ -105,7 +203,7 @@ class FailClosedModelProvider:
     ) -> ModelResponse:
         self.calls += 1
         response = await self._target.achat(messages, tools=tools, tier=tier)
-        return self._check(response)
+        return self._check(response, tools=tools)
 
     def chat(
         self,
@@ -121,4 +219,4 @@ class FailClosedModelProvider:
         else:
             import asyncio
             response = asyncio.run(self._target.achat(messages, tools=tools, tier=tier))
-        return self._check(response)
+        return self._check(response, tools=tools)

@@ -6,6 +6,7 @@ import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 
 import { langPreviewKind } from "../lib/previewFile";
+import { cleanProtocolMarkup } from "../lib/cleanToolMarkup";
 import { useStickyHeaderClip } from "../lib/useStickyHeaderClip";
 import { RenderSurface } from "./FileRenderPreview";
 import { fileType } from "./diffLines";
@@ -132,7 +133,7 @@ export const Markdown = memo(function Markdown({ text,local=false }: { text: str
             return <CodeBlock lang={lang}>{children}</CodeBlock>;
           },
         }}
-      >{text}</ReactMarkdown>
+      >{cleanProtocolMarkup(text)}</ReactMarkdown>
       </div>
     </div>
   );

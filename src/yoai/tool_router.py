@@ -221,7 +221,7 @@ _RULES: tuple[tuple[str, float, tuple[str, ...], tuple[str, ...]], ...] = (
       "输入文字", "滚动页面", "双击", "右键点击", "确定按钮")),
     ("computer_task", 4.3, ("computer_task", "computer_action", "computer_inspect"),
      ("帮我操作电脑", "操作桌面软件", "操作电脑打开", "用微信发", "自动操作软件", "用电脑帮我", "帮我打开计算器")),
-    ("blender", 4.5, ("blender_run", "blender_inspect", "blender_render", "preview_file"),
+    ("blender", 4.5, ("blender_run", "blender_inspect", "blender_render", "preview_file", "skill"),
      ("blender", "建模", "3d 模型", "3d模型", "渲染一张", "三维模型", ".blend", "bpy", "立方体")),
     ("js_3d_modeling", 4.5, ("preview_file", "file_create", "browser_ctl", "skill"),
      ("three.js", "threejs", "js 建模", "js建模", "用 js 建模", "3d 网页", "三维网页", "网页 3d",
