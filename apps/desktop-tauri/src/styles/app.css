@@ -131,7 +131,7 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 }
 
 /* ══ 窗口控件 ══════════════════════════════════════════ */
-.window-drag-strip { position: absolute; z-index: 8; inset: 0 var(--window-control-width, 84px) auto 0; height: 20px; }
+.window-drag-strip { position: absolute; z-index: 22; inset: 0 var(--window-control-width, 84px) auto 0; height: 22px; }
 .settings-page > .window-drag-strip { position: absolute; z-index: 20; inset: 0 var(--window-control-width, 84px) auto 0; height: 22px; }
 [data-tauri-drag-region] { user-select: none; }
 /* 右上角小圆球：默认只露一颗红球，悬停/聚焦时平滑形变为竖向胶囊，露出 × □ - */
@@ -375,13 +375,9 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 .md-body hr { border: none; border-top: 1px solid var(--rule); margin: var(--sp-4) 0; }
 .md-body code { font-size: 0.94em; background: var(--surface-2); padding: 1px 4px; }
 .code-block { border: 1px solid var(--rule); margin: var(--sp-2) 0; background: var(--surface); border-radius: 12px; overflow: clip; }
-/* 聊天顶部 38px 遮帘：遮住往上滚出的代码残影，pointer-events:none 让窗口顶部拖动带（4-20px）完全不受影响 */
-.app-shell .chat-viewport::before {
-  content: ""; position: absolute; top: 0; left: 0; right: 0; height: 38px;
-  z-index: 4; pointer-events: none;
-  background: linear-gradient(to bottom, color-mix(in srgb, var(--bg) 92%, transparent) 0%, color-mix(in srgb, var(--bg) 85%, transparent) 45%, transparent 100%);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+/* 用原生顶部渐隐遮罩平滑隐去滚动残影（不用磨砂玻璃层），0-24px 保持纯透明留出窗口拖动区 */
+.app-shell .chat-scroll {
+  --chat-fade-mask: linear-gradient(to bottom, transparent 0, transparent 24px, #000 38px, #000 calc(100% - var(--sp-5)), transparent 100%);
 }
 .code-head {
   position: sticky; top: 0; z-index: 6;
