@@ -95,6 +95,35 @@ class RuntimeChatMixin:
                 self._sync_permission_for_session(self.agent)
                 reply = f"已新建会话「{self.sessions.current.name}」。"
                 push_snapshot = True
+            elif name == "fork":
+                memory = getattr(getattr(self.agent, "core", None), "memory", None)
+                full = (memory.history_full() if hasattr(memory, "history_full")
+                        else list(memory.history())) if memory is not None else []
+                if not full or not hasattr(self.sessions, "fork"):
+                    reply = "当前会话还没有聊天记录，先聊一句再分叉吧。" if not full else "当前不支持分叉。"
+                else:
+                    old_name = str(getattr(self.sessions.current, "name", "") or "会话")
+                    new_sess = await self.sessions.fork(
+                        self._session_id(), len(full), name=f"{old_name} · 分支", switch=True)
+                    self.agent = self.sessions.current_agent()
+                    if hasattr(self, "_sync_permission_for_session"):
+                        self._sync_permission_for_session(self.agent)
+                    push_snapshot = True
+                    push_permission = True
+                    if arg:
+                        # 带新思路指令：切到新分支后直接以本 run 开跑
+                        await self.start_task(task_id, run_id, arg)
+                        return
+                    reply = (f"已从「{old_name}」分叉到新会话「{new_sess.name}」："
+                             f"{len(full)} 条原始记录与当前上下文摘要已带过来，"
+                             f"左侧列表可随时切回原对话。")
+            elif name == "sidechat":
+                if hasattr(self, "_sidechat_ensure_open"):
+                    await self._sidechat_ensure_open()
+                    await self._sidechat_push()
+                    reply = "已打开右侧「临时对话」面板：带着当前背景独立速问，默认只读、不占任务栏、关闭即销毁。"
+                else:
+                    reply = "当前环境不支持临时对话。"
             elif name == "model":
                 if not arg:
                     lines = [f"当前模型：{self.model_id}（{self._model_name()}）", "可用模型："]

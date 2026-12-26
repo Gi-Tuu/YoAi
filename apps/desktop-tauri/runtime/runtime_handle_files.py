@@ -220,6 +220,7 @@ class RuntimeHandleFilesMixin:
                 await self.send(error("message", "消息序号无效"))
                 return True
             text = str(cmd.get("input", "") or getattr(full[index], "content", ""))
+            branch_mode = typ != "message.retract" and bool(cmd.get("branch"))
             if typ == "message.retract":
                 end = index + 1
                 for j in range(index + 1, len(full)):
@@ -230,6 +231,43 @@ class RuntimeHandleFilesMixin:
                                  hide_until=end, text_hash=content_hash(text))
                 await self._push_snapshot()
                 await self.send(message_updated(kind="retract", index=index))
+                return True
+            if branch_mode:
+                # 分出新分支重跑：原会话完全不动，历史分支在新会话里独立推进
+                if self.sessions is None or not hasattr(self.sessions, "fork"):
+                    await self.send(error("protocol", "当前不支持会话分叉"))
+                    return True
+                if typ == "message.edit":
+                    if not str(cmd.get("input", "")).strip():
+                        await self.send(error("message", "编辑后的内容不能为空"))
+                        return True
+                    upto = index
+                    rerun_text = str(cmd.get("input", ""))
+                else:
+                    # 重新生成：找到触发该回答的最近一条 user，把它留在分叉点之后重跑，避免重复 user
+                    u_idx = next((j for j in range(index - 1, -1, -1)
+                                  if getattr(full[j], "role", "") == "user"), -1)
+                    if u_idx >= 0:
+                        upto = u_idx
+                        rerun_text = str(getattr(full[u_idx], "content", "") or "")
+                    else:
+                        upto = index
+                        rerun_text = str(cmd.get("input", "") or text)
+                cur_name = str(getattr(self.sessions.current, "name", "") or "会话")
+                task_id = str(cmd.get("task_id", "")) or f"t{index}"
+                run_id = str(cmd.get("run_id", "")) or f"r{index}"
+                try:
+                    await self.sessions.fork(sid, upto, name=f"{cur_name} · 分支", switch=True)
+                except ValueError as exc:
+                    await self.send(error("message", str(exc)))
+                    return True
+                self.agent = self.sessions.current_agent()
+                if hasattr(self, "_sync_permission_for_session"):
+                    self._sync_permission_for_session(self.agent)
+                await self._push_snapshot()
+                if hasattr(self, "_push_permission_state"):
+                    await self._push_permission_state()
+                await self.start_task(task_id, run_id, rerun_text)
                 return True
             task_id = str(cmd.get("task_id", "")) or f"t{index}"
             run_id = str(cmd.get("run_id", "")) or f"r{index}"

@@ -99,6 +99,7 @@ from runtime_evolution import RuntimeEvolutionMixin
 from runtime_chat import RuntimeChatMixin
 from runtime_tasks import RuntimeTaskMixin
 from runtime_handle import RuntimeHandleMixin
+from runtime_sidechat import RuntimeSideChatMixin
 from runtime_handle_core import RuntimeHandleCoreMixin
 from runtime_handle_files import RuntimeHandleFilesMixin
 from runtime_handle_misc import RuntimeHandleMiscMixin
@@ -114,6 +115,7 @@ class Runtime(
     RuntimeEvolutionMixin,
     RuntimeChatMixin,
     RuntimeTaskMixin,
+    RuntimeSideChatMixin,
     RuntimeHandleMixin,
     RuntimeHandleCoreMixin,
     RuntimeHandleFilesMixin,

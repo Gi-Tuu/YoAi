@@ -229,6 +229,47 @@ class RuntimeHandleCoreMixin:
                 _log(f"permission sync on switch failed: {exc}")
             await self._push_snapshot()
             await self._push_permission_state()
+        elif typ == "session.fork":
+            self._ensure_agent()
+            if self.sessions is None or not hasattr(self.sessions, "fork"):
+                await self.send(error("protocol", "当前不支持会话分叉"))
+                return True
+            memory = getattr(getattr(self.agent, "core", None), "memory", None)
+            full = ((memory.history_full() if hasattr(memory, "history_full")
+                     else list(memory.history())) if memory is not None else [])
+            total = len(full)
+            if total == 0:
+                await self.send(error("protocol", "当前会话还没有聊天记录，先聊一句再分叉吧"))
+                return True
+            raw_index = cmd.get("index")
+            if raw_index is None or raw_index == "":
+                upto = total
+            else:
+                try:
+                    idx_val = int(raw_index)
+                except (TypeError, ValueError):
+                    idx_val = total - 1
+                upto = max(1, min(total, idx_val + 1))
+            cur_name = str(getattr(self.sessions.current, "name", "") or "会话")
+            parent_sid = self._session_id()
+            try:
+                await self.sessions.fork(
+                    parent_sid, upto,
+                    name=str(cmd.get("name", "") or f"{cur_name} · 分支"),
+                    switch=True)
+            except ValueError as exc:
+                await self.send(error("protocol", str(exc)))
+                return True
+            self.agent = self.sessions.current_agent()
+            if hasattr(self, "_sync_permission_for_session"):
+                self._sync_permission_for_session(self.agent)
+            await self._push_snapshot()
+            if hasattr(self, "_push_permission_state"):
+                await self._push_permission_state()
+            fork_input = str(cmd.get("input", "") or "").strip()
+            if fork_input:
+                await self.start_task(task_id, run_id, fork_input)
+            return True
         elif typ == "session.rename":
             ok = self.sessions.rename(str(cmd.get("session_id", "")),
                                       str(cmd.get("name", "")))

@@ -42,6 +42,7 @@ from runtime_helpers import (
     search_local,
 )
 from runtime_handle_core import RuntimeHandleCoreMixin
+from runtime_sidechat import RuntimeSideChatMixin
 from runtime_handle_files import RuntimeHandleFilesMixin
 from runtime_handle_misc import RuntimeHandleMiscMixin
 from runtime_handle_tools import RuntimeHandleToolsMixin
@@ -55,6 +56,7 @@ class RuntimeHandleMixin:
         run_id = str(cmd.get("run_id", ""))
         # 用未绑定方法调用：兼容测试里把 handle 绑到只带少量属性的假 host 上。
         runners = (
+            (RuntimeSideChatMixin, "_handle_sidechat_commands"),
             (RuntimeHandleCoreMixin, "_handle_core_commands"),
             (RuntimeHandleFilesMixin, "_handle_files_commands"),
             (RuntimeHandleToolsMixin, "_handle_tools_commands"),

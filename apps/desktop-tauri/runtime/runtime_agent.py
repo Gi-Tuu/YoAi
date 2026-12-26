@@ -137,6 +137,7 @@ class RuntimeAgentMixin:
             memory_dir_for_session=memory_dir_for_session,
             memory_for_session=lambda sid, store: self._wrap_memory(
                 sid, ConversationMemory(store, self.actions, sid)),
+            actions=self.actions,
         )
         # 首次启动（数据目录为空）必须建初始会话——旧端 app.py main() 语义，
         # 否则 current_agent() 会 KeyError，新用户第一句话就失败。

@@ -45,6 +45,8 @@ class Session:
     mode: str = "chat"             # "chat"(沙箱，默认) | "project"(项目模式，可写)
     project_id: str = ""           # 项目模式时绑定的项目 id
     agent_mode: str = "normal"     # "normal" | "plan"(只读规划) | "goal"(目标驱动执行)
+    parent_session_id: str = ""    # 分叉来源会话 id（普通会话为空）
+    fork_at_index: int = -1        # 分叉点父会话原始下标（-1 表示空历史分叉或未分叉）
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -53,6 +55,8 @@ class Session:
             "message_count": self.message_count,
             "mode": self.mode, "project_id": self.project_id,
             "agent_mode": self.agent_mode,
+            "parent_session_id": self.parent_session_id,
+            "fork_at_index": self.fork_at_index,
         }
 
     @classmethod
@@ -65,6 +69,8 @@ class Session:
             project_id=str(d.get("project_id", "")),
             agent_mode=(d.get("agent_mode") if d.get("agent_mode") in ("normal", "plan", "goal")
                         else "normal"),
+            parent_session_id=str(d.get("parent_session_id") or ""),
+            fork_at_index=int(d.get("fork_at_index", -1) or -1),
         )
 
 
@@ -81,6 +87,7 @@ class SessionManager:
         agent_kwargs_for_session: Callable[[Any], dict[str, Any] | None] | None = None,
         memory_dir_for_session: Callable[[Any], Path | None] | None = None,
         memory_for_session: Callable[[str, Any], Any] | None = None,
+        actions: Any = None,
     ) -> None:
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -95,6 +102,7 @@ class SessionManager:
         self._agent_kwargs_for_session = agent_kwargs_for_session
         self._memory_dir_for_session = memory_dir_for_session
         self._memory_for_session = memory_for_session
+        self._actions = actions   # ConversationActions（可选）：分叉时复制隐藏/压缩区间
         self.shared_context_dir = Path(shared_context_dir) if shared_context_dir else self.data_dir / "shared"
         self._sessions: dict[str, Session] = {}
         self._agents: dict[str, YoAiAgent] = {}   # session_id -> 实例缓存
@@ -192,6 +200,66 @@ class SessionManager:
             session.name = previous
             raise
         return True
+
+    async def fork(self, parent_id: str, upto_count: int, *, name: str = "",
+                  switch: bool = True) -> Session:
+        """从父会话分叉出一条新会话（原会话完全不动）。
+
+        复制父库前 upto_count 条原始记录，并原样复制落在 [0, upto_count) 内的
+        隐藏区间与压缩记录（新分支原始下标与父会话 0..upto-1 一一对应，因此
+        模型读视图 / UI 历史 / 压缩摘要与分叉那一刻完全一致）。
+        """
+        parent = self._sessions.get(parent_id)
+        if parent is None:
+            raise ValueError("原会话不存在或已被删除")
+        upto = int(upto_count)
+        if upto < 0:
+            raise ValueError("分叉位置无效")
+        src_store = SqliteStore(self._history_dir / f"{parent_id}.db", scope=parent_id)
+        try:
+            full = list(src_store.history())
+        finally:
+            try:
+                src_store.close()
+            except Exception:  # noqa: BLE001
+                pass
+        upto = min(upto, len(full))
+        prev_current = self._current_id
+        session = self.create(
+            name.strip() or f"{parent.name} · 分支",
+            mode=parent.mode, project_id=parent.project_id,
+            agent_mode=parent.agent_mode,
+        )
+        session.parent_session_id = parent_id
+        session.fork_at_index = upto - 1
+        session.message_count = upto
+        if not switch:
+            self._current_id = prev_current
+        self._save_index()
+
+        if upto > 0:
+            dst_store = SqliteStore(self._history_dir / f"{session.id}.db", scope=session.id)
+            try:
+                for m in full[:upto]:
+                    await dst_store.append_history(m)
+            finally:
+                try:
+                    dst_store.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        if self._actions is not None:
+            for rec in self._actions.list(parent_id):
+                start = int(rec.get("hide_from", -1))
+                end = int(rec.get("hide_until", -1))
+                if start >= 0 and 0 < end <= upto:
+                    self._actions.add(
+                        session_id=session.id, kind=str(rec.get("kind") or "retract"),
+                        hide_from=start, hide_until=end,
+                        text_hash=str(rec.get("text_hash") or ""),
+                        note=str(rec.get("note") or ""),
+                        reset=bool(rec.get("reset")),
+                    )
+        return session
 
     def set_agent_mode(self, session_id: str, mode: str) -> bool:
         """切换会话的工作模式（normal / plan / goal），会持久化到 sessions.json。"""
