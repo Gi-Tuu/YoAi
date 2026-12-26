@@ -17,6 +17,7 @@ const icons = {
   desktop:"M3 4h18v13H3zM9 21h6m-3-4v4", attachment:"M8 12.5 14.4 6a2.5 2.5 0 0 1 3.6 3.5l-8.1 8.1a4 4 0 0 1-5.7-5.7l8-8",
   share:"M12 14V3m-4 4 4-4 4 4M6 10H4v9h16v-9h-2",
   command:"m6 6 5 5-5 5m6 0h6",
+  sidechat:"M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.4 0-2.7-.3-3.9-.9L3 20l1.4-4.1A8.5 8.5 0 1 1 21 11.5z",
   grip:"M5 9h14M5 14h14", edit:"m5 15 10-10 4 4-10 10-5 1zM13 7l4 4",
   remove:"M6 6l12 12M6 18 18 6", first:"M5 4h14M12 20V8m-5 5 5-5 5 5",
   now:"m5 5 10 7-10 7zM19 5v14", pause:"M8 5v14M16 5v14", resume:"M6 5v14l13-7z",

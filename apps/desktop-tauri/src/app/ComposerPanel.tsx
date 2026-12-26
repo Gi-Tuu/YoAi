@@ -85,7 +85,7 @@ export function ComposerPanel({
             <Glyph name={permission.hostWrite ? "unlock" : "lock"}/>
             <span>{permission.hostWrite ? "放开写入 · 已开启（当前会话）" : "放开写入 · 已关闭（仅当前会话生效）"}</span>
           </button>
-          <button type="button" className="composer-tab sidechat-tab" title="临时对话：带当前上下文快照的独立小窗，默认只读、不占任务栏、关闭即销毁（也可输入 /临时对话）" onClick={onOpenSideChat} aria-label="临时问"><span>临时问</span></button>
+          <button type="button" className="composer-tab sidechat-tab" title="临时对话：带当前上下文快照的独立小窗，默认只读、不占任务栏、关闭即销毁（也可输入 /临时对话）" onClick={onOpenSideChat} aria-label="临时问"><Glyph name="sidechat"/><span>临时问</span></button>
         </div>
         <div className="queue-slot" ref={setQueueSlot} />
       </div>
