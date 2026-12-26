@@ -220,29 +220,31 @@ _MODEL_DEADLINE_MARGIN_S = 0.5
 
 _SYSTEM_PROMPT = """你是 YoAi 的 Windows 电脑操作代理。你要通过键盘鼠标工具完成用户目标。
 
-每轮你会收到：目标、当前前台窗口、可交互控件列表（来自 Windows UI Automation，坐标是屏幕物理像素）、上一轮动作结果。
+每轮你会收到：目标、当前前台窗口、可交互控件列表（来自 Windows UI Automation）、上一轮动作结果；看图模式下还会附一张带编号标签和 0-1000 网格的截图。
 你只能输出一个 JSON 对象，不要 markdown 代码块，不要输出 JSON 以外的任何文字：
-{"thought": "一句话判断当前界面与下一步", "actions": [动作...], "done": false, "summary": ""}
+{"thought": "一句话判断（25字以内，不要逐行推算坐标）", "actions": [动作...], "done": false, "summary": ""}
 
-可用动作（坐标单位物理像素；控件列表里的 @(x,y) 就是中心点，用 coord="screen"；也可直接用元素引用 ref，例如 {"tool":"click","ref":"e3"}；若本轮附了带网格的截图，也可按 0-1000 网格估坐标并用 coord="norm"）：
-- {"tool":"click","ref":"e3"} 或 {"tool":"click","x":100,"y":200,"coord":"screen"}   也支持 double_click / right_click / move
+可用动作：
+- {"tool":"click","ref":"e3"} 或 {"tool":"click","x":245,"y":275,"coord":"norm"}（也可 double_click / right_click / move）
 - {"tool":"drag","x":..,"y":..,"x2":..,"y2":..,"coord":"screen"}（也可用 ref 作为起点）
 - {"tool":"scroll","amount":-5}                     正数向上滚，负数向下
 - {"tool":"type","text":"要输入的文字"}             输入到当前焦点控件（支持中文）
-- {"tool":"press","keys":"ctrl+s"}                  组合键：enter / esc / tab / ctrl+a / ctrl+s / alt+f4 / win+r 等
+- {"tool":"press","keys":"ctrl+s"}                  组合键：enter / esc / tab / ctrl+a / ctrl+s 等
+- {"tool":"zoom","x":245,"y":275}                  局部放大：以 0-1000 网格坐标 (x,y) 为中心截取局部放大高清图，下一轮展示
+- {"tool":"zoom_out"}                              退出局部放大，下一轮恢复全屏截图
 - {"tool":"wait","seconds":0.5}
-- {"tool":"wait_until","condition":"window","title":"保存","timeout_s":5}   等窗口标题出现；condition="text" 配 text 等控件文本出现；condition="stable" 等画面稳定
+- {"tool":"wait_until","condition":"window","title":"保存","timeout_s":5}   等窗口标题出现；condition="text" 配 text；condition="stable" 等画面稳定
 - {"tool":"activate_window","title":"窗口标题片段"}  也支持 minimize_window / maximize_window / close_window
 
 规则：
-1. 优先用控件列表里的 ref（[e1]、[e2]…）或坐标；能合并的动作放进同一轮 actions（最多 8 个），减少往返。
-   截图网格是 0-1000 归一化坐标，若用截图估位置，动作里写 coord="norm"。
-2. 输入前先 click 到输入框；输入完再按快捷键或点按钮提交。
-3. 不要重复已经成功的动作；目标控件不在列表时，先激活窗口、按快捷键（如 ctrl+f 搜索、win 打开开始菜单）或滚动。
-   点击后界面可能异步加载：用 wait_until 等条件满足（比死等更省时间）。
-4. 任务完成时：actions 为空数组，done=true，summary 简短说明结果。
-5. 确实无法完成时：actions 为空数组，done=true，fail=true，summary 说明卡在哪。
-6. 只在 actions 里放上面列出的动作，不要发明新字段；ref 只使用本轮观察里给出的编号。"""
+1. 坐标口径：列表里的「网格(gx,gy)」就是截图上的 0-1000 位置（px 是物理像素，不要混用）。点击定位优先级：
+   ① 控件在列表里就优先用 ref（如 {"tool":"click","ref":"e5"}，最准不会偏）；
+   ② 没有合适 ref 但有网格位置时，直接用该控件的「网格(gx,gy)」配 "coord":"norm"；
+   ③ 目标太小看不清/列表里没有时，先用 {"tool":"zoom","x":..,"y":..} 放大局部，再按放大图上的网格坐标点击（点击后自动回全屏）。
+2. 截图上彩色方框旁的标签（如 e5）对应列表里的 [e5]。无分支连续动作必须合并到同一批 actions 一次做完（例如 click 输入框后紧跟 type 文字再 press enter，不要拆成多轮），最多 8 个动作。
+3. 不要重复已经成功的动作；点击后界面可能异步加载时用 wait_until 等条件满足。
+4. 任务完成时：actions 为空数组，done=true，summary 简短说明结果。确实无法完成时：done=true，fail=true，summary 说明原因。
+5. 只在 actions 里放上面列出的动作，不要发明新字段；ref 只使用本轮观察里给出的编号。"""
 
 _TYPE_ZH = {
     "ButtonControl": "按钮",
@@ -564,17 +566,143 @@ def _filter_elements(elements: list[dict[str, Any]], bounds: dict[str, Any] | No
     return [it for _, it in indexed[:max_n]]
 
 
-def _format_elements(elements: list[dict[str, Any]]) -> str:
+def _som_image_path(cap_meta: dict[str, Any], elements: list[dict[str, Any]],
+                    max_labels: int = 35) -> str:
+    """把控件编号标签（e1/e2...）与彩色框直接画到截图副本上，供视觉模型对号入座。
+
+    返回新图片路径；绘制失败返回空串。原审计截图不改动，且新图与原图尺寸一致，
+    因此模型按 0-1000 norm 点击时底层 last_capture 换算完全一致。
+    """
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+        src = str((cap_meta or {}).get("path") or "")
+        if not src or not Path(src).is_file():
+            return ""
+        img = Image.open(src).convert("RGBA")
+        overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+        left = float(cap_meta.get("left") or 0)
+        top = float(cap_meta.get("top") or 0)
+        cw = float(cap_meta.get("width") or img.size[0]) or 1.0
+        ch = float(cap_meta.get("height") or img.size[1]) or 1.0
+        sx = img.size[0] / cw
+        sy = img.size[1] / ch
+        try:
+            font = ImageFont.load_default(size=14)
+        except TypeError:
+            font = ImageFont.load_default()
+        palette = [
+            ((0, 230, 255), (0, 55, 75)),
+            ((255, 210, 0), (90, 65, 0)),
+            ((90, 255, 140), (0, 75, 25)),
+            ((255, 120, 210), (95, 0, 55)),
+        ]
+        drawn = 0
+        for idx, el in enumerate(elements or []):
+            if drawn >= max_labels:
+                break
+            cx, cy = el.get("center") or (0, 0)
+            ew = max(8, int(el.get("width") or 30))
+            eh = max(8, int(el.get("height") or 20))
+            x0 = (cx - ew / 2.0 - left) * sx
+            y0 = (cy - eh / 2.0 - top) * sy
+            x1 = (cx + ew / 2.0 - left) * sx
+            y1 = (cy + eh / 2.0 - top) * sy
+            if x1 < 2 or y1 < 2 or x0 > img.size[0] - 2 or y0 > img.size[1] - 2:
+                continue
+            x0, y0 = max(0, x0), max(0, y0)
+            x1, y1 = min(img.size[0], x1), min(img.size[1], y1)
+            fg_c, bg_c = palette[drawn % len(palette)]
+            draw.rectangle([x0, y0, x1, y1], outline=fg_c + (235,), width=2)
+            ref_txt = str(el.get("ref") or f"e{idx + 1}")
+            ly = y0 - 20 if y0 >= 22 else y0 + 2
+            lx = max(0, min(x0, img.size[0] - 42))
+            draw.rectangle([lx, ly, lx + 38, ly + 19], fill=bg_c + (245,), outline=fg_c + (255,), width=1)
+            draw.text((lx + 4, ly + 1), ref_txt, fill=(255, 255, 255, 255), font=font)
+            # 更稳妥的文字颜色：统一深底白字标签底，上面背景色块用深色
+            drawn += 1
+        out_img = Image.alpha_composite(img, overlay).convert("RGB")
+        out_path = str(Path(src).with_name("som_" + Path(src).name))
+        out_img.save(out_path, format="PNG")
+        return out_path
+    except Exception:  # noqa: BLE001 - 绘制失败时退回原图
+        return ""
+
+
+def _norm_to_screen_in_capture(nx: float, ny: float, cap_meta: dict[str, Any]) -> tuple[int, int]:
+    """把相对当前截图的 0-1000 坐标换算为物理屏幕像素点。"""
+    left = float(cap_meta.get("left") or 0)
+    top = float(cap_meta.get("top") or 0)
+    cw = float(cap_meta.get("width") or 0) or 1.0
+    ch = float(cap_meta.get("height") or 0) or 1.0
+    px = left + max(0.0, min(1000.0, float(nx))) / 1000.0 * cw
+    py = top + max(0.0, min(1000.0, float(ny))) / 1000.0 * ch
+    return int(round(px)), int(round(py))
+
+
+def _capture_zoom_view(zoom_req: dict[str, Any], prev_capture: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """按请求的网格中心截取局部区域并放大 2.2 倍，返回 (cap_meta, path)。同步更新 last_capture。"""
+    from PIL import ImageGrab
+    cx_n = float(zoom_req.get("x") if zoom_req.get("x") is not None else 500)
+    cy_n = float(zoom_req.get("y") if zoom_req.get("y") is not None else 500)
+    px, py = _norm_to_screen_in_capture(cx_n, cy_n, prev_capture or {})
+    # 裁剪物理尺寸（默认约 560x360 物理像素，可用 w/h 指定物理像素宽高）
+    w_phys = max(160.0, min(1600.0, float(zoom_req.get("w") or 560)))
+    h_phys = max(120.0, min(1100.0, float(zoom_req.get("h") or 360)))
+    crop_l = int(round(px - w_phys / 2.0))
+    crop_t = int(round(py - h_phys / 2.0))
+    crop_l = max(0, min(crop_l, max(0, int(prev_capture.get("width", 2560)) - int(w_phys)) + int(prev_capture.get("left", 0))))
+    crop_t = max(0, min(crop_t, max(0, int(prev_capture.get("height", 1600)) - int(h_phys)) + int(prev_capture.get("top", 0))))
+    real_w = max(80, int(round(min(w_phys, float(prev_capture.get("width", 2560))))))
+    real_h = max(60, int(round(min(h_phys, float(prev_capture.get("height", 1600))))))
+    bbox = (crop_l, crop_t, crop_l + real_w, crop_t + real_h)
+    try:
+        raw = ImageGrab.grab(bbox=bbox, all_screens=True)
+    except TypeError:
+        raw = ImageGrab.grab(bbox=bbox)
+    scale = 2.2
+    img = raw.resize((max(1, int(real_w * scale)), max(1, int(real_h * scale))))
+    try:
+        from yoai.computer_tools import _draw_grid  # 复用同一套 0-1000 网格样式
+        img = _draw_grid(img)
+    except Exception:  # noqa: BLE001
+        pass
+    caps_dir = Path(str(prev_capture.get("path") or "computer/captures/cap.png")).parent
+    caps_dir.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S") + f"_{int((time.time() % 1) * 1000):03d}"
+    path = str(caps_dir / f"zoom_{stamp}.png")
+    img.save(path, format="PNG")
+    meta = {
+        "path": path, "left": crop_l, "top": crop_t, "width": real_w, "height": real_h,
+        "image_width": img.size[0], "image_height": img.size[1], "scale": scale,
+        "monitor": prev_capture.get("monitor", 1), "captured_at": time.time(),
+        "is_zoom": True,
+    }
+    # 关键：更新底层 last_capture，使模型按局部图 coord="norm" 点击自动映射回物理屏幕坐标
+    ct._STATE["last_capture"] = meta
+    return meta, path
+
+
+def _format_elements(elements: list[dict[str, Any]], cap_meta: dict[str, Any] | None = None) -> str:
     if not elements:
         return "（无可用控件：控件树为空或未安装 uiautomation）"
     lines = []
+    cl = float((cap_meta or {}).get("left") or 0)
+    ct_ = float((cap_meta or {}).get("top") or 0)
+    cw = float((cap_meta or {}).get("width") or 0) or 1.0
+    ch = float((cap_meta or {}).get("height") or 0) or 1.0
     for el in elements:
         label = _TYPE_ZH.get(el["type"], el["type"] or "控件")
         x, y = el["center"]
         name = el["name"] or "（无名称）"
         extra = " [密码框:禁止输入]" if el.get("password") else ""
         ref = f"[{el['ref']}] " if el.get("ref") else ""
-        lines.append(f'- {ref}{label} "{name[:80]}" @({x},{y}) 尺寸{el["width"]}x{el["height"]}{extra}')
+        pos_txt = f"@({x},{y})"
+        if cap_meta:
+            gx = int(round((float(x) - cl) / cw * 1000))
+            gy = int(round((float(y) - ct_) / ch * 1000))
+            pos_txt = f"网格({gx},{gy}) [px:{x},{y}]"
+        lines.append(f'- {ref}{label} "{name[:80]}" {pos_txt} 尺寸{el["width"]}x{el["height"]}{extra}')
     return "\n".join(lines)
 
 
@@ -584,7 +712,7 @@ def _elements_signature(elements: list[dict[str, Any]]) -> str:
 
 
 def _observe(goal: str, step: int, last_result: str = "",
-             vision: bool = False) -> tuple[str, dict[str, Any]]:
+             vision: bool = False, zoom_cap: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
     """采集一轮观察，返回（给模型的文本，元信息）。不抛异常：单点失败降级到文字说明。"""
     info = _jloads(ct.screen_info())
     fg = info.get("foreground_window") if isinstance(info.get("foreground_window"), dict) else {}
@@ -594,10 +722,16 @@ def _observe(goal: str, step: int, last_result: str = "",
 
     cap_meta: dict[str, Any] = {}
     cap_monitor = _pick_capture_monitor(fg_rect)
-    cap = _jloads(ct.screen_capture(monitor=cap_monitor, scale=0.5, grid=True))
-    if cap.get("ok"):
-        cap_meta = {k: cap.get(k) for k in ("path", "left", "top", "width", "height")}
-    cap_meta["monitor"] = cap_monitor
+    if zoom_cap and zoom_cap.get("path"):
+        cap_meta = {k: zoom_cap.get(k) for k in ("path", "left", "top", "width", "height")}
+        cap_meta["monitor"] = zoom_cap.get("monitor", cap_monitor)
+        cap_meta["is_zoom"] = True
+        ct._STATE["last_capture"] = dict(zoom_cap)
+    else:
+        cap = _jloads(ct.screen_capture(monitor=cap_monitor, scale=0.5, grid=True))
+        if cap.get("ok"):
+            cap_meta = {k: cap.get(k) for k in ("path", "left", "top", "width", "height")}
+        cap_meta["monitor"] = cap_monitor
 
     tree = _jloads(ct.desktop_tree(max_elements=150))
     raw_elements = tree.get("elements") if tree.get("ok") else []
@@ -622,18 +756,18 @@ def _observe(goal: str, step: int, last_result: str = "",
         lines.append(f"当前前台窗口：{fg_title or '（无标题）'}（进程 {fg_proc or '未知'}）{rect_txt}")
     else:
         lines.append("当前前台窗口：未知")
+    cap_meta["som_path"] = ""
     if cap_meta:
-        if vision:
-            lines.append(f"主屏截图已附在本条消息末尾（0-1000 归一化坐标网格，小字刻度）：{cap_meta.get('path', '')}")
-        else:
-            lines.append(f"主屏截图（仅审计留档，你看不到图）：{cap_meta.get('path', '')}")
+        scope_txt = "局部放大图" if cap_meta.get("is_zoom") else "主屏截图"
+        lines.append(f"{scope_txt}（仅审计留档，你看不到图）：{cap_meta.get('path', '')}")
     if not tree.get("ok"):
         lines.append("UI 控件树不可用（未安装 uiautomation 或获取失败）；只能靠窗口信息与快捷键盲操作，成功时请说明。")
     lines.append(f"可交互控件（{len(elements)} 个，坐标=屏幕物理像素中心点）：")
-    lines.append(_format_elements(elements))
+    lines.append(_format_elements(elements, cap_meta=cap_meta))
     if last_result:
         lines.append("【上一轮执行结果】")
         lines.append(last_result[:2500])
+
     lines.append("请输出下一步 JSON。")
     meta = {"fg_title": fg_title, "fg_process": fg_proc, "capture": cap_meta,
             "fg_handle": int(fg.get("handle") or 0),
@@ -867,10 +1001,10 @@ def _post_action_verify(pre_sig: bytes | None, obs_meta: dict[str, Any],
 
 def _loop_observe(goal: str, step: int, last_result: str, task_info: dict[str, Any],
                   monitor: Any, vision_configured: bool, vision_escalate: bool,
-                  last_vision_sig: str) -> tuple[str, dict[str, Any], bool, Any]:
+                  last_vision_sig: str, zoom_cap: dict[str, Any] | None = None) -> tuple[str, dict[str, Any], bool, Any]:
     """采集本轮观察：屏幕签名、控件树/截图、实时感知附注与视觉升级判断。"""
     pre_sig = _capture_signature()
-    obs, obs_meta = _observe(goal, step, last_result, vision=False)
+    obs, obs_meta = _observe(goal, step, last_result, vision=False, zoom_cap=zoom_cap)
     obs_meta["screen_sig"] = _sig_digest(pre_sig)
     attach, _attach_reason = _should_attach_vision(
         task_info, obs_meta, step, vision_escalate, last_vision_sig)
@@ -890,6 +1024,16 @@ def _loop_observe(goal: str, step: int, last_result: str, task_info: dict[str, A
                     f"距上次变化 {age_txt}，刷新计数 {snap.get('revision', 0)}")
         except Exception:  # noqa: BLE001 - 实时感知附注失败不影响主观察
             pass
+    if zoom_cap is not None and vision_configured:
+        attach = True
+    cap_info = obs_meta.get("capture") or {}
+    if attach and vision_configured and cap_info.get("path"):
+        som_path = _som_image_path(cap_info, obs_meta.get("elements") or [])
+        cap_info["som_path"] = som_path
+        vis_tip = ("【视觉定位提示】彩色框标签如 e5 对应列表 [e5]，优先用 ref 或列表网格(gx,gy)点击；"
+                   "目标在图上/列表已清晰可见时直接点，不必先 zoom；仅小目标看不清或列表缺失且位置难定时才用 zoom 局部放大。"
+                   "无分支连续动作合并一批执行；thought ≤25字直接输出 JSON。")
+        obs = obs + "\n" + vis_tip
     obs_meta["vision_attached"] = bool(attach)
     return obs, obs_meta, attach, pre_sig
 
@@ -1183,6 +1327,9 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
     last_vision_sig = ""
     no_change_streak = 0
     confirmed_risks: set[str] = set()
+    pending_zoom: dict[str, Any] | None = None
+    zoom_cap: dict[str, Any] | None = None
+    zoom_streak = 0
     task_deadline_mono = time.monotonic() + max(0.1, float(time_limit_s))
     model_stats: dict[str, Any] = {
         "calls": 0, "failures": 0, "retried_calls": 0, "total_ms": 0,
@@ -1202,14 +1349,25 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
                 monitor.wait_stable(quiet_s=0.25, timeout_s=min(0.8, max(0.1, time_limit_s - (time.time() - t0))))
             except Exception:  # noqa: BLE001 - 等待稳定失败不阻断本轮观察
                 pass
+        if pending_zoom is not None and vision_configured:
+            prev_cap = obs_meta.get("capture") if isinstance(obs_meta, dict) else None
+            # 始终以当前屏幕范围（上一轮 capture）计算目标中心；若首次则为全屏
+            base_cap = prev_cap or {}
+            if not base_cap.get("width"):
+                base_cap = _jloads(ct.screen_capture(monitor=0, scale=0.5, grid=True))
+            zoom_cap, _zpath = _capture_zoom_view(pending_zoom, base_cap)
+            pending_zoom = None
+            last_result = "已生成局部放大图：请按这张图上的 0-1000 网格坐标点击目标（坐标会自动换算回全屏），或点完成后 zoom_out 返回全屏。"
         obs, obs_meta, attach, pre_sig = _loop_observe(
             goal, step, last_result, task_info, monitor, vision_configured,
-            vision_escalate, last_vision_sig)
+            vision_escalate, last_vision_sig, zoom_cap=zoom_cap)
+        zoom_cap = None  # 局部放大图只展示一轮；模型需要继续放大可再次 zoom
         messages.append({"role": "user", "content": obs})
         _overlay_write(step=step, status="running", message="思考下一步")
         call_messages = messages
         if attach:
-            cap_path = (obs_meta.get("capture") or {}).get("path")
+            cap_info = obs_meta.get("capture") or {}
+            cap_path = cap_info.get("som_path") or cap_info.get("path")
             if cap_path:
                 call_messages = _messages_with_image(messages, cap_path)
                 if call_messages is not messages:
@@ -1277,6 +1435,27 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
             dropped += len(valid_actions) - _MAX_ACTIONS_PER_TURN
             valid_actions = valid_actions[:_MAX_ACTIONS_PER_TURN]
 
+        # 第二批：zoom / zoom_out 本地感知动作处理（不进鼠标键盘执行器）
+        zoom_notes: list[str] = []
+        exec_actions: list[dict[str, Any]] = []
+        for _a in valid_actions:
+            _tn = str(_a.get("tool", "")).strip().lower()
+            if _tn == "zoom":
+                if zoom_streak >= 2:
+                    zoom_notes.append("已连续放大2次，请直接点击目标或用 zoom_out 返回全屏（本次 zoom 已忽略）。")
+                else:
+                    pending_zoom = {"x": _a.get("x", 500), "y": _a.get("y", 500),
+                                    "w": _a.get("w", 560), "h": _a.get("h", 360)}
+                    zoom_streak += 1
+                    zoom_notes.append("已请求局部放大，下一轮展示放大高清图。")
+            elif _tn == "zoom_out":
+                pending_zoom = None
+                zoom_cap = None
+                zoom_streak = 0
+                zoom_notes.append("已退出局部放大，下一轮恢复全屏观察。")
+            else:
+                exec_actions.append(_a)
+        valid_actions = exec_actions
         tool_names = [str(a.get("tool", "")).strip()[:40] for a in valid_actions]
         step_record: dict[str, Any] = {
             "step": step, "thought": thought,
@@ -1324,8 +1503,20 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
                 no_change_streak, vision_escalate, step_record,
                 goal=goal, confirmed_risks=confirmed_risks)
             tool_executed_total += executed
+            if zoom_notes:
+                last_result = (last_result or "") + "\n" + " ".join(zoom_notes)
+            zoom_streak = 0
+        elif zoom_notes:
+            last_result = " ".join(zoom_notes)
+            step_record["zoom"] = True
+            step_record["ok"] = True
+            # 消费掉 pending_zoom 后需进入下一轮生成局部图：若生成局部图发生在下一轮循环开头，此处直接 continue 即可
         else:
             last_result = "上一轮没有执行动作。"
+            if zoom_cap is not None:
+                # 非 zoom 动作轮（或空轮）后自动恢复全屏
+                zoom_cap = None
+                zoom_streak = 0
             # 实时模式：模型说「先等等」时不空转刷模型，等屏幕真变了或超时才进入下一轮
             if monitor is not None and not decision.get("done"):
                 remaining = max(0.1, min(2.0, time_limit_s - (time.time() - t0)))
@@ -1334,11 +1525,19 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
                     last_result = wait_note
 
         if decision.get("done"):
-            done = True
-            failed = bool(decision.get("fail"))
-            summary = str(decision.get("summary") or "").strip()[:500]
-            step_record["ok"] = not failed
-            break
+            _batch_ok = (step_record.get("batch") or {}).get("ok", True)
+            if valid_actions and _batch_ok:
+                # 动作执行成功但尚未观察复核：忽略与动作同批的 done=true，
+                # 防止输入框未聚焦/点偏时模型凭预期盲目收工（动作失败时保留原结束语义）。
+                note = "（注意：你在提交执行动作的同时声明了 done=true；已先执行动作。请核对最新画面确认结果，若确已达成请下一轮 actions=[] 并 done=true，否则继续修正。）"
+                last_result = (last_result or "") + note
+                step_record["premature_done_deferred"] = True
+            else:
+                done = True
+                failed = bool(decision.get("fail"))
+                summary = str(decision.get("summary") or "").strip()[:500]
+                step_record["ok"] = not failed
+                break
         if ct.is_estopped():
             reason = "已急停"
             break
