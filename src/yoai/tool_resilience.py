@@ -345,13 +345,51 @@ def _tokenize(text: str) -> list[str]:
     return out
 
 
+# find_tools 意图加权：核心动作词优先于“文件/工具”等泛词，避免搜“删除文件”全是 file_create。
+# (触发关键词集合, {工具名: 加分}, 非目标工具得分折减系数)
+_SEARCH_INTENT_RULES: tuple[tuple[tuple[str, ...], dict[str, int], float], ...] = (
+    (
+        ("删除文件", "删掉", "删除", "清理文件", "移除文件", "delete file", "remove file"),
+        {"shell_run": 42},
+        0.3,
+    ),
+    (
+        ("移动文件", "重命名", "复制文件", "move file", "rename file", "copy file"),
+        {"shell_run": 42},
+        0.3,
+    ),
+    (
+        ("预览", "打开文件", "看看效果", "看效果", "渲染效果", "预览图片", "的效果", "open file", "preview"),
+        {"open_url": 44, "browser_ctl": 38, "shell_run": 32},
+        0.5,
+    ),
+    (
+        ("点网页", "网页自动化", "浏览器自动化", "自动填表", "browser automation"),
+        {"browser_ctl": 42},
+        0.5,
+    ),
+    (
+        ("生成word", "生成excel", "合并pdf", "拆分pdf", "pdf合并", "word转pdf", "office", ".docx", ".xlsx"),
+        {"office_doc": 42},
+        0.5,
+    ),
+)
+
+_SEARCH_GENERIC_TOKENS = {"文件", "工具", "功能", "东西", "能力", "系统", "电脑", "操作"}
+
+
 def search_tool_specs(agent: Any, query: str, limit: int = 8) -> list[dict[str, Any]]:
-    """按名称/描述给工具打分，供 find_tools 与测试复用。"""
+    """按名称/描述/动作意图给工具打分，供 find_tools 与测试复用。"""
     q = str(query or "").strip().lower()
     tokens = _tokenize(q)
     if not tokens:
         return []
     visible = set(getattr(agent, "_active_whitelist", None) or ())
+    active_rules = [
+        (targets, decay)
+        for kws, targets, decay in _SEARCH_INTENT_RULES
+        if any(kw in q for kw in kws)
+    ]
     scored: list[tuple[int, str, Any]] = []
     for spec in _catalog(agent):
         name = str(getattr(spec, "name", "") or "")
@@ -366,10 +404,20 @@ def search_tool_specs(agent: Any, query: str, limit: int = 8) -> list[dict[str, 
         elif q and q in hay:
             score += 18
         for tok in set(tokens):
+            if tok in _SEARCH_GENERIC_TOKENS:
+                if tok in hay:
+                    score += 1
+                continue
             if tok in hay_name:
                 score += 8
             elif tok in hay:
                 score += 3
+        if score > 0 or active_rules:
+            for targets, decay in active_rules:
+                if name in targets:
+                    score += targets[name]
+                else:
+                    score = int(score * decay)
         if score <= 0:
             continue
         scored.append((score, name, spec))
@@ -397,7 +445,7 @@ def tool_discovery_specs(agent_getter: Any) -> list[Any]:
     from yai_core import build_spec
 
     def find_tools(query: str, limit: int = 8) -> str:
-        """按名称/描述搜索工具并自动装载命中的隐藏工具。若你已明确知道目标工具名，也可直接调用它（自动装载）。"""
+        """按名称/描述/动作意图搜索工具并自动装载命中的隐藏工具。觉得当前工具不足（如删/移动文件、预览本地文件、浏览器或Office操作）必须先查再下结论，不要直接对用户说没有该工具。若已知目标工具名可直接点名调用（自动装载）。"""
         agent = agent_getter()
         matches = search_tool_specs(agent, query, limit=limit)
         if not matches:
@@ -422,6 +470,13 @@ def tool_discovery_specs(agent_getter: Any) -> list[Any]:
             payload["hint"] = (
                 "命中的工具已自动装载（见 auto_loaded），下一轮请直接按名字调用目标工具；"
                 "不要就同一意图再次重复调用 find_tools 或 load_tools。"
+            )
+        elif matches:
+            payload["hint"] = (
+                "以上匹配工具可直接按名字调用（未在本次 tools 列表中的会自动按需装载），"
+                "例如删文件用 shell_run 的 cmd /c del、预览本地文件用 open_url 传绝对路径。"
+                if any(m["name"] in ("shell_run", "open_url", "browser_ctl") for m in matches[:3])
+                else "命中的工具可直接按名字调用（系统支持按需自动装载）；不匹配可换更具体的动词关键词重搜。"
             )
         return json.dumps(payload, ensure_ascii=False)
 

@@ -226,11 +226,12 @@ def _model_visible_shell_texts(is_nt: bool | None = None) -> tuple[str, str]:
     nt = (os.name == "nt") if is_nt is None else bool(is_nt)
     if nt:
         return (
-            "执行外部程序命令（Windows 非 shell 直跑：不能用 ls/dir/pwd 别名，不支持裸管道|/重定向>/&&）。"
-            "列目录/读文件优先用免审批 file_list/file_read。cwd 为默认工作区，处理指定位置文件请写完整绝对路径。",
-            "可执行文件+参数。Windows 示例：'cmd /c dir'、"
-            "'powershell -NoProfile -Command \"Get-ChildItem -Force\"'、'python script.py'。"
-            "访问指定位置文件时用完整绝对路径并注意引号配对；列目录/读文件优先用 file_list/file_read。",
+            "执行外部程序命令与系统文件操作（Windows 非 shell 直跑：不能用 ls/dir/pwd 别名，不支持裸管道|/重定向>/&&）。"
+            "可删除/移动/复制文件、打开程序或运行脚本；列目录/读文件优先用免审批 file_list/file_read。"
+            "cwd 为默认工作区，处理指定位置文件请写完整绝对路径。",
+            "可执行文件+参数。示例：'cmd /c dir'、'powershell -NoProfile -Command \"Get-ChildItem\"'、'python a.py'；"
+            "删文件：'cmd /c del /f \"绝对路径\"'；移动：'cmd /c move /y \"源\" \"目标\"'。"
+            "指定位置写绝对路径；列目录/读文件优先 file_list/file_read。",
         )
     return (
         "执行外部程序命令（非 shell 直跑 argv，不支持裸管道|/重定向>/&&）。"
@@ -241,14 +242,49 @@ def _model_visible_shell_texts(is_nt: bool | None = None) -> tuple[str, str]:
     )
 
 
-def open_url(url: str) -> str:
-    """用系统默认浏览器打开一个网页（仅 http/https）。
+_LOCAL_PREVIEW_EXTS = {
+    ".svg", ".html", ".htm", ".png", ".jpg", ".jpeg", ".webp", ".gif",
+    ".bmp", ".pdf", ".txt", ".md",
+}
 
-    适合让用户亲自查看网页/视频/地图等富内容；纯文本阅读用 web_fetch 更省。
+
+def _resolve_local_preview(raw: str) -> tuple[str | None, str | None]:
+    """若输入是本地文件路径或 file:// URI，校验存在性与预览后缀，返回 file:// URI。"""
+    from pathlib import Path
+    from urllib.parse import unquote, urlparse
+
+    s = str(raw or "").strip().strip('"')
+    low = s.lower()
+    if low.startswith("file://"):
+        parsed = urlparse(s)
+        path_part = unquote(parsed.path or "")
+        if path_part.startswith("/") and len(path_part) >= 3 and path_part[2] == ":":
+            path_part = path_part[1:]
+        p = Path(path_part)
+    elif "://" not in s and len(s) >= 3 and s[1] == ":" or low.startswith("\\\\"):
+        p = Path(s)
+    else:
+        return None, None
+    if not p.is_file():
+        return None, f"本地文件不存在：{p}"
+    if p.suffix.lower() not in _LOCAL_PREVIEW_EXTS:
+        return None, "仅支持 http/https 或本地预览文件（svg/html/图片/pdf/txt/md），不支持该后缀：" + (p.suffix or "无")
+    return p.resolve().as_uri(), None
+
+
+def open_url(url: str) -> str:
+    """用系统默认浏览器打开网页或预览本地文件（支持 http/https 及本地 svg/html/图片/pdf 路径）。
+
+    适合让用户亲自查看网页或预览生成的 SVG/HTML/图片效果；本地文件直接传盘符绝对路径或 file:// 即可。
     """
     lower = url.strip().lower()
     if not (lower.startswith("http://") or lower.startswith("https://")):
-        return "仅支持 http/https 地址（不允许本地文件或其它协议）"
+        uri, err = _resolve_local_preview(url)
+        if err:
+            return err
+        if not uri:
+            return "仅支持 http/https 或本地预览文件（svg/html/图片/pdf/txt/md，需传存在的绝对路径）"
+        url = uri
     try:
         ok = webbrowser.open(url, new=2)
     except Exception as exc:  # noqa: BLE001

@@ -21,8 +21,11 @@ from yai_core import AgentCore, EventType, ModelResponse, ScriptedModel, discove
 _log = logging.getLogger(__name__)
 
 _FIXED_CATALOG_NOTE = (
-    "（可用工具及完整参数说明以本次请求附带的工具列表（tools）为准；"
-    "需要未列出的扩展工具时，可用 find_tools 查找、load_tools 装载。）"
+    "（可用工具及完整参数说明以本次请求附带的工具列表（tools）为准。"
+    "未出现在 tools 列表 ≠ 没有该能力：还有大量按需隐藏的扩展工具（如删/移文件用 shell_run，"
+    "预览本地 SVG/HTML/图片用 open_url，控制浏览器用 browser_ctl，Office/PDF 用 office_doc）。"
+    "觉得当前工具不足以完成操作时，必须先调 find_tools 搜索或直接点名调用已知扩展工具，"
+    "确认搜索也找不到后才可如实说明；禁止不查就断言「我没有 XX 工具」并把命令丢给用户手动执行。）"
 )
 
 

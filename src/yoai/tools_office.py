@@ -550,4 +550,30 @@ def office_tool_specs(root: str | Path | None = None, data_dir: Any = None,
             hint = "检查 path 是否在工作目录内、页码是否超出 PDF 总页数、目标文件是否已存在（可加 overwrite=True）。"
             return json.dumps({"ok": False, "action": action, "error": f"{type(exc).__name__}: {exc}", "hint": hint}, ensure_ascii=False)
 
-    return [build_spec(office_doc)]
+    spec = build_spec(office_doc)
+    from dataclasses import replace as _dc_replace
+    schema = dict(spec.input_schema)
+    props = {k: dict(v) for k, v in (schema.get("properties") or {}).items()}
+    param_hints = {
+        "action": "操作：read(读文档) / create_docx(Markdown生成Word) / create_xlsx(JSON生成Excel) / pdf_info(页数信息) / pdf_merge(合并PDF,paths+out_path) / pdf_split(拆页,pages如1-3,5) / to_pdf(Office转PDF)",
+        "path": "源文件路径（read/pdf_info/pdf_split/to_pdf 用，或 create_* 的输出路径）",
+        "out_path": "输出文件保存路径（create_*/pdf_merge/pdf_split/to_pdf 用）",
+        "content": "create_docx 传 Markdown（#标题/-列表/|表格|/**加粗**）；create_xlsx 传 JSON 二维数组或多表 JSON 对象",
+        "paths": "pdf_merge 的多个输入 PDF 路径列表（按顺序合并）",
+        "pages": "pdf_split 要提取的页码，形如 '1-3,5'（从 1 开始）",
+        "sheet": "read 读取 Excel 时指定工作表名（可选）",
+        "overwrite": "目标已存在时是否覆盖，默认 False（不覆盖并报错）",
+        "max_chars": "read 最大返回字符数，默认 20000",
+    }
+    for k, txt in param_hints.items():
+        if k in props:
+            props[k]["description"] = txt
+    schema["properties"] = props
+    return [_dc_replace(
+        spec,
+        description=(
+            "Office 与 PDF 深度处理（单工具多动作，免写 shell 命令）。"
+            "支持读 docx/xlsx/pdf/csv、Markdown 生成 Word、JSON 生成 Excel、PDF 合并/拆页/查页数、Office 转 PDF。"
+        ),
+        input_schema=schema,
+    )]

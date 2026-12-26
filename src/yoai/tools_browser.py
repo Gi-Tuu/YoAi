@@ -197,7 +197,19 @@ def _safe_url(url: str) -> str:
         return u
     parsed = urllib.parse.urlparse(u)
     if parsed.scheme not in ("http", "https"):
-        raise ValueError(f"browser_ctl 只允许打开 http/https 链接，收到：{u}")
+        if parsed.scheme == "file":
+            from pathlib import Path
+            raw_path = urllib.parse.unquote(parsed.path or "")
+            if raw_path.startswith("/") and len(raw_path) >= 3 and raw_path[2] == ":":
+                raw_path = raw_path[1:]
+            p = Path(raw_path)
+            if not p.is_file():
+                raise ValueError(f"本地预览文件不存在：{p}")
+            from yoai.tools_shell import _LOCAL_PREVIEW_EXTS
+            if p.suffix.lower() not in _LOCAL_PREVIEW_EXTS:
+                raise ValueError(f"仅支持 http/https 或白名单本地预览文件（svg/html/图片/pdf/txt/md），不支持该后缀：{p.suffix}")
+            return p.resolve().as_uri()
+        raise ValueError(f"browser_ctl 只允许打开 http/https 链接或本地预览文件 file://，收到：{u}")
     return u
 
 
@@ -249,9 +261,10 @@ def browser_tool_specs(
         工作流程：open(url) 打开网页 → 返回的元素列表里每个可点击/可输入元素都有 ref 编号 →
         用 click(ref=编号) 或 type(ref=编号, text="要输入的文字", submit=True 是否回车提交) 操作，
         每次操作后会自动返回最新页面快照，无需重复 snapshot。找不到目标元素时再调用 snapshot 刷新编号。
-        action 取值：open(打开 url) / snapshot(刷新当前页快照) / click(点 ref) / type(向 ref 输入 text，submit 是否回车) /
-        press(按键盘 key，如 Enter/Escape/Tab) / scroll(direction: down/up/top/bottom) /
-        screenshot(保存截图到工作区 path) / tabs(列出所有标签页) / switch(切换标签页 target_id)。
+        action 取值：open(打开 url，支持 http/https 及本地 HTML/SVG/图片 file:/// 路径预览渲染) / snapshot(刷新当前页快照) /
+        click(点 ref) / type(向 ref 输入 text，submit 是否回车) / press(按键盘 key，如 Enter/Escape/Tab) /
+        scroll(direction: down/up/top/bottom) / screenshot(保存截图到工作区 path，可配合 open 截图检查 SVG/网页渲染效果) /
+        tabs(列出所有标签页) / switch(切换标签页 target_id)。
         """
         try:
             act = (action or "").strip().lower()
@@ -385,7 +398,34 @@ def browser_tool_specs(
                 "hint": "若页面或标签页已关闭/跳转，先调 action='tabs' 查看或 action='open' 重新打开目标 URL。",
             }, ensure_ascii=False)
 
-    return [build_spec(browser_ctl)]
+    spec = build_spec(browser_ctl)
+    from dataclasses import replace as _dc_replace
+    schema = dict(spec.input_schema)
+    props = {k: dict(v) for k, v in (schema.get("properties") or {}).items()}
+    param_hints = {
+        "action": "操作：open(打开url) / snapshot(快照) / click(点ref) / type(输入text,可submit回车) / press(按键key) / scroll(direction) / screenshot(截图存path) / tabs / switch(target_id)",
+        "url": "open 目标：http(s) 网址，或本地 HTML/SVG/图片绝对路径（自动转 file:// 预览渲染）",
+        "ref": "click/type 的元素编号（来自快照列表）",
+        "text": "type 要输入的文字",
+        "submit": "type 后是否回车提交",
+        "key": "press 的按键名，如 Enter/Escape/Tab",
+        "direction": "scroll 方向：down/up/top/bottom",
+        "path": "screenshot 截图保存路径（工作区内）",
+        "target_id": "switch 的目标标签页 id",
+        "max_chars": "快照最大字符数，默认 3500",
+    }
+    for k, txt in param_hints.items():
+        if k in props:
+            props[k]["description"] = txt
+    schema["properties"] = props
+    return [_dc_replace(
+        spec,
+        description=(
+            "控制本机浏览器执行网页操作（DOM 级，不猜像素坐标，结果自动附带最新页面快照）。"
+            "open 可打开网页或本地 HTML/SVG/图片预览，screenshot 可截图检查渲染效果。"
+        ),
+        input_schema=schema,
+    )]
 
 
 def _press_enter(ws_url: str) -> None:

@@ -102,7 +102,9 @@ _RULES: tuple[tuple[str, float, tuple[str, ...], tuple[str, ...]], ...] = (
       "总结这篇文章", "文章正文", "http://", "https://", "正文抓下来", "链接的正文", "网页内容", "链接看看",
       "网页并分析", "抓一下这篇", "博客的正文", "正文内容")),
     ("open_url", 5.2, ("open_url",),
-     ("用浏览器打开", "浏览器打开网页", "用系统浏览器", "打开官网")),
+     ("用浏览器打开", "浏览器打开网页", "用系统浏览器", "打开官网",
+      "预览文件", "预览一下", "预览这个", "预览svg", "预览html", "预览效果",
+      "打开预览", "打开本地文件", "打开svg", "打开html", "看看这个svg")),
     ("file_read", 3.2, ("file_read",),
      ("读文件", "读取文件", "看下文件", "看一下文件", "读一下", "打开文件", "文件内容", "看看代码",
       "读源码", "文件里写", "查看文件", ".py", ".ts", ".tsx", ".js", ".json", ".md", ".toml",
@@ -157,7 +159,9 @@ _RULES: tuple[tuple[str, float, tuple[str, ...], tuple[str, ...]], ...] = (
     ("shell_run", 4.2, ("shell_run",),
      ("运行命令", "执行命令", "跑一下命令", "终端", "命令行", "powershell", "bash", "shell",
       "npm ", "pip install", "执行一下", "跑个 shell", "git commit", "git push", "切一个新的分支",
-      "帮我提交一下", "把代码 push", "用命令行执行")),
+      "帮我提交一下", "把代码 push", "用命令行执行",
+      "删除文件", "删掉文件", "删掉这个文件", "删除这个文件", "清理残留",
+      "移动文件", "复制文件", "重命名文件")),
     ("run_tests", 4.6, ("run_tests", "shell_run"),
      ("跑测试", "运行测试", "跑一下测试", "pytest", "单元测试", "回归测试", "测试套件", "npm test",
       "测试过了没有", "跑一下单元测试", "检查刚才的改动", "仓库测试", "测试用例", "失败的用例",
@@ -321,6 +325,10 @@ _COMBOS: tuple[tuple[str, float, tuple[str, ...], tuple[str, ...]], ...] = (
     ("combo_run_test_word", 4.5, ("run_tests", "shell_run"), ("测试", "有没有失败")),
     ("combo_run_test_exec", 4.4, ("run_tests",), ("测试", "运行")),
     ("combo_run_test_exec2", 4.4, ("run_tests",), ("测试", "跑一下")),
+    ("combo_preview_svg_effect", 5.2, ("open_url",), ("效果", "svg")),
+    ("combo_preview_html_effect", 5.2, ("open_url",), ("效果", "html")),
+    ("combo_del_svg_path", 4.8, ("shell_run",), ("删掉", ".svg")),
+    ("combo_del_clean_svg_path", 4.8, ("shell_run",), ("清理", ".svg")),
 )
 
 # 工具族成对规则：命中主工具时一并带入同伴，消除“相近常驻替代隐藏工具”
