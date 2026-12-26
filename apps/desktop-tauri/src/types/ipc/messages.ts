@@ -81,6 +81,7 @@ export type Command =
   | { v: 1; type: "permission.get" }
   | { v: 1; type: "permission.set"; level: PermissionLevel }
   | { v: 1; type: "permission.set_default"; level: PermissionLevel }
+  | { v: 1; type: "host_write.set"; enabled: boolean }
   | { v: 1; type: "project.create"; name: string; path: string; session_name?: string }
   | { v: 1; type: "project.list" }
   | { v: 1; type: "project.delete"; project_id: string }

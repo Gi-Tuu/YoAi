@@ -100,3 +100,26 @@ class UserConfig:
         """新会话首次使用时，把当前生效档位固化为它自己的初始值。"""
         if session_id and level and not self.permission_level(session_id):
             self.set_permission(session_id, level)
+
+    def host_write_enabled(self, session_id: str) -> bool:
+        """该会话是否开启了「放开写入」（宿主机绝对路径直通）。严格按会话独立，默认 False。"""
+        if not session_id:
+            return False
+        flags = self.load().get("host_write_sessions")
+        if isinstance(flags, dict):
+            return bool(flags.get(session_id, False))
+        return False
+
+    def set_host_write(self, session_id: str, enabled: bool) -> bool:
+        """设置指定会话的「放开写入」开关并持久化。"""
+        if not session_id:
+            return False
+        with _LOCK:
+            data = self.load()
+            flags = data.get("host_write_sessions")
+            if not isinstance(flags, dict):
+                flags = {}
+            flags[session_id] = bool(enabled)
+            data["host_write_sessions"] = flags
+            self._write(data)
+        return True

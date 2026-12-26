@@ -103,8 +103,8 @@ export default function App() {
   const [interrupted, setInterrupted] = useState<InterruptedTurn[]>([]);   // S5-2 上次被打断的轮次
   const [checkpoints, setCheckpoints] = useState<CheckpointItem[]>([]);   // 失败/超时断点，可继续执行
   const [permission, setPermission] = useState<{
-    level: PermissionLevel; description: string; defaultLevel: PermissionLevel;
-  }>({ level: "smart", description: "", defaultLevel: "smart" });
+    level: PermissionLevel; description: string; defaultLevel: PermissionLevel; hostWrite: boolean;
+  }>({ level: "smart", description: "", defaultLevel: "smart", hostWrite: false });
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [commandPulse, setCommandPulse] = useState(0);
   const [commandTabPulling, setCommandTabPulling] = useState(false);
@@ -239,6 +239,7 @@ export default function App() {
           level: m.level,
           description: m.description,
           defaultLevel: m.default_level ?? prev.defaultLevel,
+          hostWrite: m.host_write ?? false,
         }));
       }
       if (m.type === "task.interrupted") setInterrupted(m.items);

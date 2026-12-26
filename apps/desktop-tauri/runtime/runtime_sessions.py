@@ -77,12 +77,19 @@ class RuntimeSessionMixin:
         from yoai.user_config import UserConfig
 
         target = agent if agent is not None else self.agent
+        setter = getattr(target, "set_host_write_enabled", None)
         if self.scheduler is not None and self.scheduler.owns(target):
+            if callable(setter):
+                setter(False)
             return "smart"   # 定时任务会话的权限由调度器在每次运行前锁定，不跟随档位
         if getattr(self, "business", None) is not None and getattr(self, "business", None).owns(target):
+            if callable(setter):
+                setter(False)
             return "smart"   # 业务任务会话固定无人值守白名单，由 BusinessHost 每次运行前锁定
         ch_host = getattr(self, "channel_host", None)
         if ch_host is not None and ch_host.owns(target):
+            if callable(setter):
+                setter(False)
             return "smart"   # 消息通道会话固定 smart，写操作发到对应 IM 聊天审批
         policy = getattr(getattr(target, "core", None), "policy", None)
         if policy is None:
@@ -106,6 +113,11 @@ class RuntimeSessionMixin:
             level = cfg.default_level() or permission_level_of(policy) or "smart"
             cfg.apply_default_to(sid, level)
         apply_permission_level(policy, level)
+        if callable(setter):
+            try:
+                setter(cfg.host_write_enabled(sid))
+            except Exception as exc:  # noqa: BLE001
+                _log(f"sync host_write failed: {exc}")
         return level
 
     # ---- 会话工作模式（normal / plan / goal，2026-12-16）----
@@ -203,27 +215,29 @@ class RuntimeSessionMixin:
         env_mode = os.environ.get("YOAI_PERMISSION_MODE", "").strip().lower()
         default_level = UserConfig(runtime_data_dir()).default_level() or (
             "full" if env_mode == "allow_all" else "smart")
+        host_write = bool(getattr(self.agent, "host_write_enabled", False))
         if self.scheduler is not None and self.scheduler.is_session(self._session_id()):
             await self.send(permission_state(
-                level="smart", default_level=default_level,
+                level="smart", default_level=default_level, host_write=False,
                 description="定时任务会话：固定为无人值守白名单（只读 + 记忆类），其他工具需要你手动确认"))
             return
         if getattr(self, "business", None) is not None and getattr(self, "business", None).is_session(self._session_id()):
             await self.send(permission_state(
-                level="smart", default_level=default_level,
+                level="smart", default_level=default_level, host_write=False,
                 description="业务任务会话：按步骤无人值守白名单运行；人工确认由业务任务页处理"))
             return
         ch_host = getattr(self, "channel_host", None)
         if ch_host is not None and ch_host.is_session(self._session_id()):
             await self.send(permission_state(
-                level="smart", default_level=default_level,
+                level="smart", default_level=default_level, host_write=False,
                 description="消息通道会话：只读自动放行，其余操作发到对应聊天里审批"))
             return
         if mode == "plan":
             level = "readonly"
             descriptions = {**descriptions, "readonly": "Plan 模式：本轮强制只读（只调研并输出计划），退出 Plan 后恢复原权限档位"}
         await self.send(permission_state(
-            level=level, description=descriptions.get(level, ""), default_level=default_level))
+            level=level, description=descriptions.get(level, ""), default_level=default_level,
+            host_write=host_write))
 
     async def _push_snapshot(self) -> None:
         if self.sessions is None:

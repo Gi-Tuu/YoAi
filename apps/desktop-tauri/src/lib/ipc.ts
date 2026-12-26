@@ -241,6 +241,10 @@ export class IpcClient {
     await this.send({ v: PROTOCOL_VERSION, type: "permission.set_default", level });
   }
 
+  async setHostWrite(enabled: boolean): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "host_write.set", enabled });
+  }
+
   // ---- 项目模式 ----
   async createProject(name: string, path: string, sessionName?: string): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "project.create", name, path, session_name: sessionName });

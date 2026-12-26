@@ -29,7 +29,7 @@ export interface ComposerPanelProps {
   snap: SnapshotMsg | null;
   agentMode: NonNullable<SnapshotMsg["agent_mode"]>;
   agentModes: NonNullable<SnapshotMsg["agent_modes"]>;
-  permission: { level: PermissionLevel; description: string };
+  permission: { level: PermissionLevel; description: string; hostWrite?: boolean };
   composerRef: { current: ComposerEditorHandle | null };
   attachments: AttachmentInfo[];
   commandMatches: ReturnType<typeof import("../lib/commands").matchSlashCommands>;
@@ -71,6 +71,19 @@ export function ComposerPanel({
           <button type="button" className={`composer-tab${commandTabPulling ? " is-pulling" : ""}`}
                   title="斜杠指令（也可直接在输入框打 /）"
                   aria-expanded={commandMatches.length > 0} onClick={onOpenCommandPalette} aria-label="指令 /"><Glyph name="command"/><span>指令 /</span></button>
+          <button type="button"
+                  className={`composer-tab host-write-toggle${permission.hostWrite ? " is-on" : ""}`}
+                  title={permission.hostWrite
+                    ? "放开写入：已开启（仅当前会话）——file_* 可直接读写 E:\\ 等宿主机绝对路径，点击关闭"
+                    : "放开写入：默认关闭，仅对当前会话生效。开启后 file_create / file_patch / file_read 可读写默认工作区之外的盘符绝对路径（是否弹窗确认仍看权限档位）"}
+                  aria-pressed={!!permission.hostWrite}
+                  aria-label="放开写入（当前会话）"
+                  onClick={() => {
+                    void ipc.setHostWrite(!permission.hostWrite).catch((err) => setErr(String(err)));
+                  }}>
+            <Glyph name={permission.hostWrite ? "unlock" : "lock"}/>
+            <span>{permission.hostWrite ? "放开写入 · 已开启（当前会话）" : "放开写入 · 已关闭（仅当前会话生效）"}</span>
+          </button>
         </div>
         <div className="queue-slot" ref={setQueueSlot} />
       </div>

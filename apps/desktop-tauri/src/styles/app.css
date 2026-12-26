@@ -434,6 +434,12 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 }
 .composer-tab:is(:hover,:focus-visible) span { opacity:1; transform:translate(-50%,0); }
 .composer-tab:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.composer-tab.host-write-toggle span { white-space:nowrap; }
+.composer-tab.host-write-toggle.is-on {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--card-line));
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+}
 @media (prefers-reduced-motion:no-preference) {
   .composer-tab span { transition:opacity .14s ease,transform .18s var(--ease); }
 }

@@ -65,6 +65,8 @@ export interface PermissionStateMsg extends BaseMsg {
   description: string;
   /** 新会话默认档位（v1 追加） */
   default_level?: PermissionLevel;
+  /** 当前会话「放开写入」开关：开启后 file_* 可直接读写宿主机盘符绝对路径 */
+  host_write?: boolean;
 }
 
 export interface StatusMsg extends BaseMsg {

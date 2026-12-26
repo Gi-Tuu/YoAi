@@ -345,6 +345,28 @@ class RuntimeHandleCoreMixin:
                 # 只改新会话初始档位，不改当前已有会话的档位
                 UserConfig(runtime_data_dir()).set_permission("", level)
                 await self._push_permission_state()
+        elif typ == "host_write.set":
+            # 「放开写入」独立开关：按会话独立持久化，开启后 file_* 支持宿主机盘符绝对路径直通。
+            self._ensure_agent()
+            if self.scheduler is not None and self.scheduler.is_session(self._session_id()):
+                await self.send(error("protocol", "定时任务会话固定沙盒边界，不能开启放开写入"))
+                await self._push_permission_state()
+                return True
+            if getattr(self, "business", None) is not None and getattr(self, "business", None).is_session(self._session_id()):
+                await self.send(error("protocol", "业务任务会话固定沙盒边界，不能开启放开写入"))
+                await self._push_permission_state()
+                return True
+            from yoai.user_config import UserConfig
+            enabled = bool(cmd.get("enabled", False))
+            sid = self._session_id()
+            if not sid:
+                await self.send(error("protocol", "当前没有有效会话，无法设置放开写入开关"))
+                return True
+            UserConfig(runtime_data_dir()).set_host_write(sid, enabled)
+            setter = getattr(self.agent, "set_host_write_enabled", None)
+            if callable(setter):
+                setter(enabled)
+            await self._push_permission_state()
         elif typ == "project.create":
             # 建项目（绑定宿主机文件夹）+ 在该项目内建一条项目模式会话。
             # 聊天模式会话不受影响；已有会话不自动归类。

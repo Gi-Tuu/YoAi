@@ -180,6 +180,9 @@ class YoAiAgent:
         self._all_tool_specs = self._build_all_specs(
             builtin_tools, workspace_root, readonly_roots, project_root, project_name)
         self.core.register_tools(self._all_tool_specs)
+        from yoai.tools_builtin import DEFAULT_WORKSPACE as _DEF_WS
+        self._builtin_tool_root: Path = Path(workspace_root).resolve() if workspace_root else _DEF_WS.resolve()
+        self.host_write_enabled: bool = False
         # 插件热加载（2026-11-24）：data_dir/plugins/*.py 每轮 astream 前扫描，
         # 新增/变更的插件工具 diff 注册——旧会话不重启也能用上新工具。
         # 无 plugins 目录时零开销（不扫描）。
@@ -474,6 +477,26 @@ class YoAiAgent:
     def clear_skill_whitelist(self) -> None:
         self._skill_whitelist = None
 
+    def set_host_write_enabled(self, enabled: bool) -> None:
+        """按会话独立开关：允许 file_* 工具直接读写宿主机盘符绝对路径（默认关闭）。
+
+        原地替换当前 agent 实例 Core registry 中的 4 个 file_* 规格（handler/gate 立即生效，
+        新描述在下一轮模型请求自动带上），不影响其它会话实例。
+        """
+        enabled = bool(enabled)
+        if getattr(self, "host_write_enabled", False) == enabled:
+            return
+        from yoai.tools_builtin import builtin_tool_specs
+        wanted = {"file_list", "file_read", "file_create", "file_patch"}
+        fresh = {s.name: s for s in builtin_tool_specs(self._builtin_tool_root, host_write=enabled)
+                 if s.name in wanted}
+        reg = self.core.registry
+        for name, spec in fresh.items():
+            if reg.has(name):
+                reg._tools[name] = spec
+        self._all_tool_specs = [fresh.get(s.name, s) for s in self._all_tool_specs]
+        self.host_write_enabled = enabled
+
     def _build_all_specs(
         self,
         builtin_tools: bool = False,
@@ -494,7 +517,8 @@ class YoAiAgent:
         if builtin_tools:
             from yoai.tools_builtin import builtin_tool_specs, readonly_tool_specs
             specs = specs + builtin_tool_specs(workspace_root,
-                                             data_dir=getattr(self, "_search_data_dir", None))
+                                             data_dir=getattr(self, "_search_data_dir", None),
+                                             host_write=getattr(self, "host_write_enabled", False))
             # 只读挂载扩展目录（如宿主项目源码，供 AI 调试宿主自己）：
             # 仅 file_ro_inspect，路径必须落在白名单根内，无写类操作。
             if readonly_roots:

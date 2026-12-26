@@ -20,7 +20,8 @@ const icons = {
   grip:"M5 9h14M5 14h14", edit:"m5 15 10-10 4 4-10 10-5 1zM13 7l4 4",
   remove:"M6 6l12 12M6 18 18 6", first:"M5 4h14M12 20V8m-5 5 5-5 5 5",
   now:"m5 5 10 7-10 7zM19 5v14", pause:"M8 5v14M16 5v14", resume:"M6 5v14l13-7z",
-  pop:"M6 18 18 6M7 6h11v11", sort:"M9 5v.5M15 5v.5M9 12v.5M15 12v.5M9 19v.5M15 19v.5"
+  pop:"M6 18 18 6M7 6h11v11", sort:"M9 5v.5M15 5v.5M9 12v.5M15 12v.5M9 19v.5M15 19v.5",
+  lock:"M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5z", unlock:"M7 10V7a5 5 0 0 1 9.8-1.6M5 10h14v11H5z"
 };
 export function Glyph({name}:{name:keyof typeof icons}) {
   return <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"

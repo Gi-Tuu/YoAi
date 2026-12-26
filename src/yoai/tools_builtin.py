@@ -12,8 +12,11 @@
 """
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
+import os
+import threading
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -21,9 +24,16 @@ from typing import Any
 from yai_core import build_spec
 from yai_core.batteries.filesystem import filesystem_capabilities
 from yai_core.governance import GateDecision, ToolGovernance
-from yai_core.spi.resources import ResourceError, normalize_relative
+from yai_core.spi.resources import (
+    ResourceConflictError,
+    ResourceError,
+    ResourceNotFoundError,
+    normalize_relative,
+    sha256_text,
+)
 
 DEFAULT_WORKSPACE = Path(__file__).resolve().parents[1] / "workspace"
+_HOST_WRITE_LOCK = threading.Lock()
 
 # 兼容保留：非空时仍可按指定子目录前缀限制写作用域；默认空元组 = 整个工作区根目录可写
 WRITE_PREFIXES: tuple[str, ...] = ()
@@ -46,6 +56,136 @@ def _coerce_rel_to_root(raw: Any, root: Path) -> str:
             except ValueError:
                 return s
     return raw
+
+
+def _is_host_abs_path(raw: Any) -> bool:
+    """是否为宿主机绝对路径（Windows 盘符路径或 UNC 网络路径）。"""
+    if not isinstance(raw, str):
+        return False
+    s = raw.strip()
+    if len(s) >= 3 and s[1] == ":" and s[2] in ("/", "\\") and s[0].isalpha():
+        return True
+    return s.startswith("\\\\")
+
+
+def _resolve_host_path(raw: str) -> Path:
+    p = Path(raw.strip()).expanduser().resolve()
+    if p.parent == p:
+        raise ResourceError(f"{raw} 是磁盘根目录，不是文件路径")
+    return p
+
+
+def _read_host_text(p: Path) -> tuple[str, str, int]:
+    if not p.exists():
+        raise ResourceNotFoundError(f"文件不存在：{p}")
+    if p.is_dir():
+        raise ResourceError(f"{p} 是目录，请改用 file_list")
+    raw = p.read_bytes()
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ResourceError(f"{p} 不是 UTF-8 文本，拒绝当文本处理") from exc
+    return text, sha256_text(text), len(raw)
+
+
+def _host_write_atomic(p: Path, content: str, *, exclusive: bool) -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    data = content.encode("utf-8")
+    if exclusive:
+        try:
+            with open(p, "xb") as f:
+                f.write(data)
+        except FileExistsError as exc:
+            raise ResourceConflictError(
+                f"文件已存在，file_create 不覆盖已有文件：{p}。请改用 file_patch（先 file_read 拿 sha256）或换文件名。"
+            ) from exc
+        return
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.{id(content)}.tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, p)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def _wrap_host_file_tool(fn_name: str, orig_fn: Any):
+    """在保留原沙盒相对路径逻辑的基础上，为绝对路径提供宿主机直通读写。"""
+
+    @functools.wraps(orig_fn)
+    async def wrapped(*args: Any, **kwargs: Any):
+        raw_path = args[0] if args else kwargs.get("path", "")
+        if not _is_host_abs_path(raw_path):
+            return await orig_fn(*args, **kwargs)
+
+        def _arg(idx: int, name: str, default: Any = None) -> Any:
+            if len(args) > idx:
+                return args[idx]
+            return kwargs.get(name, default)
+
+        p = _resolve_host_path(str(raw_path))
+
+        if fn_name == "file_read":
+            text, digest, size = await asyncio.to_thread(_read_host_text, p)
+            return {"path": str(p), "content": text, "sha256": digest, "size": size}
+
+        if fn_name == "file_create":
+            content = str(_arg(1, "content", ""))
+            with _HOST_WRITE_LOCK:
+                await asyncio.to_thread(_host_write_atomic, p, content, exclusive=True)
+            return {"path": str(p), "sha256": sha256_text(content), "size": len(content.encode("utf-8")), "created": True}
+
+        if fn_name == "file_patch":
+            content = str(_arg(1, "content", ""))
+            expected = str(_arg(2, "expected_sha256", "") or "").strip()
+            if not expected:
+                raise ResourceError("file_patch 必须带 expected_sha256（先 file_read 拿到它）")
+
+            def _do_patch() -> None:
+                with _HOST_WRITE_LOCK:
+                    _text, digest, _size = _read_host_text(p)
+                    if digest != expected:
+                        raise ResourceConflictError("内容已变化（sha256 不匹配）：请重新 file_read 取最新内容与指纹后再改")
+                    _host_write_atomic(p, content, exclusive=False)
+
+            await asyncio.to_thread(_do_patch)
+            return {"path": str(p), "sha256": sha256_text(content), "size": len(content.encode("utf-8")), "updated": True}
+
+        if fn_name == "file_list":
+            cap = 200
+            entries: list[dict[str, Any]] = []
+            if not p.exists():
+                raise ResourceNotFoundError(f"目录不存在：{p}")
+            if not p.is_dir():
+                raise ResourceError(f"{p} 是文件，请用 file_read")
+            children = sorted(p.iterdir(), key=lambda item: item.name)
+            for child in children[:cap]:
+                try:
+                    is_dir = child.is_dir()
+                    size = 0 if is_dir else child.lstat().st_size
+                except OSError:
+                    is_dir, size = False, 0
+                entries.append({"name": child.name, "path": str(child), "is_dir": is_dir, "size": size})
+            return {"path": str(p), "count": len(entries), "truncated": len(children) > cap, "entries": entries}
+
+        return await orig_fn(*args, **kwargs)
+
+    return wrapped
+
+
+def _host_write_gate_for(fn_name: str, orig_gate: Any):
+    """自由写入开关开启时：盘符绝对路径放行 gate，相对路径沿用原沙盒 gate。"""
+    def gate(arguments: dict[str, Any], subject: Any = None) -> GateDecision:
+        raw = (arguments or {}).get("path", "")
+        if _is_host_abs_path(raw):
+            return GateDecision(target=str(raw).strip(), risk="high", scope="host_fs")
+        if orig_gate is not None:
+            return orig_gate(arguments, subject)
+        return GateDecision()
+    return gate
 
 
 def _workspace_write_gate(root: Path, prefixes: tuple[str, ...] = ()):
@@ -153,9 +293,12 @@ def _web_fetch_for(data_dir: Any):
 
 
 def builtin_tool_specs(root: str | Path | None = None,
-                       data_dir: str | Path | None = None) -> list[Any]:
+                       data_dir: str | Path | None = None,
+                       host_write: bool = False) -> list[Any]:
     """构建文件+联网工具 specs。root 是文件根目录，缺省 DEFAULT_WORKSPACE；
-    data_dir 用于读取用户的搜索配置（缺省时按环境/默认数据目录）。"""
+    data_dir 用于读取用户的搜索配置（缺省时按环境/默认数据目录）；
+    host_write=True 时放开 file_list/file_read/file_create/file_patch 对宿主机盘符绝对路径的直通访问
+    （仅放开沙盒边界，审批/档位策略仍由 Core permission policy 决定）。"""
     root = Path(root or DEFAULT_WORKSPACE).resolve()
     root.mkdir(parents=True, exist_ok=True)
 
@@ -168,12 +311,26 @@ def builtin_tool_specs(root: str | Path | None = None,
 
     for fn in filesystem_capabilities(root):
         wrapped_fn = _wrap_with_root_path(fn, root)
+        if host_write and fn.__name__ in ("file_list", "file_read", "file_create", "file_patch"):
+            wrapped_fn = _wrap_host_file_tool(fn.__name__, wrapped_fn)
         spec = build_spec(wrapped_fn)
         if fn.__name__ in ("file_create", "file_patch"):
-            spec = replace(spec, governance=ToolGovernance(gate=write_gate),
-                           description=(spec.description or "")
-                           + f" 【写作用域】当前可写根为 {root} 的根目录及任意子目录（无 blender/notes 等子目录白名单），"
-                             "path 请传相对路径，不要传其它盘符绝对路径；要写当前项目目录请改用 proj_write / patch_text。")
+            gov = spec.governance
+            if host_write:
+                gov = replace(gov, gate=_host_write_gate_for(fn.__name__, write_gate))
+            else:
+                gov = ToolGovernance(gate=write_gate)
+            scope_note = (
+                "【放开写入已开启】可直接传宿主机盘符绝对路径（如 E:\\dir\\file.svg）读写任意位置，"
+                "相对路径仍写工作区根；改已有文件前先用 file_read 拿 sha256。"
+                if host_write else
+                f" 【写作用域】当前可写根为 {root} 的根目录及任意子目录（无 blender/notes 等子目录白名单），"
+                "path 请传相对路径，不要传其它盘符绝对路径；要写当前项目目录请改用 proj_write / patch_text。"
+            )
+            spec = replace(spec, governance=gov, description=(spec.description or "") + scope_note)
+        elif host_write and fn.__name__ in ("file_read", "file_list"):
+            spec = replace(spec, description=(spec.description or "")
+                           + " 【放开写入已开启】path 支持传宿主机盘符绝对路径直接读取/列出，不限于工作区沙盒。")
         if fn.__name__ == "file_patch":
             # 引导小改动走 patch_text（精确替换+自动 diff，比整文件重写省且可撤销）
             spec = replace(spec, description=(spec.description or "")
