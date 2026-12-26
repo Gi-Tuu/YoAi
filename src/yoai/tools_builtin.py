@@ -58,12 +58,29 @@ def _workspace_write_gate(root: Path, prefixes: tuple[str, ...] = ()):
         raw = (arguments or {}).get("path", "")
         if not isinstance(raw, str) or not raw.strip():
             return GateDecision(reject=f"写操作必须给出非空的 path，得到 {raw!r}", risk="high", scope="workspace/*")
+        s_raw = raw.strip()
+        is_win_abs = len(s_raw) >= 3 and s_raw[1] == ":" and s_raw[2] in ("/", "\\")
+        # 越出工作区根的盘符绝对路径：不要把 Core 的「路径不能含冒号」原样甩给模型，
+        # 否则模型会误以为「路径含非法字符」并脑补出「只能写 blender/computer/notes」这类目录白名单。
+        coerced = _coerce_rel_to_root(s_raw, root)
+        if is_win_abs and ":" in coerced:
+            try:
+                rel = normalize_relative(coerced)
+            except ResourceError:
+                return GateDecision(
+                    reject=(
+                        f"该绝对路径不在当前 file_* 工作区沙盒根内（沙盒根：{root}），已拒绝。"
+                        "注意：file_create 没有子目录白名单，沙盒根目录及任意新建子目录都可写，改用相对路径（如 pelican-bike.svg）即可写入这里；"
+                        "若要写入当前项目目录（盘符所在的项目根），请改用项目写工具 proj_write（新建文件，path 传项目相对路径）或 patch_text / proj_patch（修改已有文件）。"
+                    ),
+                    risk="high", scope="workspace/*",
+                )
         try:
-            rel = normalize_relative(_coerce_rel_to_root(raw, root))
+            rel = normalize_relative(coerced)
         except ResourceError as exc:
             return GateDecision(
-                reject=(f"路径越界或非法，已拒绝：{exc}。file_* 工具只允许写入当前工作目录 {root} 内，"
-                        "请使用相对路径（例如 output/result.txt）。"),
+                reject=(f"路径越界或非法，已拒绝：{exc}。file_create 允许写入工作区根 {root} 及任意子目录"
+                        "（没有目录白名单），请使用相对路径（例如 output/result.txt）。"),
                 risk="high", scope="workspace/*",
             )
         if prefixes:
@@ -153,7 +170,10 @@ def builtin_tool_specs(root: str | Path | None = None,
         wrapped_fn = _wrap_with_root_path(fn, root)
         spec = build_spec(wrapped_fn)
         if fn.__name__ in ("file_create", "file_patch"):
-            spec = replace(spec, governance=ToolGovernance(gate=write_gate))
+            spec = replace(spec, governance=ToolGovernance(gate=write_gate),
+                           description=(spec.description or "")
+                           + f" 【写作用域】当前可写根为 {root} 的根目录及任意子目录（无 blender/notes 等子目录白名单），"
+                             "path 请传相对路径，不要传其它盘符绝对路径；要写当前项目目录请改用 proj_write / patch_text。")
         if fn.__name__ == "file_patch":
             # 引导小改动走 patch_text（精确替换+自动 diff，比整文件重写省且可撤销）
             spec = replace(spec, description=(spec.description or "")
