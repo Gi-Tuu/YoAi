@@ -5,7 +5,7 @@
 .ink-change,.ink-group{border-top:1px solid var(--rule);position:relative}
 .ink-change button,.ink-group{background:none;color:var(--dim);font:inherit;border:0;cursor:pointer}
 .ink-group,.ink-more{display:block;width:100%;padding:7px;text-align:center;color:var(--trace)}
-.ink-top{position:sticky;top:0;z-index:6;background:var(--surface);border-radius:10px 10px 0 0;border-bottom:1px solid var(--rule);box-shadow:0 3px 10px rgba(15,23,42,.06)}
+.ink-top{position:relative;z-index:2;background:var(--surface);border-radius:10px 10px 0 0;border-bottom:1px solid var(--rule)}
 .ink-top-row{display:flex;align-items:center;gap:6px;padding-right:10px}
 .ink-toggle{flex:1;min-width:0;display:flex;align-items:center;gap:9px;padding:9px 8px 9px 14px;text-align:left;font-variant-numeric:tabular-nums!important}
 .ink-toggle>*{flex:none}

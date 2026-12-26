@@ -375,16 +375,8 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 .md-body hr { border: none; border-top: 1px solid var(--rule); margin: var(--sp-4) 0; }
 .md-body code { font-size: 0.94em; background: var(--surface-2); padding: 1px 4px; }
 .code-block { border: 1px solid var(--rule); margin: var(--sp-2) 0; background: var(--surface); border-radius: 12px; overflow: clip; }
-/* 顶部 64px 连续柔和渐隐（从 0 透明度平滑到完全不透明，无空白断层），吸顶顶栏恰好停在渐隐终点 y=64 处 */
-.app-shell .chat-scroll {
-  --chat-fade-mask: linear-gradient(to bottom, transparent 0, #000 64px, #000 calc(100% - var(--sp-5)), transparent 100%);
-}
-.app-shell .chat-scroll .code-head,
-.app-shell .chat-scroll .ink-top {
-  top: 26px;
-}
 .code-head {
-  position: sticky; top: 0; z-index: 6;
+  position: relative; z-index: 2;
   display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 5px 10px;
   font-family: var(--mono); font-size: var(--fs-cap); color: var(--weak);
   border-bottom: 1px solid var(--rule); background: var(--surface-2);
