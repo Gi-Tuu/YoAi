@@ -4,6 +4,10 @@ import {ThoughtCore} from "./ThoughtCore";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { ProcEvent } from "../hooks/useTaskStream";
+import { useOverlayState } from "./OverlayBar";
+import type { OverlayAction, OverlayState } from "../lib/overlay";
+import { controlOverlay, formatOverlayElapsed, overlayActionLabel, sendOverlaySteer } from "../lib/overlay";
+import { startVoiceInput } from "../lib/voice";
 
 const EVENT_LABELS: Record<string, string> = {
   approval_resolved:"授权决定", strategy_selected: "路由", plan_created: "制定计划", tool_call: "调用工具",
@@ -266,6 +270,79 @@ export function phaseOf(events:ProcEvent[],awaiting=false){
   return {label:"思考中"};
 }
 
+/** 电脑操控运行中：执行卡片内实时显示进度并支持中途插话、暂停/接管/急停。 */
+export function ComputerSteerCard({
+  state,
+  onControl,
+  onSteer,
+}: {
+  state: OverlayState | null;
+  onControl?: (action: OverlayAction) => void;
+  onSteer?: (text: string) => Promise<boolean>;
+}) {
+  const [draft, setDraft] = useState("");
+  const [sentMsg, setSentMsg] = useState("");
+  if (!state || !state.active) return null;
+  const paused = state.status === "paused";
+  const ctrl = onControl || ((a: OverlayAction) => { void controlOverlay(a); });
+  const step = state.step ?? 0;
+  const max = state.max_steps ?? 0;
+  const send = async () => {
+    const text = draft.trim();
+    if (!text) return;
+    const ok = await (onSteer ? onSteer(text) : sendOverlaySteer(text));
+    if (ok) {
+      setDraft("");
+      setSentMsg(`插话已发送：${text.slice(0, 28)}`);
+      if (paused) ctrl("resume");
+    } else {
+      setSentMsg("插话发送失败");
+    }
+  };
+  return (
+    <div className="computer-steer-card" data-testid="computer-steer-card">
+      <div className="computer-steer-head">
+        <span className="computer-steer-dot" />
+        <strong>电脑操控中</strong>
+        {max > 0 && <span>第 {step}/{max} 步</span>}
+        {state.action && <span>{overlayActionLabel(state.action)}</span>}
+        <span>{formatOverlayElapsed(state.elapsed_s)}</span>
+        <div className="computer-steer-btns">
+          <button type="button" onClick={() => ctrl(paused ? "resume" : "pause")}>{paused ? "继续" : "暂停"}</button>
+          <button type="button" className="computer-steer-stop" onClick={() => ctrl("stop")}>停止</button>
+        </div>
+      </div>
+      {state.thought && <div className="computer-steer-thought">当前判断：{state.thought.slice(0, 60)}</div>}
+      <div className="computer-steer-row">
+        <input
+          data-testid="computer-steer-input"
+          value={draft}
+          placeholder={paused ? "输入插话，发送后自动恢复执行…" : "中途插话指挥，例如：先别点那个，去右上角…"}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void send(); } }}
+        />
+        <button type="button" onClick={() => { void send(); }}>{paused ? "发送并继续" : "发送插话"}</button>
+        <button
+          type="button"
+          className="computer-steer-mic"
+          aria-label="语音插话"
+          title="语音插话（支持 Alt+V）"
+          onClick={() => startVoiceInput({ onText: (t) => setDraft((d) => (d ? `${d} ${t}` : t)) })}
+        >🎙</button>
+      </div>
+      {(sentMsg || state.steer_last) && (
+        <div className="computer-steer-note">{sentMsg || `最近插话：${String(state.steer_last).slice(0, 40)}`}</div>
+      )}
+    </div>
+  );
+}
+
+function LiveComputerSteer() {
+  const state = useOverlayState();
+  if (!state?.active) return null;
+  return <ComputerSteerCard state={state} />;
+}
+
 export function ProcessPanel({ events, thinking, awaiting, live = false, elapsed, start, motion=true, completed }: Props) {
   const [folded, setFolded] = useState(()=>{
     try{return localStorage.getItem("yoai.process.folded")==="1"}catch{return false}
@@ -327,6 +404,7 @@ export function ProcessPanel({ events, thinking, awaiting, live = false, elapsed
           {details && <RecordList events={events} />}
         </div>}
       </> : <RecordList events={events} />)}
+      {live && <LiveComputerSteer />}
     </section>
   );
 }

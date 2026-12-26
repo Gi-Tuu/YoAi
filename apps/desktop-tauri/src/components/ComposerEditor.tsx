@@ -12,6 +12,7 @@ import {
 } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ClipboardEvent as ReactClipboardEvent, MouseEvent as ReactMouseEvent } from "react";
 import type { AttachmentInfo } from "../types/ipc";
+import { startVoiceInput } from "../lib/voice";
 
 export interface ComposerEditorHandle {
   /** 在当前光标/上次光标处插入纯文本。 */
@@ -261,6 +262,32 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
       editor.replaceChildren();
       savedRangeRef.current = null;
     }, []);
+
+    // 语音快捷键：Alt+V 聚焦主输入框并语音听写（优先 Web Speech，自动回退 Win+H 系统语音）
+    useEffect(() => {
+      const startVoice = () => {
+        editorRef.current?.focus();
+        startVoiceInput({
+          onText: (text) => {
+            editorRef.current?.focus();
+            insertText(text);
+          },
+        });
+      };
+      const onKey = (e: KeyboardEvent) => {
+        if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "v") {
+          e.preventDefault();
+          startVoice();
+        }
+      };
+      const onCustom = () => startVoice();
+      window.addEventListener("keydown", onKey);
+      window.addEventListener("yoai:start-voice", onCustom);
+      return () => {
+        window.removeEventListener("keydown", onKey);
+        window.removeEventListener("yoai:start-voice", onCustom);
+      };
+    }, [insertText]);
 
     useImperativeHandle(ref, () => ({
       insertText,

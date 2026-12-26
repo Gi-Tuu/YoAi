@@ -1819,3 +1819,23 @@ body.window-parked { background:transparent; }
 .comms-form-mcpblock { display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-cap); color: var(--dim); }
 .comms-form-mcp { font-family: ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace; font-size: 12px; line-height: 1.5; }
 .comms-form-copy { align-self: flex-start; }
+
+/* 第三批：悬浮条进度/插话与执行卡片实时指挥 */
+.overlay-bar-progress { height: 2px; background: rgba(244,239,228,0.14); overflow: hidden; }
+.overlay-bar-progress > i { display: block; height: 100%; background: #e8b23a; transition: width 0.2s ease; }
+.overlay-bar-action, .overlay-bar-elapsed { color: #e8c878; font-size: 11px; flex: none; font-family: var(--mono, monospace); }
+.overlay-bar-steer { display: flex; gap: 5px; align-items: center; margin-top: 2px; }
+.overlay-bar-steer-input { flex: 1 1 auto; min-width: 0; background: rgba(255,255,255,0.07); color: #f4efe4; border: 1px solid rgba(244,239,228,0.22); padding: 3px 7px; font-size: 11px; outline: none; }
+.overlay-bar-steer-input:focus { border-color: #e8b23a; }
+.overlay-bar-steer button { background: rgba(232,178,58,0.16); color: #f4efe4; border: 1px solid rgba(232,178,58,0.45); padding: 3px 7px; font-size: 11px; cursor: pointer; flex: none; }
+.overlay-bar-steer-hint { font-size: 10px; color: #d8b46a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.computer-steer-card { margin-top: 8px; padding: 8px 10px; border: 1px solid rgba(232,178,58,0.35); background: rgba(232,178,58,0.06); border-radius: 8px; font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
+.computer-steer-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.computer-steer-dot { width: 7px; height: 7px; border-radius: 50%; background: #e8b23a; display: inline-block; }
+.computer-steer-btns { margin-left: auto; display: flex; gap: 6px; }
+.computer-steer-btns button, .computer-steer-row button { background: transparent; color: inherit; border: 1px solid rgba(128,128,128,0.35); border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer; }
+.computer-steer-btns .computer-steer-stop { color: #d9461e; border-color: rgba(217,70,30,0.45); }
+.computer-steer-thought { opacity: 0.75; font-size: 11px; }
+.computer-steer-row { display: flex; gap: 6px; align-items: center; }
+.computer-steer-row input { flex: 1 1 auto; min-width: 0; background: transparent; color: inherit; border: 1px solid rgba(128,128,128,0.35); border-radius: 5px; padding: 4px 8px; font-size: 12px; outline: none; }
+.computer-steer-note { font-size: 11px; color: #c89a2e; }

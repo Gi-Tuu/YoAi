@@ -809,6 +809,9 @@ def _focus_change_note(obs_meta: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 _PAUSED = False
+_PENDING_STEERS: list[str] = []
+_STEER_HISTORY: list[str] = []
+_TASK_STARTED_AT: float = 0.0
 _OVERLAY_STATE: dict[str, Any] = {}
 
 
@@ -826,6 +829,11 @@ def _overlay_write(**fields: Any) -> None:
     state = dict(_OVERLAY_STATE)
     state.update(fields)
     state["updated_at"] = time.time()
+    if _TASK_STARTED_AT > 0:
+        state.setdefault("started_at", _TASK_STARTED_AT)
+        state["started_at"] = _TASK_STARTED_AT
+        if state.get("active", True):
+            state["elapsed_s"] = round(max(0.0, state["updated_at"] - _TASK_STARTED_AT), 1)
     _OVERLAY_STATE = state
     try:
         target = _overlay_dir() / "overlay_state.json"
@@ -837,10 +845,11 @@ def _overlay_write(**fields: Any) -> None:
 
 
 def _overlay_clear_control() -> None:
-    try:
-        (_overlay_dir() / "overlay_control.json").unlink(missing_ok=True)
-    except OSError:
-        pass
+    for fname in ("overlay_control.json", "overlay_steer.jsonl", "overlay_steer.reading"):
+        try:
+            (_overlay_dir() / fname).unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _consume_control() -> str:
@@ -864,7 +873,56 @@ def _consume_control() -> str:
         _PAUSED = False
     elif action == "stop":
         ct.emergency_stop("overlay stop")
+    elif action == "steer":
+        txt = str(data.get("text") or "").strip()[:300]
+        if txt:
+            _PENDING_STEERS.append(txt)
+            _STEER_HISTORY.append(txt)
+            _overlay_write(steer_pending=list(_PENDING_STEERS[-5:]), steer_last=txt)
     return action
+
+
+def _collect_steer() -> list[str]:
+    """读取并原子消费 overlay_steer.jsonl 队列中的用户插话（支持多条连续插话不互相覆盖）。
+
+    新收集的插话先进入 _PENDING_STEERS（暂停时也可安全收集），由下一轮主循环统一注入模型上下文。
+    """
+    qpath = _overlay_dir() / "overlay_steer.jsonl"
+    rpath = _overlay_dir() / "overlay_steer.reading"
+    fresh: list[str] = []
+    if qpath.exists():
+        try:
+            os.replace(qpath, rpath)
+        except OSError:
+            rpath = qpath  # 改名失败则尽力直接读（读后再清理匹配部分由下一轮兜底）
+        try:
+            raw = rpath.read_text(encoding="utf-8")
+        except OSError:
+            raw = ""
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+                txt = str(obj.get("text") if isinstance(obj, dict) else obj or "").strip()[:300]
+            except (ValueError, TypeError):
+                txt = ""
+            if txt:
+                fresh.append(txt)
+        try:
+            rpath.unlink(missing_ok=True)
+        except OSError:
+            pass
+    for txt in fresh:
+        _PENDING_STEERS.append(txt)
+        _STEER_HISTORY.append(txt)
+    if len(_STEER_HISTORY) > 50:
+        del _STEER_HISTORY[:-50]
+    if fresh:
+        _overlay_write(steer_pending=list(_PENDING_STEERS[-5:]),
+                       steer_last=fresh[-1], steer_count=len(_STEER_HISTORY))
+    return fresh
 
 
 def _wait_while_paused(t0: float, time_limit_s: float) -> None:
@@ -872,6 +930,7 @@ def _wait_while_paused(t0: float, time_limit_s: float) -> None:
     announced = False
     while _PAUSED:
         _consume_control()
+        _collect_steer()
         if not _PAUSED:
             break
         if ct.is_estopped() or time.time() - t0 > time_limit_s:
@@ -1285,6 +1344,7 @@ def _finalize_loop_result(*, goal: str, max_steps: int, trace: list[dict[str, An
             "hits": task_info.get("hits") or [],
         },
         "trace": trace,
+        "steer_log": list(_STEER_HISTORY),
     }
     ct._audit("computer_task", {"goal": goal[:300], "max_steps": max_steps}, ok,
               json.dumps({"summary": summary, "steps": len(trace), "elapsed_s": elapsed,
@@ -1301,11 +1361,14 @@ def _finalize_loop_result(*, goal: str, max_steps: int, trace: list[dict[str, An
 def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
                     task_info: dict[str, Any] | None = None,
                     monitor: Any = None) -> dict[str, Any]:
-    global _PAUSED, _OVERLAY_STATE
+    global _PAUSED, _OVERLAY_STATE, _TASK_STARTED_AT
     task_info = task_info or classify_task(goal)
     t0 = time.time()
+    _TASK_STARTED_AT = t0
     ct.reset_estop()
     _PAUSED = False
+    _PENDING_STEERS.clear()
+    _STEER_HISTORY.clear()
     _OVERLAY_STATE = {}
     _overlay_clear_control()
     _overlay_write(active=True, status="running", goal=goal[:300], step=0,
@@ -1362,8 +1425,19 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
             goal, step, last_result, task_info, monitor, vision_configured,
             vision_escalate, last_vision_sig, zoom_cap=zoom_cap)
         zoom_cap = None  # 局部放大图只展示一轮；模型需要继续放大可再次 zoom
+        _collect_steer()
+        if _PENDING_STEERS:
+            _steer_items = list(dict.fromkeys(_PENDING_STEERS))
+            _PENDING_STEERS.clear()
+            obs += ("\n\n【用户实时插话指挥 · 最高优先级（优先于原计划）】\n"
+                    + "\n".join(f"- {s}" for s in _steer_items)
+                    + "\n请优先响应上述插话调整接下来的动作（若用户要求改目标或放弃某步，按新意图执行），并在 thought 中简要回应。")
+            obs_meta["steer_injected"] = _steer_items
+            _overlay_write(steer_pending=[], message=f"已注入插话：{_steer_items[-1][:30]}",
+                           steer_count=len(_STEER_HISTORY))
         messages.append({"role": "user", "content": obs})
-        _overlay_write(step=step, status="running", message="思考下一步")
+        _overlay_write(step=step, status="running", message="思考下一步",
+                       model_calls=model_stats.get("calls", 0))
         call_messages = messages
         if attach:
             cap_info = obs_meta.get("capture") or {}

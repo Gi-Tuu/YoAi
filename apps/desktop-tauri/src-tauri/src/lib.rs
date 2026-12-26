@@ -139,7 +139,7 @@ fn create_overlay_windows(app: &tauri::AppHandle) {
     }
 
     // 控制条：底部居中，440×64 逻辑像素
-    let (bar_w, bar_h, gap) = (440.0_f64, 64.0_f64, 72.0_f64);
+    let (bar_w, bar_h, gap) = (580.0_f64, 122.0_f64, 68.0_f64);
     let bx = (mw - bar_w * scale) / 2.0;
     let by = mh - (bar_h + gap) * scale;
     // 控制条常驻透明窗（无任务时页面为空，且鼠标穿透），避免 show() 抢焦点
@@ -191,6 +191,83 @@ fn overlay_control(action: String, app: tauri::AppHandle) -> Result<(), String> 
     let tmp = dir.join("overlay_control.json.tmp");
     std::fs::write(&tmp, payload.to_string()).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, dir.join("overlay_control.json")).map_err(|e| e.to_string())
+}
+
+/// 追加一条用户插话指令到 overlay_steer.jsonl 队列（不覆盖用户连续发送的多条插话）。
+#[tauri::command]
+fn overlay_steer(text: String, app: tauri::AppHandle) -> Result<(), String> {
+    use std::io::Write;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("插话内容不能为空".into());
+    }
+    let clipped: String = trimmed.chars().take(500).collect();
+    let dir = resolve_overlay_dir(&app);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let payload = serde_json::json!({
+        "ts": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0),
+        "text": clipped,
+    });
+    let mut line = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+    line.push('\n');
+    let path = dir.join("overlay_steer.jsonl");
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    f.write_all(line.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// 语音快捷键回退：触发 Windows 自带语音听写（Win+H），识别文字由系统直接打进当前聚焦输入框。
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn trigger_system_dictation() -> Result<(), String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_LWIN,
+    };
+    let vk_h: u16 = 0x48; // 'H'
+    let mk = |vk: u16, up: bool| -> INPUT {
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    };
+    let mut inputs = [
+        mk(VK_LWIN as u16, false),
+        mk(vk_h, false),
+        mk(vk_h, true),
+        mk(VK_LWIN as u16, true),
+    ];
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_mut_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    if sent == inputs.len() as u32 {
+        Ok(())
+    } else {
+        Err("触发系统语音听写失败".into())
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+fn trigger_system_dictation() -> Result<(), String> {
+    Err("当前平台仅支持 Windows 系统语音听写".into())
 }
 
 fn clean_display_path(p: PathBuf) -> PathBuf {
@@ -1017,6 +1094,8 @@ pub fn run() {
             export_diagnostics,
             overlay_read_state,
             overlay_control,
+            overlay_steer,
+            trigger_system_dictation,
             overlay_set_interactive,
             update_guard::update_guard_prepare,
             update_guard::update_guard_cancel,
