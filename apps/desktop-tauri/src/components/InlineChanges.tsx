@@ -3,6 +3,7 @@ import type {FileChangeRecord as RecordItem} from "../types/ipc";
 import {DiffLines,fileType} from "./diffLines";
 import {FilePreviewBox} from "./FileRenderPreview";
 import {previewKindOf} from "../lib/previewFile";
+import {useStickyHeaderClip} from "../lib/useStickyHeaderClip";
 import "./inlineChanges.css";
 
 type Actions={download:(r:RecordItem)=>void;revert?:(id:string)=>void};
@@ -17,12 +18,14 @@ function Card({r,auto,motion,download,revert,manual,onToggle}:Actions&{
   const [limit,setLimit]=useState(160);
   const [copied,setCopied]=useState("");
   const scroll=useRef<HTMLDivElement>(null);
+  const headRef=useRef<HTMLDivElement>(null);
   const code=r.diff??[];
   const type=fileType(r.path);
   const file=r.path.split(/[\\/]/).pop()||r.path;
   const created=r.action==="create";
   const canPreview=previewKindOf(r.path)!=="none";
   const [showPreview,setShowPreview]=useState(canPreview&&created&&(previewKindOf(r.path)==="html"||previewKindOf(r.path)==="svg"));
+  useStickyHeaderClip(headRef,scroll,open&&!showPreview);
   useLayoutEffect(()=>{
     if(open){mount(true);return}
     if(!mounted)return;
@@ -51,7 +54,7 @@ function Card({r,auto,motion,download,revert,manual,onToggle}:Actions&{
     if(next&&!open)onToggle(true);
   }
   return <section className="ink-change" data-open={open} data-auto={auto&&manual===undefined}>
-    <div className="ink-top">
+    <div className="ink-top" ref={headRef}>
       <div className="ink-top-row">
         <button className="ink-toggle" onClick={()=>onToggle(!open)} aria-expanded={open} title={r.path}>
           <span className="ink-icon" style={{color:type.color}} aria-hidden="true">{type.badge}</span>

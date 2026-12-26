@@ -6,6 +6,7 @@ import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 
 import { langPreviewKind } from "../lib/previewFile";
+import { useStickyHeaderClip } from "../lib/useStickyHeaderClip";
 import { RenderSurface } from "./FileRenderPreview";
 import { fileType } from "./diffLines";
 
@@ -21,6 +22,7 @@ function extractText(node: ReactNode): string {
 
 function CodeBlock({ lang, children }: { lang: string; children: ReactNode }) {
   const block = useRef<HTMLPreElement>(null);
+  const headRef = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState(false);
   const [wrap,setWrap]=useState(false);
   const [fold,setFold]=useState(false);
@@ -28,6 +30,7 @@ function CodeBlock({ lang, children }: { lang: string; children: ReactNode }) {
   const raw = extractText(children).replace(/\n$/, "");
   const kind = langPreviewKind(lang, raw);
   const [mode, setMode] = useState<"code" | "preview">("code");
+  useStickyHeaderClip(headRef, block, mode === "code" && !fold);
   const ft = fileType(lang ? `x.${lang}` : "x.txt");
   const firstLine = raw.split("\n")[0] || "";
   const nameMatch = /^(?:\s*(?:#|\/\/|<!--|--)\s*)([\w./\\-]+\.[A-Za-z]{1,6})\s*(?:-->)?$/.exec(firstLine);
@@ -39,7 +42,7 @@ function CodeBlock({ lang, children }: { lang: string; children: ReactNode }) {
   };
   return (
     <div className="code-block" data-mode={mode}>
-      <div className="code-head">
+      <div className="code-head" ref={headRef}>
         <span className="code-title" title={nameMatch?.[1] || label}>
           <i className="code-badge" style={ft.color ? { background: `${ft.color}26`, color: ft.color, borderColor: `${ft.color}55` } : undefined}>{kind === "html" ? "HTML" : kind === "svg" ? "SVG" : ft.badge}</i>
           <b>{label}</b>
