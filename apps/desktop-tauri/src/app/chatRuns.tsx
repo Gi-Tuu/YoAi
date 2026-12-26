@@ -45,10 +45,11 @@ export function UserMessage({ latest, text, at, idx, onCopy, onShare, onEdit, on
 }
 
 /** 历史消息：优先按持久化 run_trace 回放完整执行过程与状态；老记录回退思考与用时。 */
-export function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate, onCopy, onShare, onRegenerate, onFeedback, runTrace, isError }: {
+export function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate, onCopy, onShare, onRegenerate, onFork, onFeedback, runTrace, isError }: {
   text: string; thinking?: ThinkingRecord; durationMs?: number; at?: string; idx?: number; canRegenerate?: boolean;
   onCopy: (text: string) => void | Promise<boolean>; onShare: (text: string) => void;
   onRegenerate: (index: number, text: string) => void;
+  onFork?: (index: number) => void;
   onFeedback: (kind: string, text: string) => void;
   runTrace?: HistoryEntry["run_trace"]; isError?: boolean;
 }) {
@@ -74,6 +75,7 @@ export function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate,
         <div className="final-answer"><Markdown text={text} /></div>
         <MessageActions idx={idx} role="assistant" onCopy={() => onCopy(text)} onShare={() => onShare(text)}
           onRegenerate={idx === undefined || !canRegenerate ? undefined : () => onRegenerate(idx, text)}
+          onFork={onFork && idx !== undefined ? () => onFork(idx) : undefined}
           onFeedback={(kind) => onFeedback(kind, text)} />
       </article>
     );
@@ -97,16 +99,18 @@ export function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate,
       <div className="final-answer"><Markdown text={text} /></div>
       <MessageActions idx={idx} role="assistant" onCopy={() => onCopy(text)} onShare={() => onShare(text)}
         onRegenerate={idx === undefined || !canRegenerate ? undefined : () => onRegenerate(idx, text)}
+        onFork={onFork && idx !== undefined ? () => onFork(idx) : undefined}
         onFeedback={(kind) => onFeedback(kind, text)} />
     </article>
   );
 }
 
-export function ChatRun({ assistantIndex, run, motion, revealing, finish, follow, canRegenerate, onApproval, onCopy, onShare, onRegenerate, onFeedback }: {
+export function ChatRun({ assistantIndex, run, motion, revealing, finish, follow, canRegenerate, onApproval, onCopy, onShare, onRegenerate, onFork, onFeedback }: {
   assistantIndex?: number; run: RunState; motion?:boolean; revealing: boolean; finish: () => void; follow: () => void; canRegenerate?: boolean;
   onApproval: (runId: string, allow: boolean, seq: number) => void;
   onCopy: (text: string) => void | Promise<boolean>; onShare: (text: string) => void;
   onRegenerate: (index: number, text: string) => void;
+  onFork?: (index: number) => void;
   onFeedback: (kind: string, text: string) => void;
 }) {
   const [arriving]=useState(()=>run.endedAt==null || revealing);
@@ -158,6 +162,7 @@ export function ChatRun({ assistantIndex, run, motion, revealing, finish, follow
         <MessageActions idx={assistantIndex} role="assistant" onCopy={() => onCopy(run.finalText)}
           onShare={() => onShare(run.finalText)}
           onRegenerate={canRegenerate ? () => onRegenerate(-1, run.input) : undefined}
+          onFork={onFork && assistantIndex !== undefined ? () => onFork(assistantIndex) : undefined}
           onFeedback={(kind) => onFeedback(kind, run.input)} />
       )}
 

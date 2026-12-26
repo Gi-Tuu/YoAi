@@ -8,6 +8,7 @@ interface Props {
   idx?:number;
   onCopy: () => void | Promise<boolean>;
   onShare: () => void;
+  onFork?: () => void;
   onEdit?: () => void;
   onRetract?: () => void;
   onRegenerate?: () => void;
@@ -21,6 +22,7 @@ const icons = {
   撤回: "M7 4L2 9l5 5 M3 9h8q6 0 6 7",
   重新生成: "M17 8A7 7 0 1 0 17 13 M17 3v5h-5",
   分享: "M10 12V2 M6 6l4-4 4 4 M4 9H3v8h14V9h-1",
+  分叉: "M6 3.5v13 M6 7.5c0-2.5 2.5-3 5-3h3 M12 2.5l2 2-2 2 M6 12.5c0 2.5 2.5 3 5 3h3 M12 13.5l2 2-2 2",
 };
 
 function Glyph({ name }: { name: keyof typeof icons }) {
@@ -34,7 +36,7 @@ function Glyph({ name }: { name: keyof typeof icons }) {
 }
 
 export function MessageActions({ role, idx, busy, onCopy, onShare,
-  onEdit, onRetract, onRegenerate, onFeedback }: Props) {
+  onFork, onEdit, onRetract, onRegenerate, onFeedback }: Props) {
   const [copied, setCopied] = useState(false);
   const seq = useRef(0);
   useEffect(() => () => { seq.current++; }, []);
@@ -67,6 +69,9 @@ export function MessageActions({ role, idx, busy, onCopy, onShare,
       {role === "assistant" && onRegenerate && (
         <button type="button" title="重新生成这条回答" disabled={busy}
                 onClick={act("regenerate", onRegenerate)}><Glyph name="重新生成" /></button>
+      )}
+      {role === "assistant" && onFork && (
+        <button type="button" title="从这里分叉：把到目前为止的对话复制成一条新对话线，原对话不动" onClick={act("fork", onFork)}><Glyph name="分叉" /></button>
       )}
       <button type="button" title="导出这条消息" onClick={act("share", onShare)}><Glyph name="分享" /></button>
       <Bookmark idx={idx}/>

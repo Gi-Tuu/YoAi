@@ -587,7 +587,7 @@ describe("App snapshot 消费", () => {
     const input = screen.getByRole("textbox", { name: "输入任务" });
     const tabs = screen.getByRole("group", { name: "输入区工具" });
     expect([...tabs.querySelectorAll("button")].map((b) => b.textContent))
-      .toEqual(["＋ 附件", "指令 /", "放开写入 · 已关闭（仅当前会话生效）"]);
+      .toEqual(["＋ 附件", "指令 /", "放开写入 · 已关闭（仅当前会话生效）", "临时问"]);
     const contextBar = screen.getByRole("button", { name: /上下文/ });
     expect(contextBar.closest(".composer")).toBe(input.closest(".composer"));
     expect(screen.queryByRole("dialog", { name: "选择模型" })).toBeNull();

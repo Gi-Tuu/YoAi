@@ -9,7 +9,7 @@ export type SessionDialog =
 type Props = {
   dialog: SessionDialog | null;
   onClose: () => void;
-  onEdit: (index: number, text: string) => void;
+  onEdit: (index: number, text: string, branch: boolean) => void;
 };
 
 export function SessionDialogs({ dialog, onClose, onEdit }: Props) {
@@ -28,10 +28,17 @@ export function SessionDialogs({ dialog, onClose, onEdit }: Props) {
       )}
       {dialog?.kind === "edit" && (
         <ModalInput title="编辑提问" placeholder="修改后的提问" initial={dialog.initial}
+                    detail="「分出新分支」保留原对话不动，在新会话里按新提问继续；「覆盖后续」只改当前这条对话线。项目文件不受回退影响。"
+                    okLabel="覆盖后续重发" secondaryLabel="分出新分支（推荐）"
                     onCancel={onClose}
                     onOk={(text) => {
                       if (!text.trim()) return;
-                      onEdit(dialog.index, text);
+                      onEdit(dialog.index, text, false);
+                      onClose();
+                    }}
+                    onSecondary={(text) => {
+                      if (!text.trim()) return;
+                      onEdit(dialog.index, text, true);
                       onClose();
                     }} />
       )}

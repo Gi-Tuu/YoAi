@@ -9,6 +9,8 @@ export interface SlashCommand {
 /** 与 src/yoai/commands.py 保持同一份清单（前端只做菜单展示，执行在 runtime）。 */
 export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "help", aliases: ["?"], usage: "/help", desc: "列出所有可用指令" },
+  { name: "fork", aliases: ["branch"], usage: "/fork [新思路指令]", desc: "从当前进度分叉出一条独立新对话，原对话完整保留", takesArg: true },
+  { name: "sidechat", aliases: ["tempchat", "临时对话", "临时问"], usage: "/临时对话", desc: "打开右侧临时对话小窗（带上下文快照、默认只读、关闭即销毁）" },
   { name: "compact", aliases: ["compress"], usage: "/compact [重点提示]", desc: "立即把当前上下文压缩成摘要", takesArg: true },
   { name: "clear", aliases: ["reset"], usage: "/clear", desc: "清空当前会话上下文（会话保留）" },
   { name: "new", usage: "/new [会话名]", desc: "新建一条会话", takesArg: true },

@@ -129,7 +129,7 @@ export interface ApprovalRequestMsg extends BaseMsg {
 export interface ErrorMsg extends BaseMsg {
   ticket?:string;
   type: "error";
-  stage: "startup" | "runtime" | "protocol" | "file" | "browser" | "message" | "share" | "mcp" | "skill" | "model" | "knowledge";
+  stage: "startup" | "runtime" | "protocol" | "file" | "browser" | "message" | "share" | "mcp" | "skill" | "model" | "knowledge" | "sidechat";
   message: string;
 }
 

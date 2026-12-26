@@ -34,6 +34,8 @@ export interface SessionInfo {
   mode?: "chat" | "project";   // 聊天模式(沙箱) | 项目模式(可写项目文件夹)
   project_id?: string;
   agent_mode?: AgentMode;      // 普通 | Plan 只读规划 | Goal 目标驱动执行
+  parent_session_id?: string;
+  fork_at_index?: number;
 }
 
 export type AgentMode = "normal" | "plan" | "goal";

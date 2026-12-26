@@ -17,6 +17,15 @@ import type { McpAckMsg, McpConfigMsg, McpStateMsg, SkillAckMsg, SkillConfigMsg,
 import type { SnapshotMsg } from "./snapshot";
 import type { UsageStateMsg } from "./usage";
 
+export type SideChatTurn = { id: string; q: string; a: string; state: "running" | "done" | "error"; tools?: string[]; error?: string };
+export type SideChatApproval = { ticket: string; tool: string; reason?: string; detail?: string } | null;
+export interface SideChatStateMsg extends BaseMsg {
+  type: "sidechat.state"; open: boolean; busy: boolean; allow_write: boolean;
+  source_session_id: string; source_session_name: string; context_chars: number;
+  turns: SideChatTurn[]; approval: SideChatApproval;
+}
+export interface SideChatDeltaMsg extends BaseMsg { type: "sidechat.delta"; id: string; text: string }
+
 export type RuntimeMsg =
   | SearchResults
   | ReadyMsg | StatusMsg | EventMsg | FinalMsg | EvidenceRecordedMsg | ApprovalRequestMsg | ErrorMsg
@@ -39,7 +48,8 @@ export type RuntimeMsg =
   | BusinessStateMsg | BusinessTaskMsg | BusinessAckMsg | BusinessLogMsg
   | KnowledgeStateMsg | KnowledgeAckMsg | KnowledgeChangedMsg
   | TaskInterruptedMsg
-  | TaskCheckpointsMsg | InteropStateMsg | InteropAckMsg;
+  | TaskCheckpointsMsg | InteropStateMsg | InteropAckMsg
+  | SideChatStateMsg | SideChatDeltaMsg;
 
 // ---- 命令（前端 → Python）----
 export type Command =
@@ -96,8 +106,14 @@ export type Command =
   | { v: 1; type: "attachment.prepare"; path: string; ticket?:string }
   | { v: 1; type: "attachment.remove"; id: string }
   | { v: 1; type: "message.retract"; index: number }
-  | { v: 1; type: "message.edit"; index: number; input: string; task_id: string; run_id: string }
-  | { v: 1; type: "task.regenerate"; index: number; input: string; task_id: string; run_id: string }
+  | { v: 1; type: "message.edit"; index: number; input: string; task_id: string; run_id: string; branch?: boolean }
+  | { v: 1; type: "task.regenerate"; index: number; input: string; task_id: string; run_id: string; branch?: boolean }
+  | { v: 1; type: "session.fork"; index?: number; input?: string; task_id?: string; run_id?: string }
+  | { v: 1; type: "sidechat.open" }
+  | { v: 1; type: "sidechat.send"; input: string }
+  | { v: 1; type: "sidechat.set_write"; allow: boolean }
+  | { v: 1; type: "sidechat.approve"; ticket: string; allow: boolean }
+  | { v: 1; type: "sidechat.close" }
   | { v: 1; type: "share.export"; path: string; content: string; count: number }
   | { v: 1; type: "feedback.record"; kind: string; task: string; run_id: string; note?: string }
   | { v: 1; type: "boundary.get" }

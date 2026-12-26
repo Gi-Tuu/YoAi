@@ -30,16 +30,21 @@ interface ModalInputProps {
   title: string;
   placeholder?: string;
   initial?: string;
+  detail?: string;
+  okLabel?: string;
+  secondaryLabel?: string;
+  onSecondary?: (value: string) => void;
   onOk: (value: string) => void;
   onCancel: () => void;
 }
 
-export function ModalInput({ title, placeholder, initial = "", onOk, onCancel }: ModalInputProps) {
+export function ModalInput({ title, placeholder, initial = "", onOk, onCancel, detail, okLabel, secondaryLabel, onSecondary }: ModalInputProps) {
   const [value, setValue] = useState(initial);
   const ref = useRef<HTMLInputElement | null>(null);
   useEffect(() => { ref.current?.focus(); ref.current?.select(); }, []);
   return (
     <Sheet title={title} onCancel={onCancel}>
+        {detail && <p className="modal-detail">{detail}</p>}
         <input ref={ref} className="modal-input" value={value}
                placeholder={placeholder}
                onChange={(e) => setValue(e.target.value)}
@@ -49,7 +54,8 @@ export function ModalInput({ title, placeholder, initial = "", onOk, onCancel }:
                }} />
         <div className="modal-actions">
           <button onClick={onCancel}>取消</button>
-          <button className="primary" disabled={!value.trim()} onClick={() => onOk(value.trim())}>确定</button>
+          {secondaryLabel && onSecondary && <button disabled={!value.trim()} onClick={() => onSecondary(value.trim())}>{secondaryLabel}</button>}
+          <button className="primary" disabled={!value.trim()} onClick={() => onOk(value.trim())}>{okLabel || "确定"}</button>
         </div>
     </Sheet>
   );

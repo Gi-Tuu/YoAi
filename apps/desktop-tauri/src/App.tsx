@@ -31,7 +31,8 @@ import { useMemoryFlight } from "./components/memoryFlight";
 import { matchSlashCommands } from "./lib/commands";
 import { ShareStudio } from "./components/ShareStudio";
 import type { Entry } from "./lib/folio";
-import type { CheckpointItem, InterruptedTurn, ModelFingerprintEventMsg, RuntimeMsg, SnapshotMsg, PermissionLevel } from "./types/ipc";
+import type { CheckpointItem, InterruptedTurn, ModelFingerprintEventMsg, RuntimeMsg, SideChatDeltaMsg, SideChatStateMsg, SnapshotMsg, PermissionLevel } from "./types/ipc";
+import { SideChatDrawer } from "./components/SideChatDrawer";
 import { AppSidebar } from "./app/AppSidebar";
 import { ComposerPanel } from "./app/ComposerPanel";
 import { ChatLayout } from "./app/ChatLayout";
@@ -110,6 +111,10 @@ export default function App() {
   const [commandTabPulling, setCommandTabPulling] = useState(false);
   const commandPullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dialog, setDialog] = useState<SessionDialog | null>(null);
+  const [sideChatOpen, setSideChatOpen] = useState(false);
+  const [sideState, setSideState] = useState<SideChatStateMsg | null>(null);
+  const [sideDraft, setSideDraft] = useState<{ text: string; nonce: number } | null>(null);
+  const [selTip, setSelTip] = useState<{ x: number; y: number; text: string } | null>(null);
   const [theme, applyTheme] = useTheme();
   const { settingsTarget, setSettingsTarget, settingsOpen, openSettings, toggleThemeFromSun } =
     useSettingsOverlay(motion, theme, applyTheme);
@@ -224,6 +229,15 @@ export default function App() {
           composerRef.current?.insertAttachment(m.attachment);
         }
       }
+      if (m.type === "sidechat.state") {
+        setSideState(m);
+        setSideChatOpen(m.open);
+      }
+      if (m.type === "sidechat.delta") {
+        const d = m as SideChatDeltaMsg;
+        setSideState(prev => prev ? { ...prev, turns: prev.turns.map(t => t.id === d.id ? { ...t, a: t.a + d.text } : t) } : prev);
+      }
+      if (m.type === "error" && m.stage === "sidechat") setErr(m.message);
       if (m.type === "message.updated") {
         setToast(m.kind === "retract" ? "已撤回该提问及其回答" :
           m.kind === "edit" ? "已按编辑内容重新生成" : "已重新生成回答");
@@ -363,6 +377,15 @@ export default function App() {
 
   const send = useCallback(() => {
     const text = input.trim();
+    if (/^\/(临时对话|临时问|sidechat)(?:\s|$)/i.test(text)) {
+      const rest = text.replace(/^\/(临时对话|临时问|sidechat)\s*/i, "");
+      setSideChatOpen(true);
+      void ipc.openSideChat().catch((e) => setErr(String(e)));
+      if (rest) setSideDraft({ text: rest, nonce: Date.now() });
+      composerRef.current?.clear();
+      setInput("");
+      return;
+    }
     if (!text || !ready || fileTransfers) return;
     if(!floating&&page==="chat"&&!attachmentsRef.current.length&&correctionIntent(text)&&bypassFix.current!==text){
       setFixing(text);return;
@@ -513,6 +536,34 @@ export default function App() {
 
   const retract = useCallback((index: number) => {
     void ipc.retractMessage(index).catch((e) => setErr(String(e)));
+  }, []);
+
+  const openSideChat = useCallback((prefill?: string) => {
+    setSideChatOpen(true);
+    void ipc.openSideChat().catch((e) => setErr(String(e)));
+    if (prefill && prefill.trim()) setSideDraft({ text: prefill, nonce: Date.now() });
+    setSelTip(null);
+  }, []);
+
+  const forkFrom = useCallback((index: number) => {
+    void ipc.forkSession(index).then(() => setToast("已分叉出新对话，原对话保留在左侧列表")).catch((e) => setErr(String(e)));
+  }, []);
+
+  useEffect(() => {
+    const onMouseUp = () => {
+      window.setTimeout(() => {
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed || !chatScrollRef.current) { setSelTip(null); return; }
+        const text = sel.toString().trim();
+        if (text.length < 2) { setSelTip(null); return; }
+        const range = sel.getRangeAt(0);
+        if (!chatScrollRef.current.contains(range.commonAncestorContainer)) { setSelTip(null); return; }
+        const rect = range.getBoundingClientRect();
+        setSelTip({ x: rect.left + rect.width / 2, y: Math.min(window.innerHeight - 46, rect.bottom + 8), text });
+      }, 0);
+    };
+    document.addEventListener("mouseup", onMouseUp);
+    return () => document.removeEventListener("mouseup", onMouseUp);
   }, []);
 
   const regenerate = useCallback((index: number, input: string) => {
@@ -973,6 +1024,7 @@ export default function App() {
             copyText={copyText}
             shareConversation={shareConversation}
             startEdit={startEdit}
+            onFork={forkFrom}
             retract={retract}
             recordFeedback={recordFeedback}
             regenerate={regenerate}
@@ -1028,6 +1080,7 @@ export default function App() {
                 onDrop={onComposerDrop}
                 onPickAttachment={pickAttachment}
                 onOpenCommandPalette={openCommandPalette}
+                onOpenSideChat={() => openSideChat()}
                 onComposerChange={onComposerChange}
                 onFiles={addFiles}
                 onSend={send}
@@ -1128,13 +1181,24 @@ export default function App() {
       <SessionDialogs
         dialog={dialog}
         onClose={() => setDialog(null)}
-        onEdit={(index, text) => {
+        onEdit={(index, text, branch) => {
+          if (!branch && busy) { setErr("当前回复进行中，建议改选「分出新分支」"); return; }
           const taskId = newId("t"); const runId = newId("r");
           beginRun(taskId, runId, text);
-          void ipc.editMessage(index, text, taskId, runId)
+          void ipc.editMessage(index, text, taskId, runId, branch)
             .catch((e) => setErr(String(e)));
         }}
       />
+      <SideChatDrawer open={sideChatOpen} state={sideState} draft={sideDraft}
+        onClose={() => setSideChatOpen(false)} onSetError={setErr} />
+      {selTip && (
+        <button type="button" className="sidechat-selection-tip" style={{ left: selTip.x, top: selTip.y }}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            const quoted = selTip.text.split(/\r?\n/).map(line => `> ${line}`).join("\n");
+            openSideChat(`关于这段内容：\n${quoted}\n\n我的问题是：`);
+          }}>临时问这段</button>
+      )}
     </div>
   );
 }

@@ -308,16 +308,38 @@ export class IpcClient {
   async removeAttachment(id: string): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "attachment.remove", id });
   }
+  async forkSession(index?: number, input?: string, taskId?: string, runId?: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "session.fork",
+      ...(index !== undefined ? { index } : {}),
+      ...(input !== undefined ? { input } : {}),
+      ...(taskId !== undefined ? { task_id: taskId } : {}),
+      ...(runId !== undefined ? { run_id: runId } : {}) });
+  }
+  async openSideChat(): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "sidechat.open" });
+  }
+  async sendSideChat(input: string): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "sidechat.send", input });
+  }
+  async setSideChatWrite(allow: boolean): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "sidechat.set_write", allow });
+  }
+  async approveSideChat(ticket: string, allow: boolean): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "sidechat.approve", ticket, allow });
+  }
+  async closeSideChat(): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "sidechat.close" });
+  }
   async retractMessage(index: number): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "message.retract", index });
   }
-  async editMessage(index: number, input: string, taskId: string, runId: string): Promise<void> {
+  async editMessage(index: number, input: string, taskId: string, runId: string, branch = false): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "message.edit", index, input,
-      task_id: taskId, run_id: runId });
+      task_id: taskId, run_id: runId, branch });
   }
-  async regenerate(index: number, input: string, taskId: string, runId: string): Promise<void> {
+  async regenerate(index: number, input: string, taskId: string, runId: string, branch = false): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "task.regenerate", index, input,
-      task_id: taskId, run_id: runId });
+      task_id: taskId, run_id: runId, branch });
   }
   async shareExport(path: string, content: string, count: number): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "share.export", path, content, count });

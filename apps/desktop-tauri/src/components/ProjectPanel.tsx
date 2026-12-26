@@ -285,7 +285,7 @@ export function ProjectPanel({space,onSpace,projects,sessions,currentSessionId,r
           onPick?.(s.id,e.currentTarget);
         }}>
         {!nested&&<Icon name="thread"/>}
-        <span className="rail-session-name"><span>{s.name}</span>{origin&&<small>{origin}</small>}</span>
+        <span className="rail-session-name"><span>{s.name}</span>{s.parent_session_id&&<small className="branch-tag">分支</small>}{origin&&<small>{origin}</small>}</span>
         {stamp&&<time aria-hidden="true" dateTime={s.last_active||s.created_at}>{stamp}</time>}
       </button>
       <Menu label={"会话操作 "+s.name}>

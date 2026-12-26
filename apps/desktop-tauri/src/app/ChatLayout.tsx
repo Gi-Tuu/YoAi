@@ -59,6 +59,7 @@ export interface ChatLayoutProps {
   copyText: (text: string) => void | Promise<boolean>;
   shareConversation: (only?: number) => void;
   startEdit: (index: number, initial: string) => void;
+  onFork: (index: number) => void;
   retract: (index: number) => void;
   recordFeedback: (kind: string, text: string) => void;
   regenerate: (index: number, input: string) => void;
@@ -85,7 +86,7 @@ export function ChatLayout(props: ChatLayoutProps) {
     revealId, link, interrupted, checkpoints, offlineDemo, updating, fixing, input, toasts, bypassFix, history,
     lastUser, lastAssistantIdx, assistantByUser, archived, sessions, runs, runList, updater, onChatScroll,
     onChatDragStart, copyText, shareConversation, startEdit, retract, recordFeedback, regenerate, finishReveal,
-    scrollToBottom, answerApproval, enterSession, navigate, focusGoal, runTerminalCommand, projectName,
+    scrollToBottom, answerApproval, enterSession, navigate, focusGoal, runTerminalCommand, projectName, onFork,
     sessionLabel, recover, setErr, setSharing, setInput, setToast, setFixing,
   } = props;
 
@@ -122,6 +123,17 @@ export function ChatLayout(props: ChatLayoutProps) {
         <div id="chat-log" className="chat-scroll" ref={chatScrollRef} onScroll={onChatScroll}
              onDragStart={onChatDragStart}>
           <div className="chat-content">
+          {(() => {
+            const cur = sessions.find(s => s.id === snap?.current_id);
+            if (!cur || !cur.parent_session_id) return null;
+            const parent = sessions.find(s => s.id === cur.parent_session_id);
+            return (
+              <div className="branch-banner">
+                <span>当前为分支对话{parent ? ` · 分叉自「${parent.name}」` : ""}，原对话保持不变</span>
+                {parent && <button type="button" className="ghost-btn" onClick={() => enterSession(parent.id)}>切回原对话</button>}
+              </div>
+            );
+          })()}
           {/* 历史消息（当前会话持久化历史） */}
           {history.map((h, i) => {
             const latest = !runList.length && h === lastUser && h.idx !== undefined;
@@ -133,7 +145,7 @@ export function ChatLayout(props: ChatLayoutProps) {
               runTrace={h.run_trace} isError={h.is_error}
               idx={h.idx} canRegenerate={!runList.length && i === lastAssistantIdx}
               onCopy={copyText} onShare={() => shareConversation(i)} onRegenerate={regenerate}
-              onFeedback={recordFeedback} />;
+              onFork={onFork} onFeedback={recordFeedback} />;
           })}
           <Welcome key={snap?.current_id} active={!runList.length && !snap?.history?.length}
                    dark={theme === "dark"} motion={motion}>
@@ -172,7 +184,7 @@ export function ChatLayout(props: ChatLayoutProps) {
               <ChatRun motion={motion} assistantIndex={run.historyIndex == null ? undefined : assistantByUser.get(run.historyIndex)} run={run} revealing={motion && run.runId === revealId}
                        finish={finishReveal} follow={scrollToBottom}
                        canRegenerate={ri === runList.length - 1}
-                       onCopy={copyText} onShare={text => run.state === "done" ? shareConversation(liveOffset(ri) + 1) : setSharing({ rows: [{ role: "assistant", text }] })} onRegenerate={regenerate}
+                       onCopy={copyText} onShare={text => run.state === "done" ? shareConversation(liveOffset(ri) + 1) : setSharing({ rows: [{ role: "assistant", text }] })} onRegenerate={regenerate} onFork={onFork}
                        onFeedback={recordFeedback}
                        onApproval={answerApproval} />
               {snap && ri === runList.length - 1 && !working && run.state === "done" && run.finalText &&
