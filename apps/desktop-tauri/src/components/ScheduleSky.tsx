@@ -1,3 +1,4 @@
+import {DreamLayer} from "./DreamFrame";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ScheduleJob } from "../types/ipc";
 import "./scheduleSky.css";
@@ -118,17 +119,20 @@ export function Sky({points,live,hot,hover,open}:{points:Point[];live:number;hot
   const previewTasks=preview===null?[]:points.filter(p=>Math.abs(p.m-m)<=15);
   return <div className="dial-scene" ref={track}>
     <svg viewBox="0 0 1000 200" preserveAspectRatio="none" aria-hidden="true">
-      <g className="dial-land" fill="currentColor">
-        <path opacity=".08" d="M0 122L70 107 87 113 135 87 168 101 180 99 224 118 306 129 356 118 475 147 620 129 730 145 825 96 853 104 900 74 918 80 937 75 1000 106V200H0Z"/>
-        <path opacity=".12" d="M0 108L40 120 61 118 124 142 168 130 212 135 278 158 400 178 610 180 719 151 755 157 863 128 886 135 959 100 1000 94V200H0Z"/>
-        <ellipse cx="500" cy="159" rx="148" ry="19" opacity=".09"/>
-        <path d="M500 158L490 126 513 159Z" opacity=".5"/>
-        <path d={'M500 158L'+(500+130*Math.cos(Math.PI*m/1440))+' 165L513 159Z'} opacity=".42"/>
-      </g>
-      <g className="dial-space">
-        <ellipse cx="500" cy="180" rx="340" ry="41" transform="rotate(-9 500 180)" stroke="currentColor" opacity=".2" fill="none"/>
-        {Array.from({length:87},(_,i)=><circle key={i} cx={i*347%999} cy={i*i*67%197} r={i%4*.32+.35} fill="currentColor" style={{animationDelay:-i*.37+"s"}}/>)}
-      </g>
+      <DreamLayer width={1000} height={200}>
+        <rect width="1000" height="200" fill="currentColor" opacity=".07"/>
+        <g className="dial-land" fill="currentColor">
+          <path opacity=".08" d="M0 122L70 107 87 113 135 87 168 101 180 99 224 118 306 129 356 118 475 147 620 129 730 145 825 96 853 104 900 74 918 80 937 75 1000 106V200H0Z"/>
+          <path opacity=".12" d="M0 108L40 120 61 118 124 142 168 130 212 135 278 158 400 178 610 180 719 151 755 157 863 128 886 135 959 100 1000 94V200H0Z"/>
+          <ellipse cx="500" cy="159" rx="148" ry="19" opacity=".09"/>
+          <path d="M500 158L490 126 513 159Z" opacity=".5"/>
+          <path d={'M500 158L'+(500+130*Math.cos(Math.PI*m/1440))+' 165L513 159Z'} opacity=".42"/>
+        </g>
+        <g className="dial-space">
+          <ellipse cx="500" cy="180" rx="340" ry="41" transform="rotate(-9 500 180)" stroke="currentColor" opacity=".2" fill="none"/>
+          {Array.from({length:87},(_,i)=><circle key={i} cx={i*347%999} cy={i*i*67%197} r={i%4*.32+.35} fill="currentColor" style={{animationDelay:-i*.37+"s"}}/>)}
+        </g>
+      </DreamLayer>
       <polyline points={arc} stroke="currentColor" opacity=".4" fill="none" strokeDasharray="2 4"/>
     </svg>
     {[0,6,12,18,24].map(h=><small key={h} style={{left:pos(h*60).left}}>{pad(h)}</small>)}

@@ -1,3 +1,4 @@
+import {DreamLayer} from "./DreamFrame";
 import { sceneFrames } from "../lib/sceneFrames";
 import {TeamScene} from "./TeamScene";
 import {useMemo,useId,useLayoutEffect,useRef,useState} from "react";
@@ -160,21 +161,25 @@ export function GoalJourney({goal,dark,motion,preview,rest,inspect,forecast,pano
       <radialGradient id={id+"glow"}><stop stopColor={dark?"#da8758":"#fffefa"} stopOpacity=".52"/><stop offset="1" stopColor={dark?"#794043":"#fffefa"} stopOpacity="0"/></radialGradient>
       <radialGradient id={id+"planet"} cx=".28" cy=".22" r=".83"><stop stopColor="#ffebc8"/><stop offset=".38" stopColor="#df956e"/><stop offset=".77" stopColor="#7f545a"/><stop offset="1" stopColor="#271d2b"/></radialGradient>
     </defs>
-    <rect width="1000" height="340" fill={paint("sky")}/>
     <g className="journey-land">
-    {dark?<g>
-      <ellipse cx="550" cy="183" rx="575" ry="137" transform="rotate(-14 550 183)" opacity=".42" fill={paint("glow")}/>
-      {Array.from({length:260},(_,i)=><circle key={i} cx={rand(i+seed+4)*1000} cy={rand(i+seed+332)*340} r={.3+rand(i+58)*1.25} fill="#fff0df" opacity={.25+.65*rand(i+73)}/>)}
-      <circle cx="920" cy="540" r="259" fill="#181521" stroke="#ad765c" strokeWidth="2"/>
-      <path d="M691 340Q840 209 1050 270" stroke="#e9b08c" opacity=".5" fill="none"/>
-    </g>:<g>
+    <DreamLayer width={1000} height={340}>
+      <rect width="1000" height="340" fill={paint("sky")}/>
+      {dark?<g>
+        <ellipse cx="550" cy="183" rx="575" ry="137" transform="rotate(-14 550 183)" opacity=".42" fill={paint("glow")}/>
+        {Array.from({length:260},(_,i)=><circle key={i} cx={rand(i+seed+4)*1000} cy={rand(i+seed+332)*340} r={.3+rand(i+58)*1.25} fill="#fff0df" opacity={.25+.65*rand(i+73)}/>)}
+        <circle cx="920" cy="540" r="259" fill="#181521" stroke="#ad765c" strokeWidth="2"/>
+        <path d="M691 340Q840 209 1050 270" stroke="#e9b08c" opacity=".5" fill="none"/>
+      </g>:<g>
+        {ranges.map((d,i)=><path d={d} key={i} fill="#48685e" opacity={.115+i*.068}/>)}
+        <ellipse className="journey-fog" cx="466" cy="180" rx="508" ry="82" fill={paint("glow")}/>
+        <path d={track+" L1000 117V340H0L0 308Z"} fill="#749087" opacity=".39"/>
+        {Array.from({length:115},(_,i)=><path key={i} d={"M"+i*9+" "+(313-i*1.74+rand(i)*48)+"l-34 77"} stroke="#1c413b" opacity={.014+rand(i+6)*.085} strokeWidth={1+rand(i)*9}/>)}
+        <Pine x={21} y={302} s={1.6}/><Pine x={135} y={268} s={.75}/><Pine x={407} y={212} s={.55}/><Pine x={742} y={157} s={.8}/>
+        <path d="M603 145v-25h25v21m-34-25q15 0 21-13 9 12 23 13l-10 5h-25Z" fill="none" stroke="#345148" strokeWidth="3"/>
+      </g>}
+    </DreamLayer>
+    {!dark&&<g>
       <circle className="journey-sun" cx="771" cy="58" r="35" fill="#bf412b"/>
-      {ranges.map((d,i)=><path d={d} key={i} fill="#48685e" opacity={.115+i*.068}/>)}
-      <ellipse className="journey-fog" cx="466" cy="180" rx="508" ry="82" fill={paint("glow")}/>
-      <path d={track+" L1000 117V340H0L0 308Z"} fill="#749087" opacity=".39"/>
-      {Array.from({length:115},(_,i)=><path key={i} d={"M"+i*9+" "+(313-i*1.74+rand(i)*48)+"l-34 77"} stroke="#1c413b" opacity={.014+rand(i+6)*.085} strokeWidth={1+rand(i)*9}/>)}
-      <Pine x={21} y={302} s={1.6}/><Pine x={135} y={268} s={.75}/><Pine x={407} y={212} s={.55}/><Pine x={742} y={157} s={.8}/>
-      <path d="M603 145v-25h25v21m-34-25q15 0 21-13 9 12 23 13l-10 5h-25Z" fill="none" stroke="#345148" strokeWidth="3"/>
       <g className="journey-birds" stroke="#263f36" fill="none" strokeWidth="2">{[0,1,2,3,4].map(i=><path key={i} d={"M"+(674+i*28)+" "+(80-Math.sin(i)*12)+"q8-3 12 5 4-9 12-9"}/>)}</g>
     </g>}
     <g visibility={goal.team?"hidden":"visible"}>

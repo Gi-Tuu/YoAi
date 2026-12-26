@@ -3,9 +3,9 @@
 .landscape { display: block; pointer-events: none; color: #334e49; }
 [data-theme="dark"] .landscape { color: #eedcc2; }
 .toc-masthead { position: relative; isolation: isolate; border-color: var(--rule); }
-.toc-masthead .landscape {
+.toc-masthead .clock-scenery {
   position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1;
-  mask-image: linear-gradient(110deg, transparent 16%, #000 84%);
+  --dream-fade: linear-gradient(110deg, transparent 16%, #000 84%);
 }
 .toc-masthead .sky-disc { display: none; }
 .toc-masthead { display:flex; align-items:center; justify-content:center; gap:8px; padding:20px 6px; }

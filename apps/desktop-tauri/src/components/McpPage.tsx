@@ -1,3 +1,4 @@
+import {DreamFrame} from "./DreamFrame";
 import { useConfigDraft } from "../hooks/useConfigDraft";
 import { PageRefresh } from "./PageRefresh";
 import "./extensions.css";
@@ -89,7 +90,7 @@ export function McpPage({pin}:{pin?:React.ReactNode}) {
           <button disabled={index+1===pages} onClick={()=>{setPage(index+1);select("")}}>下一页</button></>}
       </div>
       <div className="relay-map">
-        <svg viewBox="0 0 800 240" preserveAspectRatio="none" aria-hidden="true">
+        <DreamFrame className="relay-scenery"><svg viewBox="0 0 800 240" preserveAspectRatio="none" aria-hidden="true">
           <g className="ridge" fill="currentColor">
             <path opacity=".09" d="M0 80L90 122 123 107 196 152 238 137 378 201 553 149 591 157 676 96 703 110 765 70 800 89V240H0Z"/>
             <path opacity=".14" d="M0 145L46 130 135 191 190 177 351 226 522 201 564 180 601 190 731 126 800 151V240H0Z"/>
@@ -98,6 +99,8 @@ export function McpPage({pin}:{pin?:React.ReactNode}) {
             <ellipse cx="400" cy="120" rx="241" ry="91" stroke="currentColor" fill="none" opacity=".18"/>
             {Array.from({length:76},(_,i)=><circle key={i} r={i%4*.4+.4} cx={i*277%800} cy={i*i*13%240} opacity={.2+i%5*.13}/>)}
           </g>
+        </svg></DreamFrame>
+        <svg viewBox="0 0 800 240" preserveAspectRatio="none" aria-hidden="true">
           {nodes.map(({x,y,name,info})=>{
             const path="M400 120 Q"+(200+x*4)+" "+(y*2.4-30)+" "+x*8+" "+y*2.4;
             return <g key={name} className={info.running?"connected":"disconnected"}>

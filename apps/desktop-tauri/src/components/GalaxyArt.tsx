@@ -1,3 +1,4 @@
+import {DreamFrame} from "./DreamFrame";
 import {memo} from "react";
 import type { Point } from "../lib/lineage";
 
@@ -14,16 +15,16 @@ const ridges=[0,1,2].map(k=>Array.from({length:241},(_,i)=>{
 }).join(" "));
 
 export const Sky=memo(function Sky({dark}:{dark:boolean}){
-  return dark?<svg aria-hidden="true" className="atlas-air" viewBox="0 0 1100 660" preserveAspectRatio="xMidYMid slice">
+  return <DreamFrame className="atlas-air">{dark?<svg aria-hidden="true" viewBox="0 0 1100 660" preserveAspectRatio="xMidYMid slice">
     {Array.from({length:265},(_,i)=><circle key={i} cx={noise(i)*1100} cy={noise(i+779)*660}
       r={i%31?.4+noise(i+46)*.64:1.6} fill={i%4?"#ffebc8":"#cee6e8"} opacity={.18+noise(i+74)*.62}
       className={i%9?"":"atlas-twinkle"} style={{animationDelay:-i*.14+"s"}}/>)}
-  </svg>:<div className="atlas-air" aria-hidden="true">
+  </svg>:<>
     <i className="atlas-sun"/>
     <svg className="atlas-ridges" viewBox="0 0 1200 270" preserveAspectRatio="none">
       {ridges.map((ridge,i)=><polygon key={i} points={"0,270 "+ridge+" 1200,270"} opacity={.065+i*.025} fill="#38554e"/>)}
     </svg>
-  </div>;
+  </>}</DreamFrame>;
 });
 
 function Twig({seed}:{seed:number}){

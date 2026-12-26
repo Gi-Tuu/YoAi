@@ -1,3 +1,4 @@
+import {DreamFrame} from "./DreamFrame";
 import {readSubject} from "../lib/todaySlots";
 const paths:Record<string,string>={
   "comm-rooms":"M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H10l-6 4v-4H3V5ZM7 9h10M7 13h6",
@@ -43,7 +44,7 @@ export function DeskMark({id,compact}:{id:string;compact?:boolean}){
 }
 
 export function DeskScene({kind}:{kind:"browser"|"terminal"}){
-  return <svg className="desk-scene" viewBox="0 0 280 92" fill="none" aria-hidden="true">
+  return <DreamFrame className="desk-scene"><svg viewBox="0 0 280 92" fill="none" aria-hidden="true">
     <g className="desk-day">
       <circle cx="177" cy="33" r="17" fill="#b43420"/>
       <path fill="currentColor" opacity=".13" d="M4 75l44-14 42-31 19 12 25-27 28 25 12-3 21 14 30-14 51 40z"/>
@@ -60,5 +61,5 @@ export function DeskScene({kind}:{kind:"browser"|"terminal"}){
         <circle key={i} cx={x} cy={y} r={i%3===0?1.6:.7} fill="currentColor" style={{animationDelay:-i*.8+"s"}}/>)}
     </g>
     {kind==="terminal"&&<path d="M128 39l8 7-8 7m11 0h10" stroke="currentColor" strokeLinecap="round" strokeWidth="2.5"/>}
-  </svg>
+  </svg></DreamFrame>
 }

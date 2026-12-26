@@ -1,3 +1,4 @@
+import {DreamFrame} from "./DreamFrame";
 import {useNotesEnabled,setNotesEnabled} from "../lib/notesExtension";
 import { useLayoutEffect, type MutableRefObject } from "react";
 import { GuardSettings, sections, parent, matchesSetting } from "../lib/settingsIndex";
@@ -855,7 +856,7 @@ export function SettingsPage({ guardRef, onLocate, sharedDock, initialTarget="ge
                 <div className="settings-group-label">{category.label}</div>
               ) : category.id==="about"? <AboutMark pin={pinDot("about")} dark={theme==="dark"} motion={motion} version={appVersion}/> : (
                 <header className="settings-head">
-                  <div className="settings-illustration" aria-hidden="true">
+                  <DreamFrame className="settings-illustration" motion={motion}>
                     <svg viewBox="0 0 250 80" fill="none">
                       {category.id==="experiments"?<JournalArt dark={theme==="dark"}/>:theme==="light"?<>
                         <circle cx="175" cy="32" r="17" fill="var(--accent)" opacity=".88"/>
@@ -864,7 +865,7 @@ export function SettingsPage({ guardRef, onLocate, sharedDock, initialTarget="ge
                         <path stroke="currentColor" d="M72 26q5 0 9 4 2-4 9-6M95 17q4 0 6 3 2-3 6-4"/>
                       </>:<NightOrbit motion={motion}/>}
                     </svg>
-                  </div>
+                  </DreamFrame>
                   <div className="model-heading">
                     <div className="settings-title">{pinDot(category.id==="model"?modelTab:category.id==="extensions"||category.id==="experiments"?(inlineTab==="apps"?"extensions":inlineTab):category.id)}<h1>{groupTitle}</h1></div>
                     {category.id==="model"&&<span className="model-summary" data-setting="当前模型">{category.rows[0]!.control}</span>}

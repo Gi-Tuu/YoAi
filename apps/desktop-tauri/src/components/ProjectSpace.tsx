@@ -1,4 +1,4 @@
-import {useMemo,useEffect,useRef,useState} from "react";
+import {useMemo,useEffect,useState} from "react";
 import {ipc} from "../lib/ipc";
 import type {FileContentMsg,FileTreeMsg,KnowledgeEntry,ProjectInfo,SessionInfo} from "../types/ipc";
 import {ProjectVista,growth} from "./ProjectVista";
@@ -86,7 +86,6 @@ export function ProjectSpace({project,sessions,dark,motion,busy,current,enter,cr
   const [links,setLinks]=useState(0);
   const [error,fail]=useState("");
   const [version,refresh]=useState(0);
-  const banner=useRef<HTMLDivElement>(null);
   useEffect(()=>{
     const id=project.id;
     fail("");
@@ -139,11 +138,7 @@ export function ProjectSpace({project,sessions,dark,motion,busy,current,enter,cr
   const count=notes?String(notes.length)+(notes.length===400?"+":""):error?"—":"…";
   return <main className="project-space" aria-label="项目空间">
     <div className="space-inner">
-      <div ref={banner} className="space-cover" onPointerMove={e=>{
-        if(!motion)return;
-        const rect=e.currentTarget.getBoundingClientRect();
-        e.currentTarget.style.setProperty("--shift",((e.clientX-rect.left)/rect.width-.5)*9+"px");
-      }} onPointerLeave={()=>banner.current?.style.removeProperty("--shift")}>
+      <div className="space-cover">
         <ProjectVista previous={milestone} decisions={decisions} links={links} rings={rings} seed={project.id+":"+variant} dark={dark} level={level} motion={motion}/>
         <div className="space-caption">
           <small><i>{Array.from(project.name)[0]}</i>项目空间</small>

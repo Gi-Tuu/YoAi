@@ -59,7 +59,9 @@
 @keyframes gather {from{opacity:0;transform:scale(1.9) rotate(50deg)}}
 .relay-map {position:relative;height:clamp(210px,28vh,290px);border-radius:18px;overflow:hidden;background:linear-gradient(var(--bg),#dce5dc);color:#35574c}
 [data-theme=dark] .relay-map {background:radial-gradient(ellipse at center,#39271e,#171516 70%);color:#ffc389}
-.relay-map svg {position:absolute;inset:0;width:100%;height:100%}
+.relay-scenery{background:linear-gradient(transparent,#567a7224)}
+[data-theme=dark] .relay-scenery{background:linear-gradient(transparent,#d5976626)}
+.relay-scenery,.relay-map > svg:not(.dream-defs) {position:absolute;inset:0;width:100%;height:100%}
 .relay-core,.station,.relay-map small {position:absolute;transform:translate(-50%,-50%);top:50%;left:50%}
 .relay-map small {top:78%;text-align:center}
 .relay-core {width:70px;aspect-ratio:1;display:grid;place-items:center;background:#2b4941;color:#fff9e7;border-radius:49% 51% 47% 53%;font:21px var(--font-title);box-shadow:0 0 0 5px #37554916,0 0 0 6px #37554942}

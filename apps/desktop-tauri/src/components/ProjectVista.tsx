@@ -1,3 +1,4 @@
+import {DreamFrame} from "./DreamFrame";
 import {memo,useId,type CSSProperties} from "react";
 
 function randomFor(key:string){
@@ -53,7 +54,7 @@ export const ProjectVista=memo(function ProjectVista({seed,dark,level,motion,pre
         stroke="currentColor" opacity={.06+r()*.12} strokeWidth={.8+r()*2}/>)}
     </g>;
   };
-  return <svg className="project-vista" viewBox="0 0 600 240" preserveAspectRatio="xMaxYMid slice" aria-hidden="true" data-motion={motion}>
+  return <DreamFrame className="project-vista" motion={motion}><svg viewBox="0 0 600 240" preserveAspectRatio="xMaxYMid slice" aria-hidden="true" data-motion={motion}>
     <defs>
       <linearGradient id={id+"wash"} x2="0" y2="1"><stop stopColor="currentColor"/><stop offset=".85" stopColor="currentColor" stopOpacity="0"/></linearGradient>
       <radialGradient id={id+"planet"} cx=".25" cy=".18" r=".87">
@@ -113,5 +114,5 @@ export const ProjectVista=memo(function ProjectVista({seed,dark,level,motion,pre
         })}
       </g>
     </g>}
-  </svg>;
+  </svg></DreamFrame>;
 });

@@ -1,3 +1,4 @@
+import {DreamLayer} from "./DreamFrame";
 import { PageRefresh } from "./PageRefresh";
 /** R4 元策略页：查看阈值版本、发起提案、人工批准。 */
 
@@ -74,7 +75,10 @@ export function MetaPage({pin}:{pin?:React.ReactNode}) {
           <div className="river-pan">
             <div className="river-strip" style={{minWidth:Math.max(1,versions.length)*132}}>
               <svg viewBox="0 0 900 222" preserveAspectRatio="none" aria-hidden="true">
-                <Stars/>
+                <DreamLayer width={900} height={222}>
+                  <rect width="900" height="222" fill="currentColor" opacity=".055"/>
+                  <Stars/>
+                </DreamLayer>
                 {[0,1,2,3,4].map(i=><path key={i} d={"M0 "+(110+i*3)+" Q225 "+(31+i*4)+" 450 110 T900 "+(110+i*3)}
                   fill="none" stroke="currentColor" strokeWidth={i===1?5:1} opacity={i===0?.74:.23}/>)}
               </svg>

@@ -1,3 +1,4 @@
+import {DreamFrame} from "../components/DreamFrame";
 import type { Dispatch, SetStateAction } from "react";
 import dayLogo from "../assets/yoai-day.png";
 import nightLogo from "../assets/yoai-night.png";
@@ -48,7 +49,7 @@ export function AppSidebar({
   return (
     <nav className="toc" aria-label="目录" {...(settingsOpen ? { inert: "" } : {})}>
       <div className="toc-masthead">
-        <Landscape dark={theme === "dark"} />
+        <DreamFrame className="clock-scenery"><Landscape dark={theme === "dark"} /></DreamFrame>
         <img className="brand-mark" src={theme === "dark" ? nightLogo : dayLogo}
              width="48" height="48" alt="YoAi" draggable={false} />
         <SidebarClock />

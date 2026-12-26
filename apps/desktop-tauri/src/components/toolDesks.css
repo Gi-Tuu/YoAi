@@ -79,7 +79,7 @@
 }
 .desk-start strong {font:600 17px var(--font);letter-spacing:.08em;color:var(--ink)}
 .desk-start small {font:12px/1.65 var(--font)}
-.desk-scene {width:min(85%,276px);height:clamp(42px,22cqh,95px);flex:none;color:var(--desk-tone)}
+.desk-scene {background:linear-gradient(transparent,color-mix(in srgb,currentColor 10%,transparent));width:min(85%,276px);height:clamp(42px,22cqh,95px);flex:none;color:var(--desk-tone)}
 .desk-night,[data-theme=dark] .desk-day {display:none}
 [data-theme=dark] .desk-night {display:inline}
 .ws-panel .desk-links {display:flex;gap:5px;flex-wrap:wrap;justify-content:center;margin-top:6px}

@@ -1,6 +1,7 @@
 .about-scene {position:relative;isolation:isolate;display:flex;align-items:center;gap:clamp(15px,4cqw,46px);border-radius:22px;overflow:hidden;background:linear-gradient(160deg,#f7f4eb,#e7ebe0);padding:24px clamp(14px,5cqw,60px);margin-bottom:10px;color:#203b34}
 [data-theme=dark] .about-scene {background:radial-gradient(ellipse 40% 100% at 20% 76%,#44291f,#201a18 62%,#171516);color:#fff6e6}
-.about-sky {position:absolute;inset:0;width:100%;height:100%;z-index:-1;mask-image:linear-gradient(90deg,#0005,#0003 40%,black 90%)}
+.about-sky {position:absolute;inset:0;width:100%;height:100%;z-index:-1;--dream-fade:linear-gradient(90deg,#0005,#0003 40%,black 90%)}
+[data-theme=dark] .about-sky {background:linear-gradient(135deg,#241f26,#49322b)}
 .about-sky circle {fill:#ffd6a6}
 .about-scene .about-emblem {display:block;padding:0;flex:none;width:clamp(116px,23cqw,205px);background:transparent;border:0;color:inherit;border-radius:50%;transition:transform .36s}
 .about-emblem svg {display:block;width:100%;fill:currentColor;overflow:visible}
@@ -21,7 +22,8 @@
  .about-scene[data-motion=true] .mark-sprout {animation:mark-bloom .81s cubic-bezier(.2,.72,.2,1.25) backwards}
  .about-scene[data-motion=true] .mark-leaf {animation:mark-wind 4s ease-in-out infinite alternate}
  .about-scene[data-motion=true] .mark-motes circle {animation:mark-scatter 1.18s ease-out both}
- .about-scene[data-motion=true] .about-sky circle {animation:mark-star 3s ease-in-out infinite alternate}
+ .about-scene[data-motion=true] [data-theme=dark] .about-sky {background:linear-gradient(135deg,#241f26,#49322b)}
+.about-sky circle {animation:mark-star 3s ease-in-out infinite alternate}
 }
 @keyframes mark-ink {from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
 @keyframes mark-root {from{clip-path:inset(100% 0 0)}to{clip-path:inset(0)}}

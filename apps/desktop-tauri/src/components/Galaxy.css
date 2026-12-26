@@ -30,7 +30,8 @@
 .atlas-map,.atlas-board,.atlas-air,.atlas-list,.atlas-empty {position:absolute;inset:0;width:100%;height:100%;overflow:hidden}
 .atlas-map {background:radial-gradient(ellipse at 52% 64%,#faf9f200 33%,#b5bcad24)}
 [data-dark=true] .atlas-map {background:radial-gradient(ellipse at 53% 46%,#33241d 0%,#171517 48%,#100f11 100%)}
-.atlas-air {pointer-events:none}
+.atlas-air {pointer-events:none;background:linear-gradient(170deg,transparent,#637d721a)}
+[data-dark=true] .atlas-air {background:radial-gradient(ellipse at center,transparent,#93645029)}
 .atlas-ridges {position:absolute;bottom:0;left:0;width:100%;height:35%;mask-image:linear-gradient(black 51%,transparent)}
 .atlas-sun {position:absolute;right:12%;top:11%;width:clamp(44px,8cqw,106px);aspect-ratio:1;background:#c35334;opacity:.64;
   mask:url("../styles/sun-edge.svg") center/contain no-repeat}

@@ -1,3 +1,4 @@
+import {DreamFrame} from "./DreamFrame";
 import { useId, useState } from "react";
 import "./aboutMark.css";
 
@@ -11,7 +12,7 @@ export function AboutMark({dark,motion,version,pin}:{pin?:React.ReactNode;dark:b
   const [round,replay]=useState(0);
   const id=useId().replace(/:/g,"");
   return <header className="about-scene" data-motion={motion}>
-    <svg className="about-sky" viewBox="0 0 900 240" preserveAspectRatio="none" aria-hidden="true">
+    <DreamFrame className="about-sky" motion={motion}><svg viewBox="0 0 900 240" preserveAspectRatio="none" aria-hidden="true">
       {dark?<>
         <ellipse cx="160" cy="120" rx="335" ry="81" transform="rotate(-13 160 120)" stroke="currentColor" opacity=".14" fill="none"/>
         {Array.from({length:85},(_,i)=><circle key={i} cx={i*317%900} cy={(i*i*27+31*i)%240} r={i%4*.44+.44} style={{animationDelay:-i*.31+"s"}}/>)}
@@ -21,7 +22,7 @@ export function AboutMark({dark,motion,version,pin}:{pin?:React.ReactNode;dark:b
         <path fill="currentColor" opacity=".21" d="M0 189L80 215 385 237 523 215 575 219 728 169 758 178 865 138 900 154V240H0Z"/>
         <g stroke="currentColor" strokeWidth="1.7" fill="none"><path d="M669 57q10 0 15 7 4-8 13-10M645 71q6 0 10 5 4-6 10-7"/></g>
       </>}
-    </svg>
+    </svg></DreamFrame>
     <button type="button" className="about-emblem" aria-label="重播 YoAi 标志动画" title="点击重播" onClick={()=>replay(n=>n+1)}>
       <svg key={round} viewBox="0 0 200 200" aria-hidden="true">
         <defs>

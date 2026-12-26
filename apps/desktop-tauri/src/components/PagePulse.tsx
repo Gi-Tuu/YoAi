@@ -12,6 +12,8 @@ const signals = {
 };
 export type PageId = keyof typeof signals;
 
+let frozenScene = 0;
+
 // 在 React 切换页面前保留原有排版。cloneNode 不复制滚动位置或事件监听器。
 export function freezePage(area: HTMLElement) {
   const copy = area.cloneNode(false) as HTMLElement;
@@ -27,6 +29,17 @@ export function freezePage(area: HTMLElement) {
       if (node.scrollTop || node.scrollLeft) offsets.push([dest, node.scrollTop, node.scrollLeft]);
       if (node instanceof HTMLSelectElement) (dest as HTMLSelectElement).selectedIndex = node.selectedIndex;
       dest.removeAttribute("id");
+      // Keep each frozen illustration independent of the incoming page's mask.
+      if ((node instanceof HTMLElement || node instanceof SVGElement) && node.dataset.dream) {
+        const mask = dest.previousElementSibling?.querySelector("mask");
+        if (mask) {
+          mask.id = "frozen-dream-" + ++frozenScene;
+          const art = dest as HTMLElement | SVGElement;
+          if (node instanceof SVGElement) art.setAttribute("mask","url(#"+mask.id+")");
+          else art.style.maskImage = node.style.maskImage.replace(node.dataset.dream,mask.id);
+          art.dataset.dream = mask.id;
+        }
+      }
       dest.removeAttribute("autofocus");
     });
   }

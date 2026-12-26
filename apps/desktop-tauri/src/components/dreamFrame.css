@@ -1,13 +1,21 @@
-.dream-defs{position:absolute;overflow:hidden;pointer-events:none}
-.dream-rim{
-  d:path("M36 143 C4 115 28 66 104 75 C119 32 177 26 234 43 C265 8 353 6 402 30 C455 0 531 5 564 24 C603 0 675 2 713 21 C762 1 838 9 862 38 C924 24 974 57 958 90 C1007 109 988 166 939 174 C950 209 872 234 816 216 C786 245 715 255 665 228 C605 249 530 244 508 224 C459 251 385 241 349 219 C287 242 226 226 207 207 C139 224 77 203 82 179 C39 183 15 163 36 143 Z");
+/* White washes overlap in one alpha mask. Only the contour moves. */
+.dream-defs{position:absolute;overflow:hidden;pointer-events:none;
+  --a:path("M65 131 C98 99 38 66 158 47 C277 28 315 73 473 45 C602 22 749 -4 847 22 C931 44 997 103 935 133 C893 154 803 147 812 185 C824 242 759 239 679 221 C536 189 380 224 240 237 C112 249 -33 194 65 131 Z");
+  --b:path("M108 145 C134 114 43 81 175 39 C284 4 338 63 487 40 C615 20 727 13 876 39 C966 55 1030 127 934 159 C890 174 758 145 770 186 C788 249 732 237 627 214 C491 184 361 244 208 222 C122 210 41 220 108 145 Z");
+  --c:path("M86 124 C58 86 144 40 218 33 C341 22 366 54 492 27 C636 -4 735 1 851 15 C970 29 1031 137 958 155 C884 173 822 164 838 199 C864 253 763 246 686 213 C534 148 374 220 177 244 C48 260 -48 147 86 124 Z");
 }
+[data-dream]{pointer-events:none}
+:where([data-dream])>svg{display:block;width:100%;height:100%}
+.dream-wash{d:var(--c);--period:19s;--start:-12.7s}
+.dream-mist{d:var(--b);--period:15s;--start:-5s}
+.dream-core{d:var(--a);--period:17s;--start:0s}
 @media(prefers-reduced-motion:no-preference){
-  :is(.home-page[data-motion=true],.dawn[data-moving=true]) .dream-rim{
-    animation:dream-tide 13s ease-in-out infinite;
+  .dream-rim:not([data-task-motion=false] *,[data-motion=false] *,[data-moving=false] *){
+    animation:dream-tide var(--period) ease-in-out var(--start) infinite;
   }
 }
 @keyframes dream-tide{
-  33%{d:path("M43 136 C4 108 46 58 115 68 C130 22 191 32 241 47 C283 0 363 11 416 28 C467 6 524 0 572 29 C611 5 676 0 720 17 C773 2 835 17 851 43 C917 25 959 56 950 97 C1001 122 977 171 928 181 C930 222 853 233 807 212 C766 242 701 240 656 223 C613 251 541 245 495 228 C442 245 388 238 359 213 C290 230 220 239 199 201 C145 213 71 203 91 171 C38 186 16 155 43 136 Z")}
-  67%{d:path("M32 150 C6 123 32 78 95 82 C101 47 156 23 223 38 C256 18 345 2 398 24 C441 5 509 13 556 21 C598 4 652 7 701 26 C747 4 812 2 872 33 C930 32 985 51 966 83 C1005 101 990 155 946 166 C962 200 888 231 826 222 C804 243 740 252 680 232 C630 245 545 233 523 219 C472 247 397 249 342 224 C293 243 239 219 217 212 C154 229 86 202 77 184 C23 183 23 170 32 150 Z")}
+  0%,100%{d:var(--a)}
+  33%{d:var(--b)}
+  67%{d:var(--c)}
 }

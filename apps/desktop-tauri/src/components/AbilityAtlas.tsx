@@ -1,3 +1,4 @@
+import {DreamLayer} from "./DreamFrame";
 import { useState } from "react";
 import type { BoundaryRow } from "../types/ipc";
 import "./evolutionViews.css";
@@ -36,11 +37,16 @@ export function AbilityAtlas({rows}:{rows:BoundaryRow[]}){
     <div className="atlas-pan">
       <div className="atlas-scene" style={{minWidth:group.length*105}}>
         <svg viewBox="0 0 900 222" preserveAspectRatio="none" aria-hidden="true">
-          <Stars/>
+          <DreamLayer width={900} height={222}>
+            <rect width="900" height="222" fill="currentColor" opacity=".055"/>
+            <Stars/>
+            <g className="atlas-ink">
+              <path d="M644 42q9 -1 15 6 4-8 14-9m-57 22q8 0 13 5 5-7 12-8" fill="none" stroke="currentColor" strokeWidth="1.6"/>
+              {[0,1,2,3,4].map(i=><polygon key={i} points={ridge(i*237,75+i*31%68,239,i)} fill="currentColor" opacity=".1"/>)}
+            </g>
+          </DreamLayer>
           <g className="atlas-ink">
             <circle cx="780" cy="47" r="23" fill="#bc4833" opacity=".78"/>
-            <path d="M644 42q9 -1 15 6 4-8 14-9m-57 22q8 0 13 5 5-7 12-8" fill="none" stroke="currentColor" strokeWidth="1.6"/>
-            {[0,1,2,3,4].map(i=><polygon key={i} points={ridge(i*237,75+i*31%68,239,i)} fill="currentColor" opacity=".1"/>)}
             {marks.map(({r,x,y},i)=><g className="atlas-peak" key={r.tag} style={{animationDelay:i*55+"ms"}} opacity={uncertain(r)?.25:1}>
               {[0,1,2].map(layer=><polygon key={layer} points={ridge(x+layer*6,y+layer*13,190-layer*29,i+layer)} fill="currentColor" opacity={.32-layer*.055}/>)}
               {Array.from({length:22},(_,n)=><path key={n} d={"M"+(x+n*1.7)+" "+(y+9+n*2.1)+"q8 20 25 26t31 40"} fill="none" stroke="#f6f3df" opacity=".14" strokeWidth={n%3+.45}/>)}

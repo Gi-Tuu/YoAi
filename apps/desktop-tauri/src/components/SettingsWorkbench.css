@@ -8,11 +8,11 @@
 [data-theme=dark] .settings-page {--tone:#e6ac88;--wash:#29201b}
 .settings-stage .settings-content-inner {width:min(820px,calc(100% - clamp(40px,10cqw,116px)));padding-top:clamp(24px,5cqw,54px)}
 .settings-stage .settings-head {position:relative;padding:12px 0 20px;border-bottom:1px solid var(--rule);margin-bottom:6px;isolation:isolate}
-.settings-head .settings-illustration {position:absolute;z-index:-1;right:0;bottom:0;width:min(42%,260px);color:var(--tone);pointer-events:none;mask-image:linear-gradient(#000 72%,transparent)}
-.settings-illustration svg {width:100%;display:block}
+.settings-head .settings-illustration {position:absolute;z-index:-1;right:0;bottom:0;width:min(42%,260px);color:var(--tone);pointer-events:none;--dream-fade:linear-gradient(#000 72%,transparent)}
+.settings-illustration svg {width:100%;height:auto;display:block}
 [data-theme=dark] .settings-illustration {
   background:radial-gradient(ellipse 39% 50% at 60% 50%,#da875936,transparent 99%);
-  mask-image:none;
+  --dream-fade:linear-gradient(black,black);
 }
 @property --satellite-angle {syntax:"<angle>";inherits:true;initial-value:145deg}
 .orbit-moon {
