@@ -58,7 +58,7 @@ class PersonalCapabilities:
 
     # --- Personal Context 工具 ---
     def remember_fact(self, key: str, value: str, tag: str = "", mode: Literal["replace", "append"] = "replace") -> str:
-        """记住一条关于用户的个人事实或偏好（如居住城市、常用工具）。更新已有事实前先用 recall_fact/memory_query 读旧值确认原键名与内容（不要凭猜测另建近义键）；单值变更用默认 mode='replace' 覆盖，给书单/购物清单/计划新增条目用 mode='append' 自动合并旧值去重（不要只写新增项覆盖旧清单）。"""
+        """记住一条个人事实或偏好。更新前先用 memory_query 读旧值确认原键名与内容；mode=replace 覆盖单值，mode=append 追加合并去重。"""
         return self._context.remember(key, value, tag=tag, mode=mode)
 
     def recall_fact(self, key: str) -> str:
@@ -95,7 +95,8 @@ class PersonalCapabilities:
             target = str(topic or key or tag or "").strip()
             if not target:
                 return {"error": "mode=related 时必须提供 topic（或 key/tag）"}
-            return self.related_events(target)
+            n = max(1, min(50, int(limit or 20)))
+            return self.related_events(target, limit=n)
         if m in ("summary", "summarize_theme"):
             target = str(topic or key or tag or "").strip()
             if not target:
@@ -197,11 +198,11 @@ class PersonalCapabilities:
             return []
         return self._tmem.facts_by_tag(tag)
 
-    def related_events(self, topic: str) -> list[dict[str, Any]]:
-        """按细粒度主题（如 jewelry / camping）找出所有相关事件，跨会话取全。"""
+    def related_events(self, topic: str, limit: int = 20) -> list[dict[str, Any]]:
+        """按细粒度主题（如 jewelry / camping）找出相关事件，跨会话聚合取全。"""
         if self._tmem is None:
             return []
-        return self._tmem.related_events(topic)
+        return self._tmem.related_events(topic, limit=limit)
 
     def summarize_theme(self, topic: str) -> dict[str, Any]:
         """汇总某主题的全部事件与数量，用于"总共几件/多少次"类求和题。"""
@@ -282,7 +283,7 @@ _DURABLE = re.compile(
     r"(?:从今以后|从现在(?:起|开始)|以后(?!再)|今后|往后|将来|每次都|一直都|长期|永远|默认)"
     r"(?=[^，,。；;]{0,8}(?:都|每次|给我|帮我|请|要|别|不要|总是|一律|默认|就|按))"
     r"|从今以后|从现在(?:起|开始)"
-    r"|\b(?:from now on|going forward|every time|always)\b",
+    r"|\b(?:from now on|going forward|every time)\b",
     re.IGNORECASE,
 )
 _TEMPORAL = re.compile(
@@ -372,6 +373,7 @@ class TurnIntent:
     plan_clauses: tuple[str, ...] = ()     # 临时待办 / 计划分句（未来时间、安排类词）
     past_clauses: tuple[str, ...] = ()     # 已经发生的事（上周 / 昨天 / 买了…）
     clauses: tuple[str, ...] = ()
+    scope_pool_clauses: tuple[str, ...] = ()  # 泛化指代壳（「把这些/上述内容记住」）扩展出的非临时原话分句池
     reasons: tuple[str, ...] = ()
 
 
@@ -390,9 +392,76 @@ def _scope_of(text: str, start_pos: int, end_pos: int) -> str:
     return text[s_start:start_pos].strip(" ：:，,、")
 
 
+# 「把/将 X 记一下」：把/将引导的处置宾语 X（宾语在记忆动词之前，不属于 after 片段）
+_BA_OBJ_RE = re.compile(r"(?:^|[，,：:\s]|请|帮我|给我|帮忙|麻烦)[把将]\s*([^，,。；;！？!?\n]{2,80})$")
+# 记忆动词后面紧跟的并非宾语、而是叮嘱/请求尾句（「记一下，别记错了」「记住，顺便查下天气」）
+_TRAILING_NON_OBJ_RE = re.compile(r"^[，,、\s]*(?:别记错|别忘了|别忘|谢谢|感谢|好吗|行吗|好不好|顺便|另外帮我|帮我)")
+
+# 泛化指代壳填充词：scope 剥掉这些词后为空，说明用户是用指代词指代前文/整段，而不是点名了某一句具体文字
+_SCOPE_SHELL_WORDS = (
+    "聊天记录", "these facts for later", "for later reference", "for later", "long-term",
+    "长期记忆", "个人事实", "长期事实", "长期", "这些", "那些", "这点", "上述", "以上", "上面", "上面说", "上面说的",
+    "下面", "以下", "这段", "这篇", "这份", "前文", "刚才", "刚说", "说的", "对话", "聊天", "内容", "要点",
+    "细节", "事实", "信息", "记录", "东西", "情况", "事情", "全部", "重要", "请", "帮我", "给我", "帮忙",
+    "麻烦", "把", "将", "的", "都", "也", "一下", "全部", "facts", "information", "details", "points",
+    "content", "conversation", "chat", "these", "those", "this", "the", "all", "important", "to", "of", "remember",
+)
+_SCOPE_PUNCT_STRIP = " \t\r\n，,。；;：:、.\"'“”‘’「」『』（）()！!？?-_"
+
+
+def _is_generic_scope_shell(scope: str) -> bool:
+    """判断 scope 是否只是「把这些/上述内容/这些事实/these facts」等纯指代壳，不含具体事实实词。"""
+    t = str(scope or "").strip().lower()
+    if not t:
+        return False
+    # 反复剥离壳词（按长度降序避免短词先切碎长词）
+    changed = True
+    words = sorted(set(_SCOPE_SHELL_WORDS), key=len, reverse=True)
+    while changed:
+        changed = False
+        for w in words:
+            if w and w in t:
+                t = t.replace(w, " ")
+                changed = True
+    t = t.strip(_SCOPE_PUNCT_STRIP)
+    return not t
+
+
+def _ba_object_from_prefix(prefix: str) -> str:
+    """从「记住/记一下」之前的原文片段提取「把/将 X」里的宾语 X（保留引号内正文文字）。"""
+    seg = prefix.rstrip(" \t\r\n，,、：:")
+    m = _BA_OBJ_RE.search(seg)
+    if not m:
+        return ""
+    obj = m.group(1).strip()
+    # 剥掉外层成对引号但保留引号里的正文（用户特意用引号标出要记住的原话）
+    obj = obj.strip(" \t\r\n，,、")
+    if len(obj) >= 2 and obj[0] in "「『“\"'" and obj[-1] in "」』”\"'":
+        obj = obj[1:-1].strip()
+    else:
+        obj = obj.strip("「」『』“”\"' ")
+    # 排除「把手/把关」等词组误当处置介词
+    if not obj or obj.startswith(("手", "关")) and len(obj) <= 3:
+        return ""
+    return obj
+
+
+_SPEAKER_LINE_RE = re.compile(r"\b[A-Z][A-Za-z0-9']{1,20}\s*:\s*")
+_THIRD_PERSON_SUBJ_RE = re.compile(r"^\s*(?:他|她|他们|她们|我朋友|我同事|我老板|我对象|我老公|我老婆|我儿子|我女儿|朋友|同事)\b|^\s*(?:he|she|they|my friend|my colleague)\b", re.IGNORECASE)
+
+
+def _is_quoted_or_third_person_statement(clause: str) -> bool:
+    """判断 durable 词（always/每次/默认）所在分句是否是在陈述他人习惯或引述对话，而非向当前 AI 下指令。"""
+    c = str(clause or "")
+    if "帮我" in c or "给我" in c or "help me" in c.lower() or "for me" in c.lower():
+        return False
+    return bool(_SPEAKER_LINE_RE.search(c) or _THIRD_PERSON_SUBJ_RE.search(c))
+
+
 def classify_turn(text: str) -> TurnIntent:
     raw = str(text or "")
-    main = _QUOTED.sub(" ", raw)                     # 引号里的"记住"是引用，不是授权
+    # 等长空格替换引号段：既不把引号里的"记住"当成授权，又保证 main 与 raw 索引严格 1:1 对齐
+    main = _QUOTED.sub(lambda m: " " * len(m.group(0)), raw)
     reasons: list[str] = []
     negated = bool(_NEGATION.search(main))
     if negated:
@@ -400,6 +469,7 @@ def classify_turn(text: str) -> TurnIntent:
 
     explicit = False
     scopes: list[str] = []
+    has_generic_shell = False
     for m in _EXPLICIT.finditer(main):
         clause_start = max((x.end() for x in _CLAUSE_END.finditer(main, 0, m.start())), default=0)
         before = main[clause_start:m.start()]
@@ -418,7 +488,27 @@ def classify_turn(text: str) -> TurnIntent:
         scope = _scope_of(main, m.start(), m.end())
         if scope:
             scopes.append(scope)
-    durable = _DURABLE.search(main)
+            if _is_generic_scope_shell(scope):
+                has_generic_shell = True
+        # 把字句宾语补救：原 scope 是空/泛化壳/叮嘱尾句时，补上「把/将 X」里的真实宾语 X（从 raw 取保留引号正文）
+        raw_s_start, _ = _sentence_bounds(raw, m.start())
+        ba_obj = _ba_object_from_prefix(raw[raw_s_start:m.start()])
+        if ba_obj:
+            tail_raw = raw[m.end():_sentence_bounds(raw, m.start())[1]].strip()
+            scope_bad = (not scope) or _is_generic_scope_shell(scope) or bool(_TRAILING_NON_OBJ_RE.match(tail_raw))
+            if scope_bad:
+                scopes.append(ba_obj)
+                # 若宾语本身不是指代壳，说明用户已点名具体宾语，不因壳触发全文泛化扩展
+                if not _is_generic_scope_shell(ba_obj) and scope and _is_generic_scope_shell(scope):
+                    has_generic_shell = False
+    durable = None
+    for _dm in _DURABLE.finditer(main):
+        _ds, _de = _sentence_bounds(main, _dm.start())
+        if _is_quoted_or_third_person_statement(main[_ds:_de]):
+            reasons.append("引述/第三人称习惯陈述不作指令收窄")
+            continue
+        durable = _dm
+        break
     if durable and not negated:
         explicit = True
         d_start, d_end = _sentence_bounds(main, durable.start())
@@ -450,10 +540,29 @@ def classify_turn(text: str) -> TurnIntent:
     if plan and not temporary:
         reasons.append("含临时待办分句")
     past = tuple(c for c in clauses if _PAST.search(c) and c not in plan)
+    # 泛化指代壳（「请把这些长期事实都记住」「remember these facts for later」）：
+    # 把本轮非临时待办、非未来时间、非否定的原话分句（含引号正文）收进扩展授权池；临时计划严格排除。
+    scope_pool: tuple[str, ...] = ()
+    if explicit and has_generic_shell:
+        raw_clauses = tuple(c.strip() for c in re.split(r"[。！!？?；;\n]|\.(?=\s|$)", raw) if c and c.strip())
+        pool: list[str] = []
+        for rc in raw_clauses:
+            for sub in _CLAUSE_END.split(rc):
+                sub = sub.strip()
+                if not sub or len(sub) < 4:
+                    continue
+                if _is_generic_scope_shell(sub) or _NEGATION.search(sub) or _EXPLICIT.search(sub):
+                    continue
+                if sub in plan or (not _PAST.search(sub) and _FUTURE_TIME.search(sub)):
+                    continue
+                pool.append(sub)
+        scope_pool = tuple(dict.fromkeys(pool))
+        if scope_pool:
+            reasons.append("泛化指代扩展授权池")
     return TurnIntent(text=raw, explicit=explicit, negated=negated, temporary=temporary,
                       self_stable=bool(stable), stable_clauses=stable,
                       explicit_scopes=tuple(dict.fromkeys(scopes)), plan_clauses=plan,
-                      past_clauses=past, clauses=clauses, reasons=tuple(reasons))
+                      past_clauses=past, clauses=clauses, scope_pool_clauses=scope_pool, reasons=tuple(reasons))
 
 
 def _lang_mismatch(value: str, reference: str) -> bool:
@@ -570,6 +679,14 @@ class MemoryWriteGate:
             return True, "用户本轮的稳定自述"
         if intent.plan_clauses and grounding(value, " ".join(intent.plan_clauses)) >= GROUNDED_RATIO:
             return False, "这是本轮的临时安排，用户没有要求长期记住"
+        # 泛化指代壳扩展池：仅匹配非临时计划分句，且 value 不能落在某个临时待办分句上
+        if intent.scope_pool_clauses:
+            pool_txt = " ".join(intent.scope_pool_clauses)
+            if grounding(value, pool_txt) >= GROUNDED_RATIO and not any(
+                grounding(value, pc) >= GROUNDED_RATIO and not _PAST.search(pc)
+                for pc in intent.plan_clauses
+            ):
+                return True, "用户要求记住的上述/这些内容中的原话事实"
         if explicit_miss:
             return False, explicit_miss
         if intent.temporary:
@@ -579,8 +696,10 @@ class MemoryWriteGate:
     def _decide_event(self, intent: TurnIntent, text: str, what: str) -> tuple[bool, str]:
         if intent.negated:
             return False, "用户本轮明确说不要记 / 只用于这次"
-        if _PREFERENCE_LIKE.search(text):
-            # 把偏好伪装成事件写进时间线，是 remember_fact 的同条绕路，按事实的规则判
+        if _PREFERENCE_LIKE.search(text) and (intent.explicit or intent.stable_clauses):
+            # 把用户本人偏好伪装成事件写进时间线是 remember_fact 的同条绕路，按事实的规则判；
+            # 非 explicit 且无本人稳定自述时（如转述他人喜好或抽取的 preference 标签事件），
+            # 继续走下方临时/未来/否定与普通事件校验，不再一概误杀为「用户本人未要求」。
             return self._decide_fact(intent, what)
         if intent.explicit_scopes and grounding(what, " ".join(intent.explicit_scopes)) >= GROUNDED_RATIO:
             return True, "用户本轮明确要求记录这件事"
@@ -594,6 +713,8 @@ class MemoryWriteGate:
         # 已经发生的事、稳定自述；没有"记住"时再加上不属于待办的普通分句。落不上就拒绝。
         if intent.explicit or intent.temporary or intent.plan_clauses:
             allowed = [*intent.past_clauses, *intent.stable_clauses]
+            if intent.scope_pool_clauses:
+                allowed = [*allowed, *intent.scope_pool_clauses]
             if not intent.explicit and not intent.temporary:
                 allowed += [c for c in intent.clauses
                             if c not in intent.plan_clauses and c not in allowed]

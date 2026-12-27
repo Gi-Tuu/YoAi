@@ -29,6 +29,67 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+_STOPWORDS = frozenset({
+    "the", "and", "was", "were", "did", "do", "does", "she", "her", "he", "him", "his",
+    "they", "their", "what", "when", "where", "who", "why", "how", "many", "much", "for",
+    "with", "that", "this", "from", "have", "has", "had", "you", "your", "about", "tell",
+    "between", "mention", "mentioned", "user", "said", "say", "talk", "talked",
+})
+
+
+def _stem_en(w: str) -> str:
+    """轻量零依赖英文词形归一（应对 painted/paint、agencies/agency 等常见变化）。"""
+    w = w.lower()
+    if len(w) > 6 and w.endswith("ies"):
+        return w[:-3] + "y"
+    if len(w) > 5 and w.endswith("ing"):
+        base = w[:-3]
+        return base[:-1] if len(base) > 2 and base[-1] == base[-2] else base
+    if len(w) > 4 and w.endswith("ed"):
+        base = w[:-2]
+        if len(base) > 2 and base[-1] == base[-2]:
+            base = base[:-1]
+        return base
+    if len(w) > 4 and w.endswith("es") and not w.endswith(("ses", "ies")):
+        return w[:-2]
+    if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+        return w[:-1]
+    return w
+
+
+def _query_terms(text: str) -> list[str]:
+    """从多词查询里抽取有效词项（英文词干 + 中文相邻二字词），供重叠召回使用。"""
+    import re
+    t = str(text or "").lower()
+    terms: list[str] = []
+    for w in re.findall(r"[a-z][a-z0-9\-]{2,}", t):
+        if w not in _STOPWORDS:
+            terms.append(_stem_en(w))
+    for run in re.findall(r"[一-鿿]+", t):
+        if len(run) == 1:
+            terms.append(run)
+        else:
+            for i in range(len(run) - 1):
+                terms.append(run[i:i + 2])
+    # 保序去重，避免重复词放大权重
+    return list(dict.fromkeys(terms))
+
+
+def _event_term_set(e: dict[str, Any]) -> set[str]:
+    import re
+    t = (str(e.get("what", "")) + " " + " ".join(str(x) for x in (e.get("topics") or []))).lower()
+    out: set[str] = set()
+    for w in re.findall(r"[a-z][a-z0-9\-]{2,}", t):
+        out.add(_stem_en(w))
+    for run in re.findall(r"[一-鿿]+", t):
+        if len(run) == 1:
+            out.add(run)
+        else:
+            for i in range(len(run) - 1):
+                out.add(run[i:i + 2])
+    return out
+
+
 class TemporalMemory(SharedJsonFile):
     """带事件发生时间的个人事件记忆，支持时间范围与主题聚合。"""
 
@@ -171,21 +232,45 @@ class TemporalMemory(SharedJsonFile):
         return sorted(self._events, key=lambda e: e["event_time"])
 
     @synced
-    def related_events(self, topic: str) -> list[dict[str, Any]]:
-        """按细粒度主题取所有相关事件（跨会话聚合的核心）。
+    def related_events(self, topic: str, limit: int = 20) -> list[dict[str, Any]]:
+        """按细粒度主题取相关事件（跨会话聚合的核心）。
 
-        同时匹配 topics 标签与事件正文关键词，避免模型写记忆时漏打标签。
+        单词/短语查询优先返回精确子串命中（保持原行为）；当查询是多词短语且词序/间隔
+        与原文不同（如 "Caroline support group" 对应 "Caroline went to the support group"）
+        时，额外按关键词项重叠度补充召回并按相关度排序，避免机械连续子串匹配返回空。
         """
         key = str(topic).strip().lower()
         if not key:
             return []
-        out = []
+        exact: list[dict[str, Any]] = []
         for e in self._events:
             in_topics = any(key in t.lower() for t in e.get("topics", []))
             in_text = key in e["what"].lower()
             if in_topics or in_text:
-                out.append(e)
-        return sorted(out, key=lambda e: e["event_time"])
+                exact.append(e)
+        terms = _query_terms(topic)
+        # 单关键词或精确子串已有充足命中时，直接保持原精确匹配语义
+        if len(terms) <= 1 or len(exact) >= max(5, int(limit or 20)):
+            return sorted(exact, key=lambda e: e["event_time"])
+
+        exact_ids = {id(e) for e in exact}
+        scored: list[tuple[int, str, dict[str, Any]]] = []
+        min_hits = max(2, (len(terms) + 1) // 2)
+        for e in self._events:
+            if id(e) in exact_ids:
+                continue
+            ev_terms = _event_term_set(e)
+            if not ev_terms:
+                continue
+            hits = sum(1 for t in terms if t in ev_terms or any(et.startswith(t) or t.startswith(et) for et in ev_terms if len(t) >= 4 and len(et) >= 4))
+            if hits >= min_hits or (len(exact) == 0 and hits >= 2):
+                scored.append((hits, e["event_time"], e))
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        out = list(exact) + [x[2] for x in scored]
+        max_n = max(1, int(limit or 20))
+        if len(exact) >= max_n:
+            return out
+        return out[:max_n]
 
     @synced
     def summarize_theme(self, topic: str) -> dict[str, Any]:
