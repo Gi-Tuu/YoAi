@@ -432,6 +432,22 @@ def usage_state(*, report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def budget_policy(*, policy: dict[str, Any]) -> dict[str, Any]:
+    """单次任务预算与防死循环策略回执（budget.policy_get / budget.policy_set）。"""
+    return {
+        "v": PROTOCOL_VERSION, "type": "budget.policy", "policy": policy,
+    }
+
+
+def budget_notice(task_id: str, run_id: str, *, used_tokens: int,
+                  soft_limit: int) -> dict[str, Any]:
+    """单轮累计 token 超参考预算的软提醒（仅前端展示，不带 seq、不进模型上下文）。"""
+    return {
+        "v": PROTOCOL_VERSION, "type": "budget.notice", "task_id": task_id,
+        "run_id": run_id, "used_tokens": int(used_tokens), "soft_limit": int(soft_limit),
+    }
+
+
 def search_results(ticket: str, *, hits: list, files: list[str], partial: bool) -> dict[str, Any]:
     """本地检索结果只返回可见消息摘要和相对文件路径。"""
     return {"v": PROTOCOL_VERSION, "type": "search.results", "ticket": ticket,

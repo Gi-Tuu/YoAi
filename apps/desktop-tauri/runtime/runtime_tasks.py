@@ -24,7 +24,7 @@ from protocol import (
     permission_state, ready, rsi_meta_ack, rsi_meta_state,
     rsi_promoted, rsi_rolled_back, rsi_triggered, rsi_validated, share_exported,
     skill_ack, skill_config, skill_ct_result, skill_market_state, skill_state,
-    snapshot, status,
+    snapshot, status, budget_notice,
     trial_report, trial_state, usage_state,
 )
 from runtime_helpers import (
@@ -45,6 +45,26 @@ from runtime_helpers import (
     runtime_verify_repair_enabled,
     search_local,
 )
+
+
+class _LoopGuardStop(Exception):
+    """防死循环保险丝触发：由 runtime 消费循环主动抛出，立即终止本轮任务（不喂回模型）。"""
+
+    def __init__(self, tool_name: str, repeat: int) -> None:
+        self.tool_name = str(tool_name or "tool")
+        self.repeat = int(repeat)
+        super().__init__(f"{self.tool_name} repeated {self.repeat} times with identical args")
+
+
+def _tool_call_signature(tool_name: str, args: Any) -> str:
+    """生成工具名 + 规范化参数的签名（键顺序无关，同一调用稳定同签名）。"""
+    if not isinstance(args, (dict, list)):
+        args = {} if args is None else str(args)
+    try:
+        arg_key = json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)
+    except Exception:  # noqa: BLE001
+        arg_key = repr(args)
+    return f"{tool_name}:{arg_key}"
 
 
 class RuntimeTaskMixin:
@@ -279,6 +299,7 @@ class RuntimeTaskMixin:
             run_session_id = self._session_id()
             run_session_name = ""
             from yoai.models.call_ledger import (
+                add_call_listener, remove_call_listener,
                 current_ledger_path, current_purpose, current_run_id,
                 current_session_id, summarize_run_calls,
             )
@@ -287,6 +308,55 @@ class RuntimeTaskMixin:
             _ledger_tok_path = current_ledger_path.set(
                 runtime_data_dir() / "runs" / "model_calls.jsonl"
             )
+            # 预算与防死循环（2026-12-27）：默认不限硬停；超软预算只给 UI 发提醒（绝不进模型上下文）。
+            _main_loop = asyncio.get_running_loop()
+            try:
+                from yoai.task_budget_policy import (
+                    apply_budget_to_agent, load_policy,
+                )
+                apply_budget_to_agent(getattr(self, "agent", None), runtime_data_dir())
+                _policy = load_policy(runtime_data_dir())
+            except Exception:  # noqa: BLE001
+                _policy = {}
+            _soft_limit = int(_policy.get("task_budget_soft_limit", 200_000) or 0)
+            guard_enabled = bool(_policy.get("task_loop_guard_enabled", True))
+            guard_max_repeat = max(2, int(_policy.get("task_loop_guard_max_repeat", 6) or 6))
+            loop_guard_state: dict[str, Any] = {"last": None, "streak": 0}
+            _budget_state: dict[str, Any] = {"used": 0, "notified": False, "closed": False}
+            self._budget_states = getattr(self, "_budget_states", {})
+            self._budget_states[run_id] = _budget_state
+
+            def _on_call_for_budget(row: dict[str, Any]) -> None:
+                try:
+                    if (_soft_limit <= 0 or _budget_state["notified"]
+                            or _budget_state.get("closed")):
+                        return
+                    if str(row.get("run_id") or "") != run_id:
+                        return
+                    t = int(row.get("total_tokens") or 0)
+                    if t <= 0:
+                        t = (int(row.get("prompt_tokens") or 0)
+                             + int(row.get("completion_tokens") or 0))
+                    if t <= 0:
+                        return
+                    _budget_state["used"] = int(_budget_state["used"]) + t
+                    if int(_budget_state["used"]) >= _soft_limit:
+                        _budget_state["notified"] = True
+                        used_snap = int(_budget_state["used"])
+                        limit_snap = _soft_limit
+
+                        def _emit_notice(u: int = used_snap, s: int = limit_snap) -> None:
+                            try:
+                                asyncio.create_task(
+                                    self._send_budget_notice_safe(task_id, run_id, u, s))
+                            except Exception:  # noqa: BLE001
+                                pass
+
+                        _main_loop.call_soon_threadsafe(_emit_notice)
+                except Exception:  # noqa: BLE001
+                    pass
+
+            add_call_listener(_on_call_for_budget)
             try:
                 if self.sessions is not None and self.sessions.current is not None:
                     run_session_name = str(getattr(self.sessions.current, "name", "") or "")
@@ -426,6 +496,19 @@ class RuntimeTaskMixin:
                         if name == "tool_call":
                             tool_name = str(data.get("tool") or data.get("name")
                                             or data.get("tool_name") or "")
+                            if guard_enabled and tool_name:
+                                _sig = _tool_call_signature(
+                                    tool_name,
+                                    data.get("arguments") if isinstance(data.get("arguments"), dict)
+                                    else (data.get("args") if isinstance(data.get("args"), dict) else {}),
+                                )
+                                if _sig == loop_guard_state["last"]:
+                                    loop_guard_state["streak"] = int(loop_guard_state["streak"]) + 1
+                                else:
+                                    loop_guard_state["last"] = _sig
+                                    loop_guard_state["streak"] = 1
+                                if int(loop_guard_state["streak"]) >= guard_max_repeat:
+                                    raise _LoopGuardStop(tool_name, int(loop_guard_state["streak"]))
                             if tool_name == "kb_remember" and kb_before is None:
                                 try:
                                     kb_before = {e["id"] for e in self.knowledge.list_entries()}
@@ -687,6 +770,8 @@ class RuntimeTaskMixin:
                         text = clean_final_text(text)
                     except Exception:  # noqa: BLE001
                         pass
+                    # 进入收尾交付阶段：不再弹「超预算建议停止」提醒（任务即将产出最终答案）
+                    _budget_state["closed"] = True
                     # Catch writes from tools that didn't emit a named result.
                     if await push_changes():
                         done_seq = self.seq.for_run(task_id, run_id)
@@ -736,6 +821,21 @@ class RuntimeTaskMixin:
                                        self.seq.for_run(task_id, run_id),
                                        "cancelled"))
                 return
+            except _LoopGuardStop as lg:
+                keep_inflight = False
+                run_status = "cancelled"
+                msg = (
+                    f"防死循环保护：工具 {lg.tool_name} 连续以完全相同的参数调用了 {lg.repeat} 次，"
+                    "已自动停止本轮任务（已生成的内容和文件均已保留）。"
+                    "如需继续可换个更具体的指令；若想放宽或关闭此保护，可到「用量 → 预算与单价」调整。"
+                )
+                _log(f"loop guard stopped run {run_id}: {msg}")
+                await self.send(event(task_id, run_id, self.seq.for_run(task_id, run_id),
+                                      "error", {"stage": "loop_guard", "error": msg}))
+                await self.send(status(task_id, run_id,
+                                       self.seq.for_run(task_id, run_id),
+                                       "cancelled", msg))
+                return
             except asyncio.TimeoutError:
                 run_status = "timeout"
                 msg = (f"任务超过 {task_timeout:g} 秒仍未完成，已中止并保存断点；"
@@ -764,6 +864,12 @@ class RuntimeTaskMixin:
                                        "failed", err_text))
                 return
             finally:
+                try:
+                    _budget_state["closed"] = True
+                    self._budget_states.pop(run_id, None)
+                    remove_call_listener(_on_call_for_budget)
+                except Exception:  # noqa: BLE001
+                    pass
                 run_tool_count = len(self._run_tools.get(run_id, []))
                 self.stream_text.pop(run_id, None)
                 self.think_buffer.pop(run_id, None)
@@ -971,4 +1077,16 @@ class RuntimeTaskMixin:
         if task and not task.done():
             self._user_cancelled.add(run_id)   # 用户点停止：正常结束，不算"被打断"
             task.cancel()
+
+    async def _send_budget_notice_safe(self, task_id: str, run_id: str,
+                                       used_tokens: int, soft_limit: int) -> None:
+        """向 UI 推送单轮超参考预算提醒（纯旁路；任务已收尾/结束时丢弃迟到提醒）。"""
+        _bs = getattr(self, "_budget_states", {}).get(run_id)
+        if _bs is None or _bs.get("closed"):
+            return
+        try:
+            await self.send(budget_notice(
+                task_id, run_id, used_tokens=int(used_tokens), soft_limit=int(soft_limit)))
+        except Exception as exc:  # noqa: BLE001
+            _log(f"budget.notice push failed: {exc}")
 

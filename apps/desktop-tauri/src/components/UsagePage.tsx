@@ -8,6 +8,7 @@ import { useId, useLayoutEffect, useRef, useCallback, useEffect, useMemo, useSta
 import { ipc } from "../lib/ipc";
 import { EmptyState } from "./EmptyState";
 import { Notice } from "./Notice";
+import { TaskBudgetCard } from "./TaskBudgetCard";
 import type { UsageRecentRow, UsageReport } from "../types/ipc";
 
 type WindowKey = "today" | "7d" | "30d" | "all";
@@ -417,10 +418,18 @@ export function UsagePage({ onOpenSession }: { onOpenSession?: (sessionId: strin
       {notice && <Notice kind="info" onClose={() => setNotice("")}>{notice}</Notice>}
 
       {totalRuns === 0 ? (
-        <EmptyState
-          text="还没有运行用量记录。"
-          hint="完成一轮对话后，这里会显示 token、模型调用、工具耗时、失败率和预算提醒。"
-        />
+        <>
+          <EmptyState
+            text="还没有运行用量记录。"
+            hint="完成一轮对话后，这里会显示 token、模型调用、工具耗时、失败率和预算提醒。"
+          />
+          <div className="usage-overview">
+            <button className="budget-toggle" aria-expanded={editing} onClick={()=>setEditing(!editing)}>
+              {editing ? "收起设置 ↑" : "预算与单价 ↓"}
+            </button>
+            {editing && <TaskBudgetCard />}
+          </div>
+        </>
       ) : (
         <>
           <div className="work-tabs" role="group" aria-label="用量视图">
@@ -522,6 +531,7 @@ export function UsagePage({ onOpenSession }: { onOpenSession?: (sessionId: strin
               </div>
             </section>
           </div>
+          <TaskBudgetCard />
             </>}
             <Trend daily={report.daily??[]} calendar={report.calendar}/>
             <div className="usage-ranks">

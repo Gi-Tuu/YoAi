@@ -26,6 +26,29 @@ export interface SideChatStateMsg extends BaseMsg {
 }
 export interface SideChatDeltaMsg extends BaseMsg { type: "sidechat.delta"; id: string; text: string }
 
+export interface TaskBudgetPolicy {
+  task_budget_unlimited: boolean;
+  task_budget_soft_limit: number;
+  task_loop_guard_enabled: boolean;
+  task_loop_guard_max_repeat: number;
+  task_hard_max_tokens: number;
+  task_hard_max_tool_calls: number;
+  task_hard_max_model_calls: number;
+}
+
+export type BudgetNoticeMsg = BaseMsg & {
+  type: "budget.notice";
+  task_id: string;
+  run_id: string;
+  used_tokens: number;
+  soft_limit: number;
+};
+
+export type BudgetPolicyMsg = BaseMsg & {
+  type: "budget.policy";
+  policy: TaskBudgetPolicy;
+};
+
 export type RuntimeMsg =
   | SearchResults
   | ReadyMsg | StatusMsg | EventMsg | FinalMsg | EvidenceRecordedMsg | ApprovalRequestMsg | ErrorMsg
@@ -49,7 +72,8 @@ export type RuntimeMsg =
   | KnowledgeStateMsg | KnowledgeAckMsg | KnowledgeChangedMsg
   | TaskInterruptedMsg
   | TaskCheckpointsMsg | InteropStateMsg | InteropAckMsg
-  | SideChatStateMsg | SideChatDeltaMsg;
+  | SideChatStateMsg | SideChatDeltaMsg
+  | BudgetNoticeMsg | BudgetPolicyMsg;
 
 // ---- 命令（前端 → Python）----
 export type Command =
@@ -120,6 +144,8 @@ export type Command =
   | { v: 1; type: "boundary.get" }
   | { v: 1; type: "usage.get" }
   | { v: 1; type: "usage.set_budget"; daily_token_limit: number }
+  | { v: 1; type: "budget.policy_get" }
+  | { v: 1; type: "budget.policy_set"; patch: Partial<TaskBudgetPolicy> }
   | { v: 1; type: "rsi.trigger"; tags?: string[] }
   | { v: 1; type: "rsi.validate"; node_id: string }
   | { v: 1; type: "rsi.trial_start"; node_id: string; scope: string; max_n?: number }

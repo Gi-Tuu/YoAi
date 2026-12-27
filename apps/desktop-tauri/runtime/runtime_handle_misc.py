@@ -25,7 +25,7 @@ from protocol import (
     rsi_promoted, rsi_rolled_back, rsi_triggered, rsi_validated, share_exported,
     skill_ack, skill_config, skill_ct_result, skill_market_state, skill_state,
     snapshot, status,
-    trial_report, trial_state, usage_state,
+    trial_report, trial_state, usage_state, budget_policy,
 )
 from runtime_helpers import (
     _HIGH_RISK_TOOLS,
@@ -134,6 +134,32 @@ class RuntimeHandleMiscMixin:
                 limit = 0
             UserConfig(runtime_data_dir()).save({"usage_daily_token_budget": limit})
             await self._push_usage_state()
+        elif typ == "budget.policy_get":
+            from yoai.task_budget_policy import load_policy
+            await self.send(budget_policy(policy=load_policy(runtime_data_dir())))
+        elif typ == "budget.policy_set":
+            from yoai.task_budget_policy import (
+                apply_budget_to_agent, save_policy_patch,
+            )
+            patch = cmd.get("patch") if isinstance(cmd.get("patch"), dict) else {}
+            data_dir = runtime_data_dir()
+            policy = save_policy_patch(data_dir, patch)
+            # 立即热刷新已创建的会话 agent，下一轮任务无需重启即按新策略运行。
+            for _ag in [getattr(self, "agent", None)]:
+                if _ag is not None:
+                    try:
+                        apply_budget_to_agent(_ag, data_dir)
+                    except Exception:  # noqa: BLE001
+                        pass
+            _agents_map = getattr(getattr(self, "sessions", None), "_agents", None)
+            if isinstance(_agents_map, dict):
+                for _ag in list(_agents_map.values()):
+                    if _ag is not None:
+                        try:
+                            apply_budget_to_agent(_ag, data_dir)
+                        except Exception:  # noqa: BLE001
+                            pass
+            await self.send(budget_policy(policy=policy))
         elif typ == "feedback.record":
             # RSI R0：只采集用户动作，不做任何触发/晋升判断。
             import uuid

@@ -11,6 +11,7 @@ import type { PageId } from "../components/PagePulse";
 import { DockActivity } from "./DisplayMode";
 import { ToolDock } from "../components/ToolDock";
 import { UpdateBanner } from "../components/UpdateBanner";
+import { BudgetNoticeBanner } from "../components/BudgetNoticeBanner";
 import { Welcome } from "../components/Welcome";
 import type { ComposerEditorHandle } from "../components/ComposerEditor";
 import type { RunState } from "../hooks/useTaskStream";
@@ -245,6 +246,7 @@ export function ChatLayout(props: ChatLayoutProps) {
         </div>
         </ChatAtlas>
 
+        <BudgetNoticeBanner />
         <InterruptedBanner
           items={interrupted}
           checkpoints={checkpoints}

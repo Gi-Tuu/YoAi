@@ -35,6 +35,7 @@ _UNSET = object()
 _MAX_MEMORY_RECORDS = 5000
 _LOCK = threading.RLock()
 _RECENT_CALLS: list[dict[str, Any]] = []
+_LISTENERS: set[Any] = set()
 
 _ENV_OFF = frozenset({"0", "off", "false", "no", "disable", "disabled"})
 
@@ -98,6 +99,18 @@ def resolve_ledger_file(provider: Any = None) -> Path | None:
     return None
 
 
+def add_call_listener(fn: Any) -> None:
+    """注册模型调用账本监听器（每次 ``record_call`` 后在锁外回调 ``fn(row)``）。"""
+    with _LOCK:
+        _LISTENERS.add(fn)
+
+
+def remove_call_listener(fn: Any) -> None:
+    """注销监听器（幂等）。"""
+    with _LOCK:
+        _LISTENERS.discard(fn)
+
+
 def record_call(record: dict[str, Any], *, path: Path | None = None) -> dict[str, Any]:
     """记录一次真实模型请求（先写内存环形缓冲，再尝试追加 JSONL；任何 IO 错误吞掉）。"""
     row = dict(record)
@@ -116,6 +129,13 @@ def record_call(record: dict[str, Any], *, path: Path | None = None) -> dict[str
                     fh.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
             except OSError:
                 pass
+        listeners = list(_LISTENERS)
+    # 监听器在锁外执行且逐个吞异常，绝不反噬模型调用或账本写入。
+    for fn in listeners:
+        try:
+            fn(row)
+        except Exception:  # noqa: BLE001
+            pass
     return row
 
 

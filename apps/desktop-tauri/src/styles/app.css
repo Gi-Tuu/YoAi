@@ -1536,6 +1536,22 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
 .model-alert-bar span { flex: 1; min-width: 0; word-break: break-word; }
 .model-alert-bar button { padding: 2px 8px; font-size: var(--fs-cap); white-space: nowrap; }
 
+.budget-notice-banner {
+  margin: 0 var(--sp-5) var(--sp-2); padding: 8px 12px;
+  border: 1px solid var(--warn); border-left-width: 3px; border-radius: 8px;
+  background: var(--surface); color: var(--text);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  font-size: var(--fs-note); line-height: 1.5;
+}
+.budget-notice-text { flex: 1; min-width: 0; }
+.budget-notice-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.budget-notice-stop {
+  padding: 3px 10px; border-radius: 6px; cursor: pointer; white-space: nowrap;
+  border: 1px solid var(--warn); background: transparent; color: var(--warn);
+  font-size: var(--fs-cap);
+}
+.budget-notice-stop:hover { background: var(--surface-2, var(--surface)); }
+
 .interrupted-banner {
   margin: 0 var(--sp-5) var(--sp-2); border: 1px solid var(--warn); border-left-width: 3px;
   background: var(--surface);

@@ -1,0 +1,73 @@
+.task-budget-card {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.task-budget-card .tb-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.task-budget-card .tb-switch-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent, #4f7cff);
+  cursor: pointer;
+}
+.task-budget-card .tb-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.task-budget-card .tb-field label {
+  font-size: 12.5px;
+  opacity: 0.88;
+}
+.task-budget-card .tb-field input[type="number"],
+.task-budget-card .tb-hard-grid input[type="number"] {
+  width: 100%;
+  max-width: 260px;
+  padding: 6px 10px;
+  border: 1px solid var(--rule, rgba(128, 128, 128, 0.3));
+  border-radius: 8px;
+  background: var(--surface, transparent);
+  color: inherit;
+  font-size: 13px;
+}
+.task-budget-card .usage-budget-note {
+  margin: 0;
+}
+.task-budget-card .tb-hard-box {
+  padding: 10px 12px;
+  border: 1px solid var(--rule, rgba(128, 128, 128, 0.3));
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.task-budget-card .tb-hard-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+}
+.task-budget-card .tb-hard-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.task-budget-card .tb-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.task-budget-card .tb-msg {
+  font-size: 12px;
+  opacity: 0.85;
+}

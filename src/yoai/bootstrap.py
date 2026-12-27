@@ -112,23 +112,19 @@ def agent_kwargs(data_dir=None, *, channel=None, auto_approve: bool = False) -> 
     enable = os.environ.get("YOAI_BUILTIN_TOOLS", "1") != "0"
     kwargs = {"builtin_tools": enable}
 
-    # 任务级硬预算（默认给保守上限，环境变量设为 0 可关闭；防失控循环烧 token/工具）
+    # 任务级预算（2026-12-27 改造）：默认「长任务不限预算」不装 Core 硬熔断器，超预算只做 UI
+    # 软提醒；用户关掉「不限预算」或显式设 YOAI_TASK_BUDGET_TOKENS 等环境变量时才启用硬上限。
+    # 防死循环由 runtime 侧的相同调用连续次数保险丝负责。
     def _env_int(name: str, default: int) -> int:
         try:
             return max(0, int(os.environ.get(name, str(default)).strip()))
         except ValueError:
             return default
 
-    from yai_core.kernel.budget import Budget
-    _max_tokens = _env_int("YOAI_TASK_BUDGET_TOKENS", 200_000)
-    _max_tool_calls = _env_int("YOAI_TASK_MAX_TOOL_CALLS", 80)
-    _max_model_calls = _env_int("YOAI_TASK_MAX_MODEL_CALLS", 60)
-    if _max_tokens or _max_tool_calls or _max_model_calls:
-        kwargs["budget"] = Budget(
-            max_model_calls=_max_model_calls or None,
-            max_tool_calls=_max_tool_calls or None,
-            max_tokens=_max_tokens or None,
-        )
+    from yoai.task_budget_policy import build_hard_budget
+    _hard_budget = build_hard_budget(data_dir)
+    if _hard_budget is not None:
+        kwargs["budget"] = _hard_budget
     _tool_timeout = _env_int("YOAI_TOOL_TIMEOUT_S", 0)
     if _tool_timeout > 0:
         kwargs["tool_timeout"] = float(_tool_timeout)
