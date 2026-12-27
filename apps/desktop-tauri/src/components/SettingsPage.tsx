@@ -2,6 +2,7 @@ import {DreamFrame} from "./DreamFrame";
 import {useNotesEnabled,setNotesEnabled} from "../lib/notesExtension";
 import { useLayoutEffect, type MutableRefObject } from "react";
 import { GuardSettings, sections, parent, matchesSetting } from "../lib/settingsIndex";
+import { FOCUS_MODE_DESCRIPTIONS, VISION_MODE_DESCRIPTIONS, useComputerPolicy } from "../hooks/useComputerPolicy";
 import { Notice } from "./Notice";
 import { AboutMark } from "./AboutMark";
 import { EvolutionJournal, JournalArt } from "./EvolutionJournal";
@@ -12,7 +13,7 @@ import { useEffect, useId, useRef, useMemo, useState, type CSSProperties, type R
 import { invoke } from "@tauri-apps/api/core";
 import { destinations, detailCategory, isWorkspace, isShortcut, type Destination, type Shortcut } from "../lib/sidebar";
 import { ManagementPage } from "./ManagementPage";
-import type { PermissionLevel } from "../types/ipc";
+import type { ComputerFocusMode, ComputerVisionMode, PermissionLevel } from "../types/ipc";
 import type { UpdateState } from "../lib/updater";
 import { freezePage, PreviousPage } from "./PagePulse";
 import "./SettingsPage.css";
@@ -433,6 +434,7 @@ export function SettingsPage({ guardRef, onLocate, sharedDock, initialTarget="ge
     }
   };
 
+  const computerPolicy = useComputerPolicy();
   const categories: SettingCategory[] = useMemo(() => [
     {
       id: "general", label: "通用", title: "通用", subtitle: "侧边栏、启动与窗口行为",
@@ -550,6 +552,33 @@ export function SettingsPage({ guardRef, onLocate, sharedDock, initialTarget="ge
             <option value="smart">智能确认</option>
             <option value="manual">手动确认</option>
             <option value="full">完全访问</option>
+          </select>,
+        },
+        {
+          title: "电脑操控焦点模式",
+          desc: FOCUS_MODE_DESCRIPTIONS[computerPolicy.policy.computer_focus_mode]
+            + " 立即生效，模型不能绕过此设置。" + (computerPolicy.error ? `（${computerPolicy.error}）` : ""),
+          keywords: "focus mode 焦点 抢焦点 不抢焦点 鼠标 键盘 免焦点 免打扰 后台操作 前台 computer 打扰",
+          control: <select className="settings-select" aria-label="电脑操控焦点模式"
+              data-testid="computer-focus-mode-select"
+              value={computerPolicy.policy.computer_focus_mode}
+              onChange={e => computerPolicy.updateFocus(e.target.value as ComputerFocusMode)}>
+            <option value="auto">免焦点优先（推荐）</option>
+            <option value="strict">严格免打扰</option>
+            <option value="foreground">传统前台模式</option>
+          </select>,
+        },
+        {
+          title: "电脑视觉决策模式",
+          desc: VISION_MODE_DESCRIPTIONS[computerPolicy.policy.computer_vision_mode] + " 立即生效。",
+          keywords: "vision thinking 视觉 思考 深思 极速 反应慢 决策模式 看屏幕 思考链",
+          control: <select className="settings-select" aria-label="电脑视觉决策模式"
+              data-testid="computer-vision-mode-select"
+              value={computerPolicy.policy.computer_vision_mode}
+              onChange={e => computerPolicy.updateVision(e.target.value as ComputerVisionMode)}>
+            <option value="auto">快速优先（推荐）</option>
+            <option value="fast">极速模式</option>
+            <option value="thinking">深思模式</option>
           </select>,
         },
       ],
@@ -736,6 +765,7 @@ export function SettingsPage({ guardRef, onLocate, sharedDock, initialTarget="ge
     },
   ], [windowMotion, autostart, autostartBusy, closeToTray, closeBusy, offlineDemo, modelLabel, modelCount, schedulerOff, ready, tauri, pins, onTogglePin, onReorderPins, theme, onTheme, motion, onMotion,
       permissionLevel, permissionDesc, permissionDefault, onPermissionChange, onPermissionDefaultChange, dataDir,
+      computerPolicy.policy, computerPolicy.error, computerPolicy.updateFocus, computerPolicy.updateVision,
       showAll, archiveReady, fixedPermission, backups, dataBusy, dataMsg, confirmRestore, updateState, onCheckUpdate, onInstallUpdate, appVersion,
       autoCheckUpdate, onToggleAutoCheckUpdate]);
 

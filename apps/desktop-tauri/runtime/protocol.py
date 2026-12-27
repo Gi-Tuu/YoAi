@@ -439,6 +439,13 @@ def budget_policy(*, policy: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def computer_policy(*, policy: dict[str, Any]) -> dict[str, Any]:
+    """电脑操控焦点/视觉模式策略回执（computer.policy_get / computer.policy_set）。"""
+    return {
+        "v": PROTOCOL_VERSION, "type": "computer.policy", "policy": policy,
+    }
+
+
 def budget_notice(task_id: str, run_id: str, *, used_tokens: int,
                   soft_limit: int) -> dict[str, Any]:
     """单轮累计 token 超参考预算的软提醒（仅前端展示，不带 seq、不进模型上下文）。"""

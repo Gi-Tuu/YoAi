@@ -49,6 +49,19 @@ export type BudgetPolicyMsg = BaseMsg & {
   policy: TaskBudgetPolicy;
 };
 
+export type ComputerFocusMode = "auto" | "strict" | "foreground";
+export type ComputerVisionMode = "auto" | "fast" | "thinking";
+
+export interface ComputerPolicy {
+  computer_focus_mode: ComputerFocusMode;
+  computer_vision_mode: ComputerVisionMode;
+}
+
+export type ComputerPolicyMsg = BaseMsg & {
+  type: "computer.policy";
+  policy: ComputerPolicy;
+};
+
 export type RuntimeMsg =
   | SearchResults
   | ReadyMsg | StatusMsg | EventMsg | FinalMsg | EvidenceRecordedMsg | ApprovalRequestMsg | ErrorMsg
@@ -73,7 +86,7 @@ export type RuntimeMsg =
   | TaskInterruptedMsg
   | TaskCheckpointsMsg | InteropStateMsg | InteropAckMsg
   | SideChatStateMsg | SideChatDeltaMsg
-  | BudgetNoticeMsg | BudgetPolicyMsg;
+  | BudgetNoticeMsg | BudgetPolicyMsg | ComputerPolicyMsg;
 
 // ---- 命令（前端 → Python）----
 export type Command =
@@ -146,6 +159,8 @@ export type Command =
   | { v: 1; type: "usage.set_budget"; daily_token_limit: number }
   | { v: 1; type: "budget.policy_get" }
   | { v: 1; type: "budget.policy_set"; patch: Partial<TaskBudgetPolicy> }
+  | { v: 1; type: "computer.policy_get" }
+  | { v: 1; type: "computer.policy_set"; patch: Partial<ComputerPolicy> }
   | { v: 1; type: "rsi.trigger"; tags?: string[] }
   | { v: 1; type: "rsi.validate"; node_id: string }
   | { v: 1; type: "rsi.trial_start"; node_id: string; scope: string; max_n?: number }

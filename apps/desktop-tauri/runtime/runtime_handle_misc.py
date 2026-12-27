@@ -26,6 +26,7 @@ from protocol import (
     skill_ack, skill_config, skill_ct_result, skill_market_state, skill_state,
     snapshot, status,
     trial_report, trial_state, usage_state, budget_policy,
+    computer_policy as _computer_policy_msg,
 )
 from runtime_helpers import (
     _HIGH_RISK_TOOLS,
@@ -160,6 +161,14 @@ class RuntimeHandleMiscMixin:
                         except Exception:  # noqa: BLE001
                             pass
             await self.send(budget_policy(policy=policy))
+        elif typ == "computer.policy_get":
+            from yoai.computer_policy import load_computer_policy
+            await self.send(_computer_policy_msg(policy=load_computer_policy(runtime_data_dir())))
+        elif typ == "computer.policy_set":
+            from yoai.computer_policy import save_computer_policy_patch
+            patch = cmd.get("patch") if isinstance(cmd.get("patch"), dict) else {}
+            policy = save_computer_policy_patch(runtime_data_dir(), patch)
+            await self.send(_computer_policy_msg(policy=policy))
         elif typ == "feedback.record":
             # RSI R0：只采集用户动作，不做任何触发/晋升判断。
             import uuid

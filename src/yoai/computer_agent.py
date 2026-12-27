@@ -234,8 +234,15 @@ _ESCALATE_VISION_TIMEOUT_CAP_S = 45.0
 
 
 def _computer_vision_mode() -> str:
-    mode = os.environ.get(_VISION_THINKING_MODE_ENV, "auto").strip().lower()
-    return mode if mode in ("auto", "fast", "thinking") else "auto"
+    # 显式环境变量优先（保留 A/B 基准与外部脚本覆盖）；未设时读用户在设置页保存的视觉模式。
+    raw_env = os.environ.get(_VISION_THINKING_MODE_ENV, "").strip().lower()
+    if raw_env in ("auto", "fast", "thinking"):
+        return raw_env
+    try:
+        from yoai.computer_policy import load_computer_policy
+        return load_computer_policy()["computer_vision_mode"]
+    except Exception:  # noqa: BLE001 - 配置读取异常回落默认 auto
+        return "auto"
 
 
 def _vision_thinking_plan(mode: str, *, escalate: bool = False) -> dict[str, Any]:
@@ -1834,8 +1841,9 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
         call_deadline = task_deadline_mono - _MODEL_DEADLINE_MARGIN_S
         plan: dict[str, Any] | None = None
         used_think_escalate = bool(vision_think_escalate)
-        if _computer_vision_mode() in ("fast", "auto"):
-            plan = _vision_thinking_plan(_computer_vision_mode(), escalate=vision_think_escalate)
+        vmode = _computer_vision_mode()
+        if vmode in ("fast", "auto"):
+            plan = _vision_thinking_plan(vmode, escalate=vision_think_escalate)
         raw, call_meta, model_error = _invoke_model_step(
             call_messages, attach, call_started, call_deadline, model_stats,
             disable_thinking=(plan["disable_thinking"] if plan else None),
@@ -1843,6 +1851,10 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
             timeout_cap_s=(plan["timeout_cap_s"] if plan else None))
         if plan is not None:
             call_meta["vision_think_mode"] = plan["think_mode"]
+            call_meta["attached"] = bool(attach)
+        elif vmode == "thinking":
+            # thinking 分支沿用默认思考参数（plan=None 保持请求不变），仅补记 trace 元数据
+            call_meta["vision_think_mode"] = "thinking"
             call_meta["attached"] = bool(attach)
         # 本轮已按当前策略调用完毕；兜底只针对下一次异常/未生效轮按需重新触发
         vision_think_escalate = False
@@ -2119,7 +2131,25 @@ def computer_task(goal: str, max_steps: int = _DEFAULT_MAX_STEPS,
 
 
 def computer_task_specs(root: str | Path, out_dir: str | Path | None = None) -> list[Any]:
-    """构建 computer_task 工具 spec（复用 computer_tools 的输出目录）。"""
+    """构建 computer_task 工具 spec（复用 computer_tools 的输出目录）。
+
+    经主对话 Agent 调用工具时，focus_mode 以用户在设置页保存的焦点模式为准（用户约束优先于
+    模型自选参数），每次任务开始实时读取，无需重启。Python 直调 computer_task(...) 仍尊重入参。
+    """
+    import functools
+
+    from yoai.computer_policy import load_computer_policy
+
     base = Path(root or Path.cwd()).resolve()
     ct.set_output_dir(out_dir or (base / "computer"))
-    return [build_spec(computer_task)]
+
+    @functools.wraps(computer_task)
+    def _computer_task_for_user(*args: Any, **kwargs: Any) -> str:
+        focus_mode = load_computer_policy()["computer_focus_mode"]
+        if len(args) >= 5:
+            args = (*args[:4], focus_mode, *args[5:])
+        else:
+            kwargs["focus_mode"] = focus_mode
+        return computer_task(*args, **kwargs)
+
+    return [build_spec(_computer_task_for_user)]

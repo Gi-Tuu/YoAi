@@ -3,7 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { BusinessTaskDraft, BusinessTemplate, BusinessTrigger, ChannelConfigPatch, ChatAgentPayload, ChatTaskCreatePayload, Command, RuntimeMsg, ScheduleJobDraft, SearchConfigPatch, TaskBudgetPolicy } from "../types/ipc";
+import type { BusinessTaskDraft, BusinessTemplate, BusinessTrigger, ChannelConfigPatch, ChatAgentPayload, ChatTaskCreatePayload, Command, ComputerPolicy, RuntimeMsg, ScheduleJobDraft, SearchConfigPatch, TaskBudgetPolicy } from "../types/ipc";
 import { PROTOCOL_VERSION } from "../types/ipc";
 
 type Listener = (msg: RuntimeMsg) => void;
@@ -367,6 +367,12 @@ export class IpcClient {
 
   async setTaskBudgetPolicy(patch: Partial<TaskBudgetPolicy>): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "budget.policy_set", patch });
+  }
+  async getComputerPolicy(): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "computer.policy_get" });
+  }
+  async setComputerPolicy(patch: Partial<ComputerPolicy>): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "computer.policy_set", patch });
   }
   async triggerRsi(tags: string[] = []): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "rsi.trigger", tags });

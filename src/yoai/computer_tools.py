@@ -1428,7 +1428,10 @@ def _uia_set_value_ref(ref: str, text: str) -> tuple[bool, str]:
     vp = _uia_get_pattern(ctrl, "GetValuePattern", getattr(pids, "ValuePattern", None) if pids else None)
     if vp is not None and callable(getattr(vp, "SetValue", None)):
         try:
-            vp.SetValue(str(text))
+            try:
+                vp.SetValue(str(text), waitTime=0.05)
+            except TypeError:
+                vp.SetValue(str(text))
             # 回读确认真的写进去了（部分自绘控件 ValuePattern.SetValue 不抛错但值不变）
             try:
                 cur = str(getattr(vp, "Value", "") or "")
@@ -1450,6 +1453,7 @@ def _pick_input_ref(explicit_ref: str = "") -> str:
     if r and r in _REF_CONTROLS:
         return r
     candidates = sorted(_REF_CONTROLS.keys(), key=lambda k: int(k[1:]) if k[1:].isdigit() else 9999)
+    # 第一优先：明确的 EditControl 单行/多行输入框
     for k in candidates:
         ctrl = _REF_CONTROLS.get(k)
         if ctrl is None or (_REF_NODE_TYPES.get(k) or _uia_ctrl_type(ctrl)) != "EditControl":
@@ -1460,6 +1464,18 @@ def _pick_input_ref(explicit_ref: str = "") -> str:
         except Exception:  # noqa: BLE001
             pass
         return k
+    # 第二优先：DocumentControl（记事本/Word 等正文编辑器在 UIA 中是 DocumentControl 而非 EditControl）
+    for k in candidates:
+        ctrl = _REF_CONTROLS.get(k)
+        if ctrl is None or (_REF_NODE_TYPES.get(k) or _uia_ctrl_type(ctrl)) != "DocumentControl":
+            continue
+        try:
+            if bool(getattr(ctrl, "IsPassword", False)):
+                continue
+        except Exception:  # noqa: BLE001
+            pass
+        if _uia_has_value_pattern(ctrl):
+            return k
     return ""
 
 
@@ -1497,7 +1513,7 @@ class _QuietBatchSession:
     def borrow(self, target_hwnd: int):
         if not self.active:
             u = _u32()
-            self.prev_fg = int(u.GetForegroundWindow() or 0)
+            self.prev_fg = _root_hwnd(int(u.GetForegroundWindow() or 0))
             pt = wintypes.POINT()
             try:
                 u.GetCursorPos(ctypes.byref(pt))
@@ -1558,6 +1574,100 @@ def _quiet_session_scope():
         if _sess is not None:
             _sess.close()
         _QUIET_SESSION = prev
+
+
+def _root_hwnd(hwnd: int) -> int:
+    h = int(hwnd or 0)
+    if not h or not IS_WINDOWS:
+        return h
+    try:
+        root = _u32().GetAncestor(ctypes.c_void_p(h), 2)  # GA_ROOT
+        return int(root or h)
+    except Exception:  # noqa: BLE001
+        return h
+
+
+_GWL_EXSTYLE = -20
+_WS_EX_NOACTIVATE = 0x08000000
+_SWP_NOACT_FLAGS = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020  # NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
+
+
+@contextmanager
+def _uia_focus_guard(mode: str, step: dict[str, Any]):
+    """免焦点单步焦点护栏：拦截 UIA SetValue/Invoke 诱发的目标应用抢前台。
+
+    - strict：步骤执行期间临时给目标窗口附加 WS_EX_NOACTIVATE（物理阻止 SetValue/Invoke 内部激活），
+      并配合 LockSetForegroundWindow(LSFW_LOCK) 拦截跨进程置前（用户手动点击切窗系统会自动解锁）；
+      finally 精确摘除我们附加的样式、解锁，并兜底归还原前台。
+    - auto：非借用保持段内若前台被 UIA 操作偷切到被操控目标窗口，立即拉回用户原前台，
+      防止后续借用键盘会话把被污染的前台误记为 prev_fg。借用段内不干预借用会话焦点所有权。
+    """
+    if not IS_WINDOWS or mode not in ("auto", "strict"):
+        yield
+        return
+    u = _u32()
+    fg_entry = _root_hwnd(int(u.GetForegroundWindow() or 0))
+    target_hwnd = 0
+    if mode == "strict":
+        try:
+            target_hwnd = _root_hwnd(int(step.get("handle") or 0))
+            if not target_hwnd:
+                target_hwnd = _root_hwnd(int(_FOCUS_CTX.get("target_hwnd") or 0))
+        except Exception:  # noqa: BLE001
+            target_hwnd = 0
+    added_noact_hwnd = 0
+    locked = False
+    if mode == "strict":
+        try:
+            if target_hwnd and target_hwnd != fg_entry and u.IsWindow(target_hwnd):
+                orig_ex = u.GetWindowLongW(ctypes.c_void_p(target_hwnd), _GWL_EXSTYLE) & 0xFFFFFFFF
+                if not (orig_ex & _WS_EX_NOACTIVATE):
+                    u.SetWindowLongW(ctypes.c_void_p(target_hwnd), _GWL_EXSTYLE,
+                                     ctypes.c_long(orig_ex | _WS_EX_NOACTIVATE).value)
+                    u.SetWindowPos(ctypes.c_void_p(target_hwnd), None, 0, 0, 0, 0, _SWP_NOACT_FLAGS)
+                    added_noact_hwnd = target_hwnd
+        except Exception:  # noqa: BLE001
+            added_noact_hwnd = 0
+        try:
+            lock_fn = getattr(u, "LockSetForegroundWindow", None)
+            if not callable(lock_fn):
+                lock_fn = ctypes.windll.user32.LockSetForegroundWindow
+            locked = bool(lock_fn(1))  # LSFW_LOCK
+        except Exception:  # noqa: BLE001
+            locked = False
+    try:
+        yield
+    finally:
+        if added_noact_hwnd:
+            try:
+                if u.IsWindow(added_noact_hwnd):
+                    cur_ex = u.GetWindowLongW(ctypes.c_void_p(added_noact_hwnd), _GWL_EXSTYLE) & 0xFFFFFFFF
+                    u.SetWindowLongW(ctypes.c_void_p(added_noact_hwnd), _GWL_EXSTYLE,
+                                     ctypes.c_long(cur_ex & ~_WS_EX_NOACTIVATE).value)
+                    u.SetWindowPos(ctypes.c_void_p(added_noact_hwnd), None, 0, 0, 0, 0, _SWP_NOACT_FLAGS)
+            except Exception:  # noqa: BLE001
+                pass
+        if locked:
+            try:
+                unlock_fn = getattr(u, "LockSetForegroundWindow", None)
+                if not callable(unlock_fn):
+                    unlock_fn = ctypes.windll.user32.LockSetForegroundWindow
+                unlock_fn(2)  # LSFW_UNLOCK
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            sess = _QUIET_SESSION
+            cur_root = _root_hwnd(int(u.GetForegroundWindow() or 0))
+            target_root = _root_hwnd(int(_FOCUS_CTX.get("target_hwnd") or 0))
+            should_restore = False
+            in_borrow = sess is not None and bool(sess.active)
+            if not in_borrow and fg_entry and cur_root != fg_entry:
+                if mode == "strict" or (target_root and cur_root == target_root):
+                    should_restore = True
+            if should_restore and u.IsWindow(fg_entry):
+                _set_foreground_hwnd(fg_entry)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _uia_ctrl_top_class_from_hwnd(hwnd: int) -> str:
@@ -1684,6 +1794,15 @@ def _quiet_batch_step(step: dict[str, Any], mode: str) -> tuple[bool, str]:
         if mode == "strict":
             return False, _err("目标输入框不支持后台免焦点写入（strict 模式未抢焦点）")
         with _borrow_cm():
+            # 安全红线：借用前台敲键盘前，必须确认前台确实是锁定的目标窗口，防止串窗打字
+            if target_hwnd:
+                u = _u32()
+                if int(u.GetForegroundWindow() or 0) != target_hwnd:
+                    _set_foreground_hwnd(target_hwnd)
+                    time.sleep(0.03)
+                if int(u.GetForegroundWindow() or 0) != target_hwnd:
+                    _close_borrow()
+                    return False, _err("瞬借未能激活目标窗口，已放弃键盘输入以防误操作其他窗口")
             # 若同批前一步刚聚焦了同一个输入框，则无需重复点击
             need_click = not (sess is not None and ref and sess.last_focused_ref == ref and sess.active)
             if ref and need_click:
@@ -1710,6 +1829,9 @@ def _quiet_batch_step(step: dict[str, Any], mode: str) -> tuple[bool, str]:
                 if int(u.GetForegroundWindow() or 0) != target_hwnd:
                     _set_foreground_hwnd(target_hwnd)
                     time.sleep(0.03)
+                if int(u.GetForegroundWindow() or 0) != target_hwnd:
+                    _close_borrow()
+                    return False, _err("瞬借未能激活目标窗口，已放弃按键以防误操作其他窗口")
             out = key_action("press", keys=str(step.get("keys", "")))
             if sess is not None:
                 sess.last_focused_ref = ""
@@ -1733,7 +1855,8 @@ def _batch_step(step: dict[str, Any]) -> tuple[bool, str]:
                                                        "scroll", "drag"):
             _QUIET_SESSION.close()
         if tool not in ("wait", "minimize_window", "maximize_window", "close_window"):
-            return _quiet_batch_step(step, _fmode)
+            with _uia_focus_guard(_fmode, step):
+                return _quiet_batch_step(step, _fmode)
     if tool == "wait":
         seconds = max(0.0, min(5.0, float(step.get("seconds", 0.5))))
         time.sleep(seconds)
