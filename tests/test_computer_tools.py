@@ -465,3 +465,42 @@ def test_evidence_tags_for_computer_tools():
     assert "computer" in fingerprint("用鼠标点开设置窗口").tags
     assert "modeling" in fingerprint("用 Blender 建模一个马克杯").tags
     assert "modeling" not in fingerprint("帮我看看这个模型网关配置").tags
+
+
+def test_collect_uia_nodes_keeps_compact_unnamed_input_excludes_bg_pane():
+    def mk_rect(l, t, r, b):
+        return type("R", (), {"left": l, "top": t, "right": r, "bottom": b})()
+
+    class Node:
+        def __init__(self, name, ctype, rect, children=()):
+            self.Name = name
+            self.ControlTypeName = ctype
+            self.BoundingRectangle = rect
+            self.IsEnabled = True
+            self._children = children
+
+        def GetChildren(self):
+            return self._children
+
+    # 模拟真实 Tkinter 几何：窗口 562x476，背景 TkChild 540x420（占父约 85%），
+    # 输入框 Entry 在 UIA 里是 274x48 无名 PaneControl，按钮 202x46，标签 ImageControl。
+    entry = Node("", "PaneControl", mk_rect(224, 184, 498, 232))
+    button = Node("", "ButtonControl", mk_rect(260, 285, 462, 331))
+    bg_pane = Node("", "PaneControl", mk_rect(91, 105, 631, 525), [entry, button])
+    root = Node("测试窗", "WindowControl", mk_rect(80, 60, 642, 536), [bg_pane])
+
+    nodes = ct._collect_uia_nodes(root, 20)
+    types = [n["type"] for n in nodes]
+    # 背景大 Pane 不收录；274x48 无名输入框被识别为 EditControl 且中心落在 (361, 208)
+    assert "PaneControl" not in types
+    edits = [n for n in nodes if n["type"] == "EditControl"]
+    assert len(edits) == 1
+    assert edits[0]["rect"]["left"] == 224 and edits[0]["rect"]["width"] == 274
+    # 不成比例/极窄细长的普通面板即使面积小也不冒充输入框
+    thin_pane = Node("", "PaneControl", mk_rect(100, 100, 140, 240))
+    nodes2 = ct._collect_uia_nodes(Node("窗", "WindowControl", mk_rect(80, 60, 642, 536), [thin_pane]), 20)
+    assert all(n["type"] != "EditControl" for n in nodes2)
+    # 横长但内部装有按钮子控件的 tk.Frame 容器不应误判为输入框
+    frame = Node("", "PaneControl", mk_rect(120, 180, 532, 257), [button, button])
+    nodes3 = ct._collect_uia_nodes(Node("窗", "WindowControl", mk_rect(80, 60, 642, 536), [frame]), 20)
+    assert all(n["type"] != "EditControl" for n in nodes3)

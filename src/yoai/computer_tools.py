@@ -62,6 +62,12 @@ _ACTION_HOOK: Callable[[dict[str, Any]], None] | None = None
 # 元素引用解析器（computer_task 每轮观察登记 e1/e2...，动作可用 ref 代替坐标）。
 _REF_RESOLVER: Callable[[str], dict[str, Any]] | None = None
 
+# 后台免焦点操控上下文（默认 foreground 保持原有行为；由 computer_task 按 focus_mode 设置）
+_REF_CONTROLS: dict[str, Any] = {}  # 本轮 ref -> UIA Control 对象（真实 UIA 会话才填充）
+_REF_NODE_TYPES: dict[str, str] = {}  # 本轮 ref -> 列表归一后的 type（tk Entry 真实是 PaneControl，此处为 EditControl）
+_FOCUS_CTX: dict[str, Any] = {"mode": "foreground", "target_hwnd": 0, "last_input_ref": ""}
+_LAST_PAIRS: list[tuple[dict[str, Any], Any]] = []  # _collect_uia_nodes 中 node 与 ctrl 一一对应
+
 
 def set_ref_resolver(fn: Callable[[str], dict[str, Any]] | None) -> None:
     """安装/清除元素引用解析器；解析器返回 {"x":..,"y":..}，失效时抛 ValueError。"""
@@ -737,7 +743,15 @@ def desktop_tree(max_elements: int = 60) -> str:
         })
     try:
         max_elements = max(1, min(200, int(max_elements)))
-        root = auto.GetForegroundControl() or auto.GetRootControl()
+        th = int(_STATE.get("tree_handle") or 0)
+        root = None
+        if th > 0:
+            try:
+                root = auto.ControlFromHandle(th)
+            except Exception:  # noqa: BLE001
+                root = None
+        if root is None:
+            root = auto.GetForegroundControl() or auto.GetRootControl()
         nodes = _collect_uia_nodes(root, max_elements)
         return _json({"ok": True, "available": True, "count": len(nodes), "elements": nodes})
     except Exception as exc:  # noqa: BLE001
@@ -745,22 +759,46 @@ def desktop_tree(max_elements: int = 60) -> str:
 
 
 def _collect_uia_nodes(root: Any, max_elements: int, max_depth: int = 8) -> list[dict[str, Any]]:
-    """广度优先收集 UIA 控件（对控件对象只做鸭子类型读取，便于离线单测）。"""
+    """广度优先收集 UIA 控件（对控件对象只做鸭子类型读取，便于离线单测）。
+
+    部分自绘工具包（如 Tkinter Entry）在 UIA 中把输入框暴露为无名 PaneControl
+    而非 EditControl：此处按长条几何形态且显著小于父容器（排除铺满父容器的背景面板）
+    识别并归一为 EditControl，使模型能在控件列表与 SoM 框中拿到真实输入框 ref。
+    """
+    _LAST_PAIRS.clear()
     out: list[dict[str, Any]] = []
-    queue: list[tuple[Any, int]] = [(root, 0)]
+    queue: list[tuple[Any, int, float]] = [(root, 0, 0.0)]
     while queue and len(out) < max_elements:
-        ctrl, depth = queue.pop(0)
+        ctrl, depth, parent_area = queue.pop(0)
         if depth > max_depth:
             continue
+        cur_area = 0.0
         try:
             name = str(ctrl.Name or "").strip()
             ctype = str(getattr(ctrl, "ControlTypeName", "") or "")
             rect = getattr(ctrl, "BoundingRectangle", None)
             box = None
             if rect is not None:
+                w = int(getattr(rect, "right", 0) - getattr(rect, "left", 0))
+                h = int(getattr(rect, "bottom", 0) - getattr(rect, "top", 0))
                 box = {"left": int(getattr(rect, "left", 0)), "top": int(getattr(rect, "top", 0)),
-                       "width": int(getattr(rect, "right", 0) - getattr(rect, "left", 0)),
-                       "height": int(getattr(rect, "bottom", 0) - getattr(rect, "top", 0))}
+                       "width": w, "height": h}
+                cur_area = float(max(0, w) * max(0, h))
+            has_kids = True
+            try:
+                has_kids = bool(ctrl.GetChildren())
+            except Exception:  # noqa: BLE001
+                has_kids = True
+            unnamed_input_box = (
+                not name and ctype == "PaneControl" and box is not None
+                and not has_kids
+                and parent_area > 0
+                and box["width"] >= 40 and 16 <= box["height"] <= 160
+                and box["width"] >= box["height"] * 1.8
+                and cur_area <= parent_area * 0.65
+            )
+            if unnamed_input_box:
+                ctype = "EditControl"
             if name or ctype in ("ButtonControl", "EditControl", "ListItemControl", "MenuItemControl"):
                 is_pwd = False
                 try:
@@ -772,6 +810,7 @@ def _collect_uia_nodes(root: Any, max_elements: int, max_depth: int = 8) -> list
                 if is_pwd:
                     node["password"] = True
                 out.append(node)
+                _LAST_PAIRS.append((node, ctrl))
         except Exception:  # noqa: BLE001
             continue
         try:
@@ -779,7 +818,7 @@ def _collect_uia_nodes(root: Any, max_elements: int, max_depth: int = 8) -> list
         except Exception:  # noqa: BLE001
             children = []
         for child in children or []:
-            queue.append((child, depth + 1))
+            queue.append((child, depth + 1, cur_area))
     return out
 
 
@@ -812,6 +851,7 @@ def mouse_action(action: str, x: int = 0, y: int = 0, x2: int = 0, y2: int = 0,
 
         if act == "move":
             u.SetCursorPos(px, py)
+            _STATE["last_set_cursor"] = (px, py)
         elif act == "drag":
             px2, py2 = _resolve_point(x2, y2, coord)
             down, up = _BUTTON_FLAGS.get(str(button).lower(), _BUTTON_FLAGS["left"])
@@ -856,6 +896,7 @@ def mouse_action(action: str, x: int = 0, y: int = 0, x2: int = 0, y2: int = 0,
                 return _err(f"未知 button：{button!r}（可用 left/right/middle）")
             down, up = _BUTTON_FLAGS[btn]
             u.SetCursorPos(px, py)
+            _STATE["last_set_cursor"] = (px, py)
             time.sleep(0.02)
             for i in range(times):
                 _send_inputs([_mouse_input(down), _mouse_input(up)])
@@ -1056,7 +1097,10 @@ def _uia_has_text(needle: str, max_elements: int = 120) -> bool:
     except Exception:  # noqa: BLE001
         return False
     try:
-        root = auto.GetForegroundControl() or auto.GetRootControl()
+        th = int(_FOCUS_CTX.get("target_hwnd") or _STATE.get("tree_handle") or 0)
+        root = auto.ControlFromHandle(th) if th > 0 else None
+        if root is None:
+            root = auto.GetForegroundControl() or auto.GetRootControl()
         nodes = _collect_uia_nodes(root, max_elements, max_depth=6)
         low = needle.lower()
         return any(low in str(n.get("name") or "").lower() for n in nodes)
@@ -1134,9 +1178,562 @@ def _wait_until_step(step: dict[str, Any]) -> tuple[bool, str]:
                              "satisfied": satisfied, "waited_s": waited, **detail})
 
 
+# ---------------------------------------------------------------------------
+# 后台免焦点操控：UIA Pattern 直控（不动鼠标、不抢前台）+ 瞬借即还回退
+# ---------------------------------------------------------------------------
+
+
+def window_info_of(handle: int) -> dict[str, Any]:
+    """读取指定句柄窗口的实时标题/矩形/前台状态（供后台锁定目标观察用）。"""
+    if not IS_WINDOWS or int(handle or 0) <= 0:
+        return {}
+    try:
+        u = _u32()
+        if not u.IsWindow(int(handle)):
+            return {}
+        return _window_info(int(handle))
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def list_visible_windows(max_items: int = 20) -> list[dict[str, Any]]:
+    """列出当前可见、未最小化且有标题的顶层窗口（供免焦点首轮选择后台锁定目标）。"""
+    out: list[dict[str, Any]] = []
+    if not IS_WINDOWS:
+        return out
+    try:
+        u = _u32()
+        for hwnd in _enum_windows():
+            if not hwnd or not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd):
+                continue
+            try:
+                if _is_cloaked(hwnd):
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
+            info = _window_info(int(hwnd))
+            title = str(info.get("title") or "").strip()
+            if not title:
+                continue
+            out.append(info)
+            if len(out) >= max_items:
+                break
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _set_foreground_hwnd(hwnd: int) -> None:
+    """在瞬借期短暂把指定窗口带到前台（调用方负责事后归还）。"""
+    if not hwnd:
+        return
+    u = _u32()
+    cur_tid = _k32().GetCurrentThreadId()
+    fg = u.GetForegroundWindow()
+    fg_tid = u.GetWindowThreadProcessId(fg, None) if fg else 0
+    attached = False
+    if fg_tid and fg_tid != cur_tid:
+        attached = bool(u.AttachThreadInput(cur_tid, fg_tid, True))
+    try:
+        u.BringWindowToTop(hwnd)
+        u.SetForegroundWindow(hwnd)
+    finally:
+        if attached:
+            u.AttachThreadInput(cur_tid, fg_tid, False)
+
+
+from contextlib import contextmanager  # noqa: E402
+
+
+@contextmanager
+def _borrow_foreground(target_hwnd: int = 0):
+    """瞬借前台与鼠标执行极短动作，finally 中立即归还用户原前台窗口与光标位置。
+
+    光标保护：仅当光标仍停在我们最后移动到的落点附近（25px 内，说明用户没在借用期动鼠标）
+    才移回原位，避免把用户自己移动中的鼠标拽回去。
+    """
+    u = _u32()
+    prev_fg = int(u.GetForegroundWindow() or 0)
+    pt = wintypes.POINT()
+    try:
+        u.GetCursorPos(ctypes.byref(pt))
+    except Exception:  # noqa: BLE001
+        pass
+    orig_cursor = (int(pt.x), int(pt.y))
+    _STATE.pop("last_set_cursor", None)
+    try:
+        if target_hwnd and prev_fg != target_hwnd and u.IsIconic(target_hwnd):
+            u.ShowWindow(target_hwnd, 9)  # SW_RESTORE
+            time.sleep(0.05)
+        yield
+    finally:
+        try:
+            cur_fg = int(u.GetForegroundWindow() or 0)
+            if prev_fg and cur_fg != prev_fg and u.IsWindow(prev_fg):
+                _set_foreground_hwnd(prev_fg)
+                time.sleep(0.02)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            last_set = _STATE.get("last_set_cursor")
+            now_pt = wintypes.POINT()
+            u.GetCursorPos(ctypes.byref(now_pt))
+            if isinstance(last_set, tuple) and len(last_set) == 2:
+                if abs(now_pt.x - last_set[0]) <= 25 and abs(now_pt.y - last_set[1]) <= 25:
+                    u.SetCursorPos(orig_cursor[0], orig_cursor[1])
+        except Exception:  # noqa: BLE001
+            pass
+        _STATE.pop("last_set_cursor", None)
+
+
+def _uia_get_pattern(ctrl: Any, method_name: str, pid: Any) -> Any:
+    fn = getattr(ctrl, method_name, None)
+    if callable(fn):
+        try:
+            p = fn()
+            if p is not None:
+                return p
+        except Exception:  # noqa: BLE001
+            pass
+    gp = getattr(ctrl, "GetPattern", None)
+    if callable(gp) and pid is not None:
+        try:
+            return gp(pid)
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def _uia_ctrl_type(ctrl: Any) -> str:
+    try:
+        return str(getattr(ctrl, "ControlTypeName", "") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _uia_has_value_pattern(ctrl: Any) -> bool:
+    if ctrl is None:
+        return False
+    # 排除明确的非输入控件（防止按钮/标签因 LegacyIAccessible 误判成输入框）
+    ctype = _uia_ctrl_type(ctrl)
+    if ctype in ("ButtonControl", "CheckBoxControl", "SplitButtonControl", "MenuItemControl",
+                 "TextControl", "TabItemControl", "HyperlinkControl", "ImageControl",
+                 "ScrollBarControl", "SliderControl", "ProgressBarControl"):
+        return False
+    try:
+        import uiautomation as auto  # type: ignore[import-not-found]
+        pid = getattr(auto, "PatternId", None)
+        pid_val = getattr(pid, "ValuePattern", None) if pid else None
+    except Exception:  # noqa: BLE001
+        pid_val = None
+    # 只认真正的 ValuePattern（按钮上 GetPattern(ValuePattern) 返回 None，不会误判）
+    vp = _uia_get_pattern(ctrl, "GetValuePattern", pid_val)
+    return vp is not None and callable(getattr(vp, "SetValue", None))
+
+
+def _uia_ctrl_top_class(ctrl: Any) -> str:
+    """获取控件所属顶层窗口的窗口类名（私有函数指针，不污染共享 ctypes 原型）。"""
+    try:
+        import ctypes
+        from ctypes import wintypes as wt
+        hwnd = int(getattr(ctrl, "NativeWindowHandle", 0) or 0)
+        if hwnd <= 0:
+            return ""
+        f_anc = ctypes.WINFUNCTYPE(wt.HWND, wt.HWND, wt.UINT)(("GetAncestor", ctypes.windll.user32))
+        f_cls = ctypes.WINFUNCTYPE(ctypes.c_int, wt.HWND, wt.LPWSTR, ctypes.c_int)(
+            ("GetClassNameW", ctypes.windll.user32))
+        root_h = f_anc(ctypes.c_void_p(hwnd), 2)  # GA_ROOT
+        if not root_h:
+            return ""
+        buf = ctypes.create_unicode_buffer(256)
+        f_cls(ctypes.c_void_p(int(root_h)), buf, 256)
+        return str(buf.value or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _uia_click_ref(ref: str) -> tuple[bool, str]:
+    """纯后台 UIA 点击：Invoke / Toggle / Select / Expand，不移动鼠标、不切换前台。
+
+    实测 TkTopLevel 窗口按钮 UIA Invoke 返回成功但不触发 command（空包弹），此类窗口直接交瞬借真实点击。
+    """
+    ctrl = _REF_CONTROLS.get(ref)
+    if ctrl is None:
+        return False, "no_ctrl"
+    if _uia_ctrl_top_class(ctrl) == "TkTopLevel":
+        return False, "tk_top_level_use_real_click"
+    try:
+        if getattr(ctrl, "IsEnabled", True) is False:
+            return False, "disabled"
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import uiautomation as auto  # type: ignore[import-not-found]
+        pids = getattr(auto, "PatternId", None)
+    except Exception:  # noqa: BLE001
+        pids = None
+
+    def _pid(name: str) -> Any:
+        return getattr(pids, name, None) if pids else None
+
+    ctype = _uia_ctrl_type(ctrl)
+    attempts: list[tuple[Any, str, str]] = []
+    if ctype == "CheckBoxControl":
+        attempts.append((_pid("TogglePattern"), "GetTogglePattern", "Toggle"))
+    attempts.extend([
+        (_pid("InvokePattern"), "GetInvokePattern", "Invoke"),
+        (_pid("SelectionItemPattern"), "GetSelectionItemPattern", "Select"),
+        (_pid("ExpandCollapsePattern"), "GetExpandCollapsePattern", "Expand"),
+    ])
+    if ctype != "CheckBoxControl" and "Toggle" in ctype:
+        attempts.append((_pid("TogglePattern"), "GetTogglePattern", "Toggle"))
+    if any(k in ctype for k in ("Button", "Menu", "Link", "TabItem")):
+        attempts.append((_pid("LegacyIAccessiblePattern"), "GetLegacyIAccessiblePattern", "DoDefaultAction"))
+    for pid, mname, act in attempts:
+        p = _uia_get_pattern(ctrl, mname, pid)
+        fn = getattr(p, act, None) if p is not None else None
+        if not callable(fn):
+            continue
+        try:
+            if act == "Invoke":
+                try:
+                    fn(waitTime=0.05)
+                except TypeError:
+                    fn()
+            else:
+                fn()
+            return True, f"uia_{act.lower()}"
+        except Exception:  # noqa: BLE001
+            continue
+    return False, "no_uia_pattern"
+
+
+def _uia_set_value_ref(ref: str, text: str) -> tuple[bool, str]:
+    """纯后台写入输入框文本：仅认真实 ValuePattern.SetValue（Legacy.SetValue 对自绘控件常假成功，禁用）。"""
+    ctrl = _REF_CONTROLS.get(ref)
+    if ctrl is None:
+        return False, "no_ctrl"
+    try:
+        if bool(getattr(ctrl, "IsPassword", False)):
+            return False, "password_forbidden"
+    except Exception:  # noqa: BLE001
+        pass
+    if not _uia_has_value_pattern(ctrl):
+        return False, "no_value_pattern"
+    try:
+        import uiautomation as auto  # type: ignore[import-not-found]
+        pids = getattr(auto, "PatternId", None)
+    except Exception:  # noqa: BLE001
+        pids = None
+    vp = _uia_get_pattern(ctrl, "GetValuePattern", getattr(pids, "ValuePattern", None) if pids else None)
+    if vp is not None and callable(getattr(vp, "SetValue", None)):
+        try:
+            vp.SetValue(str(text))
+            # 回读确认真的写进去了（部分自绘控件 ValuePattern.SetValue 不抛错但值不变）
+            try:
+                cur = str(getattr(vp, "Value", "") or "")
+                if cur and str(text) not in cur and text not in cur:
+                    return False, "uia_value_mismatch"
+            except Exception:  # noqa: BLE001
+                pass
+            return True, "uia_set_value"
+        except Exception:  # noqa: BLE001
+            pass
+    return False, "no_value_pattern"
+
+
+def _pick_input_ref(explicit_ref: str = "") -> str:
+    er = str(explicit_ref or "").strip()
+    if er and er in _REF_CONTROLS:
+        return er
+    r = str(_FOCUS_CTX.get("last_input_ref") or "").strip()
+    if r and r in _REF_CONTROLS:
+        return r
+    candidates = sorted(_REF_CONTROLS.keys(), key=lambda k: int(k[1:]) if k[1:].isdigit() else 9999)
+    for k in candidates:
+        ctrl = _REF_CONTROLS.get(k)
+        if ctrl is None or (_REF_NODE_TYPES.get(k) or _uia_ctrl_type(ctrl)) != "EditControl":
+            continue
+        try:
+            if bool(getattr(ctrl, "IsPassword", False)):
+                continue
+        except Exception:  # noqa: BLE001
+            pass
+        return k
+    return ""
+
+
+def _raw_mouse_step(step: dict[str, Any], tool: str) -> tuple[bool, str]:
+    try:
+        x, y, coord = _resolve_step_xy(step)
+    except ValueError as exc:
+        return False, _err(str(exc))
+    out = mouse_action(tool, int(x), int(y),
+                       int(step.get("x2", 0)), int(step.get("y2", 0)),
+                       str(step.get("button", "left")), int(step.get("clicks", 1)),
+                       int(step.get("amount", 0)), coord)
+    return bool(json.loads(out).get("ok")), out
+
+
+_QUIET_SESSION: Any = None
+
+
+class _QuietBatchSession:
+    """同一个 computer_batch 内的瞬借段复用器。
+
+    连续多个必须借用前台/鼠标的步骤（如点击自绘输入框 -> 键盘打字）共用一次前台借用，
+    一旦后续步骤可纯后台执行（UIA Invoke/SetValue）或批次结束，立即归还用户原前台窗口与光标。
+    """
+
+    def __init__(self) -> None:
+        self.depth = 0
+        self.active = False
+        self.prev_fg = 0
+        self.orig_cursor = (0, 0)
+        self.target_hwnd = 0
+        self.last_focused_ref = ""
+
+    @contextmanager
+    def borrow(self, target_hwnd: int):
+        if not self.active:
+            u = _u32()
+            self.prev_fg = int(u.GetForegroundWindow() or 0)
+            pt = wintypes.POINT()
+            try:
+                u.GetCursorPos(ctypes.byref(pt))
+            except Exception:  # noqa: BLE001
+                pass
+            self.orig_cursor = (int(pt.x), int(pt.y))
+            _STATE.pop("last_set_cursor", None)
+            self.active = True
+            self.target_hwnd = int(target_hwnd or 0)
+            if self.target_hwnd and self.prev_fg != self.target_hwnd and u.IsIconic(self.target_hwnd):
+                u.ShowWindow(self.target_hwnd, 9)
+                time.sleep(0.03)
+            if self.target_hwnd and int(u.GetForegroundWindow() or 0) != self.target_hwnd:
+                _set_foreground_hwnd(self.target_hwnd)
+                time.sleep(0.02)
+        self.depth += 1
+        try:
+            yield
+        finally:
+            self.depth = max(0, self.depth - 1)
+
+    def close(self) -> None:
+        if not self.active:
+            return
+        self.active = False
+        self.depth = 0
+        self.last_focused_ref = ""
+        u = _u32()
+        try:
+            cur_fg = int(u.GetForegroundWindow() or 0)
+            if self.prev_fg and cur_fg != self.prev_fg and u.IsWindow(self.prev_fg):
+                _set_foreground_hwnd(self.prev_fg)
+                time.sleep(0.02)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            last_set = _STATE.get("last_set_cursor")
+            now_pt = wintypes.POINT()
+            u.GetCursorPos(ctypes.byref(now_pt))
+            if isinstance(last_set, tuple) and len(last_set) == 2:
+                if abs(now_pt.x - last_set[0]) <= 25 and abs(now_pt.y - last_set[1]) <= 25:
+                    u.SetCursorPos(self.orig_cursor[0], self.orig_cursor[1])
+        except Exception:  # noqa: BLE001
+            pass
+        _STATE.pop("last_set_cursor", None)
+
+
+@contextmanager
+def _quiet_session_scope():
+    global _QUIET_SESSION
+    prev = _QUIET_SESSION
+    _qmode = str(_FOCUS_CTX.get("mode") or "foreground").strip().lower()
+    _sess = _QuietBatchSession() if _qmode in ("auto", "strict") else None
+    _QUIET_SESSION = _sess
+    try:
+        yield _sess
+    finally:
+        if _sess is not None:
+            _sess.close()
+        _QUIET_SESSION = prev
+
+
+def _uia_ctrl_top_class_from_hwnd(hwnd: int) -> str:
+    if int(hwnd or 0) <= 0 or not IS_WINDOWS:
+        return ""
+    try:
+        f_anc = ctypes.WINFUNCTYPE(wintypes.HWND, wintypes.HWND, wintypes.UINT)(
+            ("GetAncestor", ctypes.windll.user32))
+        f_cls = ctypes.WINFUNCTYPE(ctypes.c_int, wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)(
+            ("GetClassNameW", ctypes.windll.user32))
+        root_h = f_anc(wintypes.HWND(int(hwnd)), 2)  # GA_ROOT
+        if not root_h:
+            return ""
+        buf = ctypes.create_unicode_buffer(256)
+        f_cls(wintypes.HWND(int(root_h)), buf, 256)
+        return str(buf.value or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _quiet_batch_step(step: dict[str, Any], mode: str) -> tuple[bool, str]:
+    """免焦点模式（auto / strict）下的单步分流。"""
+    tool = str(step.get("tool") or "").strip().lower()
+    target_hwnd = int(_FOCUS_CTX.get("target_hwnd") or 0)
+
+    # 免焦点下对 Tk 自绘窗口的 wait_until text 无法在 UIA 中读到 Label 文字，短等后交由下一轮截图确认
+    if tool == "wait_until":
+        cond = str(step.get("condition") or "").strip().lower()
+        if cond in ("text", "") and _uia_ctrl_top_class_from_hwnd(target_hwnd) == "TkTopLevel":
+            try:
+                _ts = min(0.4, float(step.get("timeout_s", 1.0) or 1.0))
+            except (TypeError, ValueError):
+                _ts = 0.4
+            time.sleep(max(0.1, _ts))
+            return True, _json({"ok": True, "tool": "wait_until", "via": "defer_to_next_observe",
+                                "satisfied": None})
+        return _wait_until_step(step)
+
+    sess = _QUIET_SESSION
+    _blocked_pre_lock = tool in ("click", "type", "press", "move", "scroll", "drag",
+                                 "key", "hotkey", "mouse") or (tool not in (
+                                     "activate_window", "wait", "wait_until"))
+    if (tool != "activate_window" and _blocked_pre_lock
+            and not _FOCUS_CTX.get("explicit_lock")):
+        return False, _err("尚未锁定任务目标窗口：为避免误操作用户当前聊天/前台窗口，已暂缓执行鼠标键盘动作。"
+                           "请先根据上方可见窗口清单发 activate_window（带 handle 或 title）在后台锁定目标窗口"
+                           "（不会切换前台焦点），下一轮拿到目标窗口控件列表后再操作。")
+
+    def _close_borrow() -> None:
+        if sess is not None:
+            sess.close()
+
+    def _borrow_cm():
+        if sess is not None:
+            return sess.borrow(target_hwnd)
+        return _borrow_foreground(target_hwnd)
+
+    if tool == "activate_window":
+        # 免焦点模式下把 activate_window 解释为「切换后台锁定目标窗口」，不激活抢前台
+        _close_borrow()
+        hwnd = _find_window(int(step.get("handle", 0) or 0), str(step.get("title", "") or ""))
+        if not hwnd:
+            return False, _err("未找到匹配的可见窗口")
+        _FOCUS_CTX["target_hwnd"] = hwnd
+        _FOCUS_CTX["explicit_lock"] = True
+        _STATE["tree_handle"] = hwnd
+        return True, _json({"ok": True, "tool": tool, "via": "lock_target_background", "handle": hwnd})
+
+    if tool == "click" and str(step.get("button", "left")).lower() == "left" and int(step.get("clicks", 1) or 1) == 1:
+        ref = str(step.get("ref") or "").strip()
+        if ref:
+            ctrl = _REF_CONTROLS.get(ref)
+            if ctrl is not None and _uia_has_value_pattern(ctrl):
+                _close_borrow()
+                # 输入框支持后台写：绑定为后台输入目标即可，下一步 type 直接 SetValue
+                _FOCUS_CTX["last_input_ref"] = ref
+                return True, _json({"ok": True, "tool": "click", "ref": ref,
+                                    "via": "uia_bind_input_target"})
+            if ctrl is not None:
+                _close_borrow()
+                ok_u, via_u = _uia_click_ref(ref)
+                if ok_u:
+                    return True, _json({"ok": True, "tool": "click", "ref": ref, "via": via_u})
+                # UIA 不支持：若是疑似输入框（EditControl 或已 compact 归一类型），走瞬借聚焦
+        if not ref:
+            try:
+                _tx, _ty, _ = _resolve_step_xy(step)
+            except Exception:  # noqa: BLE001
+                _tx = _ty = -1
+            for _rk, _rctrl in _REF_CONTROLS.items():
+                if not _uia_has_value_pattern(_rctrl):
+                    continue
+                try:
+                    _rr = _rctrl.BoundingRectangle
+                    if int(_rr.left) - 4 <= _tx <= int(_rr.right) + 4 and int(_rr.top) - 4 <= _ty <= int(_rr.bottom) + 4:
+                        _close_borrow()
+                        _FOCUS_CTX["last_input_ref"] = _rk
+                        return True, _json({"ok": True, "tool": "click", "ref": _rk,
+                                            "via": "uia_bind_input_target"})
+                except Exception:  # noqa: BLE001
+                    continue
+        if mode == "strict":
+            return False, _err("该位置/控件不支持后台免焦点点击（strict 模式未移动鼠标、未切换前台）")
+        with _borrow_cm():
+            ok_b, out_b = _raw_mouse_step(step, "click")
+            if sess is not None and ref:
+                sess.last_focused_ref = ref
+            return ok_b, out_b
+
+    if tool == "type":
+        text = str(step.get("text", "") or "")
+        if not text:
+            return False, _err("type 需要非空 text")
+        if len(text) > _MAX_TYPE_CHARS:
+            return False, _err(f"text 过长（{len(text)} 字 > 上限 {_MAX_TYPE_CHARS}）")
+        ref = _pick_input_ref(str(step.get("ref") or ""))
+        if ref and _uia_has_value_pattern(_REF_CONTROLS.get(ref)):
+            _close_borrow()
+            ok_s, via_s = _uia_set_value_ref(ref, text)
+            if ok_s:
+                _FOCUS_CTX["last_input_ref"] = ref
+                return True, _json({"ok": True, "tool": "type", "chars": len(text),
+                                    "preview": text[:60], "ref": ref, "via": via_s})
+        if mode == "strict":
+            return False, _err("目标输入框不支持后台免焦点写入（strict 模式未抢焦点）")
+        with _borrow_cm():
+            # 若同批前一步刚聚焦了同一个输入框，则无需重复点击
+            need_click = not (sess is not None and ref and sess.last_focused_ref == ref and sess.active)
+            if ref and need_click:
+                try:
+                    ix, iy, _ = _resolve_step_xy({"ref": ref})
+                    mouse_action("click", int(ix), int(iy), coord="screen")
+                    time.sleep(0.03)
+                except Exception:  # noqa: BLE001
+                    pass
+            if not bool(step.get("append")):
+                key_action("press", keys="ctrl+a")
+                time.sleep(0.02)
+            out = key_action("type", text=text)
+            if sess is not None and ref:
+                sess.last_focused_ref = ref
+        return bool(json.loads(out).get("ok")), out
+
+    if tool == "press":
+        if mode == "strict":
+            return False, _err("组合键需要短暂前台焦点（strict 模式已跳过）")
+        with _borrow_cm():
+            if target_hwnd:
+                u = _u32()
+                if int(u.GetForegroundWindow() or 0) != target_hwnd:
+                    _set_foreground_hwnd(target_hwnd)
+                    time.sleep(0.03)
+            out = key_action("press", keys=str(step.get("keys", "")))
+            if sess is not None:
+                sess.last_focused_ref = ""
+        return bool(json.loads(out).get("ok")), out
+
+    # 其余鼠标动作（右键/双击/拖拽/滚动/move 等）
+    if tool == "move" and mode == "strict":
+        return True, _json({"ok": True, "tool": "move", "via": "skipped_no_mouse_move"})
+    if mode == "strict":
+        return False, _err(f"{tool} 需要真实鼠标（strict 模式已跳过）")
+    with _borrow_cm():
+        return _raw_mouse_step(step, tool)
+
+
 def _batch_step(step: dict[str, Any]) -> tuple[bool, str]:
     """执行批处理中的单步，返回 (ok, 结果JSON字符串)。"""
     tool = str(step.get("tool") or "").strip().lower()
+    _fmode = str(_FOCUS_CTX.get("mode") or "foreground").strip().lower()
+    if _fmode in ("auto", "strict"):
+        if _QUIET_SESSION is not None and tool not in ("click", "type", "press", "move",
+                                                       "scroll", "drag"):
+            _QUIET_SESSION.close()
+        if tool not in ("wait", "minimize_window", "maximize_window", "close_window"):
+            return _quiet_batch_step(step, _fmode)
     if tool == "wait":
         seconds = max(0.0, min(5.0, float(step.get("seconds", 0.5))))
         time.sleep(seconds)
@@ -1198,32 +1795,33 @@ def computer_batch(steps: str) -> str:
         results: list[Any] = []
         executed = 0
         all_ok = True
-        for i, step in enumerate(items):
-            if _check_estop():
-                results.append({"index": i, "ok": False, "error": "已急停：后续步骤未执行"})
-                all_ok = False
-                break
-            if not isinstance(step, dict):
-                results.append({"index": i, "ok": False, "error": "步骤必须是 JSON 对象"})
-                all_ok = False
-                break
-            hook = _ACTION_HOOK
-            if callable(hook):
+        with _quiet_session_scope():
+            for i, step in enumerate(items):
+                if _check_estop():
+                    results.append({"index": i, "ok": False, "error": "已急停：后续步骤未执行"})
+                    all_ok = False
+                    break
+                if not isinstance(step, dict):
+                    results.append({"index": i, "ok": False, "error": "步骤必须是 JSON 对象"})
+                    all_ok = False
+                    break
+                hook = _ACTION_HOOK
+                if callable(hook):
+                    try:
+                        hook(step)
+                    except Exception:  # noqa: BLE001 - 钩子失败不影响动作执行
+                        pass
+                ok, out = _batch_step(step)
+                executed += 1
                 try:
-                    hook(step)
-                except Exception:  # noqa: BLE001 - 钩子失败不影响动作执行
-                    pass
-            ok, out = _batch_step(step)
-            executed += 1
-            try:
-                parsed = json.loads(out)
-            except Exception:  # noqa: BLE001
-                parsed = {"raw": out}
-            results.append({"index": i, "tool": step.get("tool", ""), **parsed})
-            if not ok:
-                all_ok = False
-                break
-            time.sleep(0.04)
+                    parsed = json.loads(out)
+                except Exception:  # noqa: BLE001
+                    parsed = {"raw": out}
+                results.append({"index": i, "tool": step.get("tool", ""), **parsed})
+                if not ok:
+                    all_ok = False
+                    break
+                time.sleep(0.04)
         _audit("computer_batch", {"count": len(items)}, all_ok, f"executed={executed}")
         return _json({"ok": all_ok, "executed": executed, "total": len(items), "results": results})
     except Exception as exc:  # noqa: BLE001

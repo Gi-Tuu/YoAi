@@ -195,6 +195,11 @@ def _should_attach_vision(task_info: dict[str, Any], obs_meta: dict[str, Any],
     """按需附图策略：默认纯文本/控件树；vision 模式、视觉任务、控件树缺失/为空、卡住升级时看图。"""
     if _vision_settings() is None:
         return False, "未配置视觉网关"
+    if obs_meta.get("bg_window_capture"):
+        sig = str(obs_meta.get("screen_sig") or "")
+        if not vision_escalate and step > 1 and sig and sig == last_vision_sig:
+            return False, "后台窗口画面与上次附图相同（省 token）"
+        return True, "后台锁定窗口：首轮或本窗口画面变化看图确认"
     if task_info.get("vision_prefer"):
         sig = str(obs_meta.get("screen_sig") or "")
         if not vision_escalate and step > 1 and sig and sig == last_vision_sig:
@@ -217,6 +222,36 @@ _MODEL_CALLER: Callable[[list[dict[str, Any]]], str] | None = None
 _LAST_MODEL_META: dict[str, Any] = {}
 # 给动作执行留的余量：模型调用最多用到任务截止前 0.5s，避免刚返回就超时来不及落盘。
 _MODEL_DEADLINE_MARGIN_S = 0.5
+#: 电脑视觉思考链模式环境变量：auto（常规关思考快出、异常/无变化时带思考兜底）/ fast（全关）/ thinking（全开）。
+_VISION_THINKING_MODE_ENV = "YOAI_COMPUTER_VISION_MODE"
+#: 关思考视觉决策 max_tokens（纯 JSON 短输出 900 足够，避免冗长废话）。
+_FAST_VISION_MAX_TOKENS = 900
+#: 带思考兜底单轮 max_tokens（兜底需要推理但不能让思考链烧光额度导致 content 为空）。
+_ESCALATE_VISION_MAX_TOKENS = 1800
+#: 非传统模式下单次模型调用的硬超时帽（秒），防止单次卡死吞掉整个任务预算。
+_FAST_VISION_TIMEOUT_CAP_S = 30.0
+_ESCALATE_VISION_TIMEOUT_CAP_S = 45.0
+
+
+def _computer_vision_mode() -> str:
+    mode = os.environ.get(_VISION_THINKING_MODE_ENV, "auto").strip().lower()
+    return mode if mode in ("auto", "fast", "thinking") else "auto"
+
+
+def _vision_thinking_plan(mode: str, *, escalate: bool = False) -> dict[str, Any]:
+    """计算视觉决策轮的思考链与 token 预算参数（纯函数）。"""
+    m = str(mode or "auto").strip().lower()
+    if m == "thinking":
+        return {"disable_thinking": False, "max_tokens": 3000, "think_mode": "thinking",
+                "timeout_cap_s": None}
+    if m == "fast":
+        return {"disable_thinking": True, "max_tokens": _FAST_VISION_MAX_TOKENS,
+                "think_mode": "fast", "timeout_cap_s": _FAST_VISION_TIMEOUT_CAP_S}
+    if escalate:
+        return {"disable_thinking": False, "max_tokens": _ESCALATE_VISION_MAX_TOKENS,
+                "think_mode": "auto_escalate", "timeout_cap_s": _ESCALATE_VISION_TIMEOUT_CAP_S}
+    return {"disable_thinking": True, "max_tokens": _FAST_VISION_MAX_TOKENS,
+            "think_mode": "auto_fast", "timeout_cap_s": _FAST_VISION_TIMEOUT_CAP_S}
 
 _SYSTEM_PROMPT = """你是 YoAi 的 Windows 电脑操作代理。你要通过键盘鼠标工具完成用户目标。
 
@@ -285,26 +320,93 @@ def set_model_caller(fn: Callable[[list[dict[str, Any]]], str] | None) -> None:
     _MODEL_CALLER = fn
 
 
+def _fast_text_direct_call(messages: list[dict[str, Any]], *,
+                           deadline_monotonic: float | None = None,
+                           max_tokens: int = 900,
+                           timeout_cap_s: float = 20.0) -> str:
+    """主模型 chat/completions 直连并关闭思考链（供 GUI 纯文本决策快速直出 JSON）。"""
+    from yoai.models.http_base import post_json
+    from yoai.models.openai_compat_adapter import _extract_text
+
+    base = os.environ.get("YOAI_BASE_URL", "").strip().rstrip("/")
+    key = os.environ.get("YOAI_API_KEY", "").strip()
+    model = os.environ.get("YOAI_MODEL", "").strip()
+    backend = os.environ.get("YOAI_MODEL_BACKEND", "").strip().lower()
+    if not base or not key or not model or backend == "responses":
+        raise RuntimeError("主模型非 OpenAI chat/completions 网关，跳过快速直连")
+    timeout_s = float(timeout_cap_s or 20.0)
+    if deadline_monotonic is not None:
+        remaining = deadline_monotonic - time.monotonic()
+        if remaining <= 1.0:
+            raise RuntimeError("模型调用超时：剩余时间预算不足")
+        timeout_s = min(timeout_s, remaining)
+    payload = {
+        "model": model, "messages": messages,
+        "max_tokens": int(max_tokens or 900),
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    data = post_json(base + "/chat/completions", payload,
+                     {"Authorization": "Bearer " + key}, max(1.0, timeout_s))
+    text, _usage = _extract_text(data)
+    if not str(text or "").strip():
+        raise RuntimeError("快速文本模型返回空 content")
+    return str(text)
+
+
 def _default_model_call(messages: list[dict[str, Any]], *,
-                        deadline_monotonic: float | None = None) -> str:
-    """默认走同步韧性调用层：按供应商链故障转移，受任务剩余预算约束。"""
+                        deadline_monotonic: float | None = None,
+                        disable_thinking: bool | None = None,
+                        max_tokens: int | None = None) -> str:
+    """默认走同步韧性调用层：按供应商链故障转移，受任务剩余预算约束。
+
+    传入 disable_thinking=True 时优先走关思考快速直连（20s 超时帽）；
+    直连失败/非兼容网关/返回空时自动回退原带思考韧性层，保证可靠性不降级。
+    """
     global _LAST_MODEL_META
     from yoai.models.sync_caller import ModelCallError, call_chat_with_failover
+
+    mt = int(max_tokens) if max_tokens else 3000
+    fast_err = ""
+    if disable_thinking:
+        t0 = time.monotonic()
+        try:
+            text = _fast_text_direct_call(
+                messages, deadline_monotonic=deadline_monotonic,
+                max_tokens=mt, timeout_cap_s=_FAST_VISION_TIMEOUT_CAP_S)
+            _LAST_MODEL_META = {
+                "ok": True, "source": "fast_text_direct", "status": "ok",
+                "elapsed_ms": int(round((time.monotonic() - t0) * 1000)), "attempts": 1,
+            }
+            return text
+        except Exception as exc:  # noqa: BLE001
+            fast_err = f"{type(exc).__name__}: {str(exc)[:140]}"
+            if deadline_monotonic is not None and time.monotonic() > deadline_monotonic - 1.0:
+                _LAST_MODEL_META = {
+                    "ok": False, "source": "fast_text_direct", "status": "timeout",
+                    "elapsed_ms": int(round((time.monotonic() - t0) * 1000)),
+                    "attempts": 1, "deadline_hit": True, "error": fast_err,
+                }
+                raise RuntimeError(f"模型调用超时：{fast_err}") from None
 
     try:
         text, meta = call_chat_with_failover(
             messages, deadline_monotonic=deadline_monotonic,
-            timeout_s=90.0, max_tokens=3000,
+            timeout_s=90.0, max_tokens=mt,
         )
     except ModelCallError as exc:
         _LAST_MODEL_META = dict(exc.meta)
         raise RuntimeError(str(exc)) from None
     _LAST_MODEL_META = dict(meta)
+    if fast_err:
+        _LAST_MODEL_META["fast_text_fallback"] = True
+        _LAST_MODEL_META["fast_text_error"] = fast_err
     return str(text or "")
 
 
 def _call_model(messages: list[dict[str, Any]], use_vision: bool = False, *,
-                deadline_monotonic: float | None = None) -> str:
+                deadline_monotonic: float | None = None,
+                disable_thinking: bool | None = None,
+                max_tokens: int | None = None) -> str:
     global _LAST_MODEL_META
     if _MODEL_CALLER is not None:
         started = time.monotonic()
@@ -324,7 +426,31 @@ def _call_model(messages: list[dict[str, Any]], use_vision: bool = False, *,
         }
         return text
     if use_vision:
+        kwargs: dict[str, Any] = {}
+        if disable_thinking is not None:
+            kwargs["disable_thinking"] = bool(disable_thinking)
+        if max_tokens is not None:
+            kwargs["max_tokens"] = int(max_tokens)
+        if kwargs:
+            try:
+                return _vision_model_call(
+                    messages, deadline_monotonic=deadline_monotonic, **kwargs)
+            except TypeError as exc:
+                if "unexpected keyword" not in str(exc):
+                    raise
         return _vision_model_call(messages, deadline_monotonic=deadline_monotonic)
+    text_kwargs: dict[str, Any] = {}
+    if disable_thinking is not None:
+        text_kwargs["disable_thinking"] = bool(disable_thinking)
+    if max_tokens is not None:
+        text_kwargs["max_tokens"] = int(max_tokens)
+    if text_kwargs:
+        try:
+            return _default_model_call(
+                messages, deadline_monotonic=deadline_monotonic, **text_kwargs)
+        except TypeError as exc:
+            if "unexpected keyword" not in str(exc):
+                raise
     return _default_model_call(messages, deadline_monotonic=deadline_monotonic)
 
 
@@ -549,7 +675,9 @@ def _filter_elements(elements: list[dict[str, Any]], bounds: dict[str, Any] | No
                 pass
         name = str(el.get("name", "")).strip()
         ctype = str(el.get("type", "")).strip()
-        if not name and not ctype:
+        if not name and (not ctype or ctype == "ImageControl"):
+            # 无名 ImageControl 多为自绘文本标签/图标（如 Tk Label），不可输入文字，
+            # 放进列表与 SoM 框会被模型误当成输入框去点 ref，故直接排除。
             continue
         key = (ctype, name, cx // 8, cy // 8, rect.get("width"), rect.get("height"))
         if key in seen:
@@ -715,11 +843,157 @@ def _elements_signature(elements: list[dict[str, Any]]) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def _print_window_capture(hwnd: int) -> dict[str, Any]:
+    """后台目标窗口画面截取（已彻底弃用 PrintWindow：实测 WM_PRINT 连续 2~5 次即损坏 Tk 等自绘窗口事件状态机导致永久假死）。
+
+    安全策略：
+    1. 目标窗口未被遮挡：直接从屏幕 DC BitBlt 裁剪窗口外框区域（0 消息、0 切前台、0 借用）；
+    2. 被遮挡且非 strict 免焦点模式：毫秒级瞬借 Z 序/前台露出目标窗口，用常规全屏 screen_capture 截真实像素后，
+       在 finally 中立刻恢复用户原前台窗口与原光标位置（全程约 150ms，与瞬借点击同一套「瞬借即还」语义）。
+    返回与 screen_capture 同构的 meta（left/top/width/height 为窗口外框屏幕物理坐标，图按同区域裁剪）。
+    """
+    if int(hwnd or 0) <= 0 or not ct.IS_WINDOWS:
+        return {}
+    try:
+        import ctypes
+        from ctypes import wintypes as wt
+        from PIL import Image, ImageStat
+
+        def _u_fn(name, restype, *argtypes):
+            proto = ctypes.WINFUNCTYPE(restype, *argtypes)
+            return proto((name, ctypes.windll.user32))
+
+        get_win_rect = _u_fn("GetWindowRect", wt.BOOL, wt.HWND, ctypes.POINTER(wt.RECT))
+        is_window = _u_fn("IsWindow", wt.BOOL, wt.HWND)
+        is_visible = _u_fn("IsWindowVisible", wt.BOOL, wt.HWND)
+        is_iconic = _u_fn("IsIconic", wt.BOOL, wt.HWND)
+        get_fg = _u_fn("GetForegroundWindow", wt.HWND)
+        window_from_pt = _u_fn("WindowFromPoint", wt.HWND, wt.POINT)
+        get_anc = _u_fn("GetAncestor", wt.HWND, wt.HWND, wt.UINT)
+        bring_top = _u_fn("BringWindowToTop", wt.BOOL, wt.HWND)
+        set_win_pos = _u_fn("SetWindowPos", wt.BOOL, wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT)
+
+        hwnd_i = int(hwnd)
+        if not is_window(wt.HWND(hwnd_i)):
+            return {}
+        if is_iconic(wt.HWND(hwnd_i)):
+            _u_fn("ShowWindow", wt.BOOL, wt.HWND, ctypes.c_int)(wt.HWND(hwnd_i), 9)  # SW_RESTORE
+            time.sleep(0.08)
+
+        r = wt.RECT()
+        if not get_win_rect(wt.HWND(hwnd_i), ctypes.byref(r)):
+            return {}
+        w, h = int(r.right - r.left), int(r.bottom - r.top)
+        if w < 40 or h < 40:
+            return {}
+
+        def _unoccluded() -> bool:
+            pts = [
+                (int(r.left + w * 0.5), int(r.top + h * 0.5)),
+                (int(r.left + w * 0.25), int(r.top + h * 0.25)),
+                (int(r.left + w * 0.75), int(r.top + h * 0.25)),
+                (int(r.left + w * 0.25), int(r.top + h * 0.75)),
+                (int(r.left + w * 0.75), int(r.top + h * 0.75)),
+            ]
+            for px, py in pts:
+                ph = window_from_pt(wt.POINT(px, py))
+                if not ph:
+                    return False
+                root_h = get_anc(wt.HWND(ph), 2)  # GA_ROOT
+                if int(root_h or ph) != hwnd_i:
+                    return False
+            return True
+
+        caps_dir = ct._out_dir() / "captures"
+        caps_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S") + f"_{int((time.time() % 1) * 1000):03d}"
+        path = caps_dir / f"bgw_{hwnd_i}_{stamp}.png"
+        prev_fg = int(get_fg() or 0)
+        borrowed = False
+
+        if not _unoccluded():
+            mode = str(getattr(ct, "_FOCUS_CTX", {}).get("mode") or "auto")
+            if mode == "strict":
+                # strict 模式绝不切前台：退化为屏幕裁剪（可能含遮挡）或直接返回空走 UIA 列表
+                return {}
+            # 毫秒级瞬借：露出目标窗口（不置顶标记残留，借完取消 HWND_TOPMOST 并归还原前台）
+            pt_cur = wt.POINT()
+            _u_fn("GetCursorPos", wt.BOOL, ctypes.POINTER(wt.POINT))(ctypes.byref(pt_cur))
+            orig_cursor = (int(pt_cur.x), int(pt_cur.y))
+            try:
+                # SWP_NOSIZE=0x1 | SWP_NOMOVE=0x2 | SWP_NOACTIVATE=0x10 | SWP_SHOWWINDOW=0x40
+                set_win_pos(wt.HWND(hwnd_i), wt.HWND(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x40)  # HWND_TOPMOST 临时露出
+                bring_top(wt.HWND(hwnd_i))
+                time.sleep(0.07)
+                cap_full = ct.screen_capture(monitor=0, scale=1.0, grid=False)
+                jf = json.loads(cap_full)
+                if jf.get("ok") and jf.get("path"):
+                    with Image.open(jf["path"]) as im_full:
+                        # screen_capture 若缩放则按 cap_meta 比例换算回屏幕物理像素
+                        fw, fh = int(jf.get("width") or w), int(jf.get("height") or h)
+                        px_scale = im_full.width / float(fw) if fw else 1.0
+                        crop_box = (int(r.left * px_scale), int(r.top * px_scale),
+                                    int((r.left + w) * px_scale), int((r.top + h) * px_scale))
+                        im_crop = im_full.crop(crop_box)
+                    im_crop.save(path, format="PNG")
+                    borrowed = True
+            finally:
+                # 取消临时置顶并还原用户原前台与光标
+                set_win_pos(wt.HWND(hwnd_i), wt.HWND(-2), 0, 0, 0, 0, 0x1 | 0x2 | 0x10)  # HWND_NOTOPMOST
+                try:
+                    if prev_fg and prev_fg != hwnd_i and is_window(wt.HWND(prev_fg)):
+                        if int(get_fg() or 0) != prev_fg:
+                            ct._set_foreground_hwnd(prev_fg)
+                except Exception:  # noqa: BLE001
+                    pass
+                # 光标未被我们移动，保持用户原位置（无需 SetCursorPos）
+        else:
+            # 未被遮挡：直接从屏幕 DC BitBlt 裁剪该区域，零消息、零前台变化
+            cap_full = ct.screen_capture(monitor=0, scale=1.0, grid=False)
+            jf = json.loads(cap_full)
+            if jf.get("ok") and jf.get("path"):
+                with Image.open(jf["path"]) as im_full:
+                    fw = int(jf.get("width") or w)
+                    px_scale = im_full.width / float(fw) if fw else 1.0
+                    crop_box = (int(r.left * px_scale), int(r.top * px_scale),
+                                int((r.left + w) * px_scale), int((r.top + h) * px_scale))
+                    im_crop = im_full.crop(crop_box)
+                im_crop.save(path, format="PNG")
+            else:
+                return {}
+
+        if not path.exists():
+            return {}
+        img = Image.open(path).convert("RGB")
+        std_avg = sum(ImageStat.Stat(img).stddev) / 3.0
+        if std_avg < 8.0:
+            return {}
+        scale = min(1.0, 1100.0 / float(w))
+        if scale < 0.999:
+            img = img.resize((max(1, int(round(w * scale))), max(1, int(round(h * scale)))))
+            img.save(path, format="PNG")
+        import hashlib
+        sig = hashlib.md5(img.convert("L").resize((32, 24)).tobytes()).hexdigest()[:16]
+        return {"path": str(path), "left": int(r.left), "top": int(r.top),
+                "width": w, "height": h, "monitor": 0, "is_bg_pw": True, "bg_img_sig": sig}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def _observe(goal: str, step: int, last_result: str = "",
              vision: bool = False, zoom_cap: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
     """采集一轮观察，返回（给模型的文本，元信息）。不抛异常：单点失败降级到文字说明。"""
     info = _jloads(ct.screen_info())
     fg = info.get("foreground_window") if isinstance(info.get("foreground_window"), dict) else {}
+    _fmode = str(ct._FOCUS_CTX.get("mode") or "foreground").strip().lower()
+    _locked_hwnd = int(ct._FOCUS_CTX.get("target_hwnd") or 0)
+    is_bg_locked = False
+    if _fmode in ("auto", "strict") and _locked_hwnd > 0:
+        ct._STATE["tree_handle"] = _locked_hwnd
+        _tinfo = ct.window_info_of(_locked_hwnd)
+        if _tinfo and isinstance(_tinfo.get("rect"), dict):
+            is_bg_locked = not bool(_tinfo.get("is_foreground"))
+            fg = _tinfo
     fg_title = str(fg.get("title", "") or "")
     fg_proc = str(fg.get("process", "") or "")
     fg_rect = fg.get("rect") if isinstance(fg.get("rect"), dict) else None
@@ -736,6 +1010,11 @@ def _observe(goal: str, step: int, last_result: str = "",
         if cap.get("ok"):
             cap_meta = {k: cap.get(k) for k in ("path", "left", "top", "width", "height")}
         cap_meta["monitor"] = cap_monitor
+        if is_bg_locked:
+            _pw = _print_window_capture(_locked_hwnd)
+            if _pw:
+                cap_meta = _pw
+                ct._STATE["last_capture"] = dict(_pw)
 
     tree = _jloads(ct.desktop_tree(max_elements=150))
     raw_elements = tree.get("elements") if tree.get("ok") else []
@@ -743,11 +1022,28 @@ def _observe(goal: str, step: int, last_result: str = "",
 
     # 元素引用：每轮观察重新编号 [e1]/[e2]...，旧引用自动失效
     refs: dict[str, dict[str, Any]] = {}
+    ct._REF_CONTROLS.clear()
+    if hasattr(ct, "_REF_NODE_TYPES"):
+        ct._REF_NODE_TYPES.clear()
+    pair_by_key: dict[tuple[Any, ...], Any] = {}
+    for _nd, _ctrl in (getattr(ct, "_LAST_PAIRS", None) or []):
+        _rc = (_nd or {}).get("rect")
+        if isinstance(_rc, dict):
+            _cx = int(_rc.get("left", 0)) + int(_rc.get("width", 0)) // 2
+            _cy = int(_rc.get("top", 0)) + int(_rc.get("height", 0)) // 2
+            pair_by_key[(str(_nd.get("type") or ""), _cx, _cy,
+                         int(_rc.get("width", 0)), int(_rc.get("height", 0)))] = _ctrl
     for i, el in enumerate(elements, start=1):
         ref = f"e{i}"
         el["ref"] = ref
         refs[ref] = {"x": el["center"][0], "y": el["center"][1],
                      "name": el["name"], "type": el["type"]}
+        _k = (el.get("type", ""), el["center"][0], el["center"][1],
+              int(el.get("width", 0)), int(el.get("height", 0)))
+        if _k in pair_by_key:
+            ct._REF_CONTROLS[ref] = pair_by_key[_k]
+            if hasattr(ct, "_REF_NODE_TYPES"):
+                ct._REF_NODE_TYPES[ref] = str(el.get("type") or "")
     _REF_STATE.clear()
     _REF_STATE.update({"fg_handle": int(fg.get("handle") or 0), "refs": refs, "ts": time.time()})
 
@@ -757,12 +1053,27 @@ def _observe(goal: str, step: int, last_result: str = "",
         if fg_rect:
             rect_txt = (f" 窗口区域=({fg_rect.get('left')},{fg_rect.get('top')},"
                         f"{fg_rect.get('width')}x{fg_rect.get('height')})")
-        lines.append(f"当前前台窗口：{fg_title or '（无标题）'}（进程 {fg_proc or '未知'}）{rect_txt}")
+        _label = "目标窗口（后台免焦点锁定，无需激活到前台）" if is_bg_locked else "当前前台窗口"
+        lines.append(f"{_label}：{fg_title or '（无标题）'}（进程 {fg_proc or '未知'}）{rect_txt}")
+        if ct._FOCUS_CTX.get("mode") in ("auto", "strict") and not ct._FOCUS_CTX.get("explicit_lock"):
+            _wins = ct.list_visible_windows(max_items=18) if hasattr(ct, "list_visible_windows") else []
+            if _wins:
+                _wlines = []
+                for _w in _wins:
+                    _tag = "前台" if _w.get("is_foreground") else "后台"
+                    _wlines.append(f"- [handle={_w.get('handle')}] {_w.get('title')}（{_tag}）")
+                lines.append("当前可见窗口清单（请选择与本任务目标匹配的窗口，用 activate_window 带 handle 或 title "
+                             "在后台锁定，绝不会弹到前台打断你）：\n" + "\n".join(_wlines))
+            else:
+                lines.append("提示：当前默认锁定的是发起时的前台窗口；若要操作的窗口不在前台，"
+                             "发 activate_window（带 title 标题关键词）即可在后台锁定它（不会弹到前台）。")
     else:
         lines.append("当前前台窗口：未知")
     cap_meta["som_path"] = ""
     if cap_meta:
-        scope_txt = "局部放大图" if cap_meta.get("is_zoom") else "主屏截图"
+        scope_txt = ("局部放大图" if cap_meta.get("is_zoom")
+                     else ("目标窗口后台画面（PrintWindow 实时截取，即使被遮挡或不在前台也是本窗口画面）"
+                           if cap_meta.get("is_bg_pw") else "主屏截图"))
         lines.append(f"{scope_txt}（仅审计留档，你看不到图）：{cap_meta.get('path', '')}")
     if not tree.get("ok"):
         lines.append("UI 控件树不可用（未安装 uiautomation 或获取失败）；只能靠窗口信息与快捷键盲操作，成功时请说明。")
@@ -776,7 +1087,9 @@ def _observe(goal: str, step: int, last_result: str = "",
     meta = {"fg_title": fg_title, "fg_process": fg_proc, "capture": cap_meta,
             "fg_handle": int(fg.get("handle") or 0),
             "elements": len(elements), "tree_available": bool(tree.get("ok")),
-            "elements_sig": _elements_signature(elements)}
+            "elements_sig": _elements_signature(elements),
+            "bg_window_capture": bool(cap_meta.get("is_bg_pw")),
+            "bg_img_sig": str(cap_meta.get("bg_img_sig") or "")}
     return "\n".join(lines), meta
 
 
@@ -1068,7 +1381,9 @@ def _loop_observe(goal: str, step: int, last_result: str, task_info: dict[str, A
     """采集本轮观察：屏幕签名、控件树/截图、实时感知附注与视觉升级判断。"""
     pre_sig = _capture_signature()
     obs, obs_meta = _observe(goal, step, last_result, vision=False, zoom_cap=zoom_cap)
-    obs_meta["screen_sig"] = _sig_digest(pre_sig)
+    obs_meta["screen_sig"] = (str(obs_meta.get("bg_img_sig") or "")
+                              if obs_meta.get("bg_window_capture") and obs_meta.get("bg_img_sig")
+                              else _sig_digest(pre_sig))
     attach, _attach_reason = _should_attach_vision(
         task_info, obs_meta, step, vision_escalate, last_vision_sig)
     if attach:
@@ -1102,16 +1417,39 @@ def _loop_observe(goal: str, step: int, last_result: str, task_info: dict[str, A
 
 
 def _invoke_model_step(call_messages: list[dict[str, Any]], attach: bool, call_started: float,
-                       call_deadline: float, model_stats: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
+                       call_deadline: float, model_stats: dict[str, Any], *,
+                       disable_thinking: bool | None = None,
+                       max_tokens: int | None = None,
+                       timeout_cap_s: float | None = None) -> tuple[str, dict[str, Any], str]:
     """调用一次模型并累计调用统计；返回 (原始文本, 调用元数据, 错误文本)。
 
     若视觉调用被网关拒绝（模型不支持图片输入），当轮立即去掉 image_url 降级纯文本重试一次，
     避免视觉配置误指纯文本模型时连续烧失败次数或直接终止任务。
     """
+    eff_deadline = call_deadline
+    if timeout_cap_s is not None:
+        eff_deadline = min(call_deadline, call_started + max(1.0, float(timeout_cap_s)))
+    extra_kwargs: dict[str, Any] = {}
+    if disable_thinking is not None:
+        extra_kwargs["disable_thinking"] = bool(disable_thinking)
+    if max_tokens is not None:
+        extra_kwargs["max_tokens"] = int(max_tokens)
     try:
-        raw = _call_model(call_messages, use_vision=bool(attach),
-                          deadline_monotonic=call_deadline)
+        if extra_kwargs:
+            try:
+                raw = _call_model(call_messages, use_vision=bool(attach),
+                                  deadline_monotonic=eff_deadline, **extra_kwargs)
+            except TypeError as exc:
+                if "unexpected keyword" not in str(exc):
+                    raise
+                raw = _call_model(call_messages, use_vision=bool(attach),
+                                  deadline_monotonic=eff_deadline)
+        else:
+            raw = _call_model(call_messages, use_vision=bool(attach),
+                              deadline_monotonic=eff_deadline)
         call_meta = dict(_LAST_MODEL_META)
+        if disable_thinking is not None:
+            call_meta["disable_thinking"] = bool(disable_thinking)
         call_meta.setdefault("elapsed_ms", int(round((time.monotonic() - call_started) * 1000)))
         model_stats["calls"] += 1
         model_stats["total_ms"] += int(call_meta.get("elapsed_ms") or 0)
@@ -1262,7 +1600,25 @@ def _run_action_batch(valid_actions: list[dict[str, Any]], side_effect: bool, pr
             pass
     last_result = (f"（已执行 {out.get('executed', 0)}/{out.get('total', len(valid_actions))} 步）\n"
                    + out_raw)
-    if side_effect and executed > 0:
+    _bg_lock_only = bool(
+        isinstance(results, list) and results and out.get("ok")
+        and all(isinstance(r, dict) and r.get("via") in ("lock_target_background", "uia_bind_input_target",
+                                                        "defer_to_next_observe")
+                for r in results)
+    )
+    _real_vias = [str(r.get("via") or "") for r in results if isinstance(r, dict)
+                  and str(r.get("tool") or "").lower() != "wait"] if isinstance(results, list) else []
+    _bg_uia_done = bool(
+        _real_vias and len(_real_vias) == len([r for r in results if isinstance(r, dict)
+                                              and str(r.get("tool") or "").lower() != "wait"])
+        and all(v in ("uia_set_value", "uia_invoke", "uia_toggle", "uia_select", "uia_expand")
+                or v.startswith("uia_set_value") for v in _real_vias)
+    )
+    if _bg_lock_only:
+        last_result += "\n（已完成后台目标锁定/绑定（未切换前台、未移动鼠标）；下面是最新目标窗口控件与画面，请直接对目标控件发 click/type。）"
+    elif _bg_uia_done:
+        last_result += "\n（以上步骤已通过后台接口直接生效，未移动鼠标、未切换前台焦点；请结合控件列表确认下一步。）"
+    if side_effect and executed > 0 and not _bg_uia_done and not _bg_lock_only:
         verify = _post_action_verify(pre_sig, obs_meta, monitor, remaining, rev_before=rev_before)
         step_record["verify"] = verify
         if verify.get("fg_changed"):
@@ -1380,7 +1736,15 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
                    perception=task_info.get("mode", "ondemand"), message="观察屏幕")
     vision_configured = _vision_settings() is not None
     vision_attachments = 0
-    messages: list[dict[str, Any]] = [{"role": "system", "content": _SYSTEM_PROMPT}]
+    _sys_prompt = _SYSTEM_PROMPT
+    if ct._FOCUS_CTX.get("mode") in ("auto", "strict"):
+        _sys_prompt += (
+            "\n\n【免焦点模式规则】：当前在后台直接操作目标窗口。click/type 优先带列表里的 ref（如 e5），"
+            "工具会自动用后台接口点击或写入文字（type 前不必真的点输入框，把 ref 放在 type 里或直接顺序写 "
+            "click ref 输入框→type 文本→click ref 提交按钮 一次合并发出即可）。不需要为了操作而 activate_window；"
+            "只有要切换到别的窗口时才发 activate_window，它只会切换后台锁定目标而不会弹到前台。"
+        )
+    messages: list[dict[str, Any]] = [{"role": "system", "content": _sys_prompt}]
     trace: list[dict[str, Any]] = []
     last_result = ""
     summary = ""
@@ -1397,6 +1761,8 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
     pending_zoom: dict[str, Any] | None = None
     zoom_cap: dict[str, Any] | None = None
     zoom_streak = 0
+    vision_think_escalate = False
+    consecutive_escalates = 0
     task_deadline_mono = time.monotonic() + max(0.1, float(time_limit_s))
     model_stats: dict[str, Any] = {
         "calls": 0, "failures": 0, "retried_calls": 0, "total_ms": 0,
@@ -1428,6 +1794,17 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
         obs, obs_meta, attach, pre_sig = _loop_observe(
             goal, step, last_result, task_info, monitor, vision_configured,
             vision_escalate, last_vision_sig, zoom_cap=zoom_cap)
+        # 快速视觉轨道粘性（仅 fast/auto 模式，且保留首轮与纯文本省 token 决策）：
+        # 一旦已建立看图轨道（上一轮已附图或正在看局部放大图），保持视觉轮不切回盲猜 zoom 的慢速文本轮。
+        if (not attach and vision_configured and _computer_vision_mode() in ("fast", "auto")
+                and (last_vision_sig != "" or zoom_cap is not None)):
+            attach = True
+            obs_meta["vision_attached"] = True
+            for _old_txt in ("（本轮无需看图，未发送图像以省 token；需要看细节可先点控件/用坐标）",
+                             "（仅审计留档，你看不到图）"):
+                if _old_txt in obs:
+                    obs = obs.replace(_old_txt, "（已附在本条消息末尾，0-1000 归一化坐标网格，小字刻度）")
+                    break
         zoom_cap = None  # 局部放大图只展示一轮；模型需要继续放大可再次 zoom
         _collect_steer()
         if _PENDING_STEERS:
@@ -1455,8 +1832,20 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
                         vision_escalate = False  # 已附图一次；若仍无变化会再次升级
         call_started = time.monotonic()
         call_deadline = task_deadline_mono - _MODEL_DEADLINE_MARGIN_S
+        plan: dict[str, Any] | None = None
+        used_think_escalate = bool(vision_think_escalate)
+        if _computer_vision_mode() in ("fast", "auto"):
+            plan = _vision_thinking_plan(_computer_vision_mode(), escalate=vision_think_escalate)
         raw, call_meta, model_error = _invoke_model_step(
-            call_messages, attach, call_started, call_deadline, model_stats)
+            call_messages, attach, call_started, call_deadline, model_stats,
+            disable_thinking=(plan["disable_thinking"] if plan else None),
+            max_tokens=(plan["max_tokens"] if plan else None),
+            timeout_cap_s=(plan["timeout_cap_s"] if plan else None))
+        if plan is not None:
+            call_meta["vision_think_mode"] = plan["think_mode"]
+            call_meta["attached"] = bool(attach)
+        # 本轮已按当前策略调用完毕；兜底只针对下一次异常/未生效轮按需重新触发
+        vision_think_escalate = False
         if model_error:
             model_failures += 1
             last_result = model_error
@@ -1481,6 +1870,8 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
             if model_failures >= 2:
                 reason = "模型连续返回空"
                 break
+            consecutive_escalates = (consecutive_escalates + 1) if used_think_escalate else 0
+            vision_think_escalate = consecutive_escalates < 2
             continue
         messages.append({"role": "assistant", "content": raw})
 
@@ -1500,6 +1891,8 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
                            '{"thought":"...","actions":[...],"done":false,"summary":""}')
             trace.append({"step": step, "parse_error": raw[:200], "observe": obs_meta,
                           "model": call_meta, "elapsed_s": round(time.time() - t0, 2)})
+            consecutive_escalates = (consecutive_escalates + 1) if used_think_escalate else 0
+            vision_think_escalate = consecutive_escalates < 2
             continue
 
         thought = str(decision.get("thought") or "")[:300]
@@ -1549,11 +1942,25 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
             # 守卫 1：观察后前台窗口被换走（用户切窗、弹窗抢焦点）→ 放弃本轮动作，重新观察，
             # 避免盲点把点击/输入落到错误窗口。
             if ct.IS_WINDOWS and _focus_guard_enabled():
-                focus_note = _focus_change_note(obs_meta)
-                if focus_note:
-                    last_result = focus_note
-                    step_record["focus_changed"] = True
-                    continue
+                _is_bg_session = (
+                    ct._FOCUS_CTX.get("mode") in ("auto", "strict")
+                    and bool(ct._REF_CONTROLS)
+                    and int(ct._FOCUS_CTX.get("target_hwnd") or 0) > 0
+                )
+                if _is_bg_session:
+                    _th = int(ct._FOCUS_CTX.get("target_hwnd") or 0)
+                    _has_act = any(str(a.get("tool") or "").strip().lower() == "activate_window"
+                                   for a in valid_actions if isinstance(a, dict))
+                    if _th and not _has_act and not ct.window_info_of(_th):
+                        last_result = "后台锁定的目标窗口已关闭，本轮动作未执行。请观察最新可用窗口或重新 activate_window 锁定。"
+                        step_record["target_closed"] = True
+                        continue
+                else:
+                    focus_note = _focus_change_note(obs_meta)
+                    if focus_note:
+                        last_result = focus_note
+                        step_record["focus_changed"] = True
+                        continue
             # 守卫 2：连续多轮「同样的界面 + 同样的有副作用动作」= 卡住，不再空烧步数与 token。
             side_effect = any(str(a.get("tool", "")).strip().lower() not in _NOOP_TOOLS
                               for a in valid_actions)
@@ -1581,6 +1988,21 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
                 no_change_streak, vision_escalate, step_record,
                 goal=goal, confirmed_risks=confirmed_risks)
             tool_executed_total += executed
+            # 快速视觉精度兜底：动作批失败（非安全门控拦截），或键盘输入类动作后连续界面无变化时才切思考深看。
+            # （纯 click/move 聚焦输入框几乎不改像素，属正常操作不触发慢思考；输入几个数字等小变化也可能被全屏
+            #  diff 漏判，故输入无变化须满 2 轮。思考兜底最多连续 2 轮，仍失败自动回 fast，避免 30s 慢思考雪崩。）
+            _batch_info = step_record.get("batch") or {}
+            _blocked_by_safety = bool(step_record.get("safety_blocked"))
+            _tools_now = {str(a.get("tool") or "").lower() for a in valid_actions}
+            _non_click_only = bool(_tools_now - {"click", "double_click", "right_click", "move"})
+            if side_effect and not _blocked_by_safety:
+                hard_fail = _batch_info.get("ok") is False
+                stall_after_input = (no_change_streak >= 2 and _non_click_only)
+                if hard_fail or stall_after_input:
+                    consecutive_escalates = (consecutive_escalates + 1) if used_think_escalate else 0
+                    vision_think_escalate = consecutive_escalates < 2
+                elif not used_think_escalate:
+                    consecutive_escalates = 0
             if zoom_notes:
                 last_result = (last_result or "") + "\n" + " ".join(zoom_notes)
             zoom_streak = 0
@@ -1633,7 +2055,7 @@ def _run_loop_inner(goal: str, max_steps: int, time_limit_s: float, *,
 
 def computer_task(goal: str, max_steps: int = _DEFAULT_MAX_STEPS,
                   time_limit_s: int = _DEFAULT_TIME_LIMIT_S,
-                  perception: str = "auto") -> str:
+                  perception: str = "auto", focus_mode: str = "auto") -> str:
     """自主完成一个 Windows 桌面 GUI 任务：循环观察前台窗口/控件树 → 模型决策 → 批量执行键鼠动作。
 
     goal：用自然语言描述要完成的桌面任务（如"在记事本写一段话并保存到 D:/tmp/a.txt"）。
@@ -1643,7 +2065,10 @@ def computer_task(goal: str, max_steps: int = _DEFAULT_MAX_STEPS,
     视觉模型：优先用模型设置里的视觉角色（roles.vision / YOAI_VISION_*），未配置时自动跟随当前
     OpenAI 兼容主模型看图；若该模型不支持图片会自动当轮回退纯文本继续执行。
     本地安全门控会拦截与目标无关的 Alt+F4、Shift+Delete、Ctrl+A 清空、锁屏等高危键序列（普通点击输入不拦）。
-    会移动真实鼠标键盘并操作前台窗口，每次调用都需要用户确认；步数上限 1-30，时长上限 10-600 秒。
+    focus_mode：auto（默认，后台免焦点优先——能用系统接口直接在后台点击/写入就不动鼠标不抢焦点，
+    少数不支持的自绘控件/快捷键瞬借前台执行后立即归还焦点与鼠标位置）/ strict（严格免打扰，绝不切换前台
+    也不移动真实鼠标，后台做不到的步骤如实返回失败）/ foreground（传统方式，切换前台并移动真实鼠标键盘）。
+    每次调用都需要用户确认；步数上限 1-30，时长上限 10-600 秒。
     急停热键 Ctrl+Alt+Q。返回 JSON：ok/summary/steps/elapsed_s/perception/trace。"""
     goal_text = str(goal or "").strip()
     if not goal_text:
@@ -1659,15 +2084,37 @@ def computer_task(goal: str, max_steps: int = _DEFAULT_MAX_STEPS,
     if mode not in ("auto", "ondemand", "realtime", "vision"):
         return json.dumps({"ok": False, "reason_code": "invalid_request",
                            "error": "perception 只能是 auto / ondemand / realtime / vision"}, ensure_ascii=False)
+    fmode = str(focus_mode or "auto").strip().lower()
+    if fmode not in ("auto", "strict", "foreground"):
+        return json.dumps({"ok": False, "reason_code": "invalid_request",
+                           "error": "focus_mode 只能是 auto / strict / foreground"}, ensure_ascii=False)
     if not ct.IS_WINDOWS:
         return json.dumps({"ok": False, "reason_code": "unsupported_platform",
                            "error": "电脑操作工具目前仅支持 Windows"}, ensure_ascii=False)
+    _old_fctx = dict(ct._FOCUS_CTX)
+    _init_hwnd = 0
+    if fmode in ("auto", "strict"):
+        try:
+            _si = _jloads(ct.screen_info())
+            _fg0 = _si.get("foreground_window") if isinstance(_si.get("foreground_window"), dict) else {}
+            _init_hwnd = int(_fg0.get("handle") or 0)
+        except Exception:  # noqa: BLE001
+            _init_hwnd = 0
+        ct._FOCUS_CTX.update({"mode": fmode, "target_hwnd": _init_hwnd,
+                              "last_input_ref": "", "explicit_lock": False})
+    else:
+        ct._FOCUS_CTX.update({"mode": "foreground", "target_hwnd": 0, "last_input_ref": ""})
     try:
         result = _run_loop(goal_text, steps_n, limit_s, mode)
     except Exception as exc:  # noqa: BLE001
         _overlay_write(active=False, status="error", target=None, message=f"{type(exc).__name__}: {exc}"[:160])
         return json.dumps({"ok": False, "reason_code": "internal_error",
                            "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False)
+    finally:
+        ct._FOCUS_CTX.clear()
+        ct._FOCUS_CTX.update(_old_fctx)
+        ct._STATE.pop("tree_handle", None)
+        ct._REF_CONTROLS.clear()
     return json.dumps(result, ensure_ascii=False)
 
 

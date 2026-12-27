@@ -604,3 +604,16 @@ def test_collect_uia_nodes_marks_password():
 
     nodes = ct._collect_uia_nodes(Node(), 5)
     assert len(nodes) == 1 and nodes[0].get("password") is True
+
+
+def test_filter_elements_drops_unnamed_image_label_keeps_named_icon():
+    fg_rect = {"left": 80, "top": 60, "width": 562, "height": 476}
+    raw = [
+        {"type": "ImageControl", "name": "", "rect": {"left": 301, "top": 246, "width": 120, "height": 27}, "enabled": True},
+        {"type": "EditControl", "name": "", "rect": {"left": 224, "top": 184, "width": 274, "height": 48}, "enabled": True},
+        {"type": "ImageControl", "name": "搜索图标", "rect": {"left": 200, "top": 184, "width": 20, "height": 20}, "enabled": True},
+    ]
+    filtered = ca._filter_elements(raw, fg_rect, max_n=10)
+    names = [(e["type"], e["name"]) for e in filtered]
+    assert ("ImageControl", "") not in names
+    assert ("EditControl", "") in names and ("ImageControl", "搜索图标") in names
