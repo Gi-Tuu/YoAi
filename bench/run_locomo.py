@@ -356,15 +356,74 @@ def build_chunks(conv: dict, chunk_turns: int = 22, overlap: int = 3) -> list[di
     return chunks
 
 
+def _provider_config() -> dict[str, str] | None:
+    if os.environ.get("LOCO_BASE_URL") and os.environ.get("LOCO_API_KEY") and os.environ.get("LOCO_MODEL"):
+        return {
+            "base_url": os.environ["LOCO_BASE_URL"],
+            "api_key": os.environ["LOCO_API_KEY"],
+            "model": os.environ["LOCO_MODEL"],
+        }
+    return None
+
+
+class _RateLimitResilientProvider:
+    """包住 GatewayModelProvider：在 provider 层吸收 429/5xx 瞬时限流/网络抖动，不打断 Core ReAct 循环。"""
+
+    def __init__(self, inner, max_waits: int = 8):
+        self._inner = inner
+        self._max_waits = max_waits
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    @staticmethod
+    def _is_retryable(exc: BaseException) -> bool:
+        low = (str(getattr(exc, "status", "") or "") + " " + str(exc)).lower()
+        if any(k in low for k in ("http_401", "http_402", "http_403", "lacks an active order", "invalid api key", "unauthorized")):
+            return False
+        return any(k in low for k in ("429", "too many", "rate", "http_5", "500", "502", "503", "504", "timeout", "timed out", "transport", "连接", "network"))
+
+    def chat(self, messages, tools=None):
+        import random
+        for w in range(self._max_waits + 1):
+            try:
+                return self._inner.chat(messages, tools=tools)
+            except Exception as exc:  # noqa: BLE001
+                if w >= self._max_waits or not self._is_retryable(exc):
+                    raise
+                time.sleep(min(45.0, 6.0 * (w + 1)) + random.uniform(0.5, 3.0))
+
+    async def achat(self, messages, tools=None):
+        import asyncio
+        import random
+        for w in range(self._max_waits + 1):
+            try:
+                return await self._inner.achat(messages, tools=tools)
+            except Exception as exc:  # noqa: BLE001
+                if w >= self._max_waits or not self._is_retryable(exc):
+                    raise
+                delay = min(45.0, 6.0 * (w + 1)) + random.uniform(0.5, 3.0)
+                print(f"[locomo-retry] transient model error ({str(exc)[:90]}), retry {w + 1}/{self._max_waits} after {delay:.1f}s", flush=True)
+                await asyncio.sleep(delay)
+
+
+def _make_provider(temperature: float):
+    os.environ["YOAI_STREAM"] = "0"
+    adapter = OpenAICompatAdapter(
+        temperature=temperature, transport_retries=5, timeout_s=90.0, provider_config=_provider_config(),
+    )
+    return _RateLimitResilientProvider(GatewayModelProvider(adapter, reask_on_stall=False))
+
+
 async def _write_one_chunk(chunk: dict, idx: int, shadow_dir: Path, cfg_dir: Path, temperature: float = 0.1) -> dict:
     attempt_dir = shadow_dir / f"try_{idx}_{int(time.time()*1000)}"
     attempt_dir.mkdir(parents=True, exist_ok=True)
     tmem = TemporalMemory(attempt_dir / "chunk.json")
     data_dir = attempt_dir / "ctx"
     agent = YoAiAgent(
-        model=GatewayModelProvider(OpenAICompatAdapter(temperature=temperature), reask_on_stall=False),
+        model=_make_provider(temperature),
         data_dir=data_dir, temporal_memory=tmem,
-        max_iters=8, model_timeout=180.0,
+        max_iters=10, model_timeout=240.0,
     )
     _only_tools(agent, {"remember_event"})
     prompt = EXTRACT_PROMPT.format(**chunk)
@@ -491,9 +550,9 @@ def _is_runtime_qa_failure(final: str, err: str) -> bool:
 
 async def _run_qa_once(sample, tmem, prompt, qdir, max_iters: int = 8) -> tuple[str, list[str], str]:
     agent = YoAiAgent(
-        model=GatewayModelProvider(OpenAICompatAdapter(temperature=0.0, transport_retries=2), reask_on_stall=False),
+        model=_make_provider(0.0),
         data_dir=qdir, temporal_memory=tmem,
-        max_iters=max_iters, model_timeout=90.0,
+        max_iters=max_iters, model_timeout=240.0,
     )
     _only_tools(agent, {"memory_query"})
     final = ""
@@ -570,23 +629,27 @@ def run_raw_one(sample: dict, full_ctx: str, qa: dict, q_idx: int, seed: int) ->
     t0 = time.time()
     final = ""
     err = ""
-    for attempt in range(2):
+    os.environ["YOAI_STREAM"] = "0"
+    pcfg = _provider_config()
+    for attempt in range(10):
         try:
             ad = getattr(_RAW_ADAPTER_TLS, "adapter", None)
-            if ad is None:
-                ad = OpenAICompatAdapter(temperature=0.0, timeout_s=90, transport_retries=1)
+            if ad is None or getattr(ad, "_provider_config", None) != pcfg:
+                ad = OpenAICompatAdapter(temperature=0.0, timeout_s=90, transport_retries=4, provider_config=pcfg)
                 _RAW_ADAPTER_TLS.adapter = ad
-            r = ad.send(message=query, max_tokens=3000)
+            r = ad.send(message=query, max_tokens=4500)
             final = str(getattr(r, "text", "") or "").strip()
             if not final and (getattr(r, "meta", {}) or {}).get("truncated_reasoning"):
-                # 思考模型把预算耗尽时提升预算重试一次，避免空正文
-                r = ad.send(message=query, max_tokens=5000)
+                r = ad.send(message=query, max_tokens=6500)
                 final = str(getattr(r, "text", "") or "").strip()
             if final:
+                err = ""
                 break
+            err = f"not_ok status={getattr(ad, 'last_status', '')} detail={str(getattr(r, 'detail', ''))[:80]}"
+            time.sleep(min(45.0, 7.0 * (attempt + 1)))
         except Exception as exc:  # noqa: BLE001
             err = f"{type(exc).__name__}: {str(exc)[:200]}"
-            time.sleep(2.0)
+            time.sleep(min(45.0, 7.0 * (attempt + 1)))
     pred = map_cat5_output(final, map_json) if cat == 5 else final
     sc = score_one(cat, pred, qa)
     return {
@@ -717,6 +780,7 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=20261228)
     ap.add_argument("--max-minutes", type=float, default=100.0)
     ap.add_argument("--reuse-raw", default="", help="只读复用指定 raw.json 的题目集合与成绩（绝不重跑 raw、不改源文件）")
+    ap.add_argument("--qid-plan-from", default="", help="只读指定 raw.json 的 (sample_id, q_idx) 题号集合用于抽题，但 raw/memory 均在本模型重跑")
     ap.add_argument("--chunk-turns", type=int, default=22, help="回放切块的最大对话轮数（小块提升细节密度）")
     ap.add_argument("--chunk-overlap", type=int, default=3, help="回放滑窗切块重叠轮数")
     args = ap.parse_args()
@@ -740,7 +804,7 @@ def main() -> int:
     modes = [m.strip() for m in args.modes.split(",") if m.strip() in ("memory", "raw")]
     meta = {
         "benchmark": "LoCoMo (snap-research/locomo, locomo10.json)",
-        "model": os.environ.get("OPENAI_MODEL") or os.environ.get("YOAI_MODEL") or "dots3-note-prev",
+        "model": (_provider_config() or {}).get("model") or os.environ.get("OPENAI_MODEL") or os.environ.get("YOAI_MODEL") or "dots3-note-prev",
         "stemmer": STEMMER_MODE,
         "scoring": "官方 task_eval/evaluation.py F1（PorterStemmer + Counter）0 裁判 token；cat5 官方二选一 not mentioned 规则",
         "convs": len(samples), "sample_per_conv": args.sample_per_conv, "seed": args.seed,
@@ -754,6 +818,20 @@ def main() -> int:
 
     try:
         # 1) raw 模式（轻量纯文本并发，先跑快速出分）
+        qid_plan: dict[str, set[int]] = {}
+        if args.qid_plan_from:
+            _plan_rows = json.loads(Path(args.qid_plan_from).read_text(encoding="utf-8")).get("rows", [])
+            for _r in _plan_rows:
+                if _r.get("q_idx", -1) >= 0:
+                    qid_plan.setdefault(str(_r["sample_id"]), set()).add(int(_r["q_idx"]))
+            log_fn(f"[plan] qid_plan loaded: {sum(len(v) for v in qid_plan.values())} qids across {len(qid_plan)} convs")
+
+        def _plan_qas(s, n_sample):
+            if qid_plan:
+                allow = qid_plan.get(s["sample_id"], set())
+                return [(qi, qa) for qi, qa in select_qas(s, 0, args.seed) if qi in allow]
+            return select_qas(s, n_sample, args.seed)
+
         raw_done_map: dict[tuple[str, int], dict] = {}
         if args.reuse_raw:
             src_raw = Path(args.reuse_raw)
@@ -775,10 +853,11 @@ def main() -> int:
             if out_json.exists():
                 prev = json.loads(out_json.read_text(encoding="utf-8"))
                 for r in prev.get("rows", []):
-                    done_map[(r["sample_id"], r["q_idx"])] = r
+                    if r.get("prediction") and not r.get("error"):
+                        done_map[(r["sample_id"], r["q_idx"])] = r
             t_start = time.time()
             for s in samples:
-                todo = [(qi, qa) for qi, qa in select_qas(s, raw_n, args.seed)
+                todo = [(qi, qa) for qi, qa in _plan_qas(s, raw_n)
                         if (s["sample_id"], qi) not in done_map]
                 if not todo:
                     continue
@@ -815,7 +894,7 @@ def main() -> int:
             mem_meta_extra: dict = {}
             if out_json.exists():
                 prev = json.loads(out_json.read_text(encoding="utf-8"))
-                done_rows = list(prev.get("rows", []))
+                done_rows = [r for r in prev.get("rows", []) if not _is_runtime_qa_failure(r.get("prediction", ""), r.get("error", ""))]
                 replay_stats_all = dict(prev.get("replay_stats") or {})
                 mem_meta_extra = dict(prev.get("memory_extra") or {})
             t_start = time.time()
@@ -823,7 +902,12 @@ def main() -> int:
                 sid = s["sample_id"]
                 # 严格同题对齐 raw 已跑题目（raw_done_map 含本次/断点 raw.json 全部题目）
                 align_qids = {qi for (s_id, qi) in raw_done_map.keys() if s_id == sid}
-                if align_qids:
+                if qid_plan:
+                    allow_qids = qid_plan.get(sid, set()) or align_qids
+                    todo = [(qi, qa) for qi, qa in select_qas(s, 0, args.seed)
+                            if qi in allow_qids
+                            and not any(r["sample_id"] == sid and r["q_idx"] == qi for r in done_rows)]
+                elif align_qids:
                     todo = [(qi, qa) for qi, qa in select_qas(s, 0, args.seed)
                             if qi in align_qids
                             and not any(r["sample_id"] == sid and r["q_idx"] == qi for r in done_rows)]
