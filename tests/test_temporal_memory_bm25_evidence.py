@@ -110,3 +110,45 @@ def test_related_events_recent_intent_orders_by_event_time(tmp_path: Path):
     got = m.related_events("What did Melanie paint recently", limit=3)
     assert got[0]["event_time"] == "2023-09-18"
 
+
+def test_memory_query_related_stays_within_compact_budget(tmp_path: Path):
+    import json
+    tmem = _make_tmem(tmp_path)
+    long_ev = "\n".join(f"Speaker{i}: unrelated chatter line number {j} with filler text" for j in range(20) for i in [j % 2])
+    tags_words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet",
+                  "kilo", "lima", "mike", "november", "oscar", "papa", "quebec", "romeo", "sierra", "tango",
+                  "uniform", "victor", "whiskey", "xray", "yankee", "zulu"]
+    for k in range(25):
+        tmem.remember_event(
+            f"Melanie joined pottery workshop {tags_words[k % 26]} {tags_words[(k+1) % 26]} and made bowls {tags_words[(k+2) % 26]}",
+            event_time=f"2023-06-{k+1:02d}", topics=["pottery"], evidence=f"Melanie: I made bowls at pottery {tags_words[k % 26]}. \n{long_ev}",
+        )
+    caps = PersonalCapabilities(context=PersonalContext(tmp_path / "ctx.json"), goals=GoalManager(tmp_path / "g.json"), temporal_memory=tmem)
+    got = caps.memory_query(mode="related", topic="pottery bowls", limit=15)
+    assert isinstance(got, list) and len(got) >= 3
+    serialized = json.dumps(got, ensure_ascii=False)
+    assert len(serialized) <= 3200  # 严格落在 Core tool_output_max_chars=4000 预算内，不被截断
+    assert all("recorded_at" not in item for item in got)
+
+
+def test_memory_query_summary_dedups_overlap_events(tmp_path: Path):
+    import json
+    tmem = _make_tmem(tmp_path)
+    for k in range(6):
+        # overlap 回放窗口对同一次事件反复抽取出的近似副本
+        tmem.remember_event("Melanie went to the beach recently with her kids", event_time="2023-07-20", topics=["beach"])
+    tmem.remember_event("Melanie went camping at the beach last summer", event_time="2023-06-10", topics=["beach"])
+    caps = PersonalCapabilities(context=PersonalContext(tmp_path / "ctx.json"), goals=GoalManager(tmp_path / "g.json"), temporal_memory=tmem)
+    res = caps.memory_query(mode="summary", topic="beach")
+    assert res["count"] < 7  # 重叠窗口重复记录已被合并，计数不虚高
+    assert len(json.dumps(res, ensure_ascii=False)) <= 3200
+
+
+def test_recent_intent_prefers_queried_person_over_other_speaker(tmp_path: Path):
+    tmem = _make_tmem(tmp_path)
+    for i in range(4):
+        tmem.remember_event(f"Caroline made painting number {i}", event_time=f"2023-10-2{i}", topics=["painting"])
+    tmem.remember_event("Melanie painted a sunset with a pink sky last week", event_time="2023-10-13", topics=["painting"])
+    got = tmem.related_events("What did Melanie paint recently?", limit=3)
+    assert got and "Melanie" in got[0]["what"] and "sunset" in got[0]["what"]
+
