@@ -1,0 +1,1637 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<script>
+window.__YOAI_NOTES_PAGE__ = true;
+(function(){var t = new URLSearchParams(location.search).get('theme') === 'dark' ? 'dark' : 'light';document.documentElement.dataset.theme = t;})();
+</script>
+
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>通知板</title>
+<!-- PWA：装到手机桌面后像 App 一样打开 -->
+<meta name="theme-color" content="#3a2618">
+<meta name="description" content="把班群里的填表、报名、考试通知聚成便利贴，盯住截止时间，别再漏。">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="通知板">
+<style>
+  :root{
+    --bg:#2b1f17; --fg:#efe6d9; --dim:#a4937c; --line:rgba(255,222,182,.14);
+    --accent:#d9b052; --red:#c0392b; --amber:#b8860b; --green:#6b9a4f;
+  }
+  *{box-sizing:border-box}
+  /* 木板背景：SVG 噪声做纹理（body::before），CSS 叠板缝/暗角/柔光 */
+  body{margin:0;color:var(--fg);
+    background-color:var(--bg);
+    background-image:
+      radial-gradient(120% 90% at 50% 12%, rgba(255,205,150,.07) 0%, rgba(0,0,0,0) 55%),
+      /* 板与板之间：接缝 + 逐块微色差 */
+      repeating-linear-gradient(0deg,
+        rgba(0,0,0,.00) 0px, rgba(0,0,0,.00) 210px,
+        rgba(0,0,0,.30) 210px, rgba(0,0,0,.30) 212px,
+        rgba(255,216,172,.030) 212px, rgba(255,216,172,.030) 214px),
+      repeating-linear-gradient(0deg,
+        rgba(255,190,130,.022) 0px, rgba(255,190,130,.022) 420px,
+        rgba(120,80,40,.020) 420px, rgba(120,80,40,.020) 840px),
+      linear-gradient(180deg, rgba(0,0,0,.18) 0%, rgba(0,0,0,0) 22%, rgba(0,0,0,.30) 100%);
+    font:13.5px/1.65 "PingFang SC","Hiragino Sans GB","Microsoft YaHei",
+         -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+    -webkit-font-smoothing:antialiased}
+  a{color:#1a5fb4}
+  #wood{position:fixed;inset:0;width:100vw;height:100vh;z-index:-2;
+    pointer-events:none;opacity:.72}
+  .wrap{max-width:1240px;margin:0 auto;padding:22px 20px 70px;position:relative;z-index:1}
+
+  /* ---------- 顶栏 ---------- */
+  header{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;
+    padding-bottom:14px;border-bottom:1px solid var(--line)}
+  h1{font-size:17px;margin:0;font-weight:600;letter-spacing:2px}
+  .sub{color:var(--dim);font-size:12px}
+  .spacer{flex:1}
+  .stat{color:var(--dim);font-size:12px;margin-right:14px}
+  .stat b{color:var(--fg);font-weight:600;font-size:14px;
+    font-family:"SF Mono",Menlo,Consolas,monospace}
+  .stat.warn b{color:#d9a441}
+  /* 「已过期」是个下钻入口，做成可点的 */
+  .stat.link{background:none;border:1px solid transparent;border-radius:6px;
+    padding:3px 8px;cursor:pointer;font-family:inherit;cursor:pointer}
+  .stat.link:hover{border-color:var(--line);background:rgba(0,0,0,.04)}
+  .stat.link.on{border-color:#b3341f;background:rgba(179,52,31,.08)}
+  .stat.link.on b{color:#b3341f}
+  .btn{background:none;border:1px solid rgba(255,222,182,.20);color:var(--dim);
+    border-radius:3px;padding:4px 11px;font-size:12px;cursor:pointer;
+    font-family:inherit;margin-left:6px}
+  .btn:hover{color:var(--fg);border-color:rgba(255,222,182,.42);
+    background:rgba(255,214,170,.07)}
+
+  /* ---------- 标签页 ---------- */
+  .tabs{display:flex;gap:18px;margin:0 0 14px;border-bottom:1px solid var(--line)}
+  .tab{background:none;border:0;color:var(--dim);padding:9px 2px;font-size:13.5px;
+    cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;
+    font-family:inherit;display:flex;align-items:baseline;gap:6px}
+  .tab:hover{color:var(--fg)}
+  .tab.on{color:var(--fg);border-bottom-color:var(--accent);font-weight:600}
+  .tab .n{font-size:11px;color:var(--dim);font-family:"SF Mono",Menlo,monospace}
+  .tab.on .n{color:var(--accent)}
+
+  /* ---------- 分区筛选 ---------- */
+  .zones{display:flex;gap:14px;flex-wrap:wrap;margin-bottom:20px;align-items:center}
+  .zone{background:none;border:0;color:var(--dim);padding:2px 0;font-size:12.5px;
+    cursor:pointer;font-family:inherit;display:flex;align-items:center;gap:6px}
+  .zone:hover{color:var(--fg)}
+  .zone.on{color:var(--fg)}
+  .zone .sw{width:9px;height:9px;border-radius:1px;background:#555;flex:none}
+  .zone.on .sw{box-shadow:0 0 0 1px rgba(255,255,255,.25)}
+  .zone .c{color:#9a8a74;font-family:"SF Mono",Menlo,monospace;font-size:11px}
+
+  /* ---------- 图钉 ---------- */
+  .pin{position:absolute;top:-7px;left:-8px;width:22px;height:22px;z-index:3;
+    filter:drop-shadow(1px 2px 2px rgba(0,0,0,.45));pointer-events:none}
+  .note.done .pin{opacity:.5}
+
+  /* ---------- 时间筛选 ---------- */
+  .filters{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:14px}
+  .filters .lbl{color:#9a8a74;font-size:12px;letter-spacing:1px}
+  .fset{display:flex;gap:2px;background:rgba(0,0,0,.22);border-radius:3px;padding:2px}
+  .fset button{background:none;border:0;color:var(--dim);font-size:12px;cursor:pointer;
+    padding:3px 10px;border-radius:2px;font-family:inherit}
+  .fset button:hover{color:var(--fg)}
+  .fset button.on{background:rgba(255,214,170,.16);color:var(--fg)}
+  .divider{width:1px;height:16px;background:rgba(255,222,182,.16)}
+
+  /* ---------- 详情层 ---------- */
+  .detail{position:fixed;inset:0;z-index:20;display:none;
+    background:rgba(18,12,8,.62);backdrop-filter:blur(2px);
+    padding:36px 20px;overflow:auto}
+  .detail.on{display:flex;align-items:flex-start;justify-content:center}
+  .dcard{background:#fff8dc;color:#2c2a24;width:min(620px,100%);
+    border-radius:2px;padding:22px 24px 18px;position:relative;
+    box-shadow:0 24px 60px rgba(0,0,0,.6);animation:pop .16s ease-out}
+  @keyframes pop{from{transform:scale(.96) translateY(6px);opacity:0}}
+  .dcard .pin{top:-13px;left:-11px;width:28px;height:28px}
+  .dclose{position:absolute;top:12px;right:12px;background:none;border:0;
+    color:#8d8776;font-size:19px;cursor:pointer;line-height:1;padding:4px 7px;
+    border-radius:2px;font-family:inherit}
+  .dclose:hover{color:#2c2a24;background:rgba(0,0,0,.06)}
+  .dtitle{font-size:20px;font-weight:700;margin:0 34px 10px 0;line-height:1.35}
+  .drow{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+  .dsec{margin:12px 0}
+  .dsec .h{font-size:11px;color:#8d8776;letter-spacing:1.5px;margin-bottom:5px}
+  .dsec .b{font-size:13px;color:#3f3b32;white-space:pre-wrap;word-break:break-word;
+    line-height:1.75}
+  .dsec .b.raw{font-size:12.5px;color:#6a6455;background:rgba(0,0,0,.045);
+    border-left:2px solid rgba(0,0,0,.10);padding:9px 11px;border-radius:2px}
+  /* ---- 入口用**荧光笔**标出来（2026-10-22 用户要）----
+     链接、小程序、附件这些"办理入口"是通知里最该被一眼看到的东西，
+     但混在一堆正文里就找不着了。荧光笔（底部一半高亮）比下划线更醒目，
+     又不像荧光笔油那样盖住字。
+     -webkit-box-decoration-break:clone → 跨行时每行都高亮，不是只有第一行。 */
+  .hl{background:linear-gradient(transparent 58%, #ffe680 58%);
+    padding:0 1px;border-radius:2px;
+    -webkit-box-decoration-break:clone; box-decoration-break:clone}
+
+  /* ---- 入口链接本身也用荧光笔 ----
+     ⚠️ 真机 2026-10-22 验收反馈：荧光笔一开始只加在**原消息正文**里的
+     文本形态入口上（"链接：https://…"），而链接列表是 <a> 标签 →
+     **没被标记到** → 验收时"没看到高亮样本"。
+     入口有两种呈现形态，**两种都要荧光笔**：
+       ① 链接列表（.nlinks / .dlinks）—— <a> 标签
+       ② 原消息正文里的文本入口 —— .hl
+     用 background-image（渐变）+ background-color（浅底）两层叠加，
+     不能用 background 简写 —— 简写会把 image 覆盖掉。 */
+  .dlinks a, .nlinks a{
+    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+    overflow:hidden;word-break:break-all;max-width:100%;line-height:1.5;
+    font-size:12.5px;
+    background-color:rgba(0,0,0,.05);
+    background-image:linear-gradient(transparent 58%, #ffe680 58%);
+    border:1px solid rgba(0,0,0,.1);border-radius:2px;padding:3px 8px;
+    margin:0 5px 5px 0;text-decoration:none;color:#1a5fb4;
+    -webkit-box-decoration-break:clone; box-decoration-break:clone;}
+  .dlinks a:hover, .nlinks a:hover{text-decoration:underline;
+    background-color:rgba(255,230,128,.28)}
+
+  /* ---- 原文逐条显示：每条一条消息，之间用"手绘铅笔线"分开 ----
+     用户反馈：多条消息拼成一坨，看不出哪条是哪条。 */
+  .msgs{display:flex;flex-direction:column}
+  .msgs .msg{position:relative;padding:2px 0}
+  .msgs .msg + .msg{margin-top:13px;padding-top:13px}
+  .msgs .msg + .msg::before{
+    content:'';position:absolute;left:1px;right:14px;top:0;height:2px;
+    background-image:url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='2' viewBox='0 0 160 2'%3E%3Cpath d='M0 1.1 C 24 .5, 52 1.6, 78 .9 S 132 .4, 160 1.2' fill='none' stroke='%237a7264' stroke-width='1' stroke-linecap='round'/%3E%3C/svg%3E");
+    background-repeat:repeat-x;background-size:160px 2px;
+    opacity:.38;transform:rotate(-.22deg);transform-origin:left center}
+  .msgs .msg-hd{display:flex;align-items:baseline;gap:8px;margin-bottom:2px}
+  .msgs .msg-who{font-size:11.5px;color:#6f6858;font-weight:600}
+  .msgs .msg-t{font-size:10.5px;color:#a39a86}
+  .msgs .msg-tx{font-size:13px;color:#3f3b32;white-space:pre-wrap;
+    word-break:break-word;line-height:1.8}
+  .msgs .msg:nth-child(even) .msg-who{color:#7a6a52}
+
+  /* ---- 群聊选择 ---- */
+  .rooms-card{width:min(520px,100%)}
+  .rooms-hint{font-size:12.5px;color:#6f6858;line-height:1.7;margin:4px 0 12px;
+    background:rgba(0,0,0,.04);padding:9px 11px;border-radius:3px;
+    border-left:2px solid rgba(0,0,0,.10)}
+  .rooms-hint b{color:#4a4438}
+  .rooms-list{max-height:min(52vh,420px);overflow:auto;
+    border:1px solid rgba(0,0,0,.10);border-radius:3px;background:rgba(255,255,255,.35)}
+  .rooms-row{display:flex;align-items:center;gap:10px;padding:9px 12px;
+    font-size:13px;color:#3f3b32;border-bottom:1px solid rgba(0,0,0,.05);cursor:pointer}
+  .rooms-row:last-child{border-bottom:none}
+  .rooms-row:hover{background:rgba(0,0,0,.035)}
+  .rooms-row input{width:15px;height:15px;accent-color:#8a7a4e;cursor:pointer;flex:none}
+  .rooms-rname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .rooms-rid{font-size:10.5px;color:#a39a86;flex:none;max-width:38%;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .rooms-rcount{font-size:11px;color:#8d8776;flex:none}
+  .dprog{font-size:11.5px;color:#8d8776;font-weight:400;margin-left:8px}
+  .msg-man{font-size:10.5px;color:#8a7a4e;border:1px solid rgba(138,122,78,.4);
+    border-radius:8px;padding:0 6px;background:rgba(138,122,78,.1)}
+  .msg-done .msg-tx, .m-done .msg-tx{color:#9a9484;text-decoration:line-through;
+    text-decoration-color:rgba(0,0,0,.18)}
+  .msg-act{display:flex;gap:6px;margin-top:6px}
+  .msg-act .nb{font-size:11px;padding:2px 9px}
+  .rooms-group{font-size:11.5px;color:#8d8776;padding:9px 12px 4px;
+    letter-spacing:.06em;border-top:1px solid rgba(0,0,0,.05);font-weight:600}
+  .rooms-group:first-child{border-top:none}
+  .rooms-kind{font-size:10px;color:#a39a86;border:1px solid rgba(0,0,0,.1);
+    border-radius:8px;padding:1px 6px;flex:none;background:rgba(255,255,255,.5)}
+  .rooms-foot{display:flex;align-items:center;gap:8px;margin-top:12px}
+  /* ---- 设置面板 ---- */
+  .set-card{width:min(560px,100%);max-height:min(86vh,720px);overflow:auto}
+  .set-sec{padding:14px 0;border-top:1px solid rgba(0,0,0,.06)}
+  .set-sec:first-of-type{border-top:none;padding-top:4px}
+  .set-title{font-size:13px;font-weight:600;color:#4a4438;margin-bottom:8px;
+    display:flex;align-items:center;gap:8px}
+  .set-title small{font-weight:400;color:#9a9484;font-size:11.5px}
+  .set-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
+  .set-row .btn{flex:none}
+  .set-field{display:flex;flex-direction:column;gap:4px;margin-top:8px}
+  .set-field label{font-size:12px;color:#6f6858}
+  .set-field input,.set-field select{
+    font:inherit;font-size:13px;padding:7px 10px;border-radius:8px;
+    border:1px solid rgba(0,0,0,.14);background:rgba(255,255,255,.75);color:#3a352c}
+  .set-field input:focus,.set-field select:focus{outline:2px solid rgba(138,122,78,.35)}
+  .set-hint{font-size:11.5px;color:#8d8776;line-height:1.65;margin-top:7px}
+  .set-hint code{background:rgba(0,0,0,.05);padding:1px 5px;border-radius:4px;
+    font-size:11px;word-break:break-all}
+  .set-prov{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .set-chip{font-size:11.5px;padding:3px 9px;border-radius:11px;
+    border:1px solid rgba(0,0,0,.12);color:#6f6858;background:rgba(255,255,255,.6)}
+  .set-chip.on{border-color:#8a7a4e;color:#5a4f2e;background:rgba(138,122,78,.12)}
+  .set-chip b{font-weight:600}
+  .gear{width:32px;height:32px;padding:0;display:inline-flex;
+    align-items:center;justify-content:center;font-size:16px;line-height:1}
+  .rooms-count{flex:1;font-size:12px;color:#8d8776}
+  .more-dl{color:#9a8f78;cursor:help}
+
+  /* ---------- 子便签 ---------- */
+  .subnotes{margin-top:18px;border-top:1px dashed rgba(0,0,0,.16);padding-top:14px}
+  .sn-h{font-size:11px;color:#8d8776;letter-spacing:1.5px;margin-bottom:9px;
+    display:flex;align-items:center;gap:8px}
+  .sn-h b{color:#5d564a;font-weight:600;letter-spacing:0}
+  .sn-list{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}
+  .sn{background:#fffef4;border:1px solid rgba(0,0,0,.09);border-radius:2px;
+    padding:8px 11px;font-size:12.5px;color:#3f3b32;position:relative;
+    box-shadow:1px 1px 2px rgba(0,0,0,.10);transform:rotate(-.5deg)}
+  .sn.ask{background:#eaf2ff;transform:rotate(.6deg)}
+  .sn.resolved{opacity:.5}
+  .sn .meta{font-size:10.5px;color:#9a9484;margin-top:5px;
+    display:flex;gap:8px;align-items:center}
+  .sn .meta button{background:none;border:0;color:#9a9484;font-size:10.5px;
+    cursor:pointer;padding:0;font-family:inherit;text-decoration:underline}
+  .sn .meta button:hover{color:#3f3b32}
+  .sn-add{display:flex;gap:7px;align-items:flex-end}
+  .sn-add textarea{flex:1;min-height:38px;resize:vertical;font:inherit;font-size:12.5px;
+    padding:7px 9px;border:1px solid rgba(0,0,0,.14);border-radius:2px;
+    background:#fffef4;color:#2c2a24}
+  .sn-add textarea:focus{outline:none;border-color:rgba(0,0,0,.3)}
+  .sn-add .btns{display:flex;flex-direction:column;gap:5px}
+  .sn-add button{border:1px solid rgba(0,0,0,.16);background:rgba(0,0,0,.05);
+    color:#5d564a;border-radius:2px;padding:5px 11px;font-size:11.5px;cursor:pointer;
+    font-family:inherit;white-space:nowrap}
+  .sn-add button:hover{background:rgba(0,0,0,.1)}
+
+  /* ---------- 便签角标（子便签计数） ---------- */
+  .badge{position:absolute;right:8px;bottom:8px;display:flex;align-items:center;
+    gap:3px;font-size:10.5px;color:#6a6455;background:rgba(0,0,0,.05);
+    border:1px solid rgba(0,0,0,.08);border-radius:2px;padding:1px 6px;
+    pointer-events:none}
+  .badge i{width:7px;height:9px;background:#fffef4;border:1px solid rgba(0,0,0,.2);
+    display:block;transform:rotate(-8deg)}
+
+  /* ---------- 便签板 ---------- */
+  /* 用 Grid 而不是 CSS 多列：多列遇到超高元素会整块塌到第一列 */
+  .board{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));
+    gap:18px;align-items:start}
+  @media(max-width:560px){.board{grid-template-columns:1fr}}
+
+  .note{padding:12px 13px 10px;
+    background:var(--paper,#fff8d8);color:#2c2a24;border-radius:2px;
+    box-shadow:1px 2px 2px rgba(0,0,0,.34), 0 7px 16px rgba(0,0,0,.30);
+    position:relative;transform:rotate(var(--rot,0deg));
+    transition:transform .12s ease, box-shadow .12s ease}
+  .note:hover{transform:rotate(0deg) translateY(-3px);
+    box-shadow:2px 5px 7px rgba(0,0,0,.40), 0 15px 30px rgba(0,0,0,.34)}
+  .note::after{content:"";position:absolute;left:0;right:0;top:0;height:3px;
+    background:var(--edge,#d8c88a);border-radius:2px 2px 0 0}
+  .note.done{opacity:.45;filter:grayscale(.65)}
+  .note.done .nt{text-decoration:line-through}
+
+  .nt{font-size:14.5px;font-weight:700;margin-bottom:7px;line-height:1.4;
+    word-break:break-word;letter-spacing:.2px}
+  .nrow{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:6px}
+  .ntag{font-size:10.5px;padding:1px 5px;border-radius:2px;
+    background:rgba(0,0,0,.07);color:#6a6455;font-family:"SF Mono",Menlo,monospace}
+  .ntag.issue{background:#f3d3cf;color:#8e2c1f}
+  .ntag.due{background:#f5e3b8;color:#7a5b0c}
+  .ntag.late{background:#f0cdc8;color:#8e2c1f}
+  .ntag.ok{background:#d6e8d0;color:#3a5c31}
+  .nact{font-size:12.5px;color:#4a463c;margin:5px 0;display:flex;gap:5px}
+  .nact .k{color:#9a937f;flex:none}
+  .nlinks{margin-top:6px;display:flex;flex-direction:column;gap:3px}
+  /* ⚠️ 这里**不要再覆盖**上面 .dlinks a/.nlinks a 的荧光笔背景 ——
+     同样的选择器，写在后面会赢 → 卡片上的链接就没有荧光笔了
+     （真机 2026-10-22 验收反馈：没看到高亮样本）。
+     卡片上的链接只是字号和内边距更小，荧光笔样式共用上面那条。 */
+  .nlinks a{font-size:11px;padding:2px 6px}
+  .nbody{font-size:11.5px;color:#6a6455;margin-top:7px;white-space:pre-wrap;
+    word-break:break-word;display:-webkit-box;-webkit-line-clamp:4;
+    -webkit-box-orient:vertical;overflow:hidden;border-top:1px dashed rgba(0,0,0,.13);
+    padding-top:6px}
+  .nbody.open{-webkit-line-clamp:unset;display:block}
+  .nmeta{font-size:10.5px;color:#8d8776;margin-top:7px;
+    display:flex;gap:8px;flex-wrap:wrap}
+  .nacts{margin-top:8px;display:flex;gap:5px;flex-wrap:wrap}
+  .nb{background:rgba(0,0,0,.05);border:1px solid rgba(0,0,0,.1);color:#6a6455;
+    border-radius:2px;padding:2px 8px;font-size:11px;cursor:pointer;font-family:inherit}
+  .nb:hover{background:rgba(0,0,0,.1);color:#2c2a24}
+  .nb.p{background:#2c2a24;border-color:#2c2a24;color:#fff8d8;font-weight:600}
+  .nb.p:hover{background:#454034}
+
+  .empty{text-align:center;color:var(--dim);padding:70px 20px;font-size:13px;
+    border:1px dashed rgba(255,222,182,.18);border-radius:3px;
+    background:rgba(0,0,0,.16)}
+  .empty b{display:block;color:var(--fg);font-size:15px;margin-bottom:6px}
+  .foot{color:#9a8a74;font-size:11.5px;margin-top:28px;text-align:center;line-height:1.9}
+  .dot{display:inline-block;width:6px;height:6px;border-radius:50%;
+    background:#7fae5c;margin-right:5px;vertical-align:1px}
+  .dot.off{background:#c0392b}
+  .toast{position:fixed;right:18px;bottom:18px;background:#241a13;
+    border:1px solid var(--line);border-radius:3px;padding:10px 13px;font-size:12.5px;
+    box-shadow:0 8px 26px rgba(0,0,0,.55);max-width:380px;display:none;z-index:9}
+  .toast.on{display:block}
+  .lic-banner{margin:0 0 12px;padding:10px 14px;border-radius:3px;font-size:13px;
+    background:rgba(192,57,43,.14);border:1px solid rgba(192,57,43,.42);color:#f0c9c2}
+  .lic-banner b{color:#f5d9d3}
+  .lic-banner[hidden]{display:none}
+</style>
+<script>window.__YOAI_NOTES_PAGE__ = true;</script>
+
+<script id="yoai-native-bridge">
+(function () {
+  if (window.__YOAI_NATIVE_BRIDGE__) return;
+  window.__YOAI_NATIVE_BRIDGE__ = true;
+
+  const params = new URLSearchParams(location.search);
+  const initialTheme = params.get('theme') === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = initialTheme;
+
+  const isNotesPage = !!window.__YOAI_NOTES_PAGE__;
+  if (!isNotesPage) {
+    const allowed = ['traffic', 'keys', 'memos'];
+    let v = params.get('view') || (location.hash || '').replace(/^#\//, '');
+    if (allowed.indexOf(v) < 0) v = 'traffic';
+    try { history.replaceState(null, '', location.pathname + location.search + '#/' + v); } catch (_) {}
+  }
+
+  const nativeFetch = window.fetch ? window.fetch.bind(window) : null;
+  let seq = 0;
+  const pending = new Map();
+  let lastLocalWriteAt = 0;
+
+  function isLocalApi(u) {
+    if (typeof u !== 'string') return false;
+    if (u.indexOf('/api/') === 0) return true;
+    try {
+      const uo = new URL(u, location.href);
+      return uo.origin === location.origin && uo.pathname.indexOf('/api/') === 0;
+    } catch (_) { return false; }
+  }
+
+  function bridgeRequest(method, path, body, signal) {
+    return new Promise(function (resolve, reject) {
+      const reqId = 'r' + (++seq) + '_' + Date.now().toString(36);
+      function onAbort() {
+        pending.delete(reqId);
+        reject(new DOMException('Aborted', 'AbortError'));
+      }
+      if (signal) {
+        if (signal.aborted) { onAbort(); return; }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      pending.set(reqId, function (res) {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        resolve(res || {});
+      });
+      if (method !== 'GET' && method !== 'HEAD') lastLocalWriteAt = Date.now();
+      window.parent.postMessage({
+        source: 'yoai-native-wb',
+        kind: 'api',
+        reqId: reqId,
+        method: method,
+        path: path,
+        body: body != null ? String(body) : null
+      }, '*');
+    });
+  }
+
+  window.fetch = function (input, init) {
+    let urlStr = '';
+    if (typeof input === 'string') urlStr = input;
+    else if (input instanceof URL) urlStr = input.href;
+    else if (input && typeof input.url === 'string') urlStr = input.url;
+    if (!isLocalApi(urlStr)) {
+      if (nativeFetch) return nativeFetch(input, init);
+      return Promise.reject(new Error('外部网络请求不可用'));
+    }
+    init = init || {};
+    const method = String(init.method || (input && input.method) || 'GET').toUpperCase();
+    let u = urlStr;
+    if (urlStr.indexOf('/api/') !== 0) {
+      try { const uo = new URL(urlStr, location.href); u = uo.pathname + uo.search; } catch (_) {}
+    }
+    const body = init.body != null ? (typeof init.body === 'string' ? init.body : null) : null;
+    return bridgeRequest(method, u, body, init.signal).then(function (res) {
+      const status = res.status || 200;
+      const headers = { 'Content-Type': res.ctype || 'application/json; charset=utf-8' };
+      let payload;
+      if (res.b64) {
+        const bin = atob(res.b64);
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        payload = arr;
+      } else {
+        payload = typeof res.data === 'string' ? res.data : JSON.stringify(res.data == null ? {} : res.data);
+      }
+      return new Response(status === 204 ? null : payload, { status: status, headers: headers });
+    });
+  };
+
+  // 本地 EventSource 替代：连接后立刻置为「实时」，收到父窗口广播时派发事件驱动原版刷新
+  const esInstances = new Set();
+  window.EventSource = function (url) {
+    this.url = url;
+    this.readyState = 0;
+    this.onopen = null;
+    this.onerror = null;
+    this.onmessage = null;
+    this._listeners = {};
+    esInstances.add(this);
+    const self = this;
+    setTimeout(function () {
+      if (self.readyState === 2) return;
+      self.readyState = 1;
+      if (typeof self.onopen === 'function') { try { self.onopen({ type: 'open' }); } catch (_) {} }
+    }, 20);
+  };
+  window.EventSource.prototype.addEventListener = function (type, fn) {
+    (this._listeners[type] = this._listeners[type] || []).push(fn);
+  };
+  window.EventSource.prototype.removeEventListener = function (type, fn) {
+    const arr = this._listeners[type] || [];
+    const i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  };
+  window.EventSource.prototype.close = function () {
+    this.readyState = 2;
+    esInstances.delete(this);
+  };
+  function emitBridgeEvent(type, data) {
+    esInstances.forEach(function (es) {
+      const ev = { type: type, data: JSON.stringify(data || {}) };
+      (es._listeners[type] || []).slice().forEach(function (fn) { try { fn(ev); } catch (_) {} });
+    });
+  }
+
+  // Star 墙头像（<img src="/api/avatar?...">）走本地桥转 blob URL，避免直接请求 404 被 onerror 删除
+  function loadPendingAvatars(root) {
+    const scope = root || document;
+    const imgs = scope.querySelectorAll ? scope.querySelectorAll('img[data-avatar-src]') : [];
+    imgs.forEach(function (img) {
+      if (img.dataset.wbAvatarLoading) return;
+      const raw = img.getAttribute('data-avatar-src');
+      if (!raw) return;
+      img.dataset.wbAvatarLoading = '1';
+      window.fetch(raw).then(function (r) { return r.blob(); }).then(function (b) {
+        if (b && b.size) img.src = URL.createObjectURL(b);
+      }).catch(function () {}).finally(function () {
+        delete img.dataset.wbAvatarLoading;
+      });
+    });
+  }
+  document.addEventListener('DOMContentLoaded', function () {
+    if (typeof MutationObserver !== 'undefined') {
+      const mo = new MutationObserver(function (muts) {
+        for (const m of muts) {
+          if (m.addedNodes && m.addedNodes.length) {
+            m.addedNodes.forEach(function (n) { if (n && n.nodeType === 1) loadPendingAvatars(n); });
+          }
+        }
+      });
+      mo.observe(document.documentElement, { childList: true, subtree: true });
+    }
+    loadPendingAvatars(document);
+  });
+
+  let refreshTimer = null;
+  window.addEventListener('message', function (ev) {
+    const d = ev.data || {};
+    if (d.source === 'yoai-native-wb' && d.kind === 'api-res' && d.reqId) {
+      const fn = pending.get(d.reqId);
+      if (fn) { pending.delete(d.reqId); fn(d.result || {}); }
+      return;
+    }
+    if (d.type === 'yoai-theme' && (d.theme === 'dark' || d.theme === 'light')) {
+      document.documentElement.dataset.theme = d.theme;
+      if (!isNotesPage && typeof window.applyTheme === 'function') {
+        try { window.applyTheme(d.theme, false); } catch (_) {}
+      }
+      return;
+    }
+    if (d.type === 'yoai-wb-changed') {
+      if (Date.now() - lastLocalWriteAt < 1500) return;
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(function () {
+        try {
+          if (isNotesPage) {
+            if (typeof window.load === 'function') window.load();
+            emitBridgeEvent('updated', {});
+            return;
+          }
+          const curView = (document.querySelector('.view:not(.hide)') || {}).id || '';
+          if (curView === 'v-keys' && typeof window.loadKeys === 'function') {
+            const f = document.getElementById('keyForm');
+            if (!f || f.hidden) window.loadKeys();
+          } else if (curView === 'v-memos' && typeof window.loadMemos === 'function') {
+            const f = document.getElementById('memoForm');
+            if (!f || f.hidden) window.loadMemos();
+          } else if (curView === 'v-traffic' && typeof window.loadTraffic === 'function') {
+            window.loadTraffic(false);
+          }
+        } catch (_) {}
+      }, 220);
+    }
+  });
+})();
+</script>
+
+<style>
+/* Injected only in the private YoAi instance. */
+:root {
+  color-scheme:light;
+  --bg:#f9f8f2; --sheet:#f0f0e8; --fg:#202c2a; --dim:#53635f;
+  --line:#d5d9cf; --accent:#a33829; --soft:#f4e7df;
+  --green:#426747; --amber:#85520b; --red:#a33829;
+}
+:root[data-theme=dark] {
+  color-scheme:dark;
+  --bg:#131110; --sheet:#1a1714; --fg:#e9e1d4; --dim:#b6a794;
+  --line:#352e27; --accent:#df9374; --soft:#35231d;
+  --green:#8dbf95; --amber:#edb775; --red:#eb9283;
+}
+body {background:var(--bg);font:13px/1.6 "Microsoft YaHei UI",sans-serif;overflow-wrap:anywhere}
+#wood,.pin,.wrap header h1,header .stat:not(.link),.divider,.filters .lbl {display:none}
+.wrap {max-width:1050px;padding:0 2px 18px}
+header,.tabs,.filters,.fset,.zones,.rooms-foot,.set-row {
+  gap:6px;flex-wrap:wrap;align-items:center;min-width:0;
+}
+header {padding:6px 0 10px}
+header .sub {margin-right:auto}
+header .btn,.stat.link,.tab,.zone,.fset button,.nb,.sn-add button,.set-chip {
+  margin:0;font:inherit;font-size:12px;line-height:1.45;letter-spacing:0;color:var(--dim);
+  background:var(--sheet);border:1px solid transparent;border-radius:9px;
+  padding:6px 9px;cursor:pointer;transition:background .18s,color .18s,transform .18s;
+}
+header .btn:hover,.stat.link.on,.tab.on,.tab:hover,.zone.on,.zone:hover,.fset button.on,
+.fset button:hover,.nb:hover,.set-chip.on,.sn-add button:hover {
+  color:var(--accent);background:var(--soft);border-color:transparent;
+}
+button:focus-visible,input:focus-visible,textarea:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
+button:active {transform:scale(.97)}
+.tabs {margin:10px 0;display:flex;border:0}
+.tabs .tab {gap:4px;font-size:13px}
+.filters {margin-bottom:14px;gap:8px}
+.fset {background:transparent;padding:0;gap:4px}
+.fset button {background:transparent;padding:4px 7px}
+.zones {gap:5px}
+.zone .sw {width:6px;height:6px;border-radius:50%}
+.zone .c,.tab .n,.sub,.stat.link b,.foot,.empty,.nmeta,.nact .k,.nbody,
+.dcard :is(.dclose,.dsec .h,.set-hint,.set-title small,.rooms-hint,.rooms-count,.rooms-rid,.rooms-rcount,.rooms-kind,.sn .meta,.msg-t,.dprog,.set-field label) {color:var(--dim)}
+.board {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:10px;align-items:start}
+.board .note {
+  background:var(--sheet);color:var(--fg);border:1px solid var(--line);
+  border-radius:14px;transform:none;box-shadow:none;min-width:0;padding:14px;
+  transition:border-color .2s,transform .2s;
+}
+.note::after {display:none}
+.board .note:hover {transform:translateY(-1px);border-color:var(--accent);box-shadow:none}
+.note.done {opacity:.78;filter:none}
+.note .nt,.nact,.empty b,.dcard,.dcard :is(.dtitle,.dsec .b,.msg-tx,.rooms-rname,.rooms-hint b,.set-title,.sn,.sn-h,.set-chip b) {color:var(--fg)}
+.note .nt {font-size:15px;font-weight:600;padding:0;line-height:1.55}
+.nt::before {content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--accent);vertical-align:middle;margin-right:8px}
+.ntag,.dcard .badge {background:var(--bg);color:var(--dim);border-radius:6px;padding:2px 6px}
+.ntag.issue,.ntag.late,.ntag.ok,.ntag.due {background:var(--soft);color:var(--accent)}
+.ntag.ok {color:var(--green);background:color-mix(in srgb,var(--green) 12%,var(--bg))}
+.nacts {margin-top:12px}
+.nb {background:var(--bg)}
+.nb.p,.nb.p:hover,.dcard .btn {background:var(--fg);color:var(--bg);border:0;border-radius:9px}
+.detail {background:rgb(10 9 8 / .43);padding:10px}
+.detail .dcard {background:var(--sheet);border:1px solid var(--line);border-radius:16px;padding:16px;min-width:0;box-shadow:0 12px 40px #0002}
+.dtitle {font-size:17px}
+.dcard :is(.set-field,.rooms-row,.rooms-rname,.msgs,.set-row > *) {min-width:0;max-width:100%}
+.dcard :is(.set-field input,.set-field select,.sn-add textarea,.sn,.sn.ask,.dsec .b.raw,.msgs,.msg,.set-hint code) {
+  background:var(--bg);border-color:var(--line);color:var(--fg);border-radius:9px;max-width:100%;
+}
+.dcard :is(.rooms-row,.rooms-list,.set-sec,.rooms-foot,.subnotes) {border-color:var(--line)}
+.dcard :is(.msg-who,.msg:nth-child(even) .msg-who,.sn .meta button),.wrap a,.dcard a,.hl,.nlinks a {color:var(--accent);background:transparent}
+.dcard .hl {background:var(--soft)}
+.toast {border-radius:10px;background:var(--fg);color:var(--bg)}
+* {scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+@media(max-width:380px){
+  .tabs .tab,header .btn,.zone {padding:5px 7px;font-size:12px}
+  .detail {padding:4px}
+  .detail .dcard {padding:12px}
+  .rooms-row,.set-field {flex-wrap:wrap}
+  .rooms-row .rooms-rid {white-space:normal}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+</style>
+<script>
+window.addEventListener('message', function(e){var d=e.data||{};if(d.type==='yoai-theme' && (d.theme==='dark'||d.theme==='light')){document.documentElement.dataset.theme=d.theme;}});
+try{document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme')==='dark'?'dark':'light';}catch(_){}
+</script>
+
+</head>
+<body>
+<!-- 木纹层：feTurbulence 生成横向木纤维，映射到暖棕色调 -->
+<svg id="wood" aria-hidden="true" preserveAspectRatio="none">
+  <defs>
+    <filter id="woodgrain" x="0%" y="0%" width="100%" height="100%">
+      <!-- ① 低频"扭曲场"：让后面的纹理线弯起来 -->
+      <feTurbulence type="fractalNoise" baseFrequency="0.0012 0.006"
+                    numOctaves="3" seed="41" result="warp"/>
+      <!-- ② 木纤维本体：横向拉长的细纹 -->
+      <feTurbulence type="fractalNoise" baseFrequency="0.0016 0.055"
+                    numOctaves="5" seed="17" result="grain"/>
+      <!-- ③ 用扭曲场把纤维掰弯 —— 这一步才让它像木头而不是瓦楞板 -->
+      <feDisplacementMap in="grain" in2="warp" scale="46"
+                         xChannelSelector="R" yChannelSelector="G" result="bent"/>
+      <!-- ④ 灰度化 + 拉对比，模拟深浅年轮 -->
+      <feColorMatrix in="bent" type="saturate" values="0" result="gray"/>
+      <feComponentTransfer in="gray">
+        <feFuncR type="table" tableValues="0.115 0.330"/>
+        <feFuncG type="table" tableValues="0.075 0.212"/>
+        <feFuncB type="table" tableValues="0.048 0.138"/>
+      </feComponentTransfer>
+    </filter>
+  </defs>
+  <!-- rect 故意画到视口外，位移滤镜不会在边缘拉出伪影 -->
+  <rect x="-6%" y="-6%" width="112%" height="112%" filter="url(#woodgrain)"/>
+</svg>
+<div class="wrap">
+  <header>
+    <h1>通知板</h1>
+    <span class="sub"><span class="dot" id="live"></span><span id="liveText">连接中</span></span>
+    <div class="spacer"></div>
+    <span class="stat">便利贴 <b id="sTotal">0</b></span>
+    <span class="stat">待办 <b id="sTodo">0</b></span>
+    <span class="stat warn">待确认 <b id="sInc">0</b></span>
+    <button class="stat link" id="sExpWrap" title="只看已过期、还没处理的通知">已过期 <b id="sExp">0</b></button>
+    <button class="btn" id="btnScan" title="立刻采集一次（原来藏在设置里，太深了）">扫描</button>
+    <button class="btn" id="btnRooms">会话</button>
+    <button class="btn gear" id="btnSettings" title="设置">⚙</button>
+  </header>
+
+  <div class="lic-banner" id="licBanner" hidden></div>
+
+  <div class="tabs">
+    <button class="tab on" data-tab="todo">待办<span class="n" id="nTodo">0</span></button>
+    <button class="tab" data-tab="incomplete">疑似不完整<span class="n" id="nInc">0</span></button>
+    <button class="tab" data-tab="done">已完成<span class="n" id="nDone">0</span></button>
+    <button class="tab" data-tab="dismissed">已忽略<span class="n" id="nDis">0</span></button>
+    <button class="tab" data-tab="archive">全部<span class="n" id="nAll">0</span></button>
+  </div>
+
+  <div class="filters">
+    <span class="lbl">时间</span>
+    <div class="fset" id="tfset">
+      <button data-tf="all" class="on">全部</button>
+      <button data-tf="today">今天</button>
+      <button data-tf="3d">近3天</button>
+      <button data-tf="1w">近一周</button>
+      <button data-tf="1m">近一月</button>
+    </div>
+    <div class="divider"></div>
+    <div class="zones" id="zones" style="margin:0"></div>
+  </div>
+  <div class="board" id="board"></div>
+
+  <div class="foot">
+    只读本地 · 不发言不群发 · 数据不出本机（仅启用 LLM 时发送待判定文本）<br>
+    <span id="lastRun">尚未扫描</span> · <span id="llmInfo"></span>
+  </div>
+</div>
+
+<!-- 详情层：把便签"拿下来"看 -->
+<div class="detail" id="detail">
+  <div class="dcard" id="dcard"></div>
+</div>
+
+<!-- 群聊选择：勾选要扫描哪些群 -->
+<div class="detail" id="roomsDlg">
+  <div class="dcard rooms-card">
+    <button class="dclose" data-rm="close">×</button>
+    <div class="dtitle" style="font-size:17px">要扫描哪些会话</div>
+    <div class="rooms-hint">
+      默认<b>全选</b>。取消勾选的会话不会被扫描 —— 这样以后新加的群会自动被扫到，不会漏通知。
+    </div>
+    <div class="rooms-list" id="roomsList"><div class="b" style="color:#9a9484;font-size:12px">读取中…</div></div>
+    <div class="rooms-foot">
+      <span id="roomsCount" class="rooms-count"></span>
+      <button class="btn" data-rm="all">全选</button>
+      <button class="btn" data-rm="none">全不选</button>
+      <button class="btn primary" data-rm="save">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 设置：操作 + LLM 快捷配置 -->
+<div class="detail" id="setDlg">
+  <div class="dcard set-card">
+    <button class="dclose" data-rm="close">×</button>
+    <div class="dtitle" style="font-size:17px">设置</div>
+
+    <div class="set-sec">
+      <div class="set-title">操作</div>
+      <div class="set-row">
+        <button class="btn" id="btnRun">重新扫描</button>
+        <button class="btn" id="btnNote">测试通知</button>
+        <button class="btn" id="btnCal">订阅日历</button>
+      </div>
+      <div class="set-hint">
+        日历订阅是<b>最可靠</b>的提醒方式：截止时间进手机系统日历，到点系统弹窗，关掉本程序也照样响。
+      </div>
+    </div>
+
+    <div class="set-sec">
+      <div class="set-title">AI 复核（LLM） <small>规则优先，LLM 只复核边界情况</small></div>
+      <div class="set-prov" id="llmProv"></div>
+      <div class="set-field">
+        <label for="llmProvider">服务</label>
+        <select id="llmProvider"></select>
+      </div>
+      <div class="set-field">
+        <label for="llmKey">API Key</label>
+        <input id="llmKey" type="password" placeholder="粘贴 key（存在本机 config.toml，不上传）" autocomplete="off">
+      </div>
+      <div class="set-row">
+        <label style="font-size:12.5px;color:#6f6858;display:flex;align-items:center;gap:6px">
+          <input type="checkbox" id="llmEnabled" style="width:15px;height:15px;accent-color:#8a7a4e">
+          启用 AI 复核
+        </label>
+        <button class="btn primary" id="llmSave">保存</button>
+        <button class="btn" id="llmTest">测试连通</button>
+      </div>
+      <div class="set-hint" id="llmHint"></div>
+    </div>
+
+    <div class="set-sec">
+      <div class="set-title">关于</div>
+      <div class="set-hint" id="setAbout"></div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+let POSTS = [], CATS = {categories:[]}, TAB = 'todo', ZONE = '', MEMBERS = {};
+// ⚠️ **被忽略的便利贴单独存**（真机 2026-10-22 用户点了 8 张贴的忽略后暴露）：
+//    点一次「忽略」，整张贴连同所有成员通知就从列表彻底消失，
+//    数据还在库里，但面板上**没有任何入口能找回** ——
+//    忘了自己忽略过什么，就等于永久看不到了。
+//    所以单独拉一份，只有切到「已忽略」tab 才并进列表。
+let DISPOSTS = [];
+let TF = 'all';          // 时间筛选：all / today / 3d / 1w / 1m
+let ONLY_EXPIRED = false;  // 顶栏「已过期」下钻：只看过期且未完成的
+let CUR = null;          // 当前打开详情的 post
+let NOTES = [];          // 当前 post 的子便签
+
+// 便签纸色：每个分区一种纸面颜色 + 顶部色条
+const PAPER = {
+  form:       ['#fff3c9','#d9c37a'],
+  credit:     ['#e9dcff','#bda3e8'],
+  competition:['#ffdcc0','#e0a97f'],
+  activity:   ['#d9f0d2','#9cc294'],
+  signup:     ['#cdeeee','#8fc3c2'],
+  payment:    ['#ffd9d6','#dd9a94'],
+  exam:       ['#d6e6ff','#93b3de'],
+  meeting:    ['#e6e6e6','#a9a9a9'],
+  schedule:   ['#f0e6cf','#c2ae82'],
+  notice:     ['#eae7df','#b0aca2'],
+  ad:         ['#dedad2','#a8a49b'],
+  personal:   ['#e2edef','#9fbfc6'],
+  chat:       ['#e8e6e0','#aeaba3']
+};
+const DOT = {
+  form:'#d9c37a', credit:'#bda3e8', competition:'#e0a97f', activity:'#9cc294',
+  signup:'#8fc3c2', payment:'#dd9a94', exam:'#93b3de', meeting:'#a9a9a9',
+  personal:'#7fa9b3',
+  schedule:'#c2ae82', notice:'#b0aca2', ad:'#8a867e', chat:'#8a867e'
+};
+
+// 时间点标签：一条通知常有两个时间 —— 行动截止 + 事件时间，两个都要显示
+function dlList(p){
+  var tps = p.time_points || [];
+  if(!tps.length && p.all_deadlines){
+    tps = p.all_deadlines.map(function(x){ return {ts:x, kind:'time', label:'时间'}; });
+  }
+  return tps;
+}
+function dlTags(p){
+  var tps = dlList(p);
+  if(tps.length < 2) return '';
+  return tps.slice(1).map(function(tp){
+    var ts = String(tp.ts||'').replace('T',' ').slice(5,16);
+    return '<span class="more-dl">'+esc(tp.label||'时间')+' '+esc(ts)+'</span>';
+  }).join('');
+}
+
+function esc(s){
+  return String(s==null?'':s).replace(/[&<>"']/g, c =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+/**
+ * 把正文里的**入口**（链接 / 小程序 / 附件 / 二维码…）标成荧光笔。
+ *
+ * ⚠️ **必须先 esc() 再标记** —— 顺序反了就是 XSS：
+ *   先标记后转义，`<span>` 自己也被转义掉，荧光笔就没了；
+ *   先转义后标记，用户文本里的 `<` 已经变成 `&lt;`，插标签才安全。
+ *
+ * ⚠️ **一次 replace**：分两次 replace 的话，
+ *   「链接：https://x.com」会先被"链接："包一层，
+ *   再被 URL 那条规则包第二层 → 荧光笔套荧光笔。
+ */
+function markEntries(txt){
+  const s = esc(txt||'');
+  return s.replace(
+    /((?:小程序|附件|链接|入口|二维码|扫码|长按|报名|问卷|填表)[：:][^\s<]{0,80})|(https?:\/\/[^\s<>"'）)】]+)|(含图片|点击打开|点击填写|扫码填写|扫描二维码|长按识别|在浏览器中打开)/g,
+    (m,a,b,c)=>'<span class="hl">'+(a||b||c)+'</span>');
+}
+
+function fmtTime(ts){
+  if(!ts) return '';
+  const d = new Date(ts*1000), now = new Date();
+  const hm = String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
+  if(d.toDateString()===now.toDateString()) return '今天 '+hm;
+  const y = new Date(now.getTime()-86400000);
+  if(d.toDateString()===y.toDateString()) return '昨天 '+hm;
+  return (d.getMonth()+1)+'月'+d.getDate()+'日 '+hm;
+}
+function leftText(p){
+  if(!p.deadline) return '';
+  if(p.expired) return '已过期';
+  const h = p.left_hours;
+  if(h==null) return '';
+  if(h<1) return '剩 '+Math.max(1,Math.round(h*60))+' 分钟';
+  if(h<24) return '剩 '+Math.round(h)+' 小时';
+  return '剩 '+Math.round(h/24)+' 天';
+}
+// 每张便签给一个固定的小角度，像随手贴上去的
+function rot(id){
+  let h = 0; for(let i=0;i<id.length;i++) h = (h*31 + id.charCodeAt(i)) % 1000;
+  return ((h/1000)*3.0 - 1.5).toFixed(2) + 'deg';
+}
+
+function note(p){
+  const [paper, edge] = PAPER[p.category] || PAPER.chat;
+  const done = p.status==='done';
+  // ⚠️ **被忽略的贴**（真机 2026-10-22 用户点了 8 张贴的忽略后发现）：
+  //    点一次「忽略」，整张贴连同所有成员通知就从列表彻底消失，
+  //    数据还在库里，但面板上**没有任何入口能找回** ——
+  //    忘了自己忽略过什么，就等于永久看不到了。
+  //    所以「已忽略」tab 里要能一眼看出这是被忽略的，并提供「恢复」。
+  const dis = p.status==='dismissed' || p.dismissed;
+  const mc = p.message_count || p.member_count;
+  const tags = [];
+  tags.push('<span class="ntag">'+esc(p.label||p.category)+'</span>');
+  if(dis) tags.push('<span class="ntag issue">已忽略</span>');
+  if(p.deadline){
+    const cls = p.expired ? 'late' : (p.left_hours!=null && p.left_hours<24 ? 'due' : '');
+    tags.push('<span class="ntag '+cls+'">'+esc(leftText(p))+'</span>');
+  }
+  (p.issues||[]).forEach(i=>tags.push('<span class="ntag issue">'+esc(i)+'</span>'));
+  if(mc>1) tags.push('<span class="ntag">'+mc+' 条合并</span>');
+  if(p.llm_used) tags.push('<span class="ntag ok">已复核</span>');
+  // 成员状态不一致（有的完成、有的没完成）—— 整帖算 pending，但得让人看见
+  if(p.status_mixed) tags.push('<span class="ntag issue">部分完成</span>');
+
+  const links = (p.links||[]).length ? '<div class="nlinks">'+
+    p.links.map(l=>'<a href="'+esc(l)+'" target="_blank" rel="noreferrer" title="'+esc(l)+'">'+esc(l)+'</a>').join('')+'</div>' : '';
+  const body = (mc>1 && MEMBERS[p.id]) ? MEMBERS[p.id] : '';
+
+  const pin = '<svg class="pin" viewBox="0 0 24 24" aria-hidden="true">'
+    + '<path d="M11.1 10.6 L10.2 23 L13.6 23 L12.9 10.6 Z" fill="#b9bec4"/>'
+    + '<path d="M10.2 23 L11.5 17.5 L12.2 23 Z" fill="#767c83"/>'
+    + '<circle cx="12" cy="7.6" r="6.3" fill="#b3341f"/>'
+    + '<path d="M12 1.3 A6.3 6.3 0 0 0 5.7 7.6 A6.3 6.3 0 0 0 12 13.9 Z" fill="#d9533f"/>'
+    + '<ellipse cx="9.2" cy="4.6" rx="2.3" ry="1.5" fill="#fff" opacity=".42"/>'
+    + '</svg>';
+
+  const badge = (p.note_count>0)
+    ? '<span class="badge"><i></i>'+p.note_count+' 张小便签</span>' : '';
+
+  return '<div class="note'+(done?' done':'')+'" data-id="'+p.id+'" style="--paper:'+paper+';--edge:'+edge+';--rot:'+rot(p.id)+'">'
+    + pin
+    + '<div class="nt">'+esc(p.title||p.label||'未命名')+'</div>'
+    + '<div class="nrow">'+tags.join('')+'</div>'
+    + (p.action_hint ? '<div class="nact"><span class="k">→</span><span>'+esc(p.action_hint)+'</span></div>' : '')
+    + links
+    + (body ? '<div class="nbody" data-body>'+esc(body)+'</div>' : '')
+    + '<div class="nmeta"><span>'+esc(p.talker_name||p.talker||'')+'</span><span>'+fmtTime(p.last_time||p.first_time)+'</span>'
+      + (p.deadline_dt ? '<span>'+(p.deadline_is_action===false?'时间 ':'截止 ')
+        + esc(p.deadline_dt.replace('T',' ').slice(5,16))+'</span>' : '')
+      + dlTags(p)+'</div>'
+    + '<div class="nacts">'
+      + (dis ? '<button class="nb p" data-act="pending">恢复</button>'
+             : (done ? '<button class="nb" data-act="pending">撤销</button>'
+                     : '<button class="nb p" data-act="done">完成</button><button class="nb" data-act="dismiss">忽略</button>'))
+      + (body ? '<button class="nb" data-act="expand">原文</button>' : '')
+    + '</div>' + badge + '</div>';
+}
+
+const TF_SECS = {all:Infinity, today:86400, '3d':3*86400, '1w':7*86400, '1m':30*86400};
+
+function inRange(p){
+  if(TF==='all') return true;
+  const t = p.last_time || p.first_time || 0;
+  if(!t) return false;
+  return (Date.now()/1000 - t) <= TF_SECS[TF];
+}
+
+// 时间集合：只按时间筛选。
+// 分区 chip 用它统计 —— chip 是"在当前时间范围内各有多少"，
+// 如果用 baseSet()（含分区过滤），选中一个分区后其它分区的 chip 会消失，
+// 「全部」的数字也会变成已过滤后的数字（真机 2026-10-22 踩过）。
+function timeSet(){
+  return POSTS.filter(p=>inRange(p));
+}
+
+// 基础集合：时间筛选 + 分区筛选（标签角标和列表共用同一套）
+function baseSet(){
+  const T = timeSet();
+  return ZONE ? T.filter(p=>p.category===ZONE) : T;
+}
+
+// 「待办」的判定口径 —— 必须和后端 /api/stats.todo **完全一致**：
+//   需要行动 + 未处理 + 没过期。
+// 刻意**不**排除「缺办理入口」的：那恰恰是最该被看见的一类通知
+// （要你办事却没说去哪办），把它踢出待办就等于藏起来了。
+// 它同时也会出现在「疑似不完整」里 —— 两个标签重叠是有意的。
+function isTodo(p){
+  return p.status==='pending' && p.needs_action && !p.expired;
+}
+
+// 角标统计。⚠️ 必须和后端 /api/stats 同一口径，
+// 而且必须在**过滤后**的集合上统计 —— 否则切时间/分区时
+// 角标数字和下面列表条数对不上（真机 2026-10-22 反馈）。
+function countAll(list){
+  return {
+    todo: list.filter(isTodo).length,
+    incomplete: list.filter(p=>p.status==='pending'&&p.issues&&p.issues.length).length,
+    done: list.filter(p=>p.status==='done').length,
+    all: list.length
+  };
+}
+
+function filtered(){
+  // 「已忽略」是**独立集合** —— 不参与时间/分区筛选之外的任何口径，
+  // 也不进「全部」（否则用户会发现凭空多出几张贴）。
+  if(TAB==='dismissed'){
+    return DISPOSTS.filter(p=>inRange(p) && (!ZONE || p.category===ZONE));
+  }
+  const B = baseSet();
+  if(ONLY_EXPIRED) return B.filter(p=>p.expired && p.status==='pending');
+  return B.filter(p=>{
+    if(TAB==='todo') return isTodo(p);
+    if(TAB==='incomplete') return p.status==='pending' && p.issues && p.issues.length;
+    if(TAB==='done') return p.status==='done';
+    return true;   // 「全部」就是全部，不藏东西
+  });
+}
+
+function render(){
+  // 角标和列表必须用**同一套**过滤，否则切时间/分区时
+  // 角标数字和下面条数对不上（真机 2026-10-22 反馈）
+  const T = timeSet();   // 分区 chip 用「只按时间」的集合
+  const B = baseSet();   // 标签角标用「时间+分区」的集合
+  const counts = {};
+  T.forEach(p=>{ counts[p.category]=(counts[p.category]||0)+1; });
+  const zones = (CATS.categories || []).slice();
+  $('#zones').innerHTML = '<button class="zone'+(ZONE===''?' on':'')+'" data-z="">'
+      + '<span class="sw" style="background:#7d7a72"></span>全部<span class="c">'+T.length+'</span></button>'
+    + zones.filter(c=>counts[c.key]).map(c=>'<button class="zone'+(ZONE===c.key?' on':'')+'" data-z="'+esc(c.key)+'">'
+      + '<span class="sw" style="background:'+(DOT[c.key]||'#555')+'"></span>'+esc(c.label)
+      + '<span class="c">'+counts[c.key]+'</span></button>').join('');
+
+  const list = filtered();
+  const box = $('#board');
+  if(!list.length){
+    const msg = TAB==='todo' ? ['没有待办','没识别出需要你行动的通知。可能是真的没有，也可能规则漏了 —— 去看「疑似不完整」。']
+              : TAB==='incomplete' ? ['没有待确认的','所有通知都自带截止时间和办理入口。']
+              : TAB==='done' ? ['还没有处理完的','在便利贴上点「完成」，处理过的会收到这里。']
+              : TAB==='dismissed' ? ['没有被忽略的通知','你点过「忽略」的便利贴会收到这里，数据一直都在，随时能改回来。']
+              : ['还没有便利贴','点右上角「扫描」采集一次消息。'];
+    box.innerHTML = '<div class="empty"><b>'+msg[0]+'</b>'+esc(msg[1])+'</div>';
+  } else {
+    box.innerHTML = list.map(note).join('');
+  }
+
+  const c = countAll(B);
+  $('#nTodo').textContent=c.todo; $('#nInc').textContent=c.incomplete; $('#nAll').textContent=c.all;
+  $('#nDone').textContent=c.done;
+  $('#nDis').textContent=DISPOSTS.length;
+  $('#sTotal').textContent=c.all; $('#sTodo').textContent=c.todo; $('#sInc').textContent=c.incomplete;
+  $('#sExp').textContent=B.filter(p=>p.expired&&p.status==='pending').length;
+  $('#sExpWrap').classList.toggle('on', ONLY_EXPIRED);
+  document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('on',
+    !ONLY_EXPIRED && t.dataset.tab===TAB));
+}
+
+/* ---------------- 详情：把便签"拿下来" ---------------- */
+function fmtFull(ts){
+  if(!ts) return '';
+  const d = new Date(ts*1000);
+  return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'
+       +String(d.getDate()).padStart(2,'0')+' '+String(d.getHours()).padStart(2,'0')
+       +':'+String(d.getMinutes()).padStart(2,'0');
+}
+
+function renderDetail(){
+  const p = CUR; if(!p) return;
+  const sec = (h,b) => b ? '<div class="dsec"><div class="h">'+h+'</div><div class="b">'+b+'</div></div>' : '';
+  let h = '<button class="dclose" data-d="close">×</button>'
+    + '<svg class="pin" viewBox="0 0 24 24"><path d="M11.1 10.6 L10.2 23 L13.6 23 L12.9 10.6 Z" fill="#b9bec4"/>'
+    + '<path d="M10.2 23 L11.5 17.5 L12.2 23 Z" fill="#767c83"/>'
+    + '<circle cx="12" cy="7.6" r="6.3" fill="#b3341f"/>'
+    + '<path d="M12 1.3 A6.3 6.3 0 0 0 5.7 7.6 A6.3 6.3 0 0 0 12 13.9 Z" fill="#d9533f"/>'
+    + '<ellipse cx="9.2" cy="4.6" rx="2.3" ry="1.5" fill="#fff" opacity=".42"/></svg>'
+    + '<div class="dtitle">'+esc(p.title||p.label||'未命名')+'</div>';
+
+  h += '<div class="drow">'
+    + '<span class="ntag">'+esc(p.label||p.category)+'</span>'
+    + (p.deadline_dt ? '<span class="ntag '+(p.expired?'late':'due')+'">'
+        + (p.expired?'已过期':'剩 '+Math.round(p.left_hours)+' 小时')
+        + ' · '+(p.deadline_is_action===false?'时间 ':'截止 ')
+        + esc(p.deadline_dt.replace('T',' ').slice(0,16))+'</span>' : '')
+    + (dlList(p).length > 1
+        ? dlList(p).map(function(tp){
+            var ts = String(tp.ts||'').replace('T',' ').slice(0,16);
+            var late = new Date(tp.ts).getTime() < Date.now();
+            return '<span class="ntag '+(tp.kind==='deadline'?(late?'late':'due'):'')+'">'
+              + esc(tp.label||'时间')+' '+esc(ts)+'</span>';
+          }).join('') : '')
+    + (p.message_count>1 ? '<span class="ntag">'+p.message_count+' 条消息合并</span>' : '')
+    + (p.issues||[]).map(i=>'<span class="ntag issue">'+esc(i)+'</span>').join('')
+    + '</div>';
+
+  if(p.action_hint) h += sec('要做什么', esc(p.action_hint));
+  if((p.links||[]).length) h += '<div class="dsec"><div class="h">入口</div><div class="dlinks">'
+    + p.links.map(l=>'<a href="'+esc(l)+'" target="_blank" rel="noreferrer" title="'+esc(l)+'">'+esc(l)+'</a>').join('')+'</div></div>';
+  h += sec('来源', esc(p.talker_name||p.talker||'') + ' · ' + fmtFull(p.last_time||p.first_time));
+
+  // 原文逐条显示：多条消息之间有手绘铅笔线隔开
+  const msgs = p.messages || [];
+  if(msgs.length){
+    // 逐条状态：用户可以在详情里把「某一条」标成已处理。
+    // ⚠️ 这跟「整张贴处理完了」是两件事 —— 前者只改那一条，
+    //    贴的状态按成员派生（部分完成 → pending + 「部分完成」标签）。
+    const doneCnt = msgs.filter(m=>m.status==='done'||m.status==='dismissed').length;
+    h += '<div class="dsec"><div class="h">原文（'+msgs.length+' 条）'
+      + (doneCnt ? '<span class="dprog">'+doneCnt+'/'+msgs.length+' 已处理</span>' : '')
+      + '</div><div class="msgs">'
+      + msgs.map(m=>{
+          const mdone = m.status==='done';
+          const mdis = m.status==='dismissed';
+          return '<div class="msg'+(mdone||mdis?' m-done':'')+'">'
+          + '<div class="msg-hd"><span class="msg-who">'+esc(m.sender||'群成员')+'</span>'
+          + '<span class="msg-t">'+fmtFull(m.time||0)+'</span>'
+          + (m.status_manual ? '<span class="msg-man">你标的</span>' : '')
+          + '</div>'
+          // ⚠️ 用 markEntries（荧光笔标出入口），不是裸 esc
+          + '<div class="msg-tx">'+markEntries(m.text||'')+'</div>'
+          + '<div class="msg-act">'
+          + (mdone ? '<button class="nb" data-mact="pending" data-mid="'+esc(m.id||'')+'">撤销</button>'
+                   : '<button class="nb p" data-mact="done" data-mid="'+esc(m.id||'')+'">这条处理了</button>'
+                     + '<button class="nb" data-mact="dismiss" data-mid="'+esc(m.id||'')+'">忽略这条</button>')
+          + '</div>'
+        + '</div>';
+        }).join('')
+      + '</div></div>';
+  } else {
+    const raw = MEMBERS[p.id];
+    if(raw) h += '<div class="dsec"><div class="h">原文</div><div class="b raw">'+markEntries(raw)+'</div></div>';
+  }
+  if((p.issues||[]).length) h += sec('提示', (p.issues||[]).map(esc).join('\n'));
+
+  h += '<div class="subnotes"><div class="sn-h">补充 / 提问 <b>('+NOTES.length+')</b></div>'
+    + '<div class="sn-list">'
+    + (NOTES.length ? NOTES.map(n=>
+        '<div class="sn'+(n.kind==='ask'?' ask':'')+(n.resolved?' resolved':'')+'">'
+        + esc(n.text)
+        + '<div class="meta"><span>'+esc(n.kind==='ask'?'提问':'补充')
+          + (n.author?' · '+esc(n.author):'')+' · '+fmtFull(n.created_at)+'</span>'
+          + '<button data-n="resolve" data-id="'+n.id+'">'+(n.resolved?'取消标记':'已处理')+'</button>'
+          + '<button data-n="del" data-id="'+n.id+'">删除</button></div></div>').join('')
+      : '<div class="b" style="color:#9a9484;font-size:12px">还没有小便签。想到什么就贴一张，退出后仍然留着。</div>')
+    + '</div>'
+    + '<div class="sn-add">'
+    + '<textarea id="snInput" placeholder="写点什么…（比如：这个表在哪填 / 我已经填好了）"></textarea>'
+    + '<div class="btns"><button data-sn="note">贴补充</button><button data-sn="ask">贴提问</button></div>'
+    + '</div></div>';
+
+  $('#dcard').innerHTML = h;
+}
+
+async function openDetail(pid){
+  const p = POSTS.find(x=>x.id===pid);
+  if(!p) return;
+  CUR = p;
+  try{
+    const r = await fetch('/api/notes?post_id='+encodeURIComponent(pid)).then(r=>r.json());
+    NOTES = r.notes || [];
+  }catch(e){ NOTES = []; }
+  renderDetail();
+  $('#detail').classList.add('on');
+  document.body.style.overflow = 'hidden';
+}
+
+function closeDetail(){
+  $('#detail').classList.remove('on');
+  document.body.style.overflow = '';
+  const was = CUR;
+  CUR = null;
+  load();     // 回到主板，角标/计数刷新 —— 小便签"贴回去了"
+}
+
+async function addSubNote(kind){
+  const ta = $('#snInput');
+  if(!ta || !CUR) return;
+  const text = ta.value.trim();
+  if(!text) { ta.focus(); return; }
+  await api('/api/note-add', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({post_id: CUR.id, text: text, kind: kind})});
+  ta.value = '';
+  const r = await fetch('/api/notes?post_id='+encodeURIComponent(CUR.id)).then(r=>r.json());
+  NOTES = r.notes || [];
+  renderDetail();
+  load();
+}
+
+async function load(){
+  try{
+    const [pr, cr, nr] = await Promise.all([
+      // ⚠️ 一次把「已忽略」的也带回来（后端实时算，不写库）
+      fetch('/api/posts?dismissed=1').then(r=>r.json()),
+      fetch('/api/categories').then(r=>r.json()),
+      fetch('/api/notices').then(r=>r.json())
+    ]);
+    checkLicense();
+    // 被忽略的贴**不能混进正常列表** —— 否则「全部」的计数会变，
+    // 用户会以为凭空多出 8 张贴（真机 2026-10-22 踩过计数口径的坑）。
+    POSTS = pr.filter(p=>!p.dismissed);
+    DISPOSTS = pr.filter(p=>p.dismissed);
+    CATS = cr;
+    const byId = {}; nr.forEach(n=>{ byId[n.id]=n; });
+    MEMBERS = {};
+    POSTS.forEach(p=>{
+      if((p.message_count||p.member_count)>1 && p.member_ids){
+        const txt = p.member_ids.map(id=>byId[id]?byId[id].text:'').filter(Boolean).join('\n———\n');
+        if(txt) MEMBERS[p.id]=txt;
+      }
+    });
+    render();
+    const st = await fetch('/api/stats').then(r=>r.json());
+    if(st.last_run && st.last_run.at) $('#lastRun').textContent =
+      '上次扫描 '+st.last_run.at.slice(5,16).replace('T',' ')
+      // ⚠️ **口径要对**（真机 2026-10-22 全面审查发现）：
+      //    raw_messages 是「本次扫描到的**原始微信消息条数**」，
+      //    不是新增的通知数 —— 回扫 7 天窗口时常常几百上千，
+      //    用户会以为「新增了 1000 条通知」，实际可能只有几条。
+      +' · 本次新增 '+(st.last_run.notices||0)+' 条'
+      +'（扫到 '+(st.last_run.raw_messages||0)+' 条原始消息）'
+      +' · 累计便利贴 '+(st.last_run.total_posts||0)+' 张'
+      +(st.llm&&st.llm.length?' · LLM '+st.llm.reduce((a,b)=>a+b.calls,0)+' 次':'')
+      // ⚠️ **预算掐断要看得见**（真机 2026-10-22 验收 R12）：
+      //    LLM 慢/不通时，本轮的时间预算用完就跳过剩下的复核。
+      //    不告诉用户的话，他只会看到"这轮特别慢"，
+      //    以为程序卡住了或者以为 AI 复核全跑完了。
+      +(st.last_run&&st.last_run.llm_budget_exhausted
+        ? ' · ⏱ 这轮 AI 复核到时间预算就停了（剩下的用规则结果）' : '');
+    if(st.llm && st.llm.length) $('#llmInfo').textContent = st.llm.map(x=>
+      x.name+'/'+x.model+'('+x.calls+')'+
+      // ⚠️ 熔断中的 provider 要标出来（真机 2026-10-22 验收 R12 续）：
+      //    用户看到"扫描这么快"会疑惑，得告诉他"这个服务连不上，暂时跳过了"
+      // ⚠️ 连续失败次数要显示出来（真机 2026-10-22 晚）：
+      //    指数退避后，「10 分钟 → 30 分钟 → 1 小时 → 3 小时 → 6 小时」，
+      //    用户看到"这次要等 3 小时"就知道这个服务是真不通了，
+      //    而不是以为自己哪里配错了。
+      (x.cooldown ? ' ⏸连不上，'+x.cooldown+'s 后重试'
+                  + (x.fails>1 ? '（已连挂 '+x.fails+' 次，自动延长间隔）' : '') : '')).join(' · ');
+  }catch(e){ toast('加载失败: '+e); }
+}
+
+document.addEventListener('click', async (e)=>{
+  // 时间筛选
+  const tf = e.target.closest('#tfset button');
+  if(tf){
+    TF = tf.dataset.tf;
+    document.querySelectorAll('#tfset button').forEach(b=>b.classList.toggle('on', b===tf));
+    render(); return;
+  }
+  // 详情层内部
+  if(e.target.closest('.detail')){
+    const d = e.target.closest('[data-d]');
+    if(d && d.dataset.d==='close'){ closeDetail(); return; }
+    const sn = e.target.closest('[data-sn]');
+    if(sn){ addSubNote(sn.dataset.sn); return; }
+    const nb = e.target.closest('[data-n]');
+    if(nb){
+      if(nb.dataset.n==='del'){
+        await api('/api/note-delete',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({id:nb.dataset.id})});
+      }else{
+        await fetch('/api/note-resolve',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({id:nb.dataset.id, resolved:!nb.classList.contains('resolved')})});
+      }
+      const r = await fetch('/api/notes?post_id='+encodeURIComponent(CUR.id)).then(r=>r.json());
+      NOTES = r.notes || [];
+      renderDetail(); load(); return;
+    }
+    if(e.target.id==='detail'){ closeDetail(); return; }
+    return;
+  }
+  const tab = e.target.closest('.tab');
+  if(tab){ TAB=tab.dataset.tab; ONLY_EXPIRED=false;
+    document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('on', t===tab));
+    render(); return; }
+  const zone = e.target.closest('.zone');
+  if(zone){ ZONE=zone.dataset.z; render(); return; }
+  // 点便签本体 = 拿下来看详情
+  const card = e.target.closest('.note');
+  if(card && !e.target.closest('button[data-act]') && !e.target.closest('a')){
+    openDetail(card.dataset.id); return;
+  }
+  const btn = e.target.closest('button[data-act]');
+  if(!btn) return;
+  const el = btn.closest('.note'); const id = el.dataset.id; const act = btn.dataset.act;
+  if(act==='expand'){
+    const b = el.querySelector('[data-body]');
+    b.classList.toggle('open');
+    btn.textContent = b.classList.contains('open') ? '收起' : '原文';
+    return;
+  }
+  const status = act==='done' ? 'done' : (act==='dismiss' ? 'dismissed' : 'pending');
+  await api('/api/post-status', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({id, status})});
+  await load();
+  // ⚠️ **必须告诉用户去哪找** —— 忽略掉的贴会从列表消失，
+  //    不说的话用户过两天就以为数据被删了。
+  if(status==='dismissed') toast('已忽略 · 想找回切到「已忽略」分类（数据一直都在）');
+  else if(status==='pending') toast('已恢复');
+});
+
+/* 详情层：逐条标记「这条我处理了」 */
+document.addEventListener('click', async (e)=>{
+  const b = e.target.closest('button[data-mact]');
+  if(!b) return;
+  const mid = b.getAttribute('data-mid');
+  const act = b.getAttribute('data-mact');
+  if(!mid) return;
+  e.stopPropagation();
+  const status = act==='done' ? 'done' : (act==='dismiss' ? 'dismissed' : 'pending');
+  try{
+    await api('/api/status',{method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({id:mid, status:status})});
+  }catch(err){ toast('操作失败：'+err, true); return; }
+  // 重新拉数据，刷新详情和角标
+  await load();
+  const p2 = POSTS.find(x=>x.id===(CUR&&CUR.id));
+  if(p2) openDetail(p2.id);
+  // 反馈：这张贴是不是"整件事处理完了"
+  if(p2 && p2.status!=='done' && status==='done'){
+    const msgs2 = p2.messages||[];
+    const rest = msgs2.filter(m=>m.status!=='done'&&m.status!=='dismissed').length;
+    if(rest>0) toast('这一条标好了 · 这张贴还差 '+rest+' 条（可在上方点「完成」整张结清）', true);
+    else toast('这张贴处理完了');
+  } else {
+    toast('已更新');
+  }
+});
+
+// 顶栏「已过期」下钻：只看过期且还没处理的
+$('#sExpWrap').onclick = ()=>{
+  ONLY_EXPIRED = !ONLY_EXPIRED;
+  if(ONLY_EXPIRED) TAB = 'archive';
+  render();
+};
+
+/* 扫描：顶栏和设置里两个入口共用一个函数（2026-10-22 用户要求把扫描
+   从设置里"拉出来" —— 原来藏在设置第三层，想扫一次要点两下） */
+async function doScan(btn){
+  const label = btn ? btn.textContent : '';
+  if(btn){ btn.textContent='扫描中'; btn.disabled=true; }
+  try{
+    const r = await fetch('/api/run',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:'{}'});
+    const j = await r.json().catch(()=>({}));
+    if(!r.ok) throw new Error(j.error || ('HTTP '+r.status));
+    await load();
+    // 预算掐断要告诉用户，否则他只看到"扫得慢"
+    if(j.llm_budget_exhausted)
+      toast('扫描完成（这轮 AI 复核到时间预算就停了，剩下的用规则结果）', true);
+    else toast('扫描完成');
+  }
+  catch(e){ toast('扫描失败: '+(e.message||e), true); }
+  finally{ if(btn){ btn.textContent=label||'扫描'; btn.disabled=false; } }
+}
+$('#btnScan').onclick = (e)=>doScan(e.currentTarget);
+$('#btnRun').onclick = (e)=>doScan(e.currentTarget);
+$('#btnNote').onclick = async ()=>{
+  try{ const r = await fetch('/api/notify-test',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+       const j = await r.json();
+       const lines = (j.results||[]).map(x=>(x.ok?'✓ ':'✗ ')+x.channel+'：'+x.detail);
+       toast(lines.join('　') || '没有启用任何通道', true);
+  }catch(e){ toast('测试失败: '+e); }
+};
+
+/* ---------------- 设置面板 ---------------- */
+let LLM_CFG = null;
+
+async function openSettings(){
+  const dlg = $('#setDlg');
+  dlg.classList.add('on');
+  document.body.style.overflow = 'hidden';
+  await loadLLMConfig();
+  try{
+    const st = await fetch('/api/stats').then(r=>r.json());
+    $('#setAbout').innerHTML =
+      // ⚠️ 原来两个数字都取 st.total（都是便利贴数）→ 永远相等，
+      //    通知实际条数看不到（真机 2026-10-22 全面审查发现）
+      '通知 <b>'+(st.notices!=null?st.notices:st.total)+'</b> 条 · 便利贴 <b>'+(st.total||0)+'</b> 张'
+      + '<br>数据默认只存在本机，不上传；仅在启用 AI 复核时发送待判定的文本。';
+  }catch(e){}
+}
+
+function closeSettings(){
+  $('#setDlg').classList.remove('on');
+  document.body.style.overflow = '';
+}
+
+async function loadLLMConfig(){
+  try{
+    const j = await fetch('/api/llm-config').then(r=>r.json());
+    LLM_CFG = j;
+    // provider 列表
+    const sel = $('#llmProvider');
+    const cur = sel.value;
+    sel.innerHTML = (j.providers||[]).map(p=>
+      '<option value="'+esc(p.name)+'">'+esc(p.label)+'</option>').join('');
+    if(cur && (j.providers||[]).some(p=>p.name===cur)) sel.value = cur;
+    // 已配 key 的 provider 标出来
+    $('#llmProv').innerHTML = (j.providers||[]).map(p=>
+      '<span class="set-chip'+(p.has_key?' on':'')+'">'+esc(p.label)
+      + (p.has_key?' <b>✓</b>'+(p.key_from_env?' (环境变量)':''):'')+'</span>').join('');
+    $('#llmEnabled').checked = !!j.enabled;
+    const sel2 = sel.value;
+    const p = (j.providers||[]).find(x=>x.name===sel2);
+    $('#llmHint').innerHTML = p
+      ? ('接口地址 <code>'+esc(p.base_url)+'</code><br>'
+         + '模型：'+(p.models||[]).map(esc).join('、')
+         + '<br>限速约 '+(p.rpm||0)+' 次/分钟。'
+         + (p.key_from_env?'<br>当前 key 来自环境变量，填了框就会覆盖成配置文件里的。':''))
+      : '';
+    if(j.config_path) $('#llmHint').innerHTML += '<br>配置写在 <code>'+esc(j.config_path)+'</code>（只在本机）。';
+  }catch(e){
+    $('#llmHint').innerHTML = '读取 LLM 配置失败：'+esc(e);
+  }
+}
+
+async function saveLLM(){
+  const provider = $('#llmProvider').value;
+  const key = $('#llmKey').value.trim();
+  const enabled = $('#llmEnabled').checked;
+  if(!provider){ toast('先选一个服务'); return; }
+  try{
+    const r = await fetch('/api/llm-config',{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({provider:provider, api_key:key, enabled:enabled})});
+    const j = await r.json();
+    if(j.error){ toast('保存失败：'+j.error, true); return; }
+    $('#llmKey').value = '';
+    toast('已保存到配置文件');
+    await loadLLMConfig();
+  }catch(e){ toast('保存失败：'+e, true); }
+}
+
+async function testLLM(){
+  const provider = $('#llmProvider').value;
+  const key = $('#llmKey').value.trim();
+  if(key){
+    // 先存再测，免得测的是旧 key
+    await saveLLM();
+  }
+  try{
+    const r = await fetch('/api/llm-test',{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({provider:provider})});
+    const j = await r.json();
+    // ⚠️ **把 key 归属探测结果显示出来**（真机 2026-10-22 晚）：
+    //    失败时用户最想知道的是「这个 key 到底属于哪个站点」，
+    //    而不是再发一次注定失败的补全请求。
+    let extra = '';
+    if(j.probe && j.probe.length){
+      extra = '\n' + j.probe.map(x=>'  '+x.url+' → '+x.code+' '+x.note).join('\n');
+    }
+    toast(j.ok ? ('✓ '+provider+' 连通正常') : ('✗ '+(j.detail||j.error||'连不通')+extra), !j.ok);
+  }catch(e){ toast('测试失败：'+e, true); }
+}
+
+/* ---------------- 群聊勾选 ---------------- */
+let ROOMS = [];
+
+async function openRooms(){
+  const dlg = $('#roomsDlg');
+  dlg.classList.add('on');
+  document.body.style.overflow = 'hidden';
+  const list = $('#roomsList');
+  list.innerHTML = '<div class="b" style="color:#9a9484;font-size:12px;padding:12px">读取中…</div>';
+  try{
+    const j = await fetch('/api/rooms').then(r=>r.json());
+    ROOMS = j.rooms || [];
+    if(j.error) list.innerHTML = '<div class="b" style="color:#a33;font-size:12px;padding:12px">读取失败：'+esc(j.error)+'</div>';
+    else if(!ROOMS.length) list.innerHTML = '<div class="b" style="color:#9a9484;font-size:12px;padding:12px">没有读到任何会话。检查解密目录对不对。</div>';
+    else{
+      // 群聊和私聊**分组**显示 —— 混在一起根本分不清哪个是班群、哪个是私聊
+      const groups = [
+        ['群聊', ROOMS.filter(r=>r.is_group)],
+        ['私聊', ROOMS.filter(r=>!r.is_group)],
+      ];
+      list.innerHTML = groups.map(([title, arr])=>{
+        if(!arr.length) return '';
+        return '<div class="rooms-group">'+title+'（'+arr.length+'）</div>'
+          + arr.map(r=>
+            '<label class="rooms-row" data-t="'+esc(r.talker)+'">'
+            + '<input type="checkbox" '+(r.selected?'checked':'')+'>'
+            + '<span class="rooms-rname">'+esc(r.name||r.talker)+'</span>'
+            + (r.is_group?'':'<span class="rooms-kind">私聊</span>')
+            + '<span class="rooms-rcount">'+(r.count||0)+' 条</span>'
+            + '<span class="rooms-rid">'+esc(r.talker)+'</span>'
+            + '</label>').join('');
+      }).join('');
+    }
+    updRoomsCount();
+  }catch(e){
+    list.innerHTML = '<div class="b" style="color:#a33;font-size:12px;padding:12px">读取失败：'+esc(e)+'</div>';
+  }
+}
+
+function updRoomsCount(){
+  const n = ROOMS.filter(r=>{
+    const row = document.querySelector('.rooms-row[data-t="'+CSS.escape(r.talker)+'"]');
+    return row && row.querySelector('input').checked;
+  }).length;
+  $('#roomsCount').textContent = '已选 '+n+' / '+ROOMS.length+' 个会话';
+}
+
+function closeRooms(){
+  $('#roomsDlg').classList.remove('on');
+  document.body.style.overflow = '';
+}
+
+async function saveRooms(){
+  const selected = [];
+  ROOMS.forEach(r=>{
+    const row = document.querySelector('.rooms-row[data-t="'+CSS.escape(r.talker)+'"]');
+    if(row && row.querySelector('input').checked) selected.push(r.talker);
+  });
+  try{
+    await fetch('/api/rooms', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({selected:selected})});
+    closeRooms();
+    toast('已保存。点「扫描」按新设置重新采集。', true);
+  }catch(e){ toast('保存失败: '+e); }
+}
+
+$('#btnRooms').onclick = openRooms;
+$('#btnSettings').onclick = openSettings;
+$('#llmSave').onclick = saveLLM;
+$('#llmTest').onclick = testLLM;
+$('#llmProvider').onchange = loadLLMConfig;
+
+$('#setDlg').addEventListener('click', (e)=>{
+  if(e.target.id==='setDlg') return closeSettings();
+  if(e.target.closest && e.target.closest('[data-rm="close"]')) return closeSettings();
+});
+document.addEventListener('keydown', (e)=>{
+  if(e.key==='Escape'){
+    if($('#setDlg').classList.contains('on')) closeSettings();
+  }
+});
+
+$('#roomsDlg').addEventListener('click', async (e)=>{
+  const a = e.target.closest('[data-rm]');
+  if(a){
+    const act = a.getAttribute('data-rm');
+    if(act==='close') return closeRooms();
+    if(act==='save')  return saveRooms();
+    if(act==='all' || act==='none'){
+      document.querySelectorAll('#roomsList input[type=checkbox]').forEach(c=>{
+        c.checked = (act==='all');
+      });
+      updRoomsCount();
+      return;
+    }
+  }
+  if(e.target.id==='roomsDlg') return closeRooms();
+  if(e.target.tagName==='INPUT' && e.target.type==='checkbox') updRoomsCount();
+});
+document.addEventListener('change', (e)=>{
+  if(e.target.closest && e.target.closest('#roomsList')) updRoomsCount();
+});
+
+$('#btnCal').onclick = ()=>{
+  // ⚠️ **必须带口令**（真机 2026-10-22 全面审查发现）：
+  //    `/api/calendar.ics` 在鉴权之后，而手机/电脑的日历 App
+  //    既不带面板 cookie、也不会带自定义头
+  //    → 没带口令就是 401 → 日历 App 拿到一段 HTML 登录页
+  //    → **订阅静默失效**，「关掉这个程序也照样响」这个卖点直接不成立。
+  //    （cookie 已是 HttpOnly，JS 读不到 → 用 URL 上的 ?k=）
+  const k = new URLSearchParams(location.search).get('k') || '';
+  const u = location.origin + '/api/calendar.ics' +
+            (k ? ('?k=' + encodeURIComponent(k)) : '');
+  navigator.clipboard && navigator.clipboard.writeText(u);
+  toast('订阅地址已复制：'+u+'\n手机「日历」→ 添加订阅 → 粘贴这个地址' +
+        (k ? '' : '\n（没设访问口令时不用带参数）'), true);
+};
+
+let _licChecked = false;
+async function checkLicense(){
+  if(_licChecked) return; _licChecked = true;
+  try{
+    const r = await fetch('/api/license').then(x=>x.json());
+    const b = $('#licBanner');
+    if(r && r.valid === false){
+      // ⚠️ 用 textContent，**不要 innerHTML 拼字符串**：
+      //    r.message 来自**远程授权服务器**的 JSON（真机 2026-10-22 全面审查发现）
+      //    → 服务器被劫持/投毒就能注入脚本。
+      //    （cookie 已经有 HttpOnly，就算注入也偷不走面板口令）
+      b.textContent = '授权未通过 · ' + (r.message||'') +
+        ' · 已降级到免费版（AI 复核已关闭）。本地使用不受影响。';
+      b.hidden = false;
+    }
+  }catch(e){}
+}
+
+function toast(msg, keep){  const t=$('#toast'); t.textContent = msg; t.classList.add('on');
+  clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('on'), keep?6000:3000);
+}
+
+/**
+ * 统一的请求封装：**带超时 + 检查 HTTP 状态 + 失败会抛**。
+ *
+ * ⚠️ 为什么要这个（真机 2026-10-22 全面审查发现）：
+ * 原来的写法 `await fetch('/api/post-status', {...})` 有三个问题：
+ *   ① fetch 对 4xx/5xx **不抛异常** → 没人看状态码 → 失败静默；
+ *   ② 没有超时 → 服务端刚重启时请求无限期挂着，按钮像卡死；
+ *   ③ 在 async 事件监听器里抛错 → **未捕获的 Promise rejection**
+ *      → 既不 toast 也不回滚 UI → 用户点了「完成」什么都没发生，
+ *         也没任何提示，还以为自己手滑了。
+ */
+async function api(url, opts){
+  opts = opts || {};
+  const ctl = new AbortController();
+  const timer = setTimeout(()=>ctl.abort(), opts.timeout || 20000);
+  try{
+    const r = await fetch(url, Object.assign({}, opts, {signal: ctl.signal}));
+    let j = {};
+    try { j = await r.json(); } catch(_){ j = {}; }
+    if(!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    return j;
+  } finally { clearTimeout(timer); }
+}
+
+function connect(){
+  const es = new EventSource('/api/events');
+  es.onopen = ()=>{ $('#live').classList.remove('off'); $('#liveText').textContent='实时'; };
+  es.onerror = ()=>{ $('#live').classList.add('off'); $('#liveText').textContent='断线'; };
+  es.addEventListener('updated', ()=>load());
+  es.addEventListener('status', ()=>load());
+  // ⚠️ **必须监听 collect-error**（真机 2026-10-22 全面审查发现）：
+  //    后端采集失败时发 `event: error`，而 SSE 规范里这会派发一个
+  //    **类型为 error 的事件** → 正好命中上面的 `es.onerror`
+  //    → 用户看到的是「断线」（红点），实际连接好着呢；
+  //    真正的错误信息被丢弃 → **采集已经停摆但用户毫不知情**，
+  //    页面只显示「上次扫描 …（旧时间）」。
+  es.addEventListener('collect-error', (ev)=>{
+    let msg = '';
+    try { msg = (JSON.parse(ev.data)||{}).message || ev.data; } catch(_){ msg = ev.data; }
+    toast('采集失败：'+msg, true);
+  });
+  es.addEventListener('notified', (ev)=>{
+    let msg = '';
+    try { msg = (JSON.parse(ev.data)||{}).message || ''; } catch(_){}
+    if (msg) toast(msg, true);
+  });
+  es.addEventListener('reminder', (ev)=>{
+    const d = JSON.parse(ev.data);
+    toast('⏰ '+d.title+' — '+(d.body||''));
+    if(window.Notification && Notification.permission==='granted')
+      new Notification('通知板 · '+d.title, {body:d.body||''});
+    load();
+  });
+}
+
+document.addEventListener('keydown', (e)=>{
+  if(e.key==='Escape'){
+    if($('#roomsDlg') && $('#roomsDlg').classList.contains('on')){ closeRooms(); return; }
+    if($('#detail').classList.contains('on')) closeDetail();
+  }
+});
+
+load(); connect();
+setInterval(load, 60000);
+if(window.Notification && Notification.permission==='default'){
+  document.addEventListener('click', ()=>Notification.requestPermission().catch(()=>{}), {once:true});
+}
+
+// ---- PWA：注册 Service Worker（只在安全上下文生效） ----
+if(false){
+  window.addEventListener('load', ()=>{
+    navigator.serviceWorker.register('/sw.js').catch(()=>{});
+  });
+}
+// 已装成 App 就提示一下（standalone 模式 = 从桌面图标打开的）
+if(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches){
+  document.documentElement.classList.add('pwa');
+}
+</script>
+</body>
+</html>

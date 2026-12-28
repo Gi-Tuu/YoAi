@@ -1,16 +1,16 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { render, waitFor } from "@testing-library/react";
 
 const mock = vi.hoisted(() => ({
   request: vi.fn(),
   listeners: new Set<(m: unknown) => void>(),
-  invoke: vi.fn(async () => null),
 }));
 
 vi.mock("../src/lib/ipc", () => ({
   ipc: {
     workbenchRequest: mock.request,
-    openExternal: vi.fn(async () => undefined),
     onMessage: (fn: (m: unknown) => void) => {
       mock.listeners.add(fn);
       return () => { mock.listeners.delete(fn); };
@@ -18,132 +18,122 @@ vi.mock("../src/lib/ipc", () => ({
   },
 }));
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: mock.invoke }));
-
 beforeEach(() => {
   mock.request.mockReset();
-  mock.invoke.mockClear();
   mock.listeners.clear();
   localStorage.clear();
-  localStorage.removeItem("yoai.extension.notes");
+  document.documentElement.dataset.theme = "light";
 });
 
-describe("原生私人工作台面板（非 iframe）", () => {
-  it("工具箱卡片全部为原生组件，便利贴受开关控制", async () => {
-    mock.request.mockImplementation(async (op: string) => {
-      if (op === "keys.list") return { items: [] };
-      if (op === "memos.list") return { items: [] };
-      if (op === "traffic.overview") return { repos: [], config: { repos: [] } };
-      return {};
-    });
-    const { KeysPanel } = await import("../src/components/workbench/KeysPanel");
-    const { MemosPanel } = await import("../src/components/workbench/MemosPanel");
-    const { TrafficPanel } = await import("../src/components/workbench/TrafficPanel");
-    const r1 = render(<KeysPanel />);
-    await screen.findByText("钥匙库还是空的");
-    expect(document.querySelector("iframe")).toBeNull();
-    r1.unmount();
-
-    const r2 = render(<MemosPanel />);
-    await screen.findByText("还没有备忘");
-    expect(document.querySelector("iframe")).toBeNull();
-    r2.unmount();
-
-    const r3 = render(<TrafficPanel />);
-    await screen.findByText("还没有监控的仓库");
-    expect(document.querySelector("iframe")).toBeNull();
-    r3.unmount();
+describe("原版私人工作台本地同源容器", () => {
+  it("四个面板加载本地打包的原版静态页（无 HTTP 端口地址）", async () => {
+    const { NativeWorkbenchPanel } = await import("../src/components/workbench/NativeWorkbenchPanel");
+    const cases: Array<["traffic" | "notes" | "keys" | "memos", string]> = [
+      ["traffic", "/workbench/index.html"],
+      ["notes", "/workbench/notes.html"],
+      ["keys", "/workbench/index.html"],
+      ["memos", "/workbench/index.html"],
+    ];
+    for (const [view, prefix] of cases) {
+      const r = render(<NativeWorkbenchPanel view={view} />);
+      const iframe = document.querySelector("iframe") as HTMLIFrameElement | null;
+      expect(iframe).not.toBeNull();
+      expect(iframe!.getAttribute("src")).toContain(prefix);
+      expect(iframe!.getAttribute("src")).not.toContain("127.0.0.1");
+      expect(iframe!.getAttribute("src")).not.toContain("localhost:");
+      r.unmount();
+    }
   });
 
-  it("钥匙：默认掩码、点显示才出明文、复制真实密钥、增删改走 IPC", async () => {
-    const items = [{
-      id: "k1", name: "Dots Key", service: "模型", note: "主用", at: 1730000000,
-      key: "sk-plain-123456", masked_key: "sk-...3456",
-    }];
-    mock.request.mockImplementation(async (op: string) => {
-      if (op === "keys.list") return { items };
-      if (op === "keys.save") return { id: "k1" };
-      if (op === "keys.delete") return { id: "k1", deleted: true };
-      return {};
+  it("拦截 iframe 的 API postMessage 并走主 runtime workbenchRequest('api') 回传", async () => {
+    mock.request.mockResolvedValue({ status: 200, data: { ok: true, items: [] }, ctype: "application/json; charset=utf-8" });
+    const { NativeWorkbenchPanel } = await import("../src/components/workbench/NativeWorkbenchPanel");
+    render(<NativeWorkbenchPanel view="keys" />);
+    const iframe = document.querySelector("iframe") as HTMLIFrameElement;
+    const target = iframe.contentWindow!;
+    const postSpy = vi.spyOn(target, "postMessage");
+
+    // 模拟来自该 iframe 的 API 请求消息
+    const evt = new MessageEvent("message", {
+      data: { source: "yoai-native-wb", kind: "api", reqId: "req-1", method: "GET", path: "/api/keys", body: null },
+      origin: window.location.origin,
     });
-    const writeText = vi.fn(async () => undefined);
-    Object.assign(navigator, { clipboard: { writeText } });
+    Object.defineProperty(evt, "source", { value: target });
+    window.dispatchEvent(evt);
 
-    const { KeysPanel } = await import("../src/components/workbench/KeysPanel");
-    render(<KeysPanel />);
-    await screen.findByText("Dots Key");
-    expect(screen.getByText("sk-...3456")).toBeTruthy();
-    expect(screen.queryByText("sk-plain-123456")).toBeNull();
-
-    fireEvent.click(screen.getByLabelText("显示 Dots Key"));
-    expect(screen.getByText("sk-plain-123456")).toBeTruthy();
-
-    fireEvent.click(screen.getByLabelText("复制 Dots Key"));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith("sk-plain-123456"));
-
-    fireEvent.click(screen.getByText("编辑"));
-    fireEvent.change(screen.getByLabelText("钥匙备注"), { target: { value: "改过备注" } });
-    fireEvent.click(screen.getByText("保存"));
-    await waitFor(() => expect(mock.request).toHaveBeenCalledWith(
-      "keys.save", expect.objectContaining({ key_id: "k1", key: null, note: "改过备注" }),
-    ));
-
-    fireEvent.click(screen.getByText("删除"));
-    expect(screen.getByText("确认删除？")).toBeTruthy();
-    fireEvent.click(screen.getByText("确认删除？"));
-    await waitFor(() => expect(mock.request).toHaveBeenCalledWith("keys.delete", { key_id: "k1" }));
+    await waitFor(() => {
+      expect(mock.request).toHaveBeenCalledWith(
+        "api",
+        { method: "GET", path: "/api/keys", body: null },
+        expect.any(Number),
+      );
+    });
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source: "yoai-native-wb",
+          kind: "api-res",
+          reqId: "req-1",
+          result: expect.objectContaining({ status: 200 }),
+        }),
+        window.location.origin,
+      );
+    });
+    postSpy.mockRestore();
   });
 
-  it("备忘：打开编辑、保存字段完整传递", async () => {
-    const items = [{
-      id: "m1", title: "灵感记录", tags: "想法", pinned: false, created: 1, updated: 2,
-      chars: 5, body: "原正文内容", excerpt: "原正文内容",
-    }];
-    mock.request.mockImplementation(async (op: string) => {
-      if (op === "memos.list") return { items };
-      if (op === "memos.save") return { id: "m1", title: "新标题" };
-      return {};
-    });
-    const { MemosPanel } = await import("../src/components/workbench/MemosPanel");
-    render(<MemosPanel />);
-    await screen.findByText("灵感记录");
-    fireEvent.click(screen.getByText("灵感记录"));
-    fireEvent.change(screen.getByLabelText("备忘标题"), { target: { value: "新标题" } });
-    fireEvent.click(screen.getAllByRole("button", { name: "保存" })[0]!);
-    await waitFor(() => expect(mock.request).toHaveBeenCalledWith("memos.save", expect.objectContaining({
-      memo_id: "m1", title: "新标题", body: "原正文内容", tags: "想法",
-    })));
+  it("收到后端 workbench.changed 时转发给对应 view 的 iframe，其他视图不串扰", async () => {
+    const { NativeWorkbenchPanel } = await import("../src/components/workbench/NativeWorkbenchPanel");
+    render(<NativeWorkbenchPanel view="memos" />);
+    const iframe = document.querySelector("iframe") as HTMLIFrameElement;
+    const target = iframe.contentWindow!;
+    const postSpy = vi.spyOn(target, "postMessage");
+    postSpy.mockClear();
+
+    mock.listeners.forEach(fn => fn({ type: "workbench.changed", scope: "keys" }));
+    expect(postSpy).not.toHaveBeenCalled();
+
+    mock.listeners.forEach(fn => fn({ type: "workbench.changed", scope: "memos" }));
+    expect(postSpy).toHaveBeenCalledWith({ type: "yoai-wb-changed", scope: "memos" }, window.location.origin);
+    postSpy.mockRestore();
   });
 
-  it("便利贴：渲染列表、切换完成状态调用 notes.action", async () => {
-    const board = {
-      enabled: true,
-      posts: [{ id: "p1", title: "交实验报告", label: "课程", status: "pending", needs_action: true,
-                talker_name: "班级群", messages: [{ id: "m1", text: "周五前交", sender: "班长", time: 1730000000, status: "pending" }] }],
-      notes: [], stats: { total: 1, todo: 1, done: 0, by_category: { "课程": 1 } },
-    };
-    mock.request.mockImplementation(async (op: string) => {
-      if (op === "notes.board") return board;
-      if (op === "notes.action") return { ok: true, board };
-      return {};
-    });
-    const { NotesPanel } = await import("../src/components/workbench/NotesPanel");
-    render(<NotesPanel />);
-    await screen.findByText("交实验报告");
-    fireEvent.click(screen.getByText("完成"));
-    await waitFor(() => expect(mock.request).toHaveBeenCalledWith("notes.action", {
-      action: "status", args: { id: "p1", status: "done" },
-    }));
-    expect(document.querySelector("iframe")).toBeNull();
+  it("静态产物保留原版视觉结构与覆写样式，且无旧桥/已删模块代码", () => {
+    const pubDir = resolve(__dirname, "../public/workbench");
+    const idx = readFileSync(resolve(pubDir, "index.html"), "utf8");
+    const notes = readFileSync(resolve(pubDir, "notes.html"), "utf8");
+
+    // 原版 EMBED_CSS 暖纸色、圆角按钮与圆形 tile 样式原样保留
+    expect(idx).toContain('id="yoai-embed-style"');
+    expect(idx).toContain("--paper:#f9f8f2");
+    expect(idx).toContain(".appgrid .app .tile");
+    expect(idx).toContain("border-radius:50%");
+    // 原版 3 个 section 与设置抽屉完整存在
+    for (const id of ["v-traffic", "v-keys", "v-memos", "keyApps", "keyForm", "memoForm", "memoRead", "setDrawer", "trafficKpis", "btnSnap", "starBox"]) {
+      expect(idx).toContain(`id="${id}"`);
+    }
+    expect(idx).not.toContain('id="v-home"');
+    expect(idx).not.toContain('id="v-legs"');
+    expect(idx).not.toContain('id="v-agent"');
+    for (const bad of ["/api/legs", "/api/cc/", "/api/agent", "/api/notes/start", "127.0.0.1", "workbench_bridge"]) {
+      expect(idx).not.toContain(bad);
+    }
+    expect(idx).toContain('id="yoai-native-bridge"');
+    expect(idx).toContain("./scroll-light.svg");
+
+    // 便利贴为原版「通知板」页面 + 原版 notes_panel 覆写样式 + 本地桥
+    expect(notes).toContain("通知板");
+    expect(notes).toContain('id="btnScan"');
+    expect(notes).toContain('id="snInput"');
+    expect(notes).toContain("--sheet:#f0f0e8");
+    expect(notes).toContain("__YOAI_NOTES_PAGE__");
+    expect(notes).toContain('id="yoai-native-bridge"');
+    expect(notes).not.toContain("notes_host.py");
   });
 
-  it("便利贴开关开启时 ToolDock 才包含 wb-notes 原生卡片", async () => {
+  it("便利贴开关开启时 notesEnabled 生效", async () => {
     localStorage.setItem("yoai.extension.notes", "on");
-    mock.request.mockImplementation(async () => ({ enabled: true, posts: [], notes: [], stats: {} }));
-    const { SideCards } = await import("../src/components/SideCards");
-    // 直接验证 useNotesEnabled 开关响应
     const { notesEnabled } = await import("../src/lib/notesExtension");
     expect(notesEnabled()).toBe(true);
-    expect(SideCards).toBeTruthy();
   });
 });

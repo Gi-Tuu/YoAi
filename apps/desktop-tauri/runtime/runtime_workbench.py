@@ -64,6 +64,15 @@ class RuntimeWorkbenchMixin:
         st = self._wb_store()
         args = args if isinstance(args, dict) else {}
 
+        # ---- 原版界面本地 API 桥（无 HTTP 端口） ----
+        if op == "api":
+            from yoai.workbench_api import get_workbench_api
+            return get_workbench_api(st).handle(
+                str(args.get("method") or "GET"),
+                str(args.get("path") or "/"),
+                args.get("body"),
+            )
+
         # ---- 钥匙 keys ----
         if op == "keys.list":
             return {"items": st.keys_list(reveal=True)}

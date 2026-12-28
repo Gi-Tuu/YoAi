@@ -20,10 +20,7 @@ import { DeskMark } from "./DeskMark";
 import { popOut, panelId, answerFromPanel, usePanelField } from "../lib/panels";
 import { SideCards } from "./SideCards";
 
-import { TrafficPanel } from "./workbench/TrafficPanel";
-import { NotesPanel } from "./workbench/NotesPanel";
-import { KeysPanel } from "./workbench/KeysPanel";
-import { MemosPanel } from "./workbench/MemosPanel";
+import { NativeWorkbenchPanel } from "./workbench/NativeWorkbenchPanel";
 import { ipc } from "../lib/ipc";
 import type { RuntimeMsg, SnapshotMsg } from "../types/ipc";
 import type { RunState } from "../hooks/useTaskStream";
@@ -53,12 +50,7 @@ const WORKBENCH_TOOLS: { id: string; view: WorkbenchView; title: string; hint: s
 ];
 
 function renderWorkbenchBody(view: WorkbenchView) {
-  switch (view) {
-    case "traffic": return <TrafficPanel />;
-    case "notes": return <NotesPanel />;
-    case "keys": return <KeysPanel />;
-    case "memos": return <MemosPanel />;
-  }
+  return <NativeWorkbenchPanel view={view} />;
 }
 
 const TERMINAL_HINT = "请在当前工作区用 shell_run 执行下面这条命令，并把命令输出原样报告（不要改写）：\n";

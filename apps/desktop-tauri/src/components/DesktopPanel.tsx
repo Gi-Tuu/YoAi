@@ -47,10 +47,18 @@ export function DesktopPanel({card,onFilesOpen,notice}:{
     };
     const handles=[win.onMoved(save),win.onResized(save)];
     save();
-    if(panelId==="files" || panelId==="browser") {
+    // 独立面板窗口不走 App.tsx 的 ipc.connect()（避免重复 hello 抢占主会话），
+    // 因此在此订阅 runtime://message 并把本窗口用到的回包/广播注入本地 ipc 单例。
+    {
+      const allowTypes = (panelId === "files" || panelId === "browser")
+        ? ["file.tree","file.content","browser.opened","error","workbench.reply","workbench.changed"]
+        : ["workbench.reply", "workbench.changed"];
       handles.push(listen<RuntimeMsg>("runtime://message",({payload:m})=>{
-        if (live && ["file.tree","file.content","browser.opened","error"].includes(m.type)) ipc.inject(m);
-      }).then(off=>{if(live) onFilesOpen?.(panelId==="files");return off;}));
+        if (live && allowTypes.includes(m.type)) ipc.inject(m);
+      }).then(off=>{
+        if (live && (panelId === "files" || panelId === "browser")) onFilesOpen?.(panelId==="files");
+        return off;
+      }));
     }
     return ()=>{ live=false;clearTimeout(timer);handles.forEach(h=>void h.then(remove=>remove())); };
   },[onFilesOpen]);
