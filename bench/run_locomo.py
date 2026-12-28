@@ -369,7 +369,7 @@ def _provider_config() -> dict[str, str] | None:
 class _RateLimitResilientProvider:
     """包住 GatewayModelProvider：在 provider 层吸收 429/5xx 瞬时限流/网络抖动，不打断 Core ReAct 循环。"""
 
-    def __init__(self, inner, max_waits: int = 8):
+    def __init__(self, inner, max_waits: int = 12):
         self._inner = inner
         self._max_waits = max_waits
 
@@ -381,28 +381,36 @@ class _RateLimitResilientProvider:
         low = (str(getattr(exc, "status", "") or "") + " " + str(exc)).lower()
         if any(k in low for k in ("http_401", "http_402", "http_403", "lacks an active order", "invalid api key", "unauthorized")):
             return False
-        return any(k in low for k in ("429", "too many", "rate", "http_5", "500", "502", "503", "504", "timeout", "timed out", "transport", "连接", "network"))
+        return any(k in low for k in ("gateway_error_payload", "429", "too many", "rate", "http_5", "500", "502", "503", "504", "timeout", "timed out", "transport", "连接", "network"))
 
-    def chat(self, messages, tools=None):
+    def _unwrap_check(self, resp):
+        # GatewayModelProvider 在网关 429/5xx 失败时返回 content="[模型网关错误] ..." 而非抛异常，
+        # 必须在此识别并转为异常进入退避重试，避免 Core 把网关报错当终态结束任务。
+        c = str(getattr(resp, "content", "") or "")
+        if (not getattr(resp, "tool_calls", None)) and c.startswith("[模型网关错误]"):
+            raise RuntimeError("gateway_error_payload: " + c[:120])
+        return resp
+
+    def chat(self, messages, tools=None, *, tier: str = "standard"):
         import random
         for w in range(self._max_waits + 1):
             try:
-                return self._inner.chat(messages, tools=tools)
+                return self._unwrap_check(self._inner.chat(messages, tools=tools, tier=tier))
             except Exception as exc:  # noqa: BLE001
                 if w >= self._max_waits or not self._is_retryable(exc):
                     raise
-                time.sleep(min(45.0, 6.0 * (w + 1)) + random.uniform(0.5, 3.0))
+                time.sleep(min(30.0, 8.0 * (w + 1)) + random.uniform(0.5, 2.5))
 
-    async def achat(self, messages, tools=None):
+    async def achat(self, messages, tools=None, *, tier: str = "standard"):
         import asyncio
         import random
         for w in range(self._max_waits + 1):
             try:
-                return await self._inner.achat(messages, tools=tools)
+                return self._unwrap_check(await self._inner.achat(messages, tools=tools, tier=tier))
             except Exception as exc:  # noqa: BLE001
                 if w >= self._max_waits or not self._is_retryable(exc):
                     raise
-                delay = min(45.0, 6.0 * (w + 1)) + random.uniform(0.5, 3.0)
+                delay = min(30.0, 8.0 * (w + 1)) + random.uniform(0.5, 2.5)
                 print(f"[locomo-retry] transient model error ({str(exc)[:90]}), retry {w + 1}/{self._max_waits} after {delay:.1f}s", flush=True)
                 await asyncio.sleep(delay)
 
