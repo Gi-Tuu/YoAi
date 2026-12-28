@@ -37,18 +37,33 @@ _STOPWORDS = frozenset({
 })
 
 
+def _ends_cvc(s: str) -> bool:
+    """轻量 CVC（辅音-单短元音-辅音，末字母非 w/x/y）判定，供 Porter Step 1b 词形还原。"""
+    vowels = "aeiou"
+    if len(s) < 3 or s[-1] in ("w", "x", "y") or s[-1] in vowels:
+        return False
+    if s[-2] not in vowels:
+        return False
+    return s[-3] not in vowels
+
+
 def _stem_en(w: str) -> str:
-    """轻量零依赖英文词形归一（应对 painted/paint、agencies/agency 等常见变化）。"""
+    """轻量零依赖英文词形归一（对齐 Porter Step 1b 互斥分支，处理 painted/paint、hiking/hike、running/run）。"""
     w = w.lower()
     if len(w) > 6 and w.endswith("ies"):
         return w[:-3] + "y"
+    base = None
     if len(w) > 5 and w.endswith("ing"):
         base = w[:-3]
-        return base[:-1] if len(base) > 2 and base[-1] == base[-2] else base
-    if len(w) > 4 and w.endswith("ed"):
+    elif len(w) > 4 and w.endswith("ed"):
         base = w[:-2]
-        if len(base) > 2 and base[-1] == base[-2]:
-            base = base[:-1]
+    if base is not None:
+        if base.endswith(("at", "bl", "iz")):
+            return base + "e"
+        if len(base) > 2 and base[-1] == base[-2] and base[-1] not in ("l", "s", "z"):
+            return base[:-1]
+        if _ends_cvc(base):
+            return base + "e"
         return base
     if len(w) > 4 and w.endswith("es") and not w.endswith(("ses", "ies")):
         return w[:-2]
@@ -75,19 +90,140 @@ def _query_terms(text: str) -> list[str]:
     return list(dict.fromkeys(terms))
 
 
-def _event_term_set(e: dict[str, Any]) -> set[str]:
+def _text_tokens(text: str, *, drop_stopwords: bool = False) -> list[str]:
+    """抽取小写英文词元（含数字）与中文二字词，用于 BM25 词频统计。"""
     import re
-    t = (str(e.get("what", "")) + " " + " ".join(str(x) for x in (e.get("topics") or []))).lower()
-    out: set[str] = set()
-    for w in re.findall(r"[a-z][a-z0-9\-]{2,}", t):
-        out.add(_stem_en(w))
+    t = str(text or "").lower()
+    out: list[str] = []
+    for w in re.findall(r"[a-z0-9][a-z0-9\-]*", t):
+        if drop_stopwords and w in _STOPWORDS:
+            continue
+        out.append(w)
     for run in re.findall(r"[一-鿿]+", t):
         if len(run) == 1:
-            out.add(run)
+            out.append(run)
         else:
             for i in range(len(run) - 1):
-                out.add(run[i:i + 2])
+                out.append(run[i:i + 2])
     return out
+
+
+def _match_keys(token: str) -> list[str]:
+    """一个词元的匹配键集合：原词 + 词干（保证 hike 与 hiking、paint 与 painted 都能命中同一索引）。"""
+    s = _stem_en(token)
+    return [s] if s == token else [token, s]
+
+
+def _field_counters(text: str, *, drop_stopwords: bool = False) -> dict[str, int]:
+    from collections import Counter
+    c: dict[str, int] = {}
+    for tok in _text_tokens(text, drop_stopwords=drop_stopwords):
+        for k in _match_keys(tok):
+            c[k] = c.get(k, 0) + 1
+    return c
+
+
+def _event_term_set(e: dict[str, Any]) -> set[str]:
+    t = (str(e.get("what", "")) + " " + " ".join(str(x) for x in (e.get("topics") or []))).lower()
+    return set(_field_counters(t, drop_stopwords=False).keys())
+
+
+def _split_clauses(text: str) -> list[str]:
+    """把一段英文/中文文本切成独立分句（按句末标点与换行），保留非空分句。"""
+    import re
+    parts = re.split(r"(?<=[.!?])\s+|\n+", str(text or ""))
+    return [p.strip() for p in parts if p and p.strip()]
+
+
+def link_evidence_to_events(
+    events: list[dict[str, Any]],
+    turns: list[dict[str, Any]],
+    *,
+    session_date: str = "",
+    max_chars: int = 760,
+) -> list[dict[str, Any]]:
+    """确定性（0 模型 token）把每条事件关联回原文对话中最相关的 1~2 轮原句。
+
+    背景：模型写 remember_event 时会对原句做压缩改写（如漏掉书名、颜色、修饰词或把时间词换成概述），
+    仅保存 what 会让下游问答丢失 exact words。原文本就在写入侧上下文里，程序端直接按词重叠检索原句挂到
+    事件的 ``evidence`` 字段（带 session_date 与说话人名），无需模型多输出 quote 参数、不增加写入 token。
+    返回新列表（原地修改传入的 ev dict 副本，不修改未传入对象以外的外部状态由调用方决定——此处原地填充 events 项并返回）。
+    """
+    import math
+    if not events or not turns:
+        return events
+
+    turn_texts: list[str] = []
+    turn_c: list[dict[str, int]] = []
+    df: dict[str, int] = {}
+    for d in turns:
+        sp = str(d.get("speaker", "")).strip()
+        txt = str(d.get("text", "")).strip()
+        if d.get("blip_caption"):
+            txt += f" (shared {d['blip_caption']})"
+        full = f"{sp}: {txt}" if sp else txt
+        turn_texts.append(full)
+        c = _field_counters(full, drop_stopwords=True)
+        turn_c.append(c)
+        for k in c:
+            df[k] = df.get(k, 0) + 1
+
+    n_turns = max(1, len(turns))
+    idf = {k: math.log(1.0 + (n_turns - v + 0.5) / (v + 0.5)) for k, v in df.items()}
+    prefix = f"[{session_date}] " if session_date else ""
+
+    for ev in events:
+        if str(ev.get("evidence") or "").strip():
+            continue  # 已显式带证据的不覆盖
+        what = str(ev.get("what", ""))
+        q_c = _field_counters(what, drop_stopwords=True)
+        if not q_c:
+            continue
+        scored: list[tuple[float, int]] = []
+        for ti, tc in enumerate(turn_c):
+            s = 0.0
+            for k in q_c:
+                tf = tc.get(k, 0)
+                if tf:
+                    w = idf.get(k, 1.0)
+                    # 数字/年份与长度>=5的稀有内容词略微加权，防被通用动词压过
+                    if any(ch.isdigit() for ch in k) or len(k) >= 6:
+                        w *= 1.3
+                    s += w * min(tf, 2.5)
+            if s > 0:
+                scored.append((s, ti))
+        if not scored:
+            continue
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        best_s, best_i = scored[0]
+        chosen = [best_i]
+        # 补充一个高分且位置相邻的上下文轮（处理一问一答跨两轮的情况）
+        for s2, ti in scored[1:]:
+            if s2 < best_s * 0.45:
+                break
+            if abs(ti - best_i) <= 2 and ti not in chosen:
+                chosen.append(ti)
+                break
+        chosen.sort()
+        body = " / ".join(turn_texts[i] for i in chosen)
+        full_ev = prefix + body
+        if len(full_ev) > max_chars:
+            # 超长单轮时保留最相关句子分片，优先包含 what 关键词的分句
+            key_words = set(q_c.keys())
+            clauses: list[str] = []
+            for i in chosen:
+                for cl in _split_clauses(turn_texts[i]):
+                    cl_s = sum(1 for k in key_words if k in cl.lower())
+                    clauses.append((cl_s, cl))
+            if clauses:
+                ranked_cl = [p[1] for p in sorted(clauses, key=lambda c: -c[0])[:4]]
+                # 保持原顺序（按原文分句索引近似）
+                short_body = " ".join(ranked_cl)[: max_chars - len(prefix)]
+                full_ev = prefix + short_body
+            else:
+                full_ev = full_ev[: max_chars - len(prefix)]
+        ev["evidence"] = full_ev
+    return events
 
 
 class TemporalMemory(SharedJsonFile):
@@ -159,6 +295,7 @@ class TemporalMemory(SharedJsonFile):
         tag: str = "",
         topics: list[str] | None = None,
         speaker: str = "user",
+        evidence: str = "",
         _source: str = "model",
     ) -> str:
         """记一件事。event_time 是事件发生时间（ISO 8601），缺省用当前时间。
@@ -167,16 +304,20 @@ class TemporalMemory(SharedJsonFile):
         无法把散落多会话的同类事件聚起来（LongMemEval multi-session 36.8% 的根因）。
         speaker 区分"用户说的"与"助手说的"——LongMemEval assistant 类题问的是
         "你之前提到的资源/结论"，答案在助手话里；旧版只记用户话导致该类暴跌。
+        evidence 可选存原文依据片段，供检索时回读 exact words，缺省为空不影响旧数据。
         """
         recorded = _now()
-        self._events.append({
+        item: dict[str, Any] = {
             "what": str(what),
             "event_time": str(event_time) if event_time else recorded,
             "recorded_at": recorded,
             "tag": str(tag),
             "topics": [str(t) for t in (topics or [])],
             "speaker": str(speaker) if speaker in ("user", "assistant") else "user",
-        })
+        }
+        if str(evidence or "").strip():
+            item["evidence"] = str(evidence).strip()
+        self._events.append(item)
         self._save()
         # 旁路计数：不记内容、不影响写入行为
         self.write_stats["calls"] += 1
@@ -235,42 +376,109 @@ class TemporalMemory(SharedJsonFile):
     def related_events(self, topic: str, limit: int = 20) -> list[dict[str, Any]]:
         """按细粒度主题取相关事件（跨会话聚合的核心）。
 
-        单词/短语查询优先返回精确子串命中（保持原行为）；当查询是多词短语且词序/间隔
-        与原文不同（如 "Caroline support group" 对应 "Caroline went to the support group"）
-        时，额外按关键词项重叠度补充召回并按相关度排序，避免机械连续子串匹配返回空。
+        采用多字段加权 Okapi BM25（topics/tag 权重高，what 主字段，evidence 原文片段补充召回），
+        以 IDF 抑制人名等泛词、突出稀有内容词，并给完整短语/相邻词组命中加成；只返回有实际
+        词项命中的事件，避免高频人名查询退化成"按时间最老前 N 条"。
         """
-        key = str(topic).strip().lower()
-        if not key:
-            return []
-        exact: list[dict[str, Any]] = []
-        for e in self._events:
-            in_topics = any(key in t.lower() for t in e.get("topics", []))
-            in_text = key in e["what"].lower()
-            if in_topics or in_text:
-                exact.append(e)
-        terms = _query_terms(topic)
-        # 单关键词或精确子串已有充足命中时，直接保持原精确匹配语义
-        if len(terms) <= 1 or len(exact) >= max(5, int(limit or 20)):
-            return sorted(exact, key=lambda e: e["event_time"])
+        import math
+        from collections import Counter
 
-        exact_ids = {id(e) for e in exact}
-        scored: list[tuple[int, str, dict[str, Any]]] = []
-        min_hits = max(2, (len(terms) + 1) // 2)
-        for e in self._events:
-            if id(e) in exact_ids:
-                continue
-            ev_terms = _event_term_set(e)
-            if not ev_terms:
-                continue
-            hits = sum(1 for t in terms if t in ev_terms or any(et.startswith(t) or t.startswith(et) for et in ev_terms if len(t) >= 4 and len(et) >= 4))
-            if hits >= min_hits or (len(exact) == 0 and hits >= 2):
-                scored.append((hits, e["event_time"], e))
-        scored.sort(key=lambda x: (-x[0], x[1]))
-        out = list(exact) + [x[2] for x in scored]
+        query_raw = str(topic).strip()
+        if not query_raw:
+            return []
         max_n = max(1, int(limit or 20))
-        if len(exact) >= max_n:
-            return out
-        return out[:max_n]
+        key = query_raw.lower()
+
+        q_tokens = [t for t in _text_tokens(key, drop_stopwords=True)]
+        if not q_tokens:
+            q_tokens = _text_tokens(key, drop_stopwords=False)
+        # 查询中每个词元展开匹配键（原词 + 词干），权重拆分到各键上避免词干双算放大
+        q_weights: dict[str, float] = {}
+        for tok in q_tokens:
+            keys = _match_keys(tok)
+            w_per = 1.0 / len(keys)
+            for k in keys:
+                q_weights[k] = q_weights.get(k, 0.0) + w_per
+        if not q_weights:
+            return []
+
+        # 相邻词组（2 词短语）用于连续短语命中加成
+        bigrams: list[str] = []
+        for i in range(len(q_tokens) - 1):
+            bigrams.append(f"{q_tokens[i]} {q_tokens[i + 1]}")
+
+        # 构建各字段 BM25 统计（事件量千级时纯 Python 数毫秒完成）
+        field_weights = {"what": 1.0, "topics": 2.2, "tag": 1.4, "evidence": 0.45}
+        docs_by_field: dict[str, list[dict[str, int]]] = {f: [] for f in field_weights}
+        df_by_field: dict[str, Counter[str]] = {f: Counter() for f in field_weights}
+        for e in self._events:
+            topics_txt = " ".join(str(x) for x in (e.get("topics") or []))
+            texts = {
+                "what": str(e.get("what", "")),
+                "topics": topics_txt,
+                "tag": str(e.get("tag", "")),
+                "evidence": str(e.get("evidence", "") or ""),
+            }
+            for f, txt in texts.items():
+                c = _field_counters(txt, drop_stopwords=True) if txt else {}
+                docs_by_field[f].append(c)
+                for k in c:
+                    df_by_field[f][k] += 1
+
+        n_docs = max(1, len(self._events))
+        k1, b = 1.2, 0.6
+        avgdl = {
+            f: (sum(sum(c.values()) for c in docs_by_field[f]) / n_docs) if self._events else 1.0
+            for f in field_weights
+        }
+        df_union_all: Counter[str] = Counter()
+        for i in range(len(self._events)):
+            ukeys: set[str] = set()
+            for f in ("what", "topics", "tag"):
+                ukeys.update(docs_by_field[f][i].keys())
+            for k in ukeys:
+                df_union_all[k] += 1
+        idf_all: dict[str, float] = {}
+        for k in q_weights:
+            df_union = df_union_all.get(k, 0)
+            idf_all[k] = math.log(1.0 + (n_docs - df_union + 0.5) / (df_union + 0.5))
+
+        scored: list[tuple[float, str, dict[str, Any]]] = []
+        for i, e in enumerate(self._events):
+            score = 0.0
+            for f, fw in field_weights.items():
+                c = docs_by_field[f][i]
+                if not c:
+                    continue
+                dl = max(1.0, sum(c.values()))
+                adl = max(1.0, avgdl[f])
+                s_f = 0.0
+                for k, qw in q_weights.items():
+                    tf = c.get(k, 0)
+                    if tf:
+                        s_f += qw * idf_all[k] * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / adl))
+                score += fw * s_f
+            if score <= 0:
+                continue
+            what_low = str(e.get("what", "")).lower()
+            ev_low = str(e.get("evidence", "") or "").lower()
+            # 完整查询子串命中强加成（保持原精确子串优先语义）
+            if len(key) >= 3 and key in what_low:
+                score += 6.0
+            elif len(key) >= 3 and key in " ".join(str(x) for x in (e.get("topics") or [])).lower():
+                score += 4.0
+            elif len(key) >= 3 and key in ev_low:
+                score += 1.5
+            # 相邻词组命中加成
+            for bg in bigrams:
+                if bg in what_low:
+                    score += 2.5
+                elif bg in ev_low:
+                    score += 0.6
+            scored.append((score, str(e.get("event_time", "")), e))
+
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        return [x[2] for x in scored[:max_n]]
 
     @synced
     def summarize_theme(self, topic: str) -> dict[str, Any]:
@@ -280,7 +488,12 @@ class TemporalMemory(SharedJsonFile):
             "topic": topic,
             "count": len(events),
             "events": [
-                {"what": e["what"], "event_time": e["event_time"]} for e in events
+                (
+                    {"what": e["what"], "event_time": e["event_time"], "evidence": e["evidence"]}
+                    if e.get("evidence") else
+                    {"what": e["what"], "event_time": e["event_time"]}
+                )
+                for e in events
             ],
         }
 

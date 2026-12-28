@@ -78,7 +78,7 @@ from yoai.model_config import ModelConfig  # noqa: E402
 from yoai.models.openai_compat_adapter import OpenAICompatAdapter  # noqa: E402
 from yoai.models.gateway_provider import GatewayModelProvider  # noqa: E402
 from yoai.agent import YoAiAgent  # noqa: E402
-from yoai.temporal_memory import TemporalMemory  # noqa: E402
+from yoai.temporal_memory import TemporalMemory, link_evidence_to_events  # noqa: E402
 from yai_core import EventType  # noqa: E402
 from yai_core.tools import ToolRegistry  # noqa: E402
 
@@ -306,51 +306,52 @@ def _iso_from_dt(date_time: str) -> str:
     return "2023-05-01"
 
 
-EXTRACT_PROMPT = """Below is one session from a long conversation between {sp1} and {sp2} (chat date: {date_str}, ISO date {iso_date}).
-Extract the 12 to 18 most important concrete facts from BOTH speakers and record them using the remember_event tool (prioritize concrete events, dates, places, numbers, jobs, hobbies, plans and relationships; skip repeated praise and vague filler).
+EXTRACT_PROMPT = """Below is an excerpt from a long conversation between {sp1} and {sp2} (chat date: {date_str}, ISO date {iso_date}).
+Extract 10 to 16 concrete, specific facts from BOTH speakers and record them using the remember_event tool (prioritize concrete events, exact titles/names, places, numbers, dates, jobs, hobbies, plans and relationships; skip repeated praise and vague filler).
 
 Record every distinct useful fact (do NOT merge separate events into one vague summary):
-- PEOPLE, PROFILE & PREFERENCES: names, family members, jobs, hobbies, likes/dislikes, personality, possessions, plans and opinions.
-- EVENTS & ACTIVITIES: what each person did, attended, watched, read, bought, cooked, researched, celebrated (who did what).
+- PEOPLE, PROFILE & PREFERENCES: names, family members, jobs, hobbies, likes/dislikes, identity, possessions, plans and opinions.
+- EVENTS & ACTIVITIES: what each person did, attended, watched, read, recommended, bought, cooked, researched, celebrated (who did what, with exact titles/nouns).
 - NUMBERS & QUANTITIES: exact amounts, prices, counts, distances, durations, ages (keep exact numbers and units verbatim).
-- TIMES & DATES: keep time expressions from the text (e.g. "last Friday", "in June", "the Friday before 22 October", "the week before 27 June").
+- TIMES & DATES: keep time expressions verbatim from the text (e.g. "last Friday", "in June", "the friday before 15 July 2023", "two weekends before 17 July").
 
 Rules:
-1. In "what", write the real speaker name ({sp1} or {sp2}) who the fact is about (not just "he"/"she"). Keep each "what" under 25 words using the ORIGINAL wording/verbs from the dialogue as much as possible (do not paraphrase into unrelated synonyms), and keep the original time expression words (month, day of week, numbers) inside "what".
+1. In "what", write the real speaker name ({sp1} or {sp2}) who the fact is about (not just "he"/"she"). Keep each "what" under 28 words using ORIGINAL wording/verbs and COMPLETE noun phrases (keep modifiers, titles, colors, names verbatim), and keep the original time expression words inside "what".
 2. Set event_time to "{iso_date}" for every memory from this session (do not convert relative dates for event_time).
 3. Give 1-3 specific lowercase English "topics" keywords (e.g. ["painting", "sunrise"]).
 4. Call remember_event in parallel for all selected facts in your FIRST response. Do not write explanations or code.
 5. After the first batch, CHECK the tool results: if any fact was NOT saved (rejected or skipped), rephrase ONLY those missing facts closer to the original dialogue wording (state past discussions/agreements as facts with their specific dates rather than "will/tomorrow" todo phrasing) and call remember_event again in the next turn. Never re-call facts that already succeeded. Once everything is saved (or after 2 retry rounds), reply only "Done" without calling tools again.
 
-Conversation session:
+Conversation excerpt:
 {transcript}"""
 
 
-def build_chunks(conv: dict, chunk_turns: int = 48, overlap: int = 2) -> list[dict]:
+def build_chunks(conv: dict, chunk_turns: int = 22, overlap: int = 3) -> list[dict]:
     chunks: list[dict] = []
     sp = speaker_names(conv)
     for s in session_numbers(conv):
         turns = conv[f"session_{s}"]
         dt = conv.get(f"session_{s}_date_time", "")
         iso = _iso_from_dt(dt)
-        lines = [session_turn_text(d) for d in turns]
-        if len(lines) <= chunk_turns:
-            groups = [lines]
+        if len(turns) <= chunk_turns:
+            groups = [turns]
         else:
             groups = []
             step = max(1, chunk_turns - overlap)
-            for start in range(0, len(lines), step):
-                g = lines[start:start + chunk_turns]
+            for start in range(0, len(turns), step):
+                g = turns[start:start + chunk_turns]
                 if groups and len(g) <= overlap + 2:
                     break
                 groups.append(g)
-                if start + chunk_turns >= len(lines):
+                if start + chunk_turns >= len(turns):
                     break
         for gi, g in enumerate(groups):
+            lines = [session_turn_text(d) for d in g]
             chunks.append({
                 "session": s, "chunk_idx": gi, "date_str": dt, "iso_date": iso,
                 "sp1": sp[0], "sp2": sp[1],
-                "transcript": "\n".join(g),
+                "transcript": "\n".join(lines),
+                "raw_turns": g,
             })
     return chunks
 
@@ -387,13 +388,20 @@ async def _write_one_chunk(chunk: dict, idx: int, shadow_dir: Path, cfg_dir: Pat
         err_parts.append(f"{type(exc).__name__}: {str(exc)[:200]}")
     events = list(tmem._events)
     err = "; ".join(dict.fromkeys(err_parts))[:240]
-    return {"idx": idx, "events": events, "tool_calls": tool_calls, "count": len(events), "error": err, "early_stopped": early_stopped}
+    return {
+        "idx": idx, "events": events, "tool_calls": tool_calls, "count": len(events),
+        "error": err, "early_stopped": early_stopped,
+        "raw_turns": chunk.get("raw_turns", []), "date_str": chunk.get("date_str", ""),
+    }
 
 
-async def replay_conversation(sample: dict, work_dir: Path, cfg_dir: Path, write_concurrency: int, log_fn) -> tuple[TemporalMemory, dict]:
+async def replay_conversation(
+    sample: dict, work_dir: Path, cfg_dir: Path, write_concurrency: int, log_fn,
+    chunk_turns: int = 22, overlap: int = 3,
+) -> tuple[TemporalMemory, dict]:
     conv = sample["conversation"]
     sid = sample["sample_id"]
-    chunks = build_chunks(conv)
+    chunks = build_chunks(conv, chunk_turns=chunk_turns, overlap=overlap)
     shadow_dir = work_dir / f"replay_{sid}"
     shadow_dir.mkdir(parents=True, exist_ok=True)
     main_tmem = TemporalMemory(work_dir / f"tmem_{sid}.json")
@@ -423,8 +431,12 @@ async def replay_conversation(sample: dict, work_dir: Path, cfg_dir: Path, write
     total_events = 0
     zero_chunks = 0
     err_chunks = 0
+    linked_ev = 0
     for r in results:
-        for ev in r["events"]:
+        evs = link_evidence_to_events(r["events"], r.get("raw_turns", []), session_date=r.get("date_str", ""), max_chars=640)
+        for ev in evs:
+            if ev.get("evidence"):
+                linked_ev += 1
             main_tmem._events.append(ev)
         total_events += r["count"]
         if r["count"] == 0:
@@ -434,7 +446,8 @@ async def replay_conversation(sample: dict, work_dir: Path, cfg_dir: Path, write
     main_tmem._save()
     shutil.rmtree(shadow_dir, ignore_errors=True)
     stats = {
-        "chunks": len(chunks), "events_written": total_events,
+        "chunks": len(chunks), "chunk_turns": chunk_turns, "overlap": overlap,
+        "events_written": total_events, "events_with_evidence": linked_ev,
         "zero_write_chunks": zero_chunks, "error_chunks": err_chunks,
         "retried_ok_chunks": retried_ok,
         "replay_secs": round(time.time() - t0, 2),
@@ -442,20 +455,65 @@ async def replay_conversation(sample: dict, work_dir: Path, cfg_dir: Path, write
     return main_tmem, stats
 
 
-MEM_QA_PROMPT = """You are answering a question using ONLY your long-term memory of past conversations with {sp1} and {sp2} (conversations spanned {first_date} to {last_date}). The original dialogue text is NOT in your current context.
-Use the memory_query tool to retrieve relevant memories before answering. memory_query modes you can use:
-- mode="related", topic="keyword1 keyword2" (keyword search over stored event memories; supports person names + topic words)
+MEM_QA_PROMPT = """You are answering a question about past conversations between {sp1} and {sp2} (from {first_date} to {last_date}) using ONLY your long-term memory. The full original dialogue is NOT in your current context.
+Use the memory_query tool to retrieve relevant memories before answering. Useful modes:
+- mode="related", topic="key names and topic words", limit=10 (returns matching memory items with what, event_time and original evidence quotes)
 - mode="events", start="YYYY-MM-DD", end="YYYY-MM-DD" (events in a date range; sorted by event date)
-- mode="recent", limit=20 (most recently recorded memories)
-- mode="topics" (all stored topic tags), or mode="summary", topic="tag"
-- mode="facts" (stored personal key-value facts)
-Call memory_query once or a few times with different keywords if the first lookup is empty.
+- mode="summary", topic="keyword" or mode="topics" (aggregate events on a theme / list topic tags)
+Call memory_query once or a few times with different targeted keywords if needed to gather complete evidence.
+
+Based on the retrieved memories and their evidence quotes, write an answer in the form of a short phrase for the following question. Answer with exact words from the memories or evidence quotes whenever possible. Output ONLY the answer phrase itself (no explanations, no full sentences, no extra parenthetical notes).
 
 Question: {question}
-Answer with a SHORT PHRASE (a few words, exact words from memories whenever possible, no long sentences or explanations). For time/date questions, use the memory's event_time (the session DATE) to convert relative phrases in memory (e.g. "yesterday", "last Friday") into a specific calendar date or week expression (e.g. "7 May 2023"), and answer with an approximate date when exact date is not given."""
+Short answer:"""
+
+_QA_RUNTIME_FAIL_MARKERS = (
+    "未完成：本轮工具调用格式异常",
+    "模型返回了未识别的工具调用文本",
+    "已达到工具调用上限",
+    "[模型网关错误]",
+    "模型连续返回格式异常",
+)
 
 
-async def _run_qa_agent(sample, tmem, qa, q_idx, work_dir, cfg_dir, seed) -> dict:
+def _is_runtime_qa_failure(final: str, err: str) -> bool:
+    """仅判定非语义的运行时/协议/空回复失败（绝不按 F1 高低决定是否重跑）。"""
+    if err.strip():
+        return True
+    t = str(final or "").strip()
+    if not t:
+        return True
+    low = t.lower()
+    if any(m.lower() in low for m in _QA_RUNTIME_FAIL_MARKERS):
+        return True
+    return False
+
+
+async def _run_qa_once(sample, tmem, prompt, qdir, max_iters: int = 8) -> tuple[str, list[str], str]:
+    agent = YoAiAgent(
+        model=GatewayModelProvider(OpenAICompatAdapter(temperature=0.0, transport_retries=2)),
+        data_dir=qdir, temporal_memory=tmem,
+        max_iters=max_iters, model_timeout=90.0,
+    )
+    _only_tools(agent, {"memory_query"})
+    final = ""
+    tool_calls: list[str] = []
+    err = ""
+    try:
+        async def _drive():
+            nonlocal final
+            async for ev in agent.astream(prompt):
+                if ev.type == EventType.TOOL_CALL:
+                    tool_calls.append(str((ev.data or {}).get("tool", "")))
+                elif ev.type == EventType.DONE:
+                    final = str((ev.data or {}).get("final_text") or final) or final
+        await asyncio.wait_for(_drive(), timeout=240.0)
+    except Exception as exc:  # noqa: BLE001
+        err = f"{type(exc).__name__}: {str(exc)[:200]}"
+    return final, tool_calls, err
+
+
+async def _run_qa_agent(sample, tmem, qa, q_idx, work_dir, cfg_dir, seed, max_attempts: int = 3) -> dict:
     conv = sample["conversation"]
     sp = speaker_names(conv)
     nums = session_numbers(conv)
@@ -467,36 +525,25 @@ async def _run_qa_agent(sample, tmem, qa, q_idx, work_dir, cfg_dir, seed) -> dic
     )
     cat = int(qa["category"])
     if cat == 5:
-        prompt += '\nChoose between the options. If no related information exists in memory, choose "Not mentioned in the conversation".'
+        prompt += '\nChoose between the options (answer a, b, or the exact option text). If no related information exists in memory, choose "Not mentioned in the conversation".'
 
-    qdir = work_dir / "qa_tmp" / f"{sample['sample_id']}_{q_idx}_{threading.get_ident()}"
-    qdir.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    final = ""
-    tool_calls: list[str] = []
-    err = ""
-    try:
-        agent = YoAiAgent(
-            model=GatewayModelProvider(OpenAICompatAdapter(temperature=0.0)),
-            data_dir=qdir, temporal_memory=tmem,
-            max_iters=6, model_timeout=60.0,
-        )
-        _only_tools(agent, {"memory_query"})
-
-        async def _drive():
-            nonlocal final
-            async for ev in agent.astream(prompt):
-                if ev.type == EventType.TOOL_CALL:
-                    tool_calls.append(str((ev.data or {}).get("tool", "")))
-                elif ev.type == EventType.DONE:
-                    final = str((ev.data or {}).get("final_text") or final) or final
-
-        loop = asyncio.get_running_loop()
-        await asyncio.wait_for(_drive(), timeout=135.0)
-    except Exception as exc:  # noqa: BLE001
-        err = f"{type(exc).__name__}: {str(exc)[:200]}"
-    finally:
-        shutil.rmtree(qdir, ignore_errors=True)
+    attempts = 0
+    retry_reasons: list[str] = []
+    final, tool_calls, err = "", [], ""
+    for attempt in range(1, max_attempts + 1):
+        attempts = attempt
+        qdir = work_dir / "qa_tmp" / f"{sample['sample_id']}_{q_idx}_a{attempt}_{threading.get_ident()}"
+        qdir.mkdir(parents=True, exist_ok=True)
+        try:
+            final, tool_calls, err = await _run_qa_once(sample, tmem, prompt, qdir)
+        finally:
+            shutil.rmtree(qdir, ignore_errors=True)
+        if not _is_runtime_qa_failure(final, err):
+            break
+        retry_reasons.append(err[:80] if err else (final[:60] or "empty_final"))
+        if attempt < max_attempts:
+            await asyncio.sleep(2.0 * attempt)
 
     pred = map_cat5_output(final, map_json) if cat == 5 else final.strip()
     sc = score_one(cat, pred, qa)
@@ -505,6 +552,7 @@ async def _run_qa_agent(sample, tmem, qa, q_idx, work_dir, cfg_dir, seed) -> dic
         "question": qa["question"], "ground_truth": qa.get("answer", qa.get("adversarial_answer", "")),
         "prediction": pred, "prediction_raw": final, "f1": round(sc, 4),
         "tool_calls": tool_calls, "secs": round(time.time() - t0, 2), "error": err,
+        "attempts": attempts, "retry_reasons": retry_reasons,
         "evidence": qa.get("evidence", []),
     }
 
@@ -668,6 +716,9 @@ def main() -> int:
     ap.add_argument("--write-concurrency", type=int, default=5, help="回放抽取并发")
     ap.add_argument("--seed", type=int, default=20261228)
     ap.add_argument("--max-minutes", type=float, default=100.0)
+    ap.add_argument("--reuse-raw", default="", help="只读复用指定 raw.json 的题目集合与成绩（绝不重跑 raw、不改源文件）")
+    ap.add_argument("--chunk-turns", type=int, default=22, help="回放切块的最大对话轮数（小块提升细节密度）")
+    ap.add_argument("--chunk-overlap", type=int, default=3, help="回放滑窗切块重叠轮数")
     args = ap.parse_args()
 
     samples = json.loads(Path(args.data).read_text(encoding="utf-8"))[:max(1, min(10, args.convs))]
@@ -704,6 +755,19 @@ def main() -> int:
     try:
         # 1) raw 模式（轻量纯文本并发，先跑快速出分）
         raw_done_map: dict[tuple[str, int], dict] = {}
+        if args.reuse_raw:
+            src_raw = Path(args.reuse_raw)
+            prev_raw = json.loads(src_raw.read_text(encoding="utf-8"))
+            prev_rows = list(prev_raw.get("rows", []))
+            for r in prev_rows:
+                raw_done_map[(r["sample_id"], r["q_idx"])] = r
+            # 在本实验目录落一份 raw 只读副本用于严格配对汇总；源文件绝不动
+            save_json_atomic(out_dir / "raw.json", prev_raw)
+            summary["raw"] = summarize_mode(
+                list(raw_done_map.values()),
+                {**meta, "mode": "raw", "reused_from": str(src_raw)},
+            )
+            log_fn(f"[raw] 复用外部 raw.json 基线 rows={len(raw_done_map)} from={src_raw}（源文件只读）")
         if "raw" in modes:
             out_json = out_dir / "raw.json"
             raw_n = args.raw_sample_per_conv if args.raw_sample_per_conv >= 0 else args.sample_per_conv
@@ -779,7 +843,10 @@ def main() -> int:
                     asyncio.set_event_loop(rloop)
                     try:
                         tmem, rstats = rloop.run_until_complete(
-                            replay_conversation(s, s_dir, tmp_cfg, args.write_concurrency, log_fn)
+                            replay_conversation(
+                                s, s_dir, tmp_cfg, args.write_concurrency, log_fn,
+                                chunk_turns=args.chunk_turns, overlap=args.chunk_overlap,
+                            )
                         )
                     finally:
                         asyncio.set_event_loop(None)

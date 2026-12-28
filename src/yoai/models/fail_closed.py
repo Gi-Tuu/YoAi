@@ -68,6 +68,52 @@ def _normalize_inline_args(tool_name: str, args: dict[str, Any]) -> dict[str, An
     return out
 
 
+def _try_parse_json_block_calls(block: str, allowed: set[str]) -> list[ToolCallRequest]:
+    """兼容部分模型把 JSON（而非 <invoke>）写进 <dots_function_call> 块的情况。
+
+    安全约束不变：只提升 allowed 白名单内的工具名，参数必须是 dict（或 JSON 字符串 dict）。
+    """
+    import json as _json
+    candidates: list[Any] = []
+    # 提取块内平衡的 {...} 片段（避免嵌套参数 JSON 被贪婪/非贪婪截断）
+    depth = 0
+    start = -1
+    for idx, ch in enumerate(block):
+        if ch == "{":
+            if depth == 0:
+                start = idx
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+            if depth == 0 and start >= 0:
+                candidates.append(block[start:idx + 1])
+                start = -1
+    out: list[ToolCallRequest] = []
+    for raw_obj in candidates:
+        try:
+            obj = _json.loads(raw_obj)
+        except Exception:  # noqa: BLE001
+            continue
+        items = obj if isinstance(obj, list) else [obj]
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            name = str(it.get("name") or it.get("tool") or "").strip()
+            if name not in allowed:
+                continue
+            args = it.get("arguments", it.get("parameters", {}))
+            if isinstance(args, str):
+                try:
+                    args = _json.loads(args)
+                except Exception:  # noqa: BLE001
+                    continue
+            if not isinstance(args, dict):
+                continue
+            args = _normalize_inline_args(name, args)
+            out.append(ToolCallRequest(id="inline_" + uuid.uuid4().hex[:12], name=name, arguments=args))
+    return out
+
+
 def parse_inline_tool_calls(content: str, allowed: set[str]) -> tuple[str, list[ToolCallRequest]]:
     """解析 Dots 等模型漏进正文的 <dots_function_call><invoke ...> 私有标签为正式 tool_calls。
 
@@ -93,6 +139,8 @@ def parse_inline_tool_calls(content: str, allowed: set[str]) -> tuple[str, list[
                 args[pm.group(1).strip()] = _coerce_param(pm.group(2))
             args = _normalize_inline_args(name, args)
             local_calls.append(ToolCallRequest(id="inline_" + uuid.uuid4().hex[:12], name=name, arguments=args))
+        if not local_calls:
+            local_calls = _try_parse_json_block_calls(block, allowed)
         if local_calls:
             calls.extend(local_calls)
         return " "  # 无论解析成功与否，标签块本身都不进入正文
@@ -159,6 +207,13 @@ def _friendly_summary(err: dict[str, Any] | None, fallback_text: str) -> tuple[s
     return f"模型网关调用失败（{code}）", detail, http_status
 
 
+_REASK_TOOL_NUDGE = (
+    "上一轮输出因工具调用标签格式异常未能被系统执行（未执行任何工具）。"
+    "请不要在正文里输出 XML/脚本标签，直接通过结构化 function calling（tool_calls）重新发起刚才需要的工具调用；"
+    "如果已经有足够信息直接回答，请直接给出简洁的最终答复。"
+)
+
+
 class FailClosedModelProvider:
     """包在 Core 主循环模型外的一层失败收口包装（仅 Core 入口使用）。"""
 
@@ -194,6 +249,23 @@ class FailClosedModelProvider:
             return replace(response, content=cleaned, tool_calls=inline_calls)
         return response
 
+    def _is_unresolved_allowed_markup(self, raw_resp: ModelResponse, checked: ModelResponse,
+                                      tools: list[dict[str, Any]] | None) -> bool:
+        """识别「模型想调用当前白名单内工具、但标签格式坏了导致一条都没解析出来」的占位回复。
+
+        注意区分安全拦截：若块里只写了非白名单工具（不在 tools schema 中），视为外部指令/越权注入，
+        不触发格式纠错重试、不抛错，保持原有静默剥离契约。
+        """
+        raw_content = str(getattr(raw_resp, "content", "") or "")
+        if "<dots_function_call>" not in raw_content or getattr(checked, "tool_calls", None):
+            return False
+        if not str(getattr(checked, "content", "") or "").startswith("未完成"):
+            return False
+        allowed = _tool_names_from_schemas(tools)
+        if not allowed:
+            return False
+        return any(name in raw_content for name in allowed)
+
     async def achat(
         self,
         messages: list[dict[str, Any]],
@@ -202,8 +274,24 @@ class FailClosedModelProvider:
         tier: str = "standard",
     ) -> ModelResponse:
         self.calls += 1
-        response = await self._target.achat(messages, tools=tools, tier=tier)
-        return self._check(response, tools=tools)
+        raw_resp = await self._target.achat(messages, tools=tools, tier=tier)
+        checked = self._check(raw_resp, tools=tools)
+        if self._is_unresolved_allowed_markup(raw_resp, checked, tools):
+            # 机制自愈：不把「未完成…可回复继续」当终态答案交给用户/主循环，内部纠正格式重发一次
+            self.calls += 1
+            nudge_msgs = list(messages) + [
+                {"role": "assistant", "content": str(getattr(raw_resp, "content", "") or "")[:1200]},
+                {"role": "user", "content": _REASK_TOOL_NUDGE},
+            ]
+            raw2 = await self._target.achat(nudge_msgs, tools=tools, tier=tier)
+            checked2 = self._check(raw2, tools=tools)
+            if self._is_unresolved_allowed_markup(raw2, checked2, tools):
+                raise ModelGatewayError(
+                    "模型连续返回格式异常的内部工具调用标签，本轮未能执行工具或给出有效答复，请重试。",
+                    status="model_protocol",
+                )
+            return checked2
+        return checked
 
     def chat(
         self,
@@ -213,10 +301,28 @@ class FailClosedModelProvider:
         tier: str = "standard",
     ) -> ModelResponse:
         self.calls += 1
-        chat = getattr(self._target, "chat", None)
-        if callable(chat):
-            response = chat(messages, tools=tools, tier=tier)
-        else:
+
+        def _call_target(msgs: list[dict[str, Any]]) -> ModelResponse:
+            chat = getattr(self._target, "chat", None)
+            if callable(chat):
+                return chat(msgs, tools=tools, tier=tier)
             import asyncio
-            response = asyncio.run(self._target.achat(messages, tools=tools, tier=tier))
-        return self._check(response, tools=tools)
+            return asyncio.run(self._target.achat(msgs, tools=tools, tier=tier))
+
+        raw_resp = _call_target(messages)
+        checked = self._check(raw_resp, tools=tools)
+        if self._is_unresolved_allowed_markup(raw_resp, checked, tools):
+            self.calls += 1
+            nudge_msgs = list(messages) + [
+                {"role": "assistant", "content": str(getattr(raw_resp, "content", "") or "")[:1200]},
+                {"role": "user", "content": _REASK_TOOL_NUDGE},
+            ]
+            raw2 = _call_target(nudge_msgs)
+            checked2 = self._check(raw2, tools=tools)
+            if self._is_unresolved_allowed_markup(raw2, checked2, tools):
+                raise ModelGatewayError(
+                    "模型连续返回格式异常的内部工具调用标签，本轮未能执行工具或给出有效答复，请重试。",
+                    status="model_protocol",
+                )
+            return checked2
+        return checked

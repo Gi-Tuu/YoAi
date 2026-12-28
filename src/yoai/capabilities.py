@@ -39,6 +39,18 @@ LEGACY_MEMORY_TOOL_NAMES: frozenset[str] = frozenset({
 })
 
 
+def _event_view(e: dict[str, Any]) -> dict[str, Any]:
+    """memory_query 返回给模型的事件视图：去掉内部记录时间戳 recorded_at，避免误导事件时间推理。"""
+    out: dict[str, Any] = {"what": e.get("what", ""), "event_time": e.get("event_time", "")}
+    if e.get("speaker"):
+        out["speaker"] = e["speaker"]
+    if e.get("tag"):
+        out["tag"] = e["tag"]
+    if str(e.get("evidence") or "").strip():
+        out["evidence"] = e["evidence"]
+    return out
+
+
 class PersonalCapabilities:
     """把 Personal Context + Goal Manager 包装成一组可内省的工具方法。
 
@@ -87,16 +99,16 @@ class PersonalCapabilities:
         if m in ("events", "events_between"):
             if not str(start or "").strip() or not str(end or "").strip():
                 return {"error": "mode=events 时必须提供 start 和 end（ISO 8601）"}
-            return self.events_between(start, end)
+            return [_event_view(e) for e in self.events_between(start, end)]
         if m in ("recent", "recent_events"):
             n = max(1, min(50, int(limit or 10)))
-            return self.recent_events(n)
+            return [_event_view(e) for e in self.recent_events(n)]
         if m in ("related", "related_events"):
             target = str(topic or key or tag or "").strip()
             if not target:
                 return {"error": "mode=related 时必须提供 topic（或 key/tag）"}
             n = max(1, min(50, int(limit or 20)))
-            return self.related_events(target, limit=n)
+            return [_event_view(e) for e in self.related_events(target, limit=n)]
         if m in ("summary", "summarize_theme"):
             target = str(topic or key or tag or "").strip()
             if not target:
