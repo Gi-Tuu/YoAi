@@ -259,12 +259,18 @@ class FailClosedModelProvider:
         raw_content = str(getattr(raw_resp, "content", "") or "")
         if "<dots_function_call>" not in raw_content or getattr(checked, "tool_calls", None):
             return False
-        if not str(getattr(checked, "content", "") or "").startswith("未完成"):
-            return False
         allowed = _tool_names_from_schemas(tools)
         if not allowed:
             return False
-        return any(name in raw_content for name in allowed)
+        # 1) 块里明确点名了当前白名单工具，但一条都没解析出来（标签/参数格式损坏）→ 格式纠错重试
+        if any(name in raw_content for name in allowed):
+            return True
+        # 2) 块里没有任何显式 <invoke name="..."> 工具名（纯乱码/坏 JSON），且剥离标签后只剩「未完成」占位文案
+        #    也触发一次重试；但若显式点名了非白名单工具（安全拦截），绝不重试。
+        explicit_names = re.findall(r"<invoke\s+name\s*=\s*[\"']([^\"']+)[\"']", raw_content)
+        if explicit_names and all(n.strip() not in allowed for n in explicit_names):
+            return False
+        return str(getattr(checked, "content", "") or "").startswith("未完成")
 
     async def achat(
         self,

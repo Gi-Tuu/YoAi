@@ -80,3 +80,14 @@ def test_non_whitelist_markup_never_reasked_or_executed():
     assert target.calls == 1
     assert out.tool_calls == []
     assert 'evil_tool' not in out.content and 'dots_function_call' not in out.content
+
+
+def test_unclosed_markup_with_prefix_text_still_reasked():
+    bad = ModelResponse(content='让我查一下：<dots_function_call><invoke name="memory_query">', tool_calls=[])
+    good = ModelResponse(content='Becoming Nicole', tool_calls=[])
+    target = _AsyncFake([bad, good])
+    prov = FailClosedModelProvider(target)
+    out = asyncio.run(prov.achat([{'role': 'user', 'content': 'q'}], tools=_schemas()))
+    assert target.calls == 2
+    assert out.content == 'Becoming Nicole' and '让我查一下' not in out.content
+

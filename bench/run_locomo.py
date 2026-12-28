@@ -362,7 +362,7 @@ async def _write_one_chunk(chunk: dict, idx: int, shadow_dir: Path, cfg_dir: Pat
     tmem = TemporalMemory(attempt_dir / "chunk.json")
     data_dir = attempt_dir / "ctx"
     agent = YoAiAgent(
-        model=GatewayModelProvider(OpenAICompatAdapter(temperature=temperature)),
+        model=GatewayModelProvider(OpenAICompatAdapter(temperature=temperature), reask_on_stall=False),
         data_dir=data_dir, temporal_memory=tmem,
         max_iters=8, model_timeout=180.0,
     )
@@ -491,7 +491,7 @@ def _is_runtime_qa_failure(final: str, err: str) -> bool:
 
 async def _run_qa_once(sample, tmem, prompt, qdir, max_iters: int = 8) -> tuple[str, list[str], str]:
     agent = YoAiAgent(
-        model=GatewayModelProvider(OpenAICompatAdapter(temperature=0.0, transport_retries=2)),
+        model=GatewayModelProvider(OpenAICompatAdapter(temperature=0.0, transport_retries=2), reask_on_stall=False),
         data_dir=qdir, temporal_memory=tmem,
         max_iters=max_iters, model_timeout=90.0,
     )
