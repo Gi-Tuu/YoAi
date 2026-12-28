@@ -73,3 +73,40 @@ def test_old_snapshot_without_evidence_still_works(tmp_path: Path):
     m = TemporalMemory(p)
     got = m.related_events("Melanie sunset", limit=5)
     assert len(got) == 1
+
+
+def test_evidence_window_keeps_causal_context_intact():
+    turns = [
+        {"speaker": "Gina", "text": "Why did you decide to mix your shop with dance classes?"},
+        {"speaker": "Melanie", "text": "Honestly I have always been passionate about dance and fashion together."},
+        {"speaker": "Melanie", "text": "It seemed like the perfect way to do it."},
+        {"speaker": "Gina", "text": "That makes total sense!"},
+    ]
+    events = [{"what": "Gina combined shop with dance classes because it seemed the perfect way", "event_time": "2023-06-01", "topics": ["passionate", "fashion"]}]
+    link_evidence_to_events(events, turns, session_date="1 June, 2023", max_chars=1200)
+    ev = events[0]["evidence"]
+    assert "passionate about dance and fashion" in ev
+    assert "perfect way to do it" in ev
+
+
+def test_evidence_over_budget_drops_far_whole_turns_not_mid_sentence():
+    turns = [
+        {"speaker": "A", "text": "far away filler sentence one " * 12},
+        {"speaker": "B", "text": "unrelated middle chatter about weather " * 6},
+        {"speaker": "C", "text": "I painted a sunset yesterday and loved the colors."},
+        {"speaker": "D", "text": "unrelated chatter after " * 8},
+    ]
+    events = [{"what": "C painted a sunset yesterday", "event_time": "2023-06-01"}]
+    link_evidence_to_events(events, turns, session_date="1 June, 2023", max_chars=150)
+    assert len(events[0]["evidence"]) <= 150
+    assert "I painted a sunset yesterday and loved the colors." in events[0]["evidence"]
+
+
+def test_related_events_recent_intent_orders_by_event_time(tmp_path: Path):
+    m = _make_tmem(tmp_path, "recent.json")
+    m.remember_event("Melanie painted a sunflower on a canvas", event_time="2023-05-10", topics=["painting"])
+    m.remember_event("Melanie painted a sunset with a pink sky", event_time="2023-09-18", topics=["painting"])
+    m.remember_event("Melanie painted a horse last month", event_time="2023-07-02", topics=["painting"])
+    got = m.related_events("What did Melanie paint recently", limit=3)
+    assert got[0]["event_time"] == "2023-09-18"
+

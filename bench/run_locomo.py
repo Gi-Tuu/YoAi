@@ -500,7 +500,7 @@ async def replay_conversation(
     err_chunks = 0
     linked_ev = 0
     for r in results:
-        evs = link_evidence_to_events(r["events"], r.get("raw_turns", []), session_date=r.get("date_str", ""), max_chars=640)
+        evs = link_evidence_to_events(r["events"], r.get("raw_turns", []), session_date=r.get("date_str", ""), max_chars=1080)
         for ev in evs:
             if ev.get("evidence"):
                 linked_ev += 1
@@ -524,17 +524,20 @@ async def replay_conversation(
 
 MEM_QA_PROMPT = """You are answering a question about past conversations between {sp1} and {sp2} (from {first_date} to {last_date}) using ONLY your long-term memory. The full original dialogue is NOT in your current context.
 Use the memory_query tool to retrieve relevant memories before answering. Useful modes:
-- mode="related", topic="key names and topic words", limit=10 (returns matching items with what, event_time and original evidence quotes)
+- mode="related", topic="key names and topic words", limit=15 (returns matching items ranked by relevance, with original nearby dialogue quotes in "evidence")
+- mode="summary", topic="keyword" (returns ALL matching events on that theme and their real count — use this for "how many / what types / list all" questions)
 - mode="events", start="YYYY-MM-DD", end="YYYY-MM-DD" (events in a date range)
-- mode="summary", topic="keyword" or mode="topics" (aggregate events on a theme / list topic tags)
-Call memory_query once or a few times with different targeted keywords if needed to gather complete evidence.
 
-In the returned items, "evidence" quotes are prefixed with [time on conversation date] showing when the line was spoken; combine that date with relative time words inside the quote to work out exact dates.
+In the returned items, "evidence" shows the original nearby dialogue lines prefixed by [conversation date]. Combine that date with relative time words inside the quotes to work out exact dates, and read the surrounding lines together for reasons, feelings and details.
+
+Retrieval strategy:
+- For questions about multiple things, types, activities, or what two people share in common, make a few targeted memory_query calls with different aspect keywords (one per person or aspect when comparing two people) so you do not miss items beyond the first result.
 
 Answer rules (follow strictly):
-1. Write ONE short phrase copied verbatim from the retrieved "what" or "evidence" text whenever the answer is stated there. Never paraphrase, shorten, or substitute synonyms (keep the exact original noun phrase).
-2. Output ONLY the final answer phrase itself: NEVER add parentheses, brackets, explanations, reasoning notes, or alternative guesses joined by "or".
+1. Write ONE concise answer phrase. Keep the exact key nouns/adjectives from the retrieved text (do not replace them with synonyms), but remove pronouns and possessives ("I", "my", "we", "she"), subject wrappers and extra clauses — give only the core answer phrase, not a full quoted sentence.
+2. Output ONLY the answer phrase: NEVER add parentheses, brackets, explanations, reasoning notes, or alternatives joined by "or". For yes/no questions, start with "Yes" or "No" and add at most a short 3-6 word confirmation phrase from the evidence.
 3. For date/time questions, output ONLY the resulting date or time phrase (no surrounding sentence and no mention of the conversation date).
+4. When several items apply (such as types or activities), list them separated by commas using their exact words from memory.
 
 Question: {question}
 Short answer:"""

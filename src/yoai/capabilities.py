@@ -83,7 +83,7 @@ class PersonalCapabilities:
                      limit: int = 10) -> Any:
         """只读查询长期记忆（个人事实/事件）。mode：facts=全部事实；fact=按key取；fact_tag=按tag聚合；
         events=按start/end(ISO)列事件；recent=最近limit条(默认10,上限50)；related=按topic找相关；
-        summary=topic事件计数；topics=全部主题。"""
+        summary=主题全量事件及计数；topics=全部主题。"""
         m = str(mode or "facts").strip().lower()
         if m in ("facts", "list_facts"):
             return self.list_facts()

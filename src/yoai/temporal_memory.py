@@ -140,7 +140,7 @@ def link_evidence_to_events(
     turns: list[dict[str, Any]],
     *,
     session_date: str = "",
-    max_chars: int = 760,
+    max_chars: int = 1080,
 ) -> list[dict[str, Any]]:
     """确定性（0 模型 token）把每条事件关联回原文对话中最相关的 1~2 轮原句。
 
@@ -175,8 +175,10 @@ def link_evidence_to_events(
     for ev in events:
         if str(ev.get("evidence") or "").strip():
             continue  # 已显式带证据的不覆盖
-        what = str(ev.get("what", ""))
-        q_c = _field_counters(what, drop_stopwords=True)
+        q_c = _field_counters(str(ev.get("what", "")), drop_stopwords=True)
+        for t in (ev.get("topics") or []):
+            for tk, tv in _field_counters(str(t), drop_stopwords=True).items():
+                q_c[tk] = q_c.get(tk, 0) + int(round(tv * 1.5)) or 1
         if not q_c:
             continue
         scored: list[tuple[float, int]] = []
@@ -186,7 +188,6 @@ def link_evidence_to_events(
                 tf = tc.get(k, 0)
                 if tf:
                     w = idf.get(k, 1.0)
-                    # 数字/年份与长度>=5的稀有内容词略微加权，防被通用动词压过
                     if any(ch.isdigit() for ch in k) or len(k) >= 6:
                         w *= 1.3
                     s += w * min(tf, 2.5)
@@ -195,33 +196,21 @@ def link_evidence_to_events(
         if not scored:
             continue
         scored.sort(key=lambda x: (-x[0], x[1]))
-        best_s, best_i = scored[0]
-        chosen = [best_i]
-        # 补充一个高分且位置相邻的上下文轮（处理一问一答跨两轮的情况）
-        for s2, ti in scored[1:]:
-            if s2 < best_s * 0.45:
-                break
-            if abs(ti - best_i) <= 2 and ti not in chosen:
-                chosen.append(ti)
-                break
-        chosen.sort()
-        body = " / ".join(turn_texts[i] for i in chosen)
-        full_ev = prefix + body
+        best_i = scored[0][1]
+        # 连续对话窗口（前后各 2 轮）：因果、理由与补充细节常在相邻短消息里，保留完整场景
+        win = list(range(max(0, best_i - 2), min(n_turns, best_i + 3)))
+
+        def _assemble(indices: list[int]) -> str:
+            return prefix + "\n".join(turn_texts[j] for j in sorted(indices))
+
+        full_ev = _assemble(win)
+        # 超预算时优先剔除离最佳轮最远的整条消息，绝不把一句话拦腰切碎
+        while len(full_ev) > max_chars and len(win) > 1:
+            far = max(win, key=lambda j: (abs(j - best_i), j > best_i))
+            win.remove(far)
+            full_ev = _assemble(win)
         if len(full_ev) > max_chars:
-            # 超长单轮时保留最相关句子分片，优先包含 what 关键词的分句
-            key_words = set(q_c.keys())
-            clauses: list[str] = []
-            for i in chosen:
-                for cl in _split_clauses(turn_texts[i]):
-                    cl_s = sum(1 for k in key_words if k in cl.lower())
-                    clauses.append((cl_s, cl))
-            if clauses:
-                ranked_cl = [p[1] for p in sorted(clauses, key=lambda c: -c[0])[:4]]
-                # 保持原顺序（按原文分句索引近似）
-                short_body = " ".join(ranked_cl)[: max_chars - len(prefix)]
-                full_ev = prefix + short_body
-            else:
-                full_ev = full_ev[: max_chars - len(prefix)]
+            full_ev = full_ev[: max_chars - len(prefix)]
         ev["evidence"] = full_ev
     return events
 
@@ -478,12 +467,63 @@ class TemporalMemory(SharedJsonFile):
             scored.append((score, str(e.get("event_time", "")), e))
 
         scored.sort(key=lambda x: (-x[0], x[1]))
-        return [x[2] for x in scored[:max_n]]
+        if not scored:
+            return []
+
+        # 1) 时序意图感知：问"最近/lately"按时近排序，问"最早/first time"按时远排序（显式年份除外）
+        import re as _re
+        has_year = bool(_re.search(r"\b(?:19|20)\d{2}\b", query_raw))
+        is_recent_q = (not has_year) and any(w in key for w in ("recently", "recent", "latest", "most recent", "lately"))
+        is_first_q = (not has_year) and (not is_recent_q) and any(w in key for w in ("first time", "earliest", "originally", "for the first"))
+        if is_recent_q or is_first_q:
+            top_s = scored[0][0]
+            pool = [x for x in scored if x[0] >= top_s * 0.12] or scored[:max_n]
+            if is_recent_q:
+                pool.sort(key=lambda x: (x[1] or "", x[0]), reverse=True)
+            else:
+                pool.sort(key=lambda x: (x[1] or "9999", -x[0]))
+            return [x[2] for x in pool[:max_n]]
+
+        # 2) 通用查询：保持 BM25 第 1 名精确头部不动，后续用 MMR 降低同义重复、提升跨角度覆盖
+        pool = scored[:min(len(scored), max(max_n * 3, 24))]
+        max_s = pool[0][0] or 1.0
+        tok_sets = []
+        for _s, _dt, e in pool:
+            tset = {k for k in _field_counters(str(e.get("what", "")), drop_stopwords=True) if len(k) > 2}
+            tok_sets.append(tset)
+
+        selected_idx = [0]
+        used = {0}
+        while len(selected_idx) < max_n and len(used) < len(pool):
+            best_j = -1
+            best_mm = -1e9
+            for j in range(len(pool)):
+                if j in used:
+                    continue
+                tj = tok_sets[j]
+                sim_max = 0.0
+                for si in selected_idx:
+                    ts = tok_sets[si]
+                    uni = len(tj | ts)
+                    if uni:
+                        sim_max = max(sim_max, len(tj & ts) / uni)
+                # 跳过与已选项几乎逐字重复（>0.88）的低价值冗余副本，除非已无其它候选
+                mm = 0.74 * (pool[j][0] / max_s) - 0.26 * sim_max
+                if sim_max > 0.88:
+                    mm -= 0.6
+                if mm > best_mm:
+                    best_mm = mm
+                    best_j = j
+            if best_j < 0:
+                break
+            used.add(best_j)
+            selected_idx.append(best_j)
+        return [pool[i][2] for i in selected_idx]
 
     @synced
     def summarize_theme(self, topic: str) -> dict[str, Any]:
-        """主题聚合摘要：列出该主题下所有事件 + 数量，供模型做"总共几件"类求和。"""
-        events = self.related_events(topic)
+        """主题聚合摘要：列出该主题下所有匹配事件 + 真实数量（不截断在默认 top-k），供求和/列举。"""
+        events = self.related_events(topic, limit=200)
         return {
             "topic": topic,
             "count": len(events),
