@@ -524,12 +524,17 @@ async def replay_conversation(
 
 MEM_QA_PROMPT = """You are answering a question about past conversations between {sp1} and {sp2} (from {first_date} to {last_date}) using ONLY your long-term memory. The full original dialogue is NOT in your current context.
 Use the memory_query tool to retrieve relevant memories before answering. Useful modes:
-- mode="related", topic="key names and topic words", limit=10 (returns matching memory items with what, event_time and original evidence quotes)
-- mode="events", start="YYYY-MM-DD", end="YYYY-MM-DD" (events in a date range; sorted by event date)
+- mode="related", topic="key names and topic words", limit=10 (returns matching items with what, event_time and original evidence quotes)
+- mode="events", start="YYYY-MM-DD", end="YYYY-MM-DD" (events in a date range)
 - mode="summary", topic="keyword" or mode="topics" (aggregate events on a theme / list topic tags)
 Call memory_query once or a few times with different targeted keywords if needed to gather complete evidence.
 
-Based on the retrieved memories and their evidence quotes, write an answer in the form of a short phrase for the following question. Answer with exact words from the memories or evidence quotes whenever possible. Output ONLY the answer phrase itself (no explanations, no full sentences, no extra parenthetical notes).
+In the returned items, "evidence" quotes are prefixed with [time on conversation date] showing when the line was spoken; combine that date with relative time words inside the quote to work out exact dates.
+
+Answer rules (follow strictly):
+1. Write ONE short phrase copied verbatim from the retrieved "what" or "evidence" text whenever the answer is stated there. Never paraphrase, shorten, or substitute synonyms (keep the exact original noun phrase).
+2. Output ONLY the final answer phrase itself: NEVER add parentheses, brackets, explanations, reasoning notes, or alternative guesses joined by "or".
+3. For date/time questions, output ONLY the resulting date or time phrase (no surrounding sentence and no mention of the conversation date).
 
 Question: {question}
 Short answer:"""
@@ -780,6 +785,7 @@ def main() -> int:
     ap.add_argument("--data", default=str(ROOT / "bench_data" / "locomo10.json"))
     ap.add_argument("--modes", default="memory,raw")
     ap.add_argument("--convs", type=int, default=10, help="跑前 N 段对话（1~10）")
+    ap.add_argument("--skip-convs", type=int, default=0, help="跳过前 N 段对话（配合 --convs 用于 held-out 子集评测）")
     ap.add_argument("--sample-per-conv", type=int, default=0, help="0=全量 QA；>0=每段分层抽样 N 题")
     ap.add_argument("--raw-sample-per-conv", type=int, default=-1, help="raw 基线每段抽样数（-1=与 sample-per-conv 一致；显式设 0=全量）")
     ap.add_argument("--tag", default="v1")
@@ -793,7 +799,9 @@ def main() -> int:
     ap.add_argument("--chunk-overlap", type=int, default=3, help="回放滑窗切块重叠轮数")
     args = ap.parse_args()
 
-    samples = json.loads(Path(args.data).read_text(encoding="utf-8"))[:max(1, min(10, args.convs))]
+    _skip = max(0, min(9, args.skip_convs))
+    _end = max(_skip + 1, min(10, _skip + args.convs))
+    samples = json.loads(Path(args.data).read_text(encoding="utf-8"))[_skip:_end]
     out_dir = ROOT / "bench_results" / f"locomo_{args.tag}"
     out_dir.mkdir(parents=True, exist_ok=True)
     work_root = Path(tempfile.mkdtemp(prefix="yoai-locomo-work-"))
