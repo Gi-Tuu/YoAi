@@ -46,6 +46,7 @@ from runtime_sidechat import RuntimeSideChatMixin
 from runtime_handle_files import RuntimeHandleFilesMixin
 from runtime_handle_misc import RuntimeHandleMiscMixin
 from runtime_handle_tools import RuntimeHandleToolsMixin
+from runtime_workbench import RuntimeWorkbenchMixin
 
 
 class RuntimeHandleMixin:
@@ -57,6 +58,7 @@ class RuntimeHandleMixin:
         # 用未绑定方法调用：兼容测试里把 handle 绑到只带少量属性的假 host 上。
         runners = (
             (RuntimeSideChatMixin, "_handle_sidechat_commands"),
+            (RuntimeWorkbenchMixin, "_handle_workbench_commands"),
             (RuntimeHandleCoreMixin, "_handle_core_commands"),
             (RuntimeHandleFilesMixin, "_handle_files_commands"),
             (RuntimeHandleToolsMixin, "_handle_tools_commands"),

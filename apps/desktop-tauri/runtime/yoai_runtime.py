@@ -105,6 +105,7 @@ from runtime_handle_files import RuntimeHandleFilesMixin
 from runtime_handle_misc import RuntimeHandleMiscMixin
 from runtime_handle_tools import RuntimeHandleToolsMixin
 from runtime_knowledge import RuntimeKnowledgeMixin
+from runtime_workbench import RuntimeWorkbenchMixin
 
 
 class Runtime(
@@ -123,6 +124,7 @@ class Runtime(
     RuntimeHandleMiscMixin,
     RuntimeKnowledgeMixin,
     RuntimeInteropMixin,
+    RuntimeWorkbenchMixin,
 ):
     def __init__(self) -> None:
         self.seq = Seq()

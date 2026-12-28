@@ -26,6 +26,10 @@
   done_clean_core:
   Pop $1
   Pop $0
+  ; Remove retired standalone workbench bridge and iframe bundle from older installs.
+  Delete "$INSTDIR\resources\runtime\workbench_bridge.py"
+  RMDir /r "$INSTDIR\resources\runtime\workbench_bundle"
+  RMDir /r "$INSTDIR\resources\runtime\__pycache__"
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL

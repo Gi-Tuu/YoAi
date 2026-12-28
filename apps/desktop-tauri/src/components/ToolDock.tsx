@@ -20,7 +20,10 @@ import { DeskMark } from "./DeskMark";
 import { popOut, panelId, answerFromPanel, usePanelField } from "../lib/panels";
 import { SideCards } from "./SideCards";
 
-import { WorkbenchEmbed, type WorkbenchView } from "./WorkbenchPage";
+import { TrafficPanel } from "./workbench/TrafficPanel";
+import { NotesPanel } from "./workbench/NotesPanel";
+import { KeysPanel } from "./workbench/KeysPanel";
+import { MemosPanel } from "./workbench/MemosPanel";
 import { ipc } from "../lib/ipc";
 import type { RuntimeMsg, SnapshotMsg } from "../types/ipc";
 import type { RunState } from "../hooks/useTaskStream";
@@ -40,12 +43,23 @@ interface Props {
   dark?: boolean;
 }
 
+type WorkbenchView = "traffic" | "notes" | "keys" | "memos";
+
 const WORKBENCH_TOOLS: { id: string; view: WorkbenchView; title: string; hint: string; icon: string; width: number; height: number }[] = [
   { id: "wb-traffic", view: "traffic", title: "流量", hint: "仓库访问与克隆", icon: "⇅", width: 460, height: 500 },
   { id: "wb-notes", view: "notes", title: "便利贴", hint: "待办与提醒", icon: "▤", width: 460, height: 540 },
   { id: "wb-keys", view: "keys", title: "钥匙", hint: "管理 API 密钥", icon: "⚿", width: 460, height: 520 },
   { id: "wb-memos", view: "memos", title: "备忘", hint: "速记与标签", icon: "✎", width: 440, height: 520 },
 ];
+
+function renderWorkbenchBody(view: WorkbenchView) {
+  switch (view) {
+    case "traffic": return <TrafficPanel />;
+    case "notes": return <NotesPanel />;
+    case "keys": return <KeysPanel />;
+    case "memos": return <MemosPanel />;
+  }
+}
 
 const TERMINAL_HINT = "请在当前工作区用 shell_run 执行下面这条命令，并把命令输出原样报告（不要改写）：\n";
 
@@ -59,7 +73,7 @@ function formatResult(value: unknown): string {
   }
 }
 
-export function ToolDock({ onGoals, snap = null, runs, ready, onRunCommand, onError, dark = false }: Props) {
+export function ToolDock({ onGoals, snap = null, runs, ready, onRunCommand, onError }: Props) {
   const notes=useNotesEnabled();
   const [filesOpen, setFilesOpen] = useState(false);
   const [notice, setNotice] = useState("");
@@ -137,7 +151,7 @@ export function ToolDock({ onGoals, snap = null, runs, ready, onRunCommand, onEr
     { id: "tools", title: "工具箱", icon: "⚒", width: 326, height: 310, body: <></> },
     ...WORKBENCH_TOOLS.filter(tool=>notes||tool.id!=="wb-notes").map(tool => ({
       id: tool.id, title: tool.title, toolHint:tool.hint, icon: tool.icon, width: tool.width, height: tool.height,
-      dockHidden: true, body: <WorkbenchEmbed view={tool.view} dark={dark} />,
+      dockHidden: true, body: renderWorkbenchBody(tool.view),
     })),
     { id: "browser", toolHint:"内置浏览器", title: "浏览器", panelTitle: "内置浏览器", icon: "◎", width: 560, height: 460, body: (
       <BrowserDesk report={setNotice}/>

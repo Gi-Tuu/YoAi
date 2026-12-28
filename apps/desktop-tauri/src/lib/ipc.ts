@@ -274,6 +274,27 @@ export class IpcClient {
     await this.send({ v: PROTOCOL_VERSION, type: "fs.read", path });
   }
 
+  /** 原生工作台请求-响应（带 ticket 匹配，兼容独立小窗全局广播）。 */
+  workbenchRequest<T = unknown>(op: string, args: Record<string, unknown> = {}, timeoutMs = 240000): Promise<T> {
+    const ticket = crypto.randomUUID();
+    return new Promise<T>((resolve, reject) => {
+      const finish = (err?: unknown, value?: T) => {
+        clearTimeout(timer);
+        off();
+        if (err) reject(err); else resolve(value as T);
+      };
+      const timer = setTimeout(() => finish(Error(`工作台请求超时：${op}`)), timeoutMs);
+      const off = this.onMessage((m) => {
+        if (m.type !== "workbench.reply" || m.ticket !== ticket) return;
+        if (m.ok) finish(undefined, m.data as T);
+        else finish(Error(m.error || `工作台操作失败：${op}`));
+      });
+      void this.send({ v: PROTOCOL_VERSION, type: "workbench.request", ticket, op, args }).catch((e) => {
+        finish(e instanceof Error ? e : Error(String(e)));
+      });
+    });
+  }
+
   // ---- 附件 / 消息动作 / 分享 ----
   async dropAttachment(file:File):Promise<void>{
     if(file.size>10*1024*1024)throw Error(file.name+" 超过 10 MB");

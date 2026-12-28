@@ -56,6 +56,27 @@ class OfficeBrowserAllowlistPolicy(AllowlistPolicy):
             if act in self._BROWSER_READONLY and self.mode != "deny_all":
                 return PermissionDecision.ALLOW
             return await super().check(tool_name, arguments)
+        if tool_name == "workbench_query":
+            # 纯只读查询：full / smart / readonly 档均免审批；manual 档尊重用户事事确认设置
+            if self.mode == "allow_all" or self.mode == "deny_all" or "workbench_query" in self.allowed:
+                return PermissionDecision.ALLOW
+            return await super().check(tool_name, arguments)
+        if tool_name == "workbench_action":
+            # 只读档拒绝一切写；manual 档事事确认；smart 档放行日常轻写、确认批量/删除类；
+            # full 档放行常规写，敏感动作（删钥匙/删备忘/改模型钥匙/带钥匙跑命令）由 gate 抬为强制审批。
+            if self.mode == "deny_all":
+                return PermissionDecision.DENY
+            if self.mode == "auto" and not self.allowed:
+                return PermissionDecision.ASK
+            if self.mode == "auto":
+                smart_ask = (
+                    (act == "traffic_save_repo" and str(args.get("content") or "").strip().lower() in ("remove", "del", "delete"))
+                    or act == "traffic_set_repos"
+                    or (act == "note_sync" and bool(args.get("refresh_db")))
+                    or act in ("memo_delete", "note_delete_comment", "key_delete", "key_exec", "key_to_model")
+                )
+                return PermissionDecision.ASK if smart_ask else PermissionDecision.ALLOW
+            return PermissionDecision.ALLOW
         return await super().check(tool_name, arguments)
 
 

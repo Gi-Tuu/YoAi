@@ -1,0 +1,102 @@
+/* 私人工作台原生面板（流量 / 便利贴 / 钥匙 / 备忘）
+   复用 YoAi「活字校样 / 云山与星夜」主题变量，自动适配亮色与暗色；无磨砂玻璃、无圆角阴影。 */
+.wb-panel {
+  --wb-pad: 10px;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow: hidden;
+}
+.wb-panel button { font-size: 12px; padding: 3px 9px; }
+.wb-panel input, .wb-panel select, .wb-panel textarea {
+  background: var(--bg); color: var(--ink);
+  border: 1px solid var(--rule); padding: 5px 8px; outline: none;
+}
+.wb-panel input:focus, .wb-panel select:focus, .wb-panel textarea:focus { border-color: var(--accent); }
+
+.wb-bar { flex: none; display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--rule); flex-wrap: wrap; }
+.wb-bar-tight { gap: 4px; padding: 6px 8px; }
+.wb-grow { flex: 1; min-width: 80px; }
+.wb-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.wb-muted { color: var(--dim); font-size: 12px; }
+.wb-weak { color: var(--weak); font-size: 11px; }
+.wb-mono { font-family: var(--mono); }
+.wb-ok { color: var(--ok); }
+.wb-warn { color: var(--warn); }
+.wb-bad { color: var(--bad); }
+.wb-accent { color: var(--accent); }
+
+.wb-empty { margin: auto; padding: 28px 16px; text-align: center; color: var(--dim); display: flex; flex-direction: column; gap: 10px; align-items: center; }
+.wb-err { padding: 8px 10px; border: 1px solid var(--bad); color: var(--bad); background: var(--surface); font-size: 12px; overflow-wrap: anywhere; }
+.wb-notice { padding: 5px 10px; font-size: 12px; border-bottom: 1px solid var(--rule); background: var(--accent-soft); color: var(--ink); flex: none; }
+
+.wb-chips { flex: none; display: flex; gap: 5px; padding: 6px 10px; overflow-x: auto; border-bottom: 1px solid var(--rule); scrollbar-width: thin; }
+.wb-chips button { flex: none; white-space: nowrap; border-color: transparent; background: transparent; color: var(--dim); padding: 3px 8px; }
+.wb-chips button:hover { color: var(--ink); background: var(--surface-2); }
+.wb-chips button.on, .wb-chips button[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+
+.wb-card { border: 1px solid var(--rule); background: var(--surface); padding: 9px 10px; display: flex; flex-direction: column; gap: 6px; }
+.wb-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.wb-card-title { font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.wb-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.wb-badge { display: inline-block; padding: 0 6px; border: 1px solid var(--rule); font-size: 11px; color: var(--dim); background: var(--bg); flex: none; }
+.wb-badge.accent { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.wb-badge.ok { border-color: var(--ok); color: var(--ok); }
+.wb-badge.warn { border-color: var(--warn); color: var(--warn); }
+
+.wb-form { display: flex; flex-direction: column; gap: 7px; padding: 10px; border: 1px solid var(--rule-ink); background: var(--bg); flex: none; }
+.wb-form-row { display: flex; align-items: center; gap: 6px; }
+.wb-form label { font-size: 12px; color: var(--dim); display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
+.wb-form input, .wb-form select, .wb-form textarea { width: 100%; }
+
+/* 钥匙 */
+.wb-key-value { display: flex; align-items: center; gap: 6px; background: var(--bg); border: 1px solid var(--rule); padding: 4px 7px; }
+.wb-key-value code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font-size: 12px; color: var(--ink); scrollbar-width: none; }
+
+/* 备忘 */
+.wb-memo-excerpt { color: var(--dim); font-size: 12px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
+.wb-memo-editor { flex: 1; min-height: 160px; resize: none; width: 100%; font-family: var(--mono); font-size: 13px; line-height: 1.6; }
+.wb-memo-editor-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 8px 10px 10px; gap: 7px; }
+.wb-file-pick { max-height: 180px; overflow-y: auto; border: 1px solid var(--rule); background: var(--bg); padding: 4px 6px; }
+.wb-file-pick label { display: flex; flex-direction: row; align-items: center; gap: 6px; color: var(--ink); font-size: 12px; padding: 2px 0; }
+
+/* 便利贴 */
+.wb-note-title { font-weight: 600; font-size: 13px; color: var(--ink); }
+.wb-note-issues { margin: 0; padding-left: 16px; color: var(--warn); font-size: 12px; }
+.wb-msg-list { display: flex; flex-direction: column; gap: 5px; border-top: 1px dashed var(--rule); padding-top: 6px; }
+.wb-msg-item { background: var(--bg); border: 1px solid var(--rule); padding: 5px 7px; }
+.wb-msg-meta { font-size: 11px; color: var(--weak); margin-bottom: 2px; }
+.wb-subnote { border-left: 2px solid var(--accent); padding: 4px 8px; background: var(--bg); display: flex; flex-direction: column; gap: 3px; }
+.wb-subnote.resolved { border-left-color: var(--ok); opacity: 0.65; }
+
+/* 流量 */
+.wb-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.wb-kpi { border: 1px solid var(--rule); background: var(--surface); padding: 8px 10px; }
+.wb-kpi-label { font-size: 11px; color: var(--dim); }
+.wb-kpi-num { font-family: var(--font-num); font-size: 23px; line-height: 1.2; color: var(--ink); margin-top: 2px; }
+.wb-kpi-sub { font-size: 11px; color: var(--weak); margin-top: 2px; }
+.wb-bars { display: flex; align-items: flex-end; gap: 3px; height: 86px; padding: 8px 8px 0; border: 1px solid var(--rule); background: var(--bg); }
+.wb-bar-col { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; cursor: default; }
+.wb-bar-rect { width: 100%; max-width: 22px; background: var(--accent); opacity: 0.82; min-height: 2px; }
+.wb-bar-date { font-size: 10px; color: var(--weak); line-height: 18px; font-family: var(--mono); }
+.wb-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.wb-table th, .wb-table td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--rule); }
+.wb-table th { color: var(--dim); font-weight: normal; font-size: 11px; }
+.wb-table td.num, .wb-table th.num { text-align: right; font-family: var(--mono); }
+.wb-link { color: var(--accent); text-decoration: none; word-break: break-all; background: none; border: none; padding: 0; text-align: left; }
+
+/* Star 墙覆盖层 */
+.wb-overlay { position: absolute; inset: 0; z-index: 20; background: var(--bg); display: flex; flex-direction: column; overflow: hidden; }
+.wb-stars-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(56px, 1fr)); gap: 10px; }
+.wb-star { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10px; color: var(--dim); overflow: hidden; }
+.wb-star img, .wb-star-fallback { width: 38px; height: 38px; object-fit: cover; border: 1px solid var(--rule); background: var(--surface-2); }
+.wb-star-fallback { display: grid; place-items: center; font-size: 15px; color: var(--ink); }
+.wb-star span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -526,14 +526,11 @@ pub(crate) fn shutdown_runtime(state: &RuntimeState) {
     }
 }
 
-/// 自动更新安装前释放所有会占用安装目录的子进程（runtime 与私人工作台）。
+/// 自动更新安装前释放所有会占用安装目录的子进程（主 runtime）。
 /// 除了正常退出事件外，安装器会直接结束当前进程，所以这里必须在 install 前显式清理。
 pub(crate) fn shutdown_children_for_update(app: &tauri::AppHandle) {
     if let Some(state) = app.try_state::<RuntimeState>() {
         shutdown_runtime(&state);
-    }
-    if let Some(state) = app.try_state::<workbench::WorkbenchState>() {
-        workbench::shutdown(&state);
     }
     // 给 Windows 一点时间彻底释放子进程持有的文件句柄，避免安装器立刻覆盖失败。
     std::thread::sleep(std::time::Duration::from_millis(180));
@@ -975,7 +972,6 @@ pub fn run() {
             show_main_window(app);
         }))
         .manage(RuntimeState::new())
-        .manage(workbench::WorkbenchState::new())
         .manage(updater_net::UpdaterSession::new())
         .setup(|app| {
             app.manage(load_prefs(app.handle()));
@@ -992,7 +988,6 @@ pub fn run() {
                     }));
                 }
             }
-            workbench::prewarm(app.handle().clone());
             create_overlay_windows(app.handle());
             // 托盘图标：必须显式设置图标并持有 TrayIcon 句柄（TrayIcon 是引用计数的，
             // 构建后立刻丢弃会导致图标被立即移除；没有图标的托盘在 Windows 上不可见）。
@@ -1076,7 +1071,6 @@ pub fn run() {
             panels::panel_open,
             panels::panel_move,
             panels::panel_return,
-            workbench::workbench_url,
             workbench::notes_extension,
             ipc_send,
             runtime_status,
@@ -1111,9 +1105,6 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app.try_state::<RuntimeState>() {
                     shutdown_runtime(&state);
-                }
-                if let Some(state) = app.try_state::<workbench::WorkbenchState>() {
-                    workbench::shutdown(&state);
                 }
             }
         });

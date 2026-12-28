@@ -80,34 +80,52 @@ function Sync-BundledRuntimeDeps([string]$Dest) {
 
 if (-not $NoBuild) {
   $sitePackages = Join-Path $appDir "src-tauri\resources\python\Lib\site-packages"
-  if (Test-Path -LiteralPath (Join-Path $sitePackages "yoai")) {
-    $null = Sync-BundledPackage (Join-Path $repo "src\yoai") (Join-Path $sitePackages "yoai") "yoai"
+  $yoaiSource = Join-Path $repo "src\yoai"
+  if (-not (Test-Path -LiteralPath (Join-Path $yoaiSource "__init__.py"))) {
+    throw "Repo yoai package not found: $yoaiSource"
   }
+  $null = Sync-BundledPackage $yoaiSource (Join-Path $sitePackages "yoai") "yoai"
   $coreSrc = $env:YAI_CORE_SRC
   $yaiCoreSource = $null
-  if ($coreSrc -and (Test-Path -LiteralPath (Join-Path $coreSrc "yai_core"))) {
+  if ($coreSrc -and (Test-Path -LiteralPath (Join-Path $coreSrc "yai_core\__init__.py"))) {
     $yaiCoreSource = Join-Path $coreSrc "yai_core"
-  } elseif ($coreSrc -and (Test-Path -LiteralPath (Join-Path $coreSrc "src\yai_core"))) {
+  } elseif ($coreSrc -and (Test-Path -LiteralPath (Join-Path $coreSrc "src\yai_core\__init__.py"))) {
     $yaiCoreSource = Join-Path $coreSrc "src\yai_core"
   } else {
     $siblingCore = Join-Path (Split-Path -Parent $repo) "YAI Agent Core\src\yai_core"
-    if (Test-Path -LiteralPath $siblingCore) { $yaiCoreSource = $siblingCore }
+    if (Test-Path -LiteralPath (Join-Path $siblingCore "__init__.py")) { $yaiCoreSource = $siblingCore }
   }
-  if ($yaiCoreSource -and (Test-Path -LiteralPath (Join-Path $sitePackages "yai_core"))) {
+  if ($yaiCoreSource) {
     $null = Sync-BundledPackage $yaiCoreSource (Join-Path $sitePackages "yai_core") "yai_core"
   }
+  # Core 版本锁硬门禁：打包前清理旧 dist-info 并用内嵌 Python 实测 import 与版本一致
+  $lockFile = Join-Path $repo "core.lock.json"
+  if (-not (Test-Path -LiteralPath $lockFile)) { throw "core.lock.json missing" }
+  $lockVer = [string]((Get-Content $lockFile -Raw | ConvertFrom-Json).version)
+  Get-ChildItem -LiteralPath $sitePackages -Directory -Filter "yai_agent_core-*.dist-info" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -ne "yai_agent_core-$lockVer.dist-info" } |
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
   Sync-BundledRuntimeDeps $sitePackages
   & (Join-Path $PSScriptRoot "ensure-office-deps.ps1") -SitePackages $sitePackages
   $bundledPython = Join-Path $appDir "src-tauri\resources\python\python.exe"
   if (-not (Test-Path -LiteralPath $bundledPython)) {
     throw "Bundled Python is missing: $bundledPython"
   }
-  & $bundledPython -c "import PIL, PIL.ImageGrab, uiautomation, comtypes, cryptography, websockets, pypdf, openpyxl"
-  if ($LASTEXITCODE -ne 0) {
-    throw "Bundled Python dependency check failed (Pillow/uiautomation/comtypes/cryptography/websockets/pypdf/openpyxl)"
+  $oldPythonPath = $env:PYTHONPATH
+  $env:PYTHONPATH = ""
+  try {
+    & $bundledPython -c "import os, sys; sp = os.path.normcase(os.path.join(os.path.dirname(sys.executable), 'Lib', 'site-packages')); assert os.path.normcase(yai_core.__file__).startswith(sp) and os.path.normcase(yoai.__file__).startswith(sp)" 2>$null
+    & $bundledPython -c "import os, sys; sp = os.path.normcase(os.path.join(os.path.dirname(sys.executable), 'Lib', 'site-packages')); import PIL, PIL.ImageGrab, uiautomation, comtypes, cryptography, websockets, pypdf, openpyxl"
+    if ($LASTEXITCODE -ne 0) {
+      throw "Bundled Python dependency check failed (Pillow/uiautomation/comtypes/cryptography/websockets/pypdf/openpyxl)"
+    }
+    & $bundledPython -c "import os, sys, importlib.metadata as md; sp = os.path.normcase(os.path.join(os.path.dirname(sys.executable), 'Lib', 'site-packages')); import yai_core, yoai; assert os.path.normcase(yai_core.__file__).startswith(sp), yai_core.__file__; assert os.path.normcase(yoai.__file__).startswith(sp), yoai.__file__; ver = md.version('yai-agent-core'); assert ver == '$lockVer', f'core version mismatch: {ver} != $lockVer'; import yoai.tools_workbench, yoai.workbench_store, yoai.workbench_traffic, yoai.workbench_notes_helper; print('[release] Core', ver, yai_core.__file__)"
+    if ($LASTEXITCODE -ne 0) { throw "Bundled Core/yoai import or version-lock check failed" }
+    & $bundledPython -c "from yoai.interop.crypto import generate_pair_secret, generate_nonce_b64, derive_session_key, encrypt_envelope, decrypt_envelope; s=generate_pair_secret(); n=generate_nonce_b64(); k=derive_session_key(s,n,n); e=encrypt_envelope(k,'0123456789abcdef',{'type':'chat','text':'ok'}); assert decrypt_envelope(k,'0123456789abcdef',e)['text']=='ok'"
+    if ($LASTEXITCODE -ne 0) { throw "Bundled Python interop crypto self-check failed" }
+  } finally {
+    $env:PYTHONPATH = $oldPythonPath
   }
-  & $bundledPython -c "from yoai.interop.crypto import generate_pair_secret, generate_nonce_b64, derive_session_key, encrypt_envelope, decrypt_envelope; s=generate_pair_secret(); n=generate_nonce_b64(); k=derive_session_key(s,n,n); e=encrypt_envelope(k,'0123456789abcdef',{'type':'chat','text':'ok'}); assert decrypt_envelope(k,'0123456789abcdef',e)['text']=='ok'"
-  if ($LASTEXITCODE -ne 0) { throw "Bundled Python interop crypto self-check failed" }
   Write-Host "[release] Verified bundled Python computer-control deps (Pillow/uiautomation/comtypes)"
 
   if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {

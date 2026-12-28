@@ -648,6 +648,19 @@ class YoAiAgent:
             except Exception as exc:  # noqa: BLE001
                 import sys as _sys
                 print(f"[yoai] compose tools failed: {exc}", file=_sys.stderr, flush=True)
+        # 私人工作台原生适配（workbench_query / workbench_action）：直读直写本地数据服务，
+        # 与原生 React 面板共用同一数据源与锁；按需路由预载与工具目录检索发现，不占闲聊首轮。
+        # YOAI_WORKBENCH_TOOLS=0 可关闭。
+        if builtin_tools and os.environ.get("YOAI_WORKBENCH_TOOLS", "1").strip().lower() not in ("0", "off", "false", "no"):
+            try:
+                from yoai.tools_workbench import workbench_tool_specs
+                from yoai.tools_builtin import DEFAULT_WORKSPACE
+                _wb_root = project_root or workspace_root or DEFAULT_WORKSPACE
+                _wb_data = getattr(self, "_search_data_dir", None) or getattr(self, "_data_dir", None)
+                specs = specs + workbench_tool_specs(_wb_root, data_dir=_wb_data, project_root=project_root)
+            except Exception as exc:  # noqa: BLE001
+                import sys as _sys
+                print(f"[yoai] workbench tools failed: {exc}", file=_sys.stderr, flush=True)
         # MCP：标准协议外部 server 暴露的工具，经 Core ToolSpec(source=mcp) 同构注册。
         # 配置无 server 时零开销；坏 server 不影响其它工具。
         self._external_tool_names: set[str] = set()
