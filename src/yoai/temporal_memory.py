@@ -108,6 +108,12 @@ def _text_tokens(text: str, *, drop_stopwords: bool = False) -> list[str]:
     return out
 
 
+def re_match_name(name: str, text: str) -> bool:
+    """按整词匹配人名（大小写已在外层小写化）。"""
+    import re
+    return re.search(rf"\b{re.escape(name)}\b", text) is not None
+
+
 def _match_keys(token: str) -> list[str]:
     """一个词元的匹配键集合：原词 + 词干（保证 hike 与 hiking、paint 与 painted 都能命中同一索引）。"""
     s = _stem_en(token)
@@ -432,9 +438,46 @@ class TemporalMemory(SharedJsonFile):
             df_union = df_union_all.get(k, 0)
             idf_all[k] = math.log(1.0 + (n_docs - df_union + 0.5) / (df_union + 0.5))
 
-        scored: list[tuple[float, str, dict[str, Any]]] = []
+        # 识别库内高频主角人名（speaker 或 what 中的大写开头词），用于主体一致性匹配
+        import re as _re
+        _non_name = {
+            "what", "when", "where", "who", "why", "how", "which", "did", "does", "do",
+            "is", "are", "was", "were", "can", "could", "would", "will", "has", "have",
+            "the", "last", "first", "recently", "many", "much", "for", "in", "on", "at",
+        }
+        cap_counts: Counter[str] = Counter()
+        for e in self._events:
+            for m in _re.findall(r"\b[A-Z][a-z]{2,}\b", str(e.get("what", ""))):
+                if m.lower() not in _non_name:
+                    cap_counts[m.lower()] += 1
+            sp = str(e.get("speaker") or "").strip().lower()
+            if sp and sp not in _STOPWORDS:
+                cap_counts[sp] += 4
+        known_names = {w for w, c in cap_counts.items() if c >= 3}
+        q_raw_caps = {m.lower() for m in _re.findall(r"\b[A-Z][a-z]{2,}\b", query_raw)}
+        q_names = (q_raw_caps & known_names) or {t for t in q_tokens if t in known_names}
+        # 非人名、非时序/数量框架词的核心内容词：若查询有内容词，要求主字段至少命中一个内容词，
+        # 避免只靠人名 melanie/caroline 的基础分把毫无主题关联的日常流水全召回。
+        _frame_words = {
+            "recently", "recent", "latest", "lately", "item", "items", "thing", "things",
+            "event", "events", "activity", "activities", "kind", "types", "type", "lot",
+        }
+        content_keys: set[str] = set()
+        for tok in q_tokens:
+            if tok in known_names or tok in _frame_words or len(tok) < 2:
+                continue
+            content_keys.update(_match_keys(tok))
+
+        scored: list[tuple[float, str, dict[str, Any], float, bool]] = []
+        c_core_keys_by_doc: list[set[str]] = []
+        for i in range(len(self._events)):
+            ks: set[str] = set()
+            for f in ("what", "topics", "tag"):
+                ks.update(docs_by_field[f][i].keys())
+            c_core_keys_by_doc.append(ks)
         for i, e in enumerate(self._events):
-            score = 0.0
+            core_s = 0.0
+            ev_s = 0.0
             for f, fw in field_weights.items():
                 c = docs_by_field[f][i]
                 if not c:
@@ -446,38 +489,63 @@ class TemporalMemory(SharedJsonFile):
                     tf = c.get(k, 0)
                     if tf:
                         s_f += qw * idf_all[k] * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / adl))
-                score += fw * s_f
-            if score <= 0:
+                if f == "evidence":
+                    ev_s += fw * s_f
+                else:
+                    core_s += fw * s_f
+            if core_s <= 0 and ev_s <= 0:
                 continue
             what_low = str(e.get("what", "")).lower()
             ev_low = str(e.get("evidence", "") or "").lower()
-            # 完整查询子串命中强加成（保持原精确子串优先语义）
-            if len(key) >= 3 and key in what_low:
-                score += 6.0
-            elif len(key) >= 3 and key in " ".join(str(x) for x in (e.get("topics") or [])).lower():
-                score += 4.0
-            elif len(key) >= 3 and key in ev_low:
-                score += 1.5
-            # 相邻词组命中加成
+            if core_s > 0 and len(key) >= 3 and key in what_low:
+                core_s += 6.0
+            elif core_s > 0 and len(key) >= 3 and key in " ".join(str(x) for x in (e.get("topics") or [])).lower():
+                core_s += 4.0
             for bg in bigrams:
                 if bg in what_low:
-                    score += 2.5
-                elif bg in ev_low:
-                    score += 0.6
-            scored.append((score, str(e.get("event_time", "")), e))
+                    core_s += 2.5 if core_s > 0 else 0.0
+                elif bg in ev_low and core_s > 0:
+                    ev_s += 0.3
+            # 证据窗口只作补充：evidence 加分封顶在 core 得分的 60%（无 core 命中时最多 +0.8 兜底），
+            # 防止 5 轮窗口里无关句子里的词把婚礼/学步等无关事件顶到主题前列。
+            score = core_s + min(ev_s, core_s * 0.6 + 0.8)
+
+            core_has_content = False
+            if content_keys:
+                c_core_union: set[str] = c_core_keys_by_doc[i]
+                core_has_content = bool(c_core_union & content_keys)
+            else:
+                core_has_content = core_s > 0
+
+            has_subj = False
+            if q_names and core_s > 0:
+                if any(re_match_name(nm, what_low) for nm in q_names):
+                    has_subj = True
+                    score *= 1.45
+                elif any(re_match_name(nm, what_low[:48]) for nm in known_names):
+                    score *= 0.45
+            if not core_has_content:
+                score *= 0.12
+            scored.append((score, str(e.get("event_time", "")), e, core_s, has_subj))
 
         scored.sort(key=lambda x: (-x[0], x[1]))
         if not scored:
             return []
 
         # 1) 时序意图感知：问"最近/lately"按时近排序，问"最早/first time"按时远排序（显式年份除外）
-        import re as _re
         has_year = bool(_re.search(r"\b(?:19|20)\d{2}\b", query_raw))
         is_recent_q = (not has_year) and any(w in key for w in ("recently", "recent", "latest", "most recent", "lately"))
         is_first_q = (not has_year) and (not is_recent_q) and any(w in key for w in ("first time", "earliest", "originally", "for the first"))
         if is_recent_q or is_first_q:
-            top_s = scored[0][0]
-            pool = [x for x in scored if x[0] >= top_s * 0.12] or scored[:max_n]
+            cand = scored
+            if q_names:
+                same_subj = [x for x in scored if x[4]]
+                if len(same_subj) >= 2:
+                    cand = same_subj
+            max_cs = max((x[3] for x in cand), default=0.0)
+            pool = [x for x in cand if x[3] >= max_cs * 0.30 and x[3] > 0]
+            if not pool:
+                pool = cand[:max_n]
             if is_recent_q:
                 pool.sort(key=lambda x: (x[1] or "", x[0]), reverse=True)
             else:
@@ -488,7 +556,8 @@ class TemporalMemory(SharedJsonFile):
         pool = scored[:min(len(scored), max(max_n * 3, 24))]
         max_s = pool[0][0] or 1.0
         tok_sets = []
-        for _s, _dt, e in pool:
+        for item in pool:
+            e = item[2]
             tset = {k for k in _field_counters(str(e.get("what", "")), drop_stopwords=True) if len(k) > 2}
             tok_sets.append(tset)
 
@@ -507,7 +576,6 @@ class TemporalMemory(SharedJsonFile):
                     uni = len(tj | ts)
                     if uni:
                         sim_max = max(sim_max, len(tj & ts) / uni)
-                # 跳过与已选项几乎逐字重复（>0.88）的低价值冗余副本，除非已无其它候选
                 mm = 0.74 * (pool[j][0] / max_s) - 0.26 * sim_max
                 if sim_max > 0.88:
                     mm -= 0.6

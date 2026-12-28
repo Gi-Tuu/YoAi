@@ -51,6 +51,118 @@ def _event_view(e: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _compact_evidence(evidence: str, topic: str, what: str, max_chars: int = 380) -> str:
+    """从多轮证据窗口中抽出与主题最相关的 1~2 个完整发言行（保留说话人前缀与相对时间词）。
+
+    单句短证据原样保留；多行窗口按查询词与事件词重叠打分，优先带上相邻因果问答句，
+    避免把整段 5 轮无关寒暄塞给模型触发上下文截断。
+    """
+    import re
+    from yoai.temporal_memory import _match_keys, _STOPWORDS
+
+    ev = str(evidence or "").strip()
+    if not ev or len(ev) <= max_chars:
+        return ev
+    lines = [ln.strip() for ln in ev.split("\n") if ln.strip()]
+    if not lines:
+        return ev[:max_chars]
+
+    def _keys(txt: str) -> set[str]:
+        out: set[str] = set()
+        for tok in re.findall(r"[a-z0-9]+", txt.lower()):
+            if tok not in _STOPWORDS and len(tok) > 1:
+                out.update(_match_keys(tok))
+        return out
+
+    qk = _keys(topic)
+    wk = _keys(what)
+    scores: list[float] = []
+    for ln in lines:
+        lk = _keys(ln)
+        sc = 2.2 * len(lk & qk) + 1.0 * len(lk & wk)
+        if ":" in ln and len(ln.split(":", 1)[1].strip()) > 15:
+            sc += 1.0
+        if re.search(r"\b(last|ago|yesterday|week|month|year|weekend)\b|\d", ln.lower()):
+            sc += 0.8
+        scores.append(sc)
+    best_i = max(range(len(lines)), key=lambda i: scores[i])
+    picked = {best_i}
+    if scores[best_i] > 0:
+        neighbors = [j for j in (best_i - 1, best_i + 1) if 0 <= j < len(lines)]
+        neighbors.sort(key=lambda j: scores[j], reverse=True)
+        for j in neighbors:
+            cand = "\n".join(lines[k] for k in sorted(picked | {j}))
+            if scores[j] >= max(2.0, scores[best_i] * 0.35) and len(cand) <= max_chars:
+                picked.add(j)
+                break
+    out_txt = "\n".join(lines[k] for k in sorted(picked))
+    if len(out_txt) <= max_chars:
+        return out_txt
+    one = lines[best_i]
+    if len(one) <= max_chars:
+        return one
+    cut = one[:max_chars - 3]
+    sp = cut.rfind(" ")
+    return (cut[:sp] if sp > max_chars // 2 else cut) + "..."
+
+
+def _compact_event_view(e: dict[str, Any], topic: str, ev_max: int = 380) -> dict[str, Any]:
+    out: dict[str, Any] = {"what": e.get("what", ""), "event_time": e.get("event_time", "")}
+    ev = _compact_evidence(str(e.get("evidence") or ""), topic, str(e.get("what") or ""), max_chars=ev_max)
+    if ev.strip():
+        out["evidence"] = ev
+    return out
+
+
+def _what_sig(what: str) -> set[str]:
+    import re
+    from yoai.temporal_memory import _match_keys, _STOPWORDS
+    s: set[str] = set()
+    for tok in re.findall(r"[a-z0-9]+", str(what or "").lower()):
+        if tok not in _STOPWORDS and len(tok) > 2:
+            s.update(_match_keys(tok))
+    return s
+
+
+def _dedup_similar_events(events: list[dict[str, Any]], thresh: float = 0.72) -> list[dict[str, Any]]:
+    """合并 overlap 回放窗口造成的近似重复事件，避免计数虚高和挤占展示位。"""
+    kept: list[dict[str, Any]] = []
+    sigs: list[set[str]] = []
+    for e in events:
+        sig = _what_sig(str(e.get("what", "")))
+        dup = False
+        if sig:
+            for s in sigs:
+                uni = len(sig | s)
+                if uni and len(sig & s) / uni >= thresh:
+                    dup = True
+                    break
+        if not dup:
+            kept.append(e)
+            sigs.append(sig)
+    return kept
+
+
+def _pack_budget(views: list[dict[str, Any]], budget_chars: int = 3050) -> list[dict[str, Any]]:
+    """按序列化总长预算装填完整条目，保证工具输出在 Core 出站治理预算内 100% 不被截断。"""
+    import json
+    packed: list[dict[str, Any]] = []
+    used = 16
+    for v in views:
+        ln = len(json.dumps(v, ensure_ascii=False)) + 2
+        if packed and used + ln > budget_chars:
+            break
+        if not packed and used + ln > budget_chars and "evidence" in v:
+            v = dict(v)
+            v["evidence"] = v["evidence"][: max(80, budget_chars - 200)]
+            ln = len(json.dumps(v, ensure_ascii=False)) + 2
+        if used + ln > budget_chars + 120:
+            break
+        packed.append(v)
+        used += ln
+    return packed
+
+
 class PersonalCapabilities:
     """把 Personal Context + Goal Manager 包装成一组可内省的工具方法。
 
@@ -80,10 +192,10 @@ class PersonalCapabilities:
 
     def memory_query(self, mode: str = "facts", key: str = "", tag: str = "",
                      topic: str = "", start: str = "", end: str = "",
-                     limit: int = 10) -> Any:
+                     limit: int = 8) -> Any:
         """只读查询长期记忆（个人事实/事件）。mode：facts=全部事实；fact=按key取；fact_tag=按tag聚合；
-        events=按start/end(ISO)列事件；recent=最近limit条(默认10,上限50)；related=按topic找相关；
-        summary=主题全量事件及计数；topics=全部主题。"""
+        events=按start/end(ISO)列事件；recent=最近limit条；related=按topic找相关事件及原句；
+        summary=主题去重事件计数及摘要列表；topics=全部主题。"""
         m = str(mode or "facts").strip().lower()
         if m in ("facts", "list_facts"):
             return self.list_facts()
@@ -99,21 +211,33 @@ class PersonalCapabilities:
         if m in ("events", "events_between"):
             if not str(start or "").strip() or not str(end or "").strip():
                 return {"error": "mode=events 时必须提供 start 和 end（ISO 8601）"}
-            return [_event_view(e) for e in self.events_between(start, end)]
+            evs = self.events_between(start, end)
+            return _pack_budget([_compact_event_view(e, topic or key, 320) for e in evs], 3050)
         if m in ("recent", "recent_events"):
-            n = max(1, min(50, int(limit or 10)))
-            return [_event_view(e) for e in self.recent_events(n)]
+            n = max(1, min(30, int(limit or 10)))
+            evs = self.recent_events(n)
+            return _pack_budget([_compact_event_view(e, topic or key, 320) for e in evs], 3050)
         if m in ("related", "related_events"):
             target = str(topic or key or tag or "").strip()
             if not target:
                 return {"error": "mode=related 时必须提供 topic（或 key/tag）"}
-            n = max(1, min(50, int(limit or 20)))
-            return [_event_view(e) for e in self.related_events(target, limit=n)]
+            n = max(1, min(30, int(limit or 8)))
+            raw_hits = self.related_events(target, limit=max(n * 3, 24))
+            dedup = _dedup_similar_events(raw_hits, thresh=0.76)
+            views = [_compact_event_view(e, target, 380) for e in dedup]
+            return _pack_budget(views[:max(n, 12)], 3050)
         if m in ("summary", "summarize_theme"):
             target = str(topic or key or tag or "").strip()
             if not target:
                 return {"error": "mode=summary 时必须提供 topic（或 key/tag）"}
-            return self.summarize_theme(target)
+            raw_hits = self.related_events(target, limit=200)
+            dedup = _dedup_similar_events(raw_hits, thresh=0.72)
+            views = [_compact_event_view(e, target, 220) for e in dedup]
+            return {
+                "topic": target,
+                "count": len(dedup),
+                "events": _pack_budget(views, 2950),
+            }
         if m in ("topics", "all_topics"):
             return self.all_topics()
         return {"error": "mode 只能是 facts / fact / fact_tag / events / recent / related / summary / topics"}

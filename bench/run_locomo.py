@@ -524,20 +524,24 @@ async def replay_conversation(
 
 MEM_QA_PROMPT = """You are answering a question about past conversations between {sp1} and {sp2} (from {first_date} to {last_date}) using ONLY your long-term memory. The full original dialogue is NOT in your current context.
 Use the memory_query tool to retrieve relevant memories before answering. Useful modes:
-- mode="related", topic="key names and topic words", limit=15 (returns matching items ranked by relevance, with original nearby dialogue quotes in "evidence")
-- mode="summary", topic="keyword" (returns ALL matching events on that theme and their real count — use this for "how many / what types / list all" questions)
+- mode="related", topic="person name and key topic words", limit=8 (returns the most relevant events with original dialogue lines in "evidence")
+- mode="summary", topic="topic keywords" (returns deduplicated matching events and count — useful for "how many / what types / list all")
 - mode="events", start="YYYY-MM-DD", end="YYYY-MM-DD" (events in a date range)
 
-In the returned items, "evidence" shows the original nearby dialogue lines prefixed by [conversation date]. Combine that date with relative time words inside the quotes to work out exact dates, and read the surrounding lines together for reasons, feelings and details.
+In the returned items, "evidence" shows original dialogue lines prefixed by speaker name and [conversation date]. Combine that date with relative time words in the quotes (last Friday, last weekend, two weeks ago) to understand when it happened, and read the lines together for reasons and details.
 
-Retrieval strategy:
-- For questions about multiple things, types, activities, or what two people share in common, make a few targeted memory_query calls with different aspect keywords (one per person or aspect when comparing two people) so you do not miss items beyond the first result.
+Retrieval strategy (important):
+- Call memory_query ONE call at a time (do NOT fire several parallel tool calls in one turn). Read each result fully, then decide the next step.
+- If the question asks about a specific person, make sure the retrieved events are about THAT person (evidence lines start with speaker names).
+- For list/all/types/items questions: if the first result has only one or two items, do one more focused query with a related verb or aspect (for example "got" vs "bought", or the specific activity) before answering.
+- For shared/common questions between two people, query each person once and take the overlap.
 
 Answer rules (follow strictly):
-1. Write ONE concise answer phrase. Keep the exact key nouns/adjectives from the retrieved text (do not replace them with synonyms), but remove pronouns and possessives ("I", "my", "we", "she"), subject wrappers and extra clauses — give only the core answer phrase, not a full quoted sentence.
-2. Output ONLY the answer phrase: NEVER add parentheses, brackets, explanations, reasoning notes, or alternatives joined by "or". For yes/no questions, start with "Yes" or "No" and add at most a short 3-6 word confirmation phrase from the evidence.
-3. For date/time questions, output ONLY the resulting date or time phrase (no surrounding sentence and no mention of the conversation date).
-4. When several items apply (such as types or activities), list them separated by commas using their exact words from memory.
+1. Write ONE concise answer phrase. Keep the exact key nouns/adjectives from the retrieved text (do not replace them with synonyms), but remove pronouns and possessives ("I", "my", "we", "she") and subject wrappers — give only the core answer phrase, not a full quoted sentence.
+2. Output ONLY the answer phrase: NEVER add parentheses, brackets, explanations, or alternatives joined by "or". For yes/no questions, start with "Yes" or "No" and add at most a short 3-6 word confirmation phrase from the evidence.
+3. For date/time questions: give ONLY a short time phrase with no "Around" and no explanation. If the original quote states a specific date (e.g. "5 July" or "in June"), output that date as given (e.g. "5 July 2023"). If the original quote uses a relative phrase anchored to the conversation date (e.g. "last Friday" said on 15 July 2023, or "last week" said on 27 June 2023), output that relative anchor form such as "Friday before 15 July 2023" or "week before 27 June 2023".
+4. For "How many" questions, answer ONLY with an Arabic digit (like 2, 3, 4), never words like "Once" or "Twice", counting distinct occasions rather than photo descriptions.
+5. When listing several items/types, use short noun phrases of 1-3 words each separated by commas (for example "figurines, shoes", "bowls, cup"), dropping colors, decorative details and clauses, without omitting distinct categories.
 
 Question: {question}
 Short answer:"""
