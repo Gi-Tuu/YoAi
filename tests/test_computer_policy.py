@@ -175,11 +175,12 @@ class _FakeDocControl:
         return self._vp
 
 
-def test_pick_input_ref_falls_back_to_document_control():
+def test_pick_input_ref_falls_back_to_document_control(monkeypatch):
     from yoai import computer_tools as ct
     old_controls = dict(ct._REF_CONTROLS)
     old_types = dict(getattr(ct, "_REF_NODE_TYPES", {}))
     old_focus = dict(ct._FOCUS_CTX)
+    monkeypatch.setattr(ct, "_ctrl_belongs_to_locked_target", lambda c: True)
     try:
         ct._REF_CONTROLS.clear()
         ct._REF_NODE_TYPES.clear()

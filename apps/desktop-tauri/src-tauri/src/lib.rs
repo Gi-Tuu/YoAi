@@ -922,8 +922,44 @@ fn request_close(app: &tauri::AppHandle, quit: bool) {
     });
 }
 
+/// --autostart 启动后短暂保持主窗隐藏：压掉 Windows transparent WebView2 ready 时的框架层强制显示，
+/// 一旦用户主动唤出（show_main_window）立即解除，不干预正常使用。
+static AUTOSTART_HOLD_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+fn set_main_noactivate(window: &tauri::WebviewWindow, noactivate: bool) {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(lpClassName: *const u16, lpWindowName: *const u16) -> *mut c_void;
+        fn GetWindowLongPtrW(hwnd: *mut c_void, nIndex: i32) -> isize;
+        fn SetWindowLongPtrW(hwnd: *mut c_void, nIndex: i32, dwNewLong: isize) -> isize;
+    }
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_NOACTIVATE: isize = 0x08000000;
+    if let Ok(title) = window.title() {
+        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let hwnd = FindWindowW(std::ptr::null(), wide.as_ptr());
+            if hwnd.is_null() {
+                return;
+            }
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let next = if noactivate { style | WS_EX_NOACTIVATE } else { style & !WS_EX_NOACTIVATE };
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn set_main_noactivate(_window: &tauri::WebviewWindow, _noactivate: bool) {}
+
 /// 从托盘/单实例唤回主窗：先取消最小化再显示并聚焦，隐藏到后台后可正常恢复。
 fn show_main_window(app: &tauri::AppHandle) {
+    AUTOSTART_HOLD_HIDDEN.store(false, Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window("main") {
+        set_main_noactivate(&w, false);
+    }
     if let Some(window) = app.get_webview_window("main") {
         if !window.is_visible().unwrap_or(true) {
             let _ = window.emit_to("main", "window://awaken", ());
@@ -967,13 +1003,25 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        // 单实例守卫（对齐旧端 QLocalSocket 语义）：第二实例把已运行的窗口唤到前台
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main_window(app);
+        // 单实例守卫（对齐旧端 QLocalSocket 语义）：非自启的第二实例把已运行的窗口唤到前台；
+        // 开机自启重复拉起时不弹窗、不抢当前前台。
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !args.iter().any(|a| a == "--autostart") {
+                show_main_window(app);
+            }
         }))
         .manage(RuntimeState::new())
         .manage(updater_net::UpdaterSession::new())
         .setup(|app| {
+            // 开机自启 --autostart：在 setup 最开头就给主窗挂 WS_EX_NOACTIVATE 并隐藏，
+            // 压掉 WebView2 ready 时框架层的激活/显示，绝不在冷启动抢一次前台焦点。
+            if std::env::args().any(|arg| arg == "--autostart") {
+                AUTOSTART_HOLD_HIDDEN.store(true, Ordering::SeqCst);
+                if let Some(w) = app.get_webview_window("main") {
+                    set_main_noactivate(&w, true);
+                    let _ = w.hide();
+                }
+            }
             app.manage(load_prefs(app.handle()));
             if let Err(e) = ensure_data_schema(app.handle()) {
                 eprintln!("[data] schema migration failed: {e}");
@@ -1035,9 +1083,30 @@ pub fn run() {
                 },
                 _ => eprintln!("[tray] 菜单项创建失败"),
             }
-            // 开机自启传入 --autostart：保持隐藏驻留托盘；正常启动才显示主窗。
+            // 开机自启传入 --autostart：保持隐藏驻留托盘（开头已挂 NOACTIVATE 并启动保持线程）；正常启动才显示主窗。
             if !std::env::args().any(|arg| arg == "--autostart") {
                 show_main_window(app.handle());
+            } else {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    for _ in 0..2000 {
+                        if !AUTOSTART_HOLD_HIDDEN.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        if let Some(w) = handle.get_webview_window("main") {
+                            if w.is_visible().unwrap_or(false) {
+                                let _ = w.hide();
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                    }
+                    if let Some(w) = handle.get_webview_window("main") {
+                        set_main_noactivate(&w, false);
+                        if AUTOSTART_HOLD_HIDDEN.load(Ordering::SeqCst) || !w.is_visible().unwrap_or(false) {
+                            let _ = w.hide();
+                        }
+                    }
+                });
             }
             Ok(())
         })

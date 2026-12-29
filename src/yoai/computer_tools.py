@@ -1445,18 +1445,88 @@ def _uia_set_value_ref(ref: str, text: str) -> tuple[bool, str]:
     return False, "no_value_pattern"
 
 
+def _ctrl_top_hwnd(ctrl: Any) -> int:
+    """取 UIA 控件所属顶层窗口句柄：优先 NativeWindowHandle，无句柄虚拟元素沿父链向上找。"""
+    if ctrl is None or not IS_WINDOWS:
+        return 0
+    try:
+        import ctypes as _ct
+        u = _u32()
+        cur = ctrl
+        for _ in range(16):
+            if cur is None:
+                break
+            h = int(getattr(cur, "NativeWindowHandle", 0) or 0)
+            if h > 0:
+                root = int(u.GetAncestor(_ct.c_void_p(h), 2) or 0)  # GA_ROOT
+                return root or h
+            cur = cur.GetParentControl()
+    except Exception:  # noqa: BLE001
+        return 0
+    return 0
+
+
+def _ctrl_in_window_rect(ctrl: Any, target: int) -> bool:
+    """无句柄兜底：控件边界完全落在目标窗口矩形内才算归属目标窗口。"""
+    try:
+        import ctypes as _ct
+        from ctypes import wintypes as _wt
+        r = _wt.RECT()
+        if not _u32().GetWindowRect(_ct.c_void_p(int(target)), _ct.byref(r)):
+            return False
+        b = ctrl.BoundingRectangle
+        return (int(r.left) <= int(b.left) and int(b.right) <= int(r.right)
+                and int(r.top) <= int(b.top) and int(b.bottom) <= int(r.bottom))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _ctrl_belongs_to_locked_target(ctrl: Any) -> bool:
+    """免焦点安全闸门：控件必须属于当前锁定目标窗口，杜绝跨窗口后台误写/误点。
+
+    兼容 UWP ApplicationFrameWindow（外层宿主）与内嵌 CoreWindow（子窗口）拓扑：
+    两者互为祖先/后代关系视为同一目标窗口，外部窗口绝无父子关系不会误判。
+    """
+    target = int(_FOCUS_CTX.get("target_hwnd") or 0)
+    if ctrl is None or target <= 0:
+        return False
+    top = _ctrl_top_hwnd(ctrl)
+    if top > 0:
+        if top == target:
+            return True
+        if IS_WINDOWS:
+            try:
+                import ctypes as _ct
+                u = _u32()
+                u.IsChild.argtypes = [_ct.c_void_p, _ct.c_void_p]
+                u.IsChild.restype = _ct.c_bool
+                if bool(u.IsChild(_ct.c_void_p(top), _ct.c_void_p(target))) or bool(
+                        u.IsChild(_ct.c_void_p(target), _ct.c_void_p(top))):
+                    return True
+                # 处理 UWP CoreWindow 无 HWND 父句柄时 GA_ROOT 为外层宿主而 target 也是其子窗的情况
+                t_root = int(u.GetAncestor(_ct.c_void_p(target), 2) or 0)  # GA_ROOT
+                if t_root and t_root == top:
+                    return True
+            except Exception:  # noqa: BLE001
+                pass
+        return False
+    return _ctrl_in_window_rect(ctrl, target)
+
+
 def _pick_input_ref(explicit_ref: str = "") -> str:
     er = str(explicit_ref or "").strip()
-    if er and er in _REF_CONTROLS:
+    if er and er in _REF_CONTROLS and _ctrl_belongs_to_locked_target(_REF_CONTROLS.get(er)):
         return er
     r = str(_FOCUS_CTX.get("last_input_ref") or "").strip()
-    if r and r in _REF_CONTROLS:
+    if r and r in _REF_CONTROLS and _ctrl_belongs_to_locked_target(_REF_CONTROLS.get(r)):
         return r
     candidates = sorted(_REF_CONTROLS.keys(), key=lambda k: int(k[1:]) if k[1:].isdigit() else 9999)
     # 第一优先：明确的 EditControl 单行/多行输入框
     for k in candidates:
         ctrl = _REF_CONTROLS.get(k)
         if ctrl is None or (_REF_NODE_TYPES.get(k) or _uia_ctrl_type(ctrl)) != "EditControl":
+            continue
+        if not _ctrl_belongs_to_locked_target(ctrl):
             continue
         try:
             if bool(getattr(ctrl, "IsPassword", False)):
@@ -1468,6 +1538,8 @@ def _pick_input_ref(explicit_ref: str = "") -> str:
     for k in candidates:
         ctrl = _REF_CONTROLS.get(k)
         if ctrl is None or (_REF_NODE_TYPES.get(k) or _uia_ctrl_type(ctrl)) != "DocumentControl":
+            continue
+        if not _ctrl_belongs_to_locked_target(ctrl):
             continue
         try:
             if bool(getattr(ctrl, "IsPassword", False)):
@@ -1740,6 +1812,10 @@ def _quiet_batch_step(step: dict[str, Any], mode: str) -> tuple[bool, str]:
         ref = str(step.get("ref") or "").strip()
         if ref:
             ctrl = _REF_CONTROLS.get(ref)
+            # 跨窗口 ref 硬拦截：不允许把别的窗口的控件绑定为输入目标或后台点击（含 auto 借用点击）
+            if ctrl is not None and not _ctrl_belongs_to_locked_target(ctrl):
+                return False, _err(f"控件 ref={ref} 不属于当前锁定目标窗口，已拒绝跨窗口操作以防误改用户其他窗口；"
+                                   "如需操作该窗口请先 activate_window 锁定它")
             if ctrl is not None and _uia_has_value_pattern(ctrl):
                 _close_borrow()
                 # 输入框支持后台写：绑定为后台输入目标即可，下一步 type 直接 SetValue
@@ -1759,6 +1835,8 @@ def _quiet_batch_step(step: dict[str, Any], mode: str) -> tuple[bool, str]:
                 _tx = _ty = -1
             for _rk, _rctrl in _REF_CONTROLS.items():
                 if not _uia_has_value_pattern(_rctrl):
+                    continue
+                if not _ctrl_belongs_to_locked_target(_rctrl):
                     continue
                 try:
                     _rr = _rctrl.BoundingRectangle
@@ -1783,7 +1861,10 @@ def _quiet_batch_step(step: dict[str, Any], mode: str) -> tuple[bool, str]:
             return False, _err("type 需要非空 text")
         if len(text) > _MAX_TYPE_CHARS:
             return False, _err(f"text 过长（{len(text)} 字 > 上限 {_MAX_TYPE_CHARS}）")
-        ref = _pick_input_ref(str(step.get("ref") or ""))
+        raw_ref = str(step.get("ref") or "").strip()
+        if raw_ref and raw_ref in _REF_CONTROLS and not _ctrl_belongs_to_locked_target(_REF_CONTROLS.get(raw_ref)):
+            return False, _err(f"控件 ref={raw_ref} 不属于当前锁定目标窗口，已拒绝跨窗口输入以防误写其他应用")
+        ref = _pick_input_ref(raw_ref)
         if ref and _uia_has_value_pattern(_REF_CONTROLS.get(ref)):
             _close_borrow()
             ok_s, via_s = _uia_set_value_ref(ref, text)

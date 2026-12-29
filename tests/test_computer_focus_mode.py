@@ -220,6 +220,7 @@ def test_quiet_session_reuses_borrow_and_restores_prev_fg(monkeypatch):
 
     # 让 type 走瞬借键盘路径，press 也走瞬借
     monkeypatch.setattr(ct, "_uia_has_value_pattern", lambda c: False)
+    monkeypatch.setattr(ct, "_ctrl_belongs_to_locked_target", lambda c: True)
     keys_seen = []
 
     def fake_key_action(action="type", text="", keys=""):
@@ -272,3 +273,69 @@ def test_bg_window_capture_uses_no_printwindow_in_source():
     src = inspect.getsource(ca._print_window_capture)
     assert '"PrintWindow"' not in src and "'PrintWindow'" not in src
     assert "print_win(" not in src
+
+def _fake_ctrl_with_hwnd(ctype="EditControl", hwnd=0):
+    c = _FakeCtrl(ctype)
+    c.NativeWindowHandle = hwnd
+    return c
+
+
+@pytest.mark.parametrize("mode", ["strict", "auto"])
+def test_quiet_ref_cross_window_operations_blocked(monkeypatch, mode):
+    """锁定目标窗口 888 时，拒绝把其他窗口 2222 的 ref 用于后台 SetValue、Invoke 或前台键盘输入。"""
+    ctrl_other = _fake_ctrl_with_hwnd("EditControl", hwnd=22221)
+    ctrl_target = _fake_ctrl_with_hwnd("EditControl", hwnd=8881)
+    other_values = []
+
+    class _VP:
+        def __init__(self, sink):
+            self.sink = sink
+        def SetValue(self, v):
+            self.sink.append(v)
+            return True
+
+    monkeypatch.setattr(ct, "IS_WINDOWS", True)
+    monkeypatch.setattr(ct, "_u32", lambda: type("_U", (), {"GetAncestor": staticmethod(lambda h, flag: 2222 if int(h.value) == 22221 else 888)})())
+    monkeypatch.setattr(ct, "_uia_has_value_pattern", lambda c: True)
+    monkeypatch.setattr(ct, "_uia_set_value_ref", lambda r, t: (other_values.append((r, t)) or (True, "uia_set_value")))
+    monkeypatch.setattr(ct, "_uia_click_ref", lambda r: (_ for _ in ()).throw(AssertionError("跨窗口click被调用")))
+
+    borrow_used = []
+    from contextlib import contextmanager
+    @contextmanager
+    def fake_borrow(hwnd):
+        borrow_used.append(hwnd)
+        yield
+    monkeypatch.setattr(ct, "_borrow_foreground", fake_borrow)
+
+    ct._FOCUS_CTX.update({"mode": mode, "target_hwnd": 888, "explicit_lock": True, "last_input_ref": "e_other"})
+    ct._REF_CONTROLS.clear()
+    ct._REF_CONTROLS["e_other"] = ctrl_other
+    ct._REF_CONTROLS["e_target"] = ctrl_target
+    ct._REF_NODE_TYPES["e_other"] = "EditControl"
+    ct._REF_NODE_TYPES["e_target"] = "EditControl"
+
+    with ct._quiet_session_scope():
+        ok_t, out_t = ct._quiet_batch_step({"tool": "type", "text": "LEAK", "ref": "e_other"}, mode)
+        ok_c, out_c = ct._quiet_batch_step({"tool": "click", "ref": "e_other"}, mode)
+        assert ok_t is False and "不属于当前锁定目标窗口" in out_t
+        assert ok_c is False and "不属于当前锁定目标窗口" in out_c
+        assert other_values == [] and borrow_used == []
+
+        # 自动挑输入框/last_input_ref 指向外部窗口时，必须跳过外部 ref 选中本窗口的 e_target
+        ok_auto, out_auto = ct._quiet_batch_step({"tool": "type", "text": "SAFE"}, mode)
+        assert ok_auto is True and other_values == [("e_target", "SAFE")]
+
+
+def test_pick_input_ref_filters_to_locked_target(monkeypatch):
+    monkeypatch.setattr(ct, "IS_WINDOWS", True)
+    monkeypatch.setattr(ct, "_u32", lambda: type("_U", (), {"GetAncestor": staticmethod(lambda h, flag: 2222 if int(h.value) == 22221 else 888)})())
+    monkeypatch.setattr(ct, "_uia_has_value_pattern", lambda c: True)
+    ct._FOCUS_CTX.update({"mode": "strict", "target_hwnd": 888, "explicit_lock": True, "last_input_ref": "e_other"})
+    ct._REF_CONTROLS.clear()
+    ct._REF_CONTROLS["e_other"] = _fake_ctrl_with_hwnd("EditControl", hwnd=22221)
+    ct._REF_CONTROLS["e_target"] = _fake_ctrl_with_hwnd("EditControl", hwnd=8881)
+    ct._REF_NODE_TYPES["e_other"] = "EditControl"
+    ct._REF_NODE_TYPES["e_target"] = "EditControl"
+    assert ct._pick_input_ref() == "e_target"
+    assert ct._pick_input_ref("e_other") == "e_target"
