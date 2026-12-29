@@ -1,5 +1,6 @@
 import {useGlyphFlow} from "../components/glyphFlow";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Approval } from "../components/Approval";
 import { parseAttachmentBlocks, type ParsedAttachment } from "../lib/attachmentBlocks";
 import { openPreviewInBrowser, readPreviewFile, resolveAttachmentPaths } from "../lib/previewFile";
@@ -33,10 +34,15 @@ function AttachmentThumb({ item }: { item: ParsedAttachment }) {
   const [src, setSrc] = useState("");
   const [resolvedPath, setResolvedPath] = useState(item.path || "");
   const [failed, setFailed] = useState(false);
+  const pillRef = useRef<HTMLDivElement | null>(null);
+  const imgRatioRef = useRef<number>(4 / 3);
+  const [previewBox, setPreviewBox] = useState<{ top: number; left: number; w: number } | null>(null);
+
   useEffect(() => {
     let alive = true;
     setSrc("");
     setFailed(false);
+    setPreviewBox(null);
     setResolvedPath(item.path || "");
     const load = (p: string) => readPreviewFile(p)
       .then((r) => { if (alive) { if (r.dataUrl) setSrc(r.dataUrl); else setFailed(true); } })
@@ -54,17 +60,55 @@ function AttachmentThumb({ item }: { item: ParsedAttachment }) {
 
   if (item.kind === "image") {
     const targetPath = item.path || resolvedPath;
+    const openHoverPreview = () => {
+      const el = pillRef.current;
+      if (!el || !src || failed) return;
+      const rect = el.getBoundingClientRect();
+      const maxW = 360, maxH = 320;
+      const ratio = imgRatioRef.current > 0 ? imgRatioRef.current : 4 / 3;
+      let w = maxW;
+      let h = w / ratio;
+      if (h > maxH) { h = maxH; w = h * ratio; }
+      w = Math.round(w);
+      const outerH = h + 12;
+      const topAbove = rect.top - outerH - 10;
+      const top = topAbove >= 12 ? topAbove : Math.min(window.innerHeight - outerH - 12, rect.bottom + 10);
+      let left = rect.right - (w + 12);
+      left = Math.max(12, Math.min(left, window.innerWidth - w - 24));
+      setPreviewBox({ top: Math.round(Math.max(12, top)), left: Math.round(left), w });
+    };
     return (
-      <div className={`user-att-pill${targetPath ? " clickable" : ""}`} role="button" tabIndex={0}
+      <div ref={pillRef} className={`user-att-pill${targetPath ? " clickable" : ""}`} role="button" tabIndex={0}
            title={targetPath ? "悬停预览图片，点击原尺寸查看" : item.name}
+           onMouseEnter={openHoverPreview}
+           onMouseLeave={() => setPreviewBox(null)}
            onClick={() => { if (targetPath) void openPreviewInBrowser(targetPath); }}
            onKeyDown={(e) => { if (e.key === "Enter" && targetPath) void openPreviewInBrowser(targetPath); }}>
         <span className="user-att-badge">图</span>
         <span className="user-att-fname">{item.name}</span>
-        {src && targetPath && !failed && (
-          <div className="user-att-hover-preview" aria-hidden="true">
-            <img src={src} alt={`preview-${item.name}`} />
-          </div>
+        {previewBox && src && targetPath && !failed && typeof document !== "undefined" && createPortal(
+          <div className="user-att-hover-preview" role="tooltip" data-testid="att-hover-preview"
+               style={{ position: "fixed", top: previewBox.top, left: previewBox.left, width: previewBox.w }}>
+            <img src={src} alt={`preview-${item.name}`}
+                 onLoad={(e) => {
+                   const img = e.currentTarget;
+                   if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                     imgRatioRef.current = img.naturalWidth / img.naturalHeight;
+                     if (pillRef.current && imgRatioRef.current > 0) {
+                       const r = pillRef.current.getBoundingClientRect();
+                       const maxW = 360, maxH = 320;
+                       let w = maxW, h = w / imgRatioRef.current;
+                       if (h > maxH) { h = maxH; w = h * imgRatioRef.current; }
+                       w = Math.round(w);
+                       const outerH = h + 12;
+                       const topAbove = r.top - outerH - 10;
+                       const top = topAbove >= 12 ? topAbove : Math.min(window.innerHeight - outerH - 12, r.bottom + 10);
+                       setPreviewBox({ top: Math.round(Math.max(12, top)), left: Math.round(Math.max(12, Math.min(r.right - (w + 12), window.innerWidth - w - 24))), w });
+                     }
+                   }
+                 }} />
+          </div>,
+          document.body
         )}
       </div>
     );

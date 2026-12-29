@@ -90,7 +90,10 @@ describe("attachmentBlocks", () => {
     render(<UserMessage text={payload} onCopy={onCopy} onShare={vi.fn()} onFeedback={vi.fn()} />);
     expect(screen.getByText("这是什么情况")).not.toBeNull();
     expect(screen.queryByText(/内容未抽取/)).toBeNull();
-    await waitFor(() => expect(screen.getAllByAltText("preview-image.png").length).toBe(2));
+    await waitFor(() => {
+      fireEvent.mouseEnter(document.querySelectorAll(".user-att-pill")[0] as HTMLElement);
+      expect(screen.getAllByAltText("preview-image.png").length).toBeGreaterThan(0);
+    });
     fireEvent.click(screen.getByTitle("复制这条消息"));
     await waitFor(() => expect(onCopy).toHaveBeenCalledWith("这是什么情况"));
     offSpy.mockRestore();
@@ -116,7 +119,17 @@ describe("attachmentBlocks", () => {
     const { container } = render(<UserMessage text={legacyText} onCopy={vi.fn()} onShare={vi.fn()} onFeedback={vi.fn()} />);
     expect(screen.queryByText(/\[附件：/)).toBeNull();
     expect(container.querySelectorAll(".user-att-pill").length).toBe(1);
-    await waitFor(() => expect(screen.getByAltText("preview-image.png")).not.toBeNull());
+    const pill = container.querySelector(".user-att-pill") as HTMLElement;
+    await waitFor(() => {
+      fireEvent.mouseEnter(pill);
+      expect(screen.queryByTestId("att-hover-preview")).not.toBeNull();
+    });
+    const tip = screen.getByTestId("att-hover-preview");
+    expect(document.body.contains(tip)).toBe(true);
+    expect(tip.style.position).toBe("fixed");
+    expect(screen.getByAltText("preview-image.png")).not.toBeNull();
+    fireEvent.mouseLeave(pill);
+    expect(screen.queryByTestId("att-hover-preview")).toBeNull();
     offSpy.mockRestore();
     sendSpy.mockRestore();
   });
