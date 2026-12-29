@@ -9,6 +9,7 @@ const signals = {
   meta: ["rsi.meta.state"], schedule: ["schedule.state"], business: ["business.state"], model: ["model.config"],
   knowledge: ["knowledge.state"],
   traffic: [], notes: [], keys: [], memos: [],
+  canvas: ["canvas.changed"],
 };
 export type PageId = keyof typeof signals;
 

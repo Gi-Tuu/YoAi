@@ -81,7 +81,7 @@ describe("App snapshot 消费", () => {
   it("合并两边的固定项，旧入口不重复恢复",()=>{
     localStorage.setItem("yoai-calm-pins",'["usage","model","unknown"]');
     localStorage.setItem("yoai-sidebar-links",'["model","skill"]');
-    localStorage.setItem("yoai-sidebar-links-version","2");
+    localStorage.setItem("yoai-sidebar-links-version","3");
     localStorage.setItem("yoai.toolbox.pins",'{"calm":["files"],"pro":["files","terminal"]}');
     const app=render(<App/>);
     expect(localStorage.getItem("yoai-sidebar-links")).toBe('["usage","model","skill"]');
@@ -109,7 +109,7 @@ describe("App snapshot 消费", () => {
     localStorage.setItem("yoai-display-mode","pro");
     const app=render(<App/>);
     const entries=()=>Array.from(document.querySelectorAll<HTMLElement>(".toc .rail-link[data-page]"),b=>b.dataset.page);
-    const base=["chat","galaxy","knowledge","business","schedule","comms"];
+    const base=["chat","galaxy","knowledge","business","canvas","schedule","comms"];
     expect(entries()).toEqual(base);
     fireEvent.click(screen.getByRole("button",{name:"设置"}));
     fireEvent.click(screen.getByText(/添加入口/));
@@ -117,7 +117,7 @@ describe("App snapshot 消费", () => {
     fireEvent.click(screen.getByLabelText("固定模型"));
     fireEvent.click(screen.getByRole("button",{name:"返回应用"}));
     expect(entries()).toEqual([...base,"skill","model"]);
-    expect(JSON.parse(localStorage.getItem("yoai-sidebar-links")!)).toEqual(["galaxy","knowledge","business","schedule","comms","skill","model"]);
+    expect(JSON.parse(localStorage.getItem("yoai-sidebar-links")!)).toEqual(["galaxy","knowledge","business","canvas","schedule","comms","skill","model"]);
     app.unmount();
     localStorage.setItem("yoai-sidebar-pins",JSON.stringify(["skill","chat","old","skill","model"]));
     render(<App/>);
@@ -133,7 +133,7 @@ describe("App snapshot 消费", () => {
     localStorage.setItem("yoai-sidebar-links",JSON.stringify(["galaxy","knowledge","schedule","comms"]));
     const first=render(<App/>);
     const entries=()=>Array.from(document.querySelectorAll<HTMLElement>(".toc .rail-link[data-page]"),b=>b.dataset.page);
-    expect(entries()).toEqual(["chat","galaxy","knowledge","business","schedule","comms"]);
+    expect(entries()).toEqual(["chat","galaxy","knowledge","business","canvas","schedule","comms"]);
     expect(JSON.parse(localStorage.getItem("yoai-sidebar-links")!)).toContain("business");
     first.unmount();
     localStorage.setItem("yoai-sidebar-links",JSON.stringify(["galaxy","schedule","comms"]));

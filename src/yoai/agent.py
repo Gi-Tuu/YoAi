@@ -661,6 +661,17 @@ class YoAiAgent:
             except Exception as exc:  # noqa: BLE001
                 import sys as _sys
                 print(f"[yoai] workbench tools failed: {exc}", file=_sys.stderr, flush=True)
+        # 原生无限画布（canvas_query / canvas_action）：与画布界面共享同一存储与任务引擎，
+        # 支持生图/Blender建模/视频生成/序列拼接等卡片派生操作。YOAI_CANVAS_TOOLS=0 可关闭。
+        if builtin_tools and os.environ.get("YOAI_CANVAS_TOOLS", "1").strip().lower() not in ("0", "off", "false", "no"):
+            try:
+                from yoai.tools_canvas import canvas_tool_specs
+                _cv_root = project_root or workspace_root or DEFAULT_WORKSPACE
+                _cv_data = getattr(self, "_search_data_dir", None) or getattr(self, "_data_dir", None)
+                specs = specs + canvas_tool_specs(_cv_root, data_dir=_cv_data, project_root=project_root)
+            except Exception as exc:  # noqa: BLE001
+                import sys as _sys
+                print(f"[yoai] canvas tools failed: {exc}", file=_sys.stderr, flush=True)
         # 通用外部服务连接器（connector_query / connector_action，GitHub 样板）：Token 本地加密，读写分权审批，
         # 按需路由预载不占闲聊首轮。YOAI_CONNECTOR_TOOLS=0 可关闭。
         if builtin_tools and os.environ.get("YOAI_CONNECTOR_TOOLS", "1").strip().lower() not in ("0", "off", "false", "no"):

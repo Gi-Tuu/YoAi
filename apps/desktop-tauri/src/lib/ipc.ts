@@ -304,6 +304,27 @@ export class IpcClient {
     });
   }
 
+  /** 原生无限画布请求-响应（与 canvas_* 工具共享同一 CanvasStore/Engine）。 */
+  canvasRequest<T = unknown>(op: string, args: Record<string, unknown> = {}, timeoutMs = 360000): Promise<T> {
+    const ticket = crypto.randomUUID();
+    return new Promise<T>((resolve, reject) => {
+      const finish = (err?: unknown, value?: T) => {
+        clearTimeout(timer);
+        off();
+        if (err) reject(err); else resolve(value as T);
+      };
+      const timer = setTimeout(() => finish(Error(`画布请求超时：${op}`)), timeoutMs);
+      const off = this.onMessage((m) => {
+        if (m.type !== "canvas.reply" || m.ticket !== ticket) return;
+        if (m.ok) finish(undefined, m.data as T);
+        else finish(Error(m.error || `画布操作失败：${op}`));
+      });
+      void this.send({ v: PROTOCOL_VERSION, type: "canvas.request", ticket, op, args }).catch((e) => {
+        finish(e instanceof Error ? e : Error(String(e)));
+      });
+    });
+  }
+
   // ---- 附件 / 消息动作 / 分享 ----
   async dropAttachment(file:File):Promise<void>{
     if(file.size>10*1024*1024)throw Error(file.name+" 超过 10 MB");

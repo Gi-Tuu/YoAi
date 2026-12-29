@@ -3,6 +3,7 @@ import type { PageId } from "../components/PagePulse";
 import type { ProjectInfo, SessionInfo, SnapshotMsg } from "../types/ipc";
 import { ipc } from "../lib/ipc";
 import { BusinessPage } from "../components/BusinessPage";
+import { CanvasPage } from "../components/CanvasPage";
 import { CommsPage } from "../components/CommsPage";
 import { GalaxyPage } from "../components/GalaxyPage";
 import { GoalsPage } from "../components/GoalsPage";
@@ -69,6 +70,7 @@ export function AppPages({
       {page === "business" && (
         <BusinessPage initialTask={businessTarget} projects={snap?.projects ?? []} onOpenSession={sid => enterSession(sid)} />
       )}
+      {page === "canvas" && <CanvasPage dark={theme === "dark"} motion={motion} />}
       {pulseLayer}
     </>
   );

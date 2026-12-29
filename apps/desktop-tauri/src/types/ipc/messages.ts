@@ -89,11 +89,14 @@ export type RuntimeMsg =
   | BudgetNoticeMsg | BudgetPolicyMsg | ComputerPolicyMsg
   | (BaseMsg & {type:"workbench.reply";ticket:string;op:string;ok:boolean;data?:unknown;error?:string})
   | (BaseMsg & {type:"connectors.reply";ticket:string;op:string;ok:boolean;data?:unknown;error?:string})
-  | (BaseMsg & {type:"workbench.changed";scope:string});
+  | (BaseMsg & {type:"workbench.changed";scope:string})
+  | (BaseMsg & {type:"canvas.reply";ticket:string;op:string;ok:boolean;data?:unknown;error?:string})
+  | (BaseMsg & {type:"canvas.changed";board_id?:string});
 
 // ---- 命令（前端 → Python）----
 export type Command =
   | {v:1;type:"workbench.request";ticket:string;op:string;args?:Record<string, unknown>}
+  | {v:1;type:"canvas.request";ticket:string;op:string;args?:Record<string, unknown>}
   | {v:1;type:"connectors.request";ticket:string;op:string;args?:Record<string, unknown>}
   | {v:1;type:"search.local";query:string;ticket:string;scope:string}
   | { v: 1; type: "hello"; client: string; protocol: number }

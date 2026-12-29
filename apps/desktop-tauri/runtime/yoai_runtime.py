@@ -106,6 +106,7 @@ from runtime_handle_misc import RuntimeHandleMiscMixin
 from runtime_handle_tools import RuntimeHandleToolsMixin
 from runtime_knowledge import RuntimeKnowledgeMixin
 from runtime_workbench import RuntimeWorkbenchMixin
+from runtime_canvas import RuntimeCanvasMixin
 from runtime_connectors import RuntimeConnectorMixin
 
 
@@ -126,6 +127,7 @@ class Runtime(
     RuntimeKnowledgeMixin,
     RuntimeInteropMixin,
     RuntimeWorkbenchMixin,
+    RuntimeCanvasMixin,
     RuntimeConnectorMixin,
 ):
     def __init__(self) -> None:

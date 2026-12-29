@@ -6,6 +6,7 @@ export const mainEntries = [
   {id:"knowledge",label:"记忆",hint:"项目记忆与知识图谱"},
   {id:"goals",label:"长期目标",hint:"旅程、看板与清单"},
   {id:"business",label:"业务",hint:"业务任务与产物交付"},
+  {id:"canvas",label:"画布",hint:"生图、视频与建模创作空间"},
   {id:"schedule",label:"定时",hint:"定时任务"},
   {id:"comms",label:"通讯",hint:"通讯"},
 ] as const satisfies readonly Item[];
@@ -42,7 +43,7 @@ export function isShortcut(id:unknown):id is Shortcut{
 }
 export const pinKey="yoai-sidebar-links";
 export const pinVersionKey="yoai-sidebar-links-version";
-export const pinVersion="2";
+export const pinVersion="3";
 function legacyLinks():Destination[]{
   const defaults:Destination[]=mainEntries.filter(x=>x.id!=="goals").map(item=>item.id);
   try{
@@ -51,10 +52,16 @@ function legacyLinks():Destination[]{
     if(!Array.isArray(stored))return defaults;
     if(links===null)return [...defaults,...new Set(stored.filter(isShortcut))];
     let result=Array.from(new Set(stored.filter((id):id is Destination=>destinations.some(item=>item.id===id))));
+    const isOldVersion=localStorage.getItem(pinVersionKey)!==pinVersion;
     // 老版本保存过侧栏顺序时，把新增的「业务」入口一次性放进侧栏；之后用户仍可自行取消置顶。
-    if(localStorage.getItem(pinVersionKey)!==pinVersion&&!result.includes("business")){
+    if(isOldVersion&&!result.includes("business")){
       const anchor=result.includes("knowledge")?result.indexOf("knowledge")+1:result.indexOf("schedule");
       result.splice(anchor>=0?anchor:result.length,0,"business");
+    }
+    // pinVersion 3：「画布」入口同样只在旧版迁移时一次性插入，用户取消置顶后不再强插。
+    if(isOldVersion&&!result.includes("canvas")){
+      const anchor=result.includes("business")?result.indexOf("business")+1:(result.includes("knowledge")?result.indexOf("knowledge")+1:result.length);
+      result.splice(anchor>=0?anchor:result.length,0,"canvas");
     }
     return result;
   }catch{return defaults}

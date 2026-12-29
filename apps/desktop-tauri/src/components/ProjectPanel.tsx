@@ -14,6 +14,7 @@ const paths={
   knowledge:"M12 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M19 8a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M15 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M7 20a2 2 0 1 1-4 0 2 2 0 1 1 4 0M8 7l6 1M14 9l-6 6M10 18l5-1",
   schedule:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2",
   business:"M3 7h18v13H3ZM8 7V4h8v3M3 12h18M10 12v2h4v-2",
+  canvas:"M3 3h18v18H3V3ZM3 9h18M9 21V9",
   comms:"M3 4h18v16H3ZM3 5l9 8 9-8",
   more:"M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3ZM14 14h7v7h-7Z",
   search:"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6",
