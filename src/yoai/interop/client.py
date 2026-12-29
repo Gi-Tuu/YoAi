@@ -314,7 +314,8 @@ class InteropClient:
 
     def _queue_offline(self, payload: dict[str, Any]) -> None:
         # 只缓存非心跳类业务消息，且避免重复堆积同一任务的状态进度（只保留最新一条进度）
-        if payload.get("type") in ("presence", "file_chunk"):
+        # 定时任务遥控指令/回执属于无状态一次性请求，离线补发反而会在数小时后误触发，直接排除。
+        if payload.get("type") in ("presence", "file_chunk", "scheduler_cmd", "scheduler_reply"):
             return
         q = self._ws.offline_outbox
         if payload.get("type") in ("task_progress", "task_response"):
@@ -432,6 +433,15 @@ class InteropClient:
             "from_name": self.config.device_name, "ts": time.time(),
         })
         return True
+
+    async def send_raw_now(self, payload: dict[str, Any]) -> bool:
+        """仅在当前 WebSocket 已连接且已加密握手时立即发送内层帧；未连接直接返回 False，不进离线队列。
+
+        供定时任务遥控（scheduler_cmd / scheduler_reply）等无状态一次性请求使用。
+        """
+        if self._ws.ws is None or self._ws.session_key is None:
+            return False
+        return await self._safe_send_inner(payload)
 
     async def send_system_notify(self, title: str, body: str, kind: str = "info",
                                  approval: dict[str, Any] | None = None) -> bool:

@@ -402,6 +402,9 @@ class RuntimeInteropMixin:
             self._handle_mobile_approval_decision(inner)
             await self._interop_push_state()
             return
+        if kind == "scheduler_cmd":
+            await self._handle_mobile_scheduler_cmd(inner)
+            return
         if kind == "task_offer":
             await self._interop_push_state()
             cfg = self._interop_config()
@@ -433,6 +436,85 @@ class RuntimeInteropMixin:
                     item["summary"] = str(inner.get("summary") or "")
                 item["ts"] = float(inner.get("ts") or time.time())
             await self._interop_push_state()
+
+    # ---- 手机遥控定时任务（无状态一次性指令，绝不离线补发）----
+
+    @staticmethod
+    def _remote_scheduler_jobs(sched: Any) -> list[dict[str, Any]]:
+        engine = getattr(sched, "engine", None)
+        if engine is None:
+            return []
+        out: list[dict[str, Any]] = []
+        try:
+            raw_items = engine.state()
+        except Exception:  # noqa: BLE001
+            raw_items = []
+        for item in list(raw_items or [])[:50]:
+            st = item.get("state") if isinstance(item.get("state"), dict) else {}
+            pl = st.get("probe_last") if isinstance(st.get("probe_last"), dict) else {}
+            summary = str(pl.get("summary") or st.get("last_summary") or item.get("disabled_reason") or "")[:120]
+            out.append({
+                "id": str(item.get("id") or "")[:64],
+                "name": str(item.get("name") or "")[:80],
+                "enabled": bool(item.get("enabled", True)),
+                "schedule_text": str(item.get("schedule_text") or "")[:80],
+                "next_fire_at": str(item.get("next_fire_at") or "")[:32],
+                "running": bool(item.get("running") or item.get("waiting")),
+                "summary": summary,
+            })
+        return out
+
+    async def _handle_mobile_scheduler_cmd(self, inner: dict[str, Any]) -> None:
+        req_id = str(inner.get("req_id") or "")[:64]
+        action = str(inner.get("action") or "list").strip()
+        job_id = str(inner.get("job_id") or "")[:64]
+        ok, message = True, ""
+        sched = getattr(self, "scheduler", None)
+        engine = getattr(sched, "engine", None) if sched is not None else None
+        if engine is None:
+            ok, message = False, "电脑定时调度器尚未开启或未就绪，请在电脑「定时任务」页确认已开启。"
+            jobs: list[dict[str, Any]] = []
+        else:
+            jobs = self._remote_scheduler_jobs(sched)
+            try:
+                if action == "list":
+                    message = f"共 {len(jobs)} 个定时任务"
+                elif action == "run_now":
+                    target = next((j for j in jobs if j["id"] == job_id), None)
+                    if target is None:
+                        ok, message = False, "找不到这个定时任务（可能已被删除）"
+                    elif not target["enabled"]:
+                        ok, message = False, f"任务「{target['name']}」当前处于暂停状态，请先开启再运行"
+                    else:
+                        run_id = await engine.run_now(job_id)
+                        message = f"已开始运行：{target['name']}" if run_id else f"已加入待运行队列：{target['name']}（当前有任务在执行，空闲后马上运行）"
+                elif action == "toggle":
+                    target = next((j for j in jobs if j["id"] == job_id), None)
+                    if target is None:
+                        ok, message = False, "找不到这个定时任务（可能已被删除）"
+                    else:
+                        enabled = bool(inner.get("enabled", True))
+                        job = engine.set_enabled(job_id, enabled)
+                        message = f"{'已开启' if enabled else '已暂停'}：{job.name}"
+                else:
+                    ok, message = False, f"不支持的操作：{action[:20]}"
+            except Exception as exc:  # noqa: BLE001
+                ok = False
+                message = f"操作失败：{str(exc)[:160]}"
+            jobs = self._remote_scheduler_jobs(sched)
+
+        client = getattr(self, "_interop_client", None)
+        if client is not None:
+            send_fn = getattr(client, "send_raw_now", None)
+            if callable(send_fn):
+                await send_fn({
+                    "type": "scheduler_reply", "req_id": req_id, "ok": ok, "action": action,
+                    "message": message, "jobs": jobs, "ts": time.time(),
+                })
+        try:
+            await self._interop_push_state()
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---- 手机任务的本地执行（必须经本机用户 accept_offer 后才进入）----
 

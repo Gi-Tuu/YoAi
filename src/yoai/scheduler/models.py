@@ -234,7 +234,13 @@ class Job:
                     (self.probe or {}).get("urls") or [],
                     max_latency_ms=int((self.probe or {}).get("max_latency_ms") or 0),
                     expect_contains=str((self.probe or {}).get("expect_contains") or ""),
+                    forbid_contains=str((self.probe or {}).get("forbid_contains") or ""),
                     watch_change=bool((self.probe or {}).get("watch_change")),
+                    method=str((self.probe or {}).get("method") or "GET"),
+                    headers=(self.probe or {}).get("headers") or {},
+                    body=str((self.probe or {}).get("body") or ""),
+                    tls_warn_days=int((self.probe or {}).get("tls_warn_days") or 0),
+                    slowdown_factor=float((self.probe or {}).get("slowdown_factor") or 0.0),
                 )
             except (ValueError, TypeError) as exc:
                 raise SchedulerError(str(exc)) from exc

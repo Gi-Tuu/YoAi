@@ -94,6 +94,30 @@ interface FormState {
   watchMode: boolean;
   watchCooldownMin: string;
   probeUrls?: string;
+  probeMethod?: string;
+  probeHeaders?: string;
+  probeBody?: string;
+  probeTlsWarn?: boolean;
+  probeSlowCheck?: boolean;
+}
+
+function formatProbeHeaders(raw: unknown): string {
+  if (!raw || typeof raw !== "object") return "";
+  return Object.entries(raw as Record<string, unknown>).map(([k, v]) => `${k}: ${String(v ?? "")}`).join("\n");
+}
+
+export function parseProbeHeaders(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const s = line.trim();
+    if (!s) continue;
+    const idx = s.indexOf(":");
+    if (idx <= 0) continue;
+    const k = s.slice(0, idx).trim();
+    const v = s.slice(idx + 1).trim();
+    if (k && !/[\r\n]/.test(v)) out[k] = v;
+  }
+  return out;
 }
 
 /** 线上守望开箱模板：共用「正常只回 NO_REPLY，异常输出简短原因」契约，收敛与去重由后端机制处理。 */
@@ -138,6 +162,7 @@ function emptyForm(): FormState {
     tz: "", activeHours: "", idleOnly: true, scratch: "", allowedTools: "",
     notifyTargets: [], notifyOn: ["ok", "failed"], notifyFiles: true,
     watchMode: false, watchCooldownMin: "30", probeUrls: "",
+    probeMethod: "GET", probeHeaders: "", probeBody: "", probeTlsWarn: false, probeSlowCheck: false,
   };
 }
 
@@ -156,6 +181,11 @@ function formFromJob(job: ScheduleJob): FormState {
     watchMode: Boolean(job.watch_mode),
     watchCooldownMin: String(Math.max(1, Math.round((job.watch_cooldown_s ?? 1800) / 60))),
     probeUrls: ((job.probe as { urls?: string[] } | undefined)?.urls ?? []).join("\n"),
+    probeMethod: String(job.probe?.method || "GET"),
+    probeHeaders: formatProbeHeaders(job.probe?.headers),
+    probeBody: String(job.probe?.body || ""),
+    probeTlsWarn: Number(job.probe?.tls_warn_days || 0) > 0,
+    probeSlowCheck: Number(job.probe?.slowdown_factor || 0) > 0,
   };
 }
 
@@ -187,7 +217,16 @@ export function draftFromForm(f: FormState): ScheduleJobDraft {
     ...(f.watchMode ? { misfire: "skip" as const } : {}),
     probe: (() => {
       const urls = String(f.probeUrls ?? "").split(/[\s,，]+/).map((s) => s.trim()).filter((s) => s.startsWith("http://") || s.startsWith("https://"));
-      return urls.length ? { urls: urls.slice(0, 10) } : {};
+      if (!urls.length) return {};
+      const method = String(f.probeMethod || "GET").toUpperCase();
+      return {
+        urls: urls.slice(0, 10),
+        method: ["GET", "POST", "PUT", "HEAD"].includes(method) ? method : "GET",
+        headers: parseProbeHeaders(f.probeHeaders || ""),
+        body: method === "POST" || method === "PUT" ? String(f.probeBody || "") : "",
+        tls_warn_days: f.probeTlsWarn ? 14 : 0,
+        slowdown_factor: f.probeSlowCheck ? 3 : 0,
+      };
     })(),
   };
   if (f.id) draft.id = f.id;
@@ -256,6 +295,8 @@ function JobForm({ initial, readOnly, notifyTargets, onSave, onCancel }: {
                     name: tpl.name, prompt: tpl.prompt, kind: "interval", everyMinutes: tpl.everyMinutes,
                     watchMode: true, watchCooldownMin: "30", idleOnly: false,
                     probeUrls: tpl.probeUrls ?? "",
+                    probeMethod: "GET", probeHeaders: "", probeBody: "",
+                    probeTlsWarn: false, probeSlowCheck: false,
                     notifyTargets: Array.from(new Set([...old.notifyTargets, ...targets])),
                   }));
                   setHint("已填入守望模板：请把检查地址/仓库改成你要盯的对象后保存；平时安静，有异常才推 Telegram 和手机。");
@@ -354,6 +395,45 @@ function JobForm({ initial, readOnly, notifyTargets, onSave, onCancel }: {
                   onChange={(e) => set("probeUrls", e.target.value)}
                 />
                 <small className="sched-dim">填了 URL 后：每轮先用纯代码查 HTTP 状态与可达性，正常时 0 Token 完全不调用模型；只有异常才叫醒模型分析并推送。留空则每次都用模型检查。</small>
+                <details style={{ marginTop: 6 }}>
+                  <summary style={{ cursor: "pointer", fontSize: 12 }}>高级探针（POST/请求头、证书临期与变慢预警）</summary>
+                  <div style={{ marginTop: 8, display: "grid", gap: 8 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <span style={{ fontSize: 12 }}>请求方式</span>
+                      <select aria-label="探针请求方法" value={f.probeMethod || "GET"}
+                              onChange={(e) => set("probeMethod", e.target.value)}>
+                        <option value="GET">GET</option>
+                        <option value="POST">POST</option>
+                        <option value="PUT">PUT</option>
+                        <option value="HEAD">HEAD</option>
+                      </select>
+                    </div>
+                    {(f.probeMethod === "POST" || f.probeMethod === "PUT") && (
+                      <label style={{ display: "block" }}>
+                        <span style={{ fontSize: 12 }}>请求体（JSON 字符串）</span>
+                        <input aria-label="探针请求体" style={{ width: "100%", marginTop: 4 }}
+                               placeholder='{"ping":1}'
+                               value={f.probeBody || ""} onChange={(e) => set("probeBody", e.target.value)} />
+                      </label>
+                    )}
+                    <label style={{ display: "block" }}>
+                      <span style={{ fontSize: 12 }}>自定义请求头（每行 Key: Value，仅本地请求使用）</span>
+                      <textarea aria-label="探针请求头" rows={2} style={{ width: "100%", marginTop: 4 }}
+                                placeholder={"Authorization: Bearer ..."}
+                                value={f.probeHeaders || ""} onChange={(e) => set("probeHeaders", e.target.value)} />
+                    </label>
+                    <label className="sched-check">
+                      <input type="checkbox" aria-label="探针证书临期预警" checked={Boolean(f.probeTlsWarn)}
+                             onChange={(e) => set("probeTlsWarn", e.target.checked)} />
+                      HTTPS 证书少于 14 天到期时预警（纯代码查证书，正常 0 Token）
+                    </label>
+                    <label className="sched-check">
+                      <input type="checkbox" aria-label="探针变慢预警" checked={Boolean(f.probeSlowCheck)}
+                             onChange={(e) => set("probeSlowCheck", e.target.checked)} />
+                      响应变慢检测（满 4 次基线后，耗时超近期中位数 3 倍且 &gt;1.5 秒时预警）
+                    </label>
+                  </div>
+                </details>
               </label>
               <label style={{ display: "inline-flex", alignItems: "center", gap: 6, marginLeft: 10 }}>
                 <span style={{ fontSize: 12 }}>相同告警冷却（分钟）</span>
