@@ -1,0 +1,179 @@
+.connector-badge {
+  flex-shrink: 0;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--dim);
+  border: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+}
+
+.connector-badge.on {
+  color: #2f9e62;
+  border-color: color-mix(in srgb, #2f9e62 35%, transparent);
+  background: color-mix(in srgb, #2f9e62 10%, transparent);
+}
+
+.connector-card {
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  padding: 14px 16px;
+  background: color-mix(in srgb, var(--surface) 65%, transparent);
+}
+
+.connector-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.connector-card-head strong {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.connector-desc {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--dim);
+  line-height: 1.5;
+}
+
+.connector-mask {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.connector-scopes {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.connector-token-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.connector-input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+.connector-input:focus {
+  outline: none;
+  border-color: color-mix(in srgb, #4f86f7 55%, var(--rule));
+}
+
+.connector-actions,
+.connector-subrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.connector-btn {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--surface) 85%, transparent);
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.connector-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 6%, var(--surface));
+}
+
+.connector-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.connector-btn.primary {
+  background: #3d74e8;
+  border-color: #3d74e8;
+  color: #fff;
+}
+
+.connector-btn.primary:hover:not(:disabled) {
+  background: #3266d6;
+}
+
+.connector-btn.ghost {
+  background: transparent;
+}
+
+.connector-btn.danger {
+  background: #c84b4b;
+  border-color: #c84b4b;
+  color: #fff;
+}
+
+.connector-btn.danger-text {
+  color: #d05555;
+}
+
+.connector-notice {
+  margin-top: 12px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.connector-notice.ok {
+  color: #248653;
+  background: color-mix(in srgb, #2f9e62 10%, transparent);
+  border: 1px solid color-mix(in srgb, #2f9e62 25%, transparent);
+}
+
+.connector-notice.err {
+  color: #c94848;
+  background: color-mix(in srgb, #d94b4b 9%, transparent);
+  border: 1px solid color-mix(in srgb, #d94b4b 25%, transparent);
+}
+
+.connector-guide {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rule);
+}
+
+.connector-guide-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 6px;
+}
+
+.connector-guide ul {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 1.8;
+}
+
+.connector-hint {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  color: var(--dim);
+  line-height: 1.6;
+}

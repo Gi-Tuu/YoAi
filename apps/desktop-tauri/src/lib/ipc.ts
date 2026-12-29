@@ -382,6 +382,23 @@ export class IpcClient {
     await this.send({ v: PROTOCOL_VERSION, type: "usage.set_budget", daily_token_limit: dailyTokenLimit });
   }
 
+  /** 外部服务连接器：Token 加密保存/连通测试/启停（同步校验 GitHub 网络请求由 runtime 在线程池执行）。 */
+  async connectorRequest<T = unknown>(op: string, args: Record<string, unknown> = {}, timeoutMs = 45000): Promise<T> {
+    const ticket = crypto.randomUUID();
+    return new Promise<T>((resolve, reject) => {
+      const unsub = this.onMessage((m) => {
+        if (m.type !== "connectors.reply" || m.ticket !== ticket) return;
+        unsub(); clearTimeout(timer);
+        if (m.ok) resolve(m.data as T);
+        else reject(new Error(m.error || "连接器操作失败"));
+      });
+      const timer = setTimeout(() => { unsub(); reject(new Error("连接器请求超时")); }, timeoutMs);
+      void this.send({ v: PROTOCOL_VERSION, type: "connectors.request", ticket, op, args }).catch((e) => {
+        clearTimeout(timer); unsub(); reject(e);
+      });
+    });
+  }
+
   async getTaskBudgetPolicy(): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "budget.policy_get" });
   }

@@ -67,6 +67,8 @@ _SMART_ALLOWED = {
     "office_doc",
     # 私人工作台纯只读查询自动放行（钥匙只返回掩码，不泄露明文）
     "workbench_query",
+    # 外部服务连接器纯只读查询（Token 只读加密存储且不返回明文）自动放行
+    "connector_query",
 }
 
 # readonly 档白名单：纯只读（查记忆/目标/文件/项目/定时、联网检索、读挂载目录）。
@@ -86,6 +88,8 @@ _READONLY_ALLOWED = {
     "blender_inspect",
     # 私人工作台只读查询（便利贴/备忘/钥匙掩码/仓库流量）
     "workbench_query",
+    # 外部服务连接器只读查询（GitHub 仓库/issue/PR/CI/代码读取）
+    "connector_query",
 }
 
 # 公开只读集合：验收器判「只读工具收据 unknown」时共用同一份名单（只读无副作用，
@@ -193,6 +197,8 @@ def agent_kwargs(data_dir=None, *, channel=None, auto_approve: bool = False) -> 
         "office_doc",
         # 私人工作台只读查询自动放行；workbench_action 由 OfficeBrowserAllowlistPolicy 按 action 区分
         "workbench_query",
+        # 外部服务连接器只读查询自动放行；connector_action 写操作按风险分级确认
+        "connector_query",
         # forget_fact / forget_event 是删除操作、shell_run 可执行命令：
         # 不进白名单，auto 档每次弹窗确认（默认拒绝）
     }

@@ -8,6 +8,7 @@ import { AboutMark } from "./AboutMark";
 import { EvolutionJournal, JournalArt } from "./EvolutionJournal";
 import { ChannelSettings } from "./ChannelSettings";
 import { SearchSettings } from "./SearchSettings";
+import { ConnectorSettings } from "./ConnectorSettings";
 import { OrbitScroll } from "./OrbitScroll";
 import { useEffect, useId, useRef, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -159,7 +160,7 @@ function NightOrbit({motion}:{motion:boolean}){
   </g>;
 }
 
-const extensionTabs=[["mcp","MCP 扩展"],["skill","技能包"],["webSearch","联网搜索"],["apps","应用扩展"]] as const;
+const extensionTabs=[["mcp","MCP 扩展"],["connectors","外部服务连接器"],["skill","技能包"],["webSearch","联网搜索"],["apps","应用扩展"]] as const;
 const evolutionTabs=[["experiments","进化记录"],["meta","元策略"],["boundary","能力边界"]] as const;
 type InlineTab=(typeof extensionTabs|typeof evolutionTabs)[number][0];
 
@@ -593,6 +594,12 @@ export function SettingsPage({ guardRef, onLocate, sharedDock, initialTarget="ge
           control: null,
         },
         {
+          title: "外部服务连接器",
+          desc: "连接 GitHub 等外部服务：配置加密保存的 Token，让 YoAi 直接查询与处理 Issue、PR 和代码。",
+          keywords: "github connector 连接器 外部服务 issue pr 合并请求 token 仓库",
+          control: null,
+        },
+        {
           title: "技能包",
           desc: "安装和管理本地或远程技能包，按需启用脚本和资源。",
           keywords: "skill 技能 插件",
@@ -796,7 +803,7 @@ export function SettingsPage({ guardRef, onLocate, sharedDock, initialTarget="ge
         setInlineTab(shortcut==="meta"||shortcut==="boundary"?shortcut:"experiments");
         setVisitedTabs([]);
       }else if(id==="extensions"){
-        setInlineTab(title==="微信便利贴"?"apps":title==="联网搜索"?"webSearch":shortcut==="skill"?"skill":"mcp");
+        setInlineTab(title==="微信便利贴"?"apps":title==="联网搜索"?"webSearch":title==="外部服务连接器"?"connectors":shortcut==="skill"?"skill":"mcp");
         setVisitedTabs([]);
       }
       if(id==="model"){
@@ -942,7 +949,7 @@ export function SettingsPage({ guardRef, onLocate, sharedDock, initialTarget="ge
                   </div>
                   {(category.id==="experiments"?evolutionTabs:extensionTabs).map(([id])=>(inlineTab===id||visitedTabs.includes(id))&&
                     <div className="extension-panel" key={id} hidden={inlineTab!==id}>
-                      {id==="apps"?<AppExtensions/>:id==="experiments"?<EvolutionJournal onLocate={onLocate}/>:id==="webSearch"?<SearchSettings tauri={tauri}/>:
+                      {id==="connectors"?<ConnectorSettings tauri={tauri}/>:id==="apps"?<AppExtensions/>:id==="experiments"?<EvolutionJournal onLocate={onLocate}/>:id==="webSearch"?<SearchSettings tauri={tauri}/>:
                         <ManagementPage id={id} onSession={sid=>protect(()=>onSession(sid))}/>}
                     </div>)}
                 </div>:category.id==="channels"?

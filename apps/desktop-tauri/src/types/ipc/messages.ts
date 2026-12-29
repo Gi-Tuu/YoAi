@@ -88,11 +88,13 @@ export type RuntimeMsg =
   | SideChatStateMsg | SideChatDeltaMsg
   | BudgetNoticeMsg | BudgetPolicyMsg | ComputerPolicyMsg
   | (BaseMsg & {type:"workbench.reply";ticket:string;op:string;ok:boolean;data?:unknown;error?:string})
+  | (BaseMsg & {type:"connectors.reply";ticket:string;op:string;ok:boolean;data?:unknown;error?:string})
   | (BaseMsg & {type:"workbench.changed";scope:string});
 
 // ---- 命令（前端 → Python）----
 export type Command =
   | {v:1;type:"workbench.request";ticket:string;op:string;args?:Record<string, unknown>}
+  | {v:1;type:"connectors.request";ticket:string;op:string;args?:Record<string, unknown>}
   | {v:1;type:"search.local";query:string;ticket:string;scope:string}
   | { v: 1; type: "hello"; client: string; protocol: number }
   | { v: 1; type: "task.start"; task_id: string; run_id: string; input: string }

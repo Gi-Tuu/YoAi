@@ -47,6 +47,7 @@ from runtime_handle_files import RuntimeHandleFilesMixin
 from runtime_handle_misc import RuntimeHandleMiscMixin
 from runtime_handle_tools import RuntimeHandleToolsMixin
 from runtime_workbench import RuntimeWorkbenchMixin
+from runtime_connectors import RuntimeConnectorMixin
 
 
 class RuntimeHandleMixin:
@@ -59,6 +60,7 @@ class RuntimeHandleMixin:
         runners = (
             (RuntimeSideChatMixin, "_handle_sidechat_commands"),
             (RuntimeWorkbenchMixin, "_handle_workbench_commands"),
+            (RuntimeConnectorMixin, "_handle_connector_commands"),
             (RuntimeHandleCoreMixin, "_handle_core_commands"),
             (RuntimeHandleFilesMixin, "_handle_files_commands"),
             (RuntimeHandleToolsMixin, "_handle_tools_commands"),

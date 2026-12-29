@@ -77,6 +77,27 @@ class OfficeBrowserAllowlistPolicy(AllowlistPolicy):
                 )
                 return PermissionDecision.ASK if smart_ask else PermissionDecision.ALLOW
             return PermissionDecision.ALLOW
+        if tool_name == "connector_query":
+            # 外部连接器纯只读查询：只读档/智能档/完全访问均免审批（Token 不返回明文），手动档事事确认
+            if self.mode == "allow_all" or self.mode == "deny_all" or "connector_query" in self.allowed:
+                return PermissionDecision.ALLOW
+            return await super().check(tool_name, arguments)
+        if tool_name == "connector_action":
+            # 只读档一律拒绝写；manual 档事事确认；smart 档放行普通轻写（建 issue/评论/标签/建 PR），
+            # merge_pull / close_pull / 关 issue / 直写默认分支确认（另由 gate 保证全档位强确认不降级）。
+            op = str(args.get("op") or "").strip().lower()
+            if self.mode == "deny_all":
+                return PermissionDecision.DENY
+            if self.mode == "auto" and not self.allowed:
+                return PermissionDecision.ASK
+            if self.mode == "auto":
+                smart_ask = (
+                    op in ("merge_pull", "close_pull")
+                    or (op == "update_issue" and str(args.get("state") or "").strip().lower() in ("close", "closed"))
+                    or (op == "write_file" and str(args.get("branch") or "").strip().lower() in ("", "main", "master"))
+                )
+                return PermissionDecision.ASK if smart_ask else PermissionDecision.ALLOW
+            return PermissionDecision.ALLOW
         return await super().check(tool_name, arguments)
 
 

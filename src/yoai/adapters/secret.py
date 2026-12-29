@@ -25,8 +25,20 @@ def _dpapi_transform(data: bytes, *, protect: bool) -> bytes | None:
     if sys.platform != "win32":
         return None
     try:
-        crypt32 = ctypes.windll.crypt32
-        kernel32 = ctypes.windll.kernel32
+        # 使用独立 DLL 句柄而非共享 ctypes.windll，避免其他模块给共享函数设置不同
+        # _DataBlob argtypes 后互相覆盖引发 ctypes.ArgumentError；并显式声明 64 位指针签名。
+        crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        _sig = [
+            ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p,
+        ]
+        crypt32.CryptProtectData.argtypes = _sig
+        crypt32.CryptProtectData.restype = ctypes.c_bool
+        crypt32.CryptUnprotectData.argtypes = _sig
+        crypt32.CryptUnprotectData.restype = ctypes.c_bool
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
     except (AttributeError, OSError):
         return None
     buf = ctypes.create_string_buffer(data, len(data))

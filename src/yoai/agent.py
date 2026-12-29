@@ -661,6 +661,16 @@ class YoAiAgent:
             except Exception as exc:  # noqa: BLE001
                 import sys as _sys
                 print(f"[yoai] workbench tools failed: {exc}", file=_sys.stderr, flush=True)
+        # 通用外部服务连接器（connector_query / connector_action，GitHub 样板）：Token 本地加密，读写分权审批，
+        # 按需路由预载不占闲聊首轮。YOAI_CONNECTOR_TOOLS=0 可关闭。
+        if builtin_tools and os.environ.get("YOAI_CONNECTOR_TOOLS", "1").strip().lower() not in ("0", "off", "false", "no"):
+            try:
+                from yoai.tools_connectors import connector_tool_specs
+                _ct_data = getattr(self, "_search_data_dir", None) or getattr(self, "_data_dir", None)
+                specs = specs + connector_tool_specs(_ct_data)
+            except Exception as exc:  # noqa: BLE001
+                import sys as _sys
+                print(f"[yoai] connector tools failed: {exc}", file=_sys.stderr, flush=True)
         # MCP：标准协议外部 server 暴露的工具，经 Core ToolSpec(source=mcp) 同构注册。
         # 配置无 server 时零开销；坏 server 不影响其它工具。
         self._external_tool_names: set[str] = set()
