@@ -1,6 +1,7 @@
 import {flushSync} from "react-dom";
 import {morphCapsule} from "./lib/capsuleMotion";
 import {correctionIntent} from "./components/memoryMatching";
+import {formatAttachmentBlock} from "./lib/attachmentBlocks";
 import { Palette, focusMessage, type Action as SearchAction } from "./components/Palette";
 import { useToasts } from "./components/Notice";
 import { QueueContext, type QueueAction, flyPaper } from "./components/Queue";
@@ -355,7 +356,7 @@ export default function App() {
     return () => observer.disconnect();
   }, [page, floating]);
 
-  const startTurn = useCallback((value: string, animate = true, origin?:DOMRect) => {
+  const startTurn = useCallback((value: string, animate = true, origin?:DOMRect, flyLabel?:string) => {
     setRevealId("");
     const fly = animate && motion ? prepareFlight() : undefined;
     const taskId = newId("t"); const runId = newId("r");
@@ -366,7 +367,7 @@ export default function App() {
       scrollToBottom(true);
       const target = chatScrollRef.current?.querySelector<HTMLElement>(`[data-turn="${runId}"] .user-msg`);
       if (target) fly?.(target);
-      if (target && origin && motion) flyPaper(origin,target,value);
+      if (target && origin && motion) flyPaper(origin,target,flyLabel ?? value);
     });
     return ipc.startTask(taskId, runId, value).catch(error => {
       setErr(String(error));
@@ -397,9 +398,7 @@ export default function App() {
       setToast("指令不能携带附件，请改为普通任务或移除附件。");
       return;
     }
-    const attachmentBlock = slash ? "" : attachmentsRef.current.map((a) =>
-      `[附件：${a.name}]\n${a.content.trim() || "(二进制附件，已登记到本地，内容未抽取)"}`
-    ).join("\n\n");
+    const attachmentBlock = slash ? "" : attachmentsRef.current.map(formatAttachmentBlock).join("\n\n");
     const payload = !slash && attachmentBlock ? `${text}\n\n${attachmentBlock}` : text;
     if (working || pending.length) {
       const origin = motion ? document.querySelector(".composer-editor")?.getBoundingClientRect() : null;
@@ -410,7 +409,7 @@ export default function App() {
       setPending(prev => [...prev, { id: newId("q"), text, payload }]);
       if (busy) setQueueBurst(n => n + 1);
     } else {
-      void startTurn(payload, true);
+      void startTurn(payload, true, undefined, text);
     }
     composerRef.current?.clear();
     attachmentsRef.current = [];

@@ -1,6 +1,8 @@
 import {useGlyphFlow} from "../components/glyphFlow";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Approval } from "../components/Approval";
+import { parseAttachmentBlocks, type ParsedAttachment } from "../lib/attachmentBlocks";
+import { openPreviewInBrowser, readPreviewFile } from "../lib/previewFile";
 import { FileGroup } from "../components/FileChanges";
 import { FinalAnswer } from "../components/FinalAnswer";
 import { Markdown } from "../components/Markdown";
@@ -27,6 +29,39 @@ export function MessageTime({ at }: { at?: string | number }) {
                title={exact}>{prefix}{clock.format(date)}</time>;
 }
 
+function AttachmentThumb({ item }: { item: ParsedAttachment }) {
+  const [src, setSrc] = useState("");
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    if (!item.path) { setFailed(true); return; }
+    readPreviewFile(item.path)
+      .then((r) => { if (alive) { if (r.dataUrl) setSrc(r.dataUrl); else setFailed(true); } })
+      .catch(() => { if (alive) setFailed(true); });
+    return () => { alive = false; };
+  }, [item.path]);
+
+  if (item.kind === "image" && item.path) {
+    return (
+      <div className="user-att-image" role="button" tabIndex={0} title="点击原尺寸查看图片"
+           onClick={() => void openPreviewInBrowser(item.path)}
+           onKeyDown={(e) => { if (e.key === "Enter") void openPreviewInBrowser(item.path); }}>
+        {src && !failed
+          ? <img src={src} alt={item.name} />
+          : <span className="user-att-placeholder">图片加载中…</span>}
+        <span className="user-att-name">{item.name}</span>
+      </div>
+    );
+  }
+  return (
+    <div className="user-att-file" title={item.path || item.name}>
+      <span className="user-att-badge">{item.kind === "image" ? "图" : item.kind === "text" ? "文" : "件"}</span>
+      <span className="user-att-fname">{item.name}</span>
+      <span className="user-att-fmeta">{item.note}</span>
+    </div>
+  );
+}
+
 export function UserMessage({ latest, text, at, idx, onCopy, onShare, onEdit, onRetract, onFeedback }: {
   latest?: boolean; text: string; at?: string | number; idx?: number;
   onCopy: (text: string) => void | Promise<boolean>; onShare: (text: string) => void;
@@ -34,13 +69,22 @@ export function UserMessage({ latest, text, at, idx, onCopy, onShare, onEdit, on
   onRetract?: (index: number) => void;
   onFeedback: (kind: string, text: string) => void;
 }) {
+  const { body, items } = useMemo(() => parseAttachmentBlocks(text), [text]);
+  const cleanText = items.length ? body : text;
   return <div className="user-turn" data-latest={!!latest} data-history={idx}>
     <MessageTime at={at} />
-    <div className="user-msg">{text}</div>
-    <MessageActions idx={idx} role="user" onCopy={() => onCopy(text)} onShare={() => onShare(text)}
-      onEdit={onEdit ? () => onEdit(idx ?? -1, text) : undefined}
+    <div className="user-msg">
+      {cleanText && <div className="user-msg-body">{cleanText}</div>}
+      {items.length > 0 && (
+        <div className="user-att-list">
+          {items.map((it, i) => <AttachmentThumb key={`${it.name}_${i}`} item={it} />)}
+        </div>
+      )}
+    </div>
+    <MessageActions idx={idx} role="user" onCopy={() => onCopy(cleanText)} onShare={() => onShare(cleanText)}
+      onEdit={onEdit ? () => onEdit(idx ?? -1, cleanText) : undefined}
       onRetract={onRetract && idx !== undefined ? () => onRetract(idx) : undefined}
-      onFeedback={(kind) => onFeedback(kind, text)} />
+      onFeedback={(kind) => onFeedback(kind, cleanText)} />
   </div>;
 }
 
