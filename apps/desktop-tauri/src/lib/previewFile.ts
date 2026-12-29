@@ -49,6 +49,27 @@ export function readPreviewFile(path: string): Promise<{ content?: string; dataU
   });
 }
 
+/** 历史附件块没有记录本地路径时，按文件名向本地附件库查询已落盘的绝对路径。 */
+export function resolveAttachmentPaths(names: string[]): Promise<(string | null)[]> {
+  return new Promise((resolve) => {
+    const ticket = `ar_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const timer = setTimeout(() => { off(); resolve(names.map(() => null)); }, 6000);
+    const off = ipc.onMessage((m) => {
+      const msg = m as unknown as Record<string, unknown>;
+      if (msg.type !== "attachment.resolved" || msg.ticket !== ticket) return;
+      clearTimeout(timer);
+      off();
+      const paths = Array.isArray(msg.paths) ? (msg.paths as (string | null)[]) : [];
+      resolve(names.map((_, i) => paths[i] || null));
+    });
+    void ipc.send({ v: 1, type: "attachment.resolve", names, ticket } as never).catch(() => {
+      clearTimeout(timer);
+      off();
+      resolve(names.map(() => null));
+    });
+  });
+}
+
 /** 在系统默认浏览器/查看器中打开本地预览文件。 */
 export function openPreviewInBrowser(path: string): Promise<boolean> {
   return new Promise((resolve) => {

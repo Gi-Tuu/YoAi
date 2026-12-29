@@ -2,7 +2,7 @@ import {useGlyphFlow} from "../components/glyphFlow";
 import { useEffect, useMemo, useState } from "react";
 import { Approval } from "../components/Approval";
 import { parseAttachmentBlocks, type ParsedAttachment } from "../lib/attachmentBlocks";
-import { openPreviewInBrowser, readPreviewFile } from "../lib/previewFile";
+import { openPreviewInBrowser, readPreviewFile, resolveAttachmentPaths } from "../lib/previewFile";
 import { FileGroup } from "../components/FileChanges";
 import { FinalAnswer } from "../components/FinalAnswer";
 import { Markdown } from "../components/Markdown";
@@ -31,24 +31,36 @@ export function MessageTime({ at }: { at?: string | number }) {
 
 function AttachmentThumb({ item }: { item: ParsedAttachment }) {
   const [src, setSrc] = useState("");
+  const [resolvedPath, setResolvedPath] = useState(item.path || "");
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let alive = true;
-    if (!item.path) { setFailed(true); return; }
-    readPreviewFile(item.path)
+    setSrc("");
+    setFailed(false);
+    setResolvedPath(item.path || "");
+    const load = (p: string) => readPreviewFile(p)
       .then((r) => { if (alive) { if (r.dataUrl) setSrc(r.dataUrl); else setFailed(true); } })
       .catch(() => { if (alive) setFailed(true); });
+    if (item.path) { void load(item.path); return () => { alive = false; }; }
+    if (item.kind !== "image") { setFailed(true); return () => { alive = false; }; }
+    void resolveAttachmentPaths([item.name]).then((paths) => {
+      if (!alive) return;
+      const found = paths[0] || "";
+      if (found) { setResolvedPath(found); void load(found); }
+      else setFailed(true);
+    });
     return () => { alive = false; };
-  }, [item.path]);
+  }, [item.path, item.name, item.kind]);
 
-  if (item.kind === "image" && item.path) {
+  if (item.kind === "image" && (item.path || resolvedPath)) {
+    const targetPath = item.path || resolvedPath;
     return (
       <div className="user-att-image" role="button" tabIndex={0} title="点击原尺寸查看图片"
-           onClick={() => void openPreviewInBrowser(item.path)}
-           onKeyDown={(e) => { if (e.key === "Enter") void openPreviewInBrowser(item.path); }}>
+           onClick={() => void openPreviewInBrowser(targetPath)}
+           onKeyDown={(e) => { if (e.key === "Enter") void openPreviewInBrowser(targetPath); }}>
         {src && !failed
           ? <img src={src} alt={item.name} />
-          : <span className="user-att-placeholder">图片加载中…</span>}
+          : failed ? <span className="user-att-placeholder">图片不可用</span> : <span className="user-att-placeholder">图片加载中…</span>}
         <span className="user-att-name">{item.name}</span>
       </div>
     );

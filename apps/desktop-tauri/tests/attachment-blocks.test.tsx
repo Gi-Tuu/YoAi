@@ -84,4 +84,27 @@ describe("attachmentBlocks", () => {
     offSpy.mockRestore();
     sendSpy.mockRestore();
   });
+
+  it("历史老消息没有 path 时按文件名找回本地图片并渲染缩略图", async () => {
+    const listeners = new Set<(m: Parameters<Parameters<typeof ipc.onMessage>[0]>[0]) => void>();
+    const offSpy = vi.spyOn(ipc, "onMessage").mockImplementation((fn) => {
+      listeners.add(fn);
+      return () => { listeners.delete(fn); };
+    });
+    const sendSpy = vi.spyOn(ipc, "send").mockImplementation(async (cmd) => {
+      const c = cmd as unknown as { type?: string; ticket?: string };
+      setTimeout(() => {
+        for (const l of listeners) {
+          if (c.type === "attachment.resolve") l({ v: 1, type: "attachment.resolved", ticket: c.ticket, ok: true, paths: ["C:\\data\\attachments\\s1\\abcd_image.png"] } as unknown as Parameters<typeof l>[0]);
+          else if (c.type === "file.preview_data") l({ v: 1, type: "file.preview_data", ticket: c.ticket, ok: true, data_url: "data:image/png;base64,iVBORw0KGgo=" } as unknown as Parameters<typeof l>[0]);
+        }
+      }, 5);
+    });
+    const legacyText = "[附件：image.png]\n\n[附件：image.png]\n(二进制附件，已登记到本地，内容未抽取)";
+    render(<UserMessage text={legacyText} onCopy={vi.fn()} onShare={vi.fn()} onFeedback={vi.fn()} />);
+    expect(screen.queryByText(/\[附件：/)).toBeNull();
+    await waitFor(() => expect(screen.getAllByAltText("image.png").length).toBe(2));
+    offSpy.mockRestore();
+    sendSpy.mockRestore();
+  });
 });

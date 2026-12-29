@@ -172,6 +172,30 @@ class RuntimeHandleFilesMixin:
                 reply = {"type": "project.file", "v": PROTOCOL_VERSION,
                          "project_id": cmd["project_id"], "ticket": cmd.get("ticket"), "result": reply}
             await self.send(reply)
+        elif typ == "attachment.resolve":
+            # 历史消息文本里未存本地路径时，按文件名在本地附件目录找回已落盘的附件文件（只读、不外传）。
+            ticket = str(cmd.get("ticket", ""))
+            raw_names = cmd.get("names")
+            names = raw_names if isinstance(raw_names, list) else []
+            paths: list[str | None] = []
+            root_dir = self.attachments or runtime_data_dir() / "attachments"
+            try:
+                candidates = [p for p in root_dir.glob("*/*") if p.is_file()] if root_dir.is_dir() else []
+                candidates += [p for p in root_dir.glob("*") if p.is_file()] if root_dir.is_dir() else []
+            except OSError:
+                candidates = []
+            for raw_name in names[:16]:
+                name = str(raw_name or "")
+                found: str | None = None
+                if name and name not in (".", "..") and len(name) <= 230 and "/" not in name and "\\" not in name:
+                    matches = [p for p in candidates if p.name == name or p.name.endswith("_" + name)]
+                    if matches:
+                        matches.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0)
+                        found = str(matches[-1])
+                paths.append(found)
+            await self.send({"type": "attachment.resolved", "v": PROTOCOL_VERSION,
+                             "ticket": ticket, "ok": True, "paths": paths})
+            return True
         elif typ in ("attachment.prepare", "attachment.remove"):
             # 附件只登记到本地附件目录，不自动执行、不外传；文本类抽取进任务上下文。
             import shutil
