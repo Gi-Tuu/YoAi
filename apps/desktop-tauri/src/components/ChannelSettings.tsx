@@ -18,6 +18,7 @@ type Draft = {
   notify_chat_id: string;
   webhook_url: string;
   secret: string;
+  min_done_seconds: string;
 };
 
 const NOTIFY_LABELS: Record<"done" | "failed" | "approval", string> = {
@@ -35,7 +36,7 @@ const HINTS: Record<PlatformId, string> = {
 };
 
 function emptyDraft(): Draft {
-  return { enabled: false, bot_token: "", allowed_users: "", notify_chat_id: "", webhook_url: "", secret: "" };
+  return { enabled: false, bot_token: "", allowed_users: "", notify_chat_id: "", webhook_url: "", secret: "", min_done_seconds: "0" };
 }
 
 function draftFromConfig(cfg: ChannelConfigView | null): Record<string, Draft> {
@@ -50,6 +51,7 @@ function draftFromConfig(cfg: ChannelConfigView | null): Record<string, Draft> {
       notify_chat_id: p?.notify_chat_id ?? "",
       webhook_url: "",
       secret: "",
+      min_done_seconds: String(p?.min_done_seconds ?? 0),
     };
   }
   return out;
@@ -146,6 +148,7 @@ export function ChannelSettings({motion=true}:{motion?:boolean}) {
       fields.bot_token = d.bot_token;
       fields.allowed_users = d.allowed_users.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
       fields.notify_chat_id = d.notify_chat_id.trim();
+      fields.min_done_seconds = Math.max(0, Math.min(3600, parseInt(d.min_done_seconds, 10) || 0));
     } else {
       fields.webhook_url = d.webhook_url;
       if (name === "feishu" || name === "dingtalk") fields.secret = d.secret;
@@ -282,7 +285,13 @@ export function ChannelSettings({motion=true}:{motion?:boolean}) {
                            placeholder="桌面任务推送发到这个聊天；留空不推 Telegram"
                            onChange={e => patchDraft(name, "notify_chat_id", e.target.value)} />
                   </label>
-                  <p className="channel-tip">先给机器人发一句话，未授权时它会回复你的用户 ID，把它填进白名单；保存后即可对话。</p>
+                  <label>
+                    <span>长任务完成推送阈值（秒，0 表示全部推送）</span>
+                    <input className="channel-input" type="number" min={0} max={3600}
+                           value={d.min_done_seconds}
+                           onChange={e => patchDraft(name, "min_done_seconds", e.target.value)} />
+                  </label>
+                  <p className="channel-tip">先给机器人发一句话，未授权时它会回复你的用户 ID，把它填进白名单；保存后即可对话。桌面任务只有运行超过上述秒数才推送「完成」，失败和审批不受限制。</p>
                 </div>
               ) : (
                 <div className="channel-fields">

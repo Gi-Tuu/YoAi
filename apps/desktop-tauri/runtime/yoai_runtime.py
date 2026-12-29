@@ -107,7 +107,6 @@ from runtime_handle_tools import RuntimeHandleToolsMixin
 from runtime_knowledge import RuntimeKnowledgeMixin
 from runtime_workbench import RuntimeWorkbenchMixin
 from runtime_connectors import RuntimeConnectorMixin
-from runtime_notify import RuntimeNotifyMixin
 
 
 class Runtime(
@@ -128,7 +127,6 @@ class Runtime(
     RuntimeInteropMixin,
     RuntimeWorkbenchMixin,
     RuntimeConnectorMixin,
-    RuntimeNotifyMixin,
 ):
     def __init__(self) -> None:
         self.seq = Seq()
@@ -338,8 +336,6 @@ async def amain() -> None:
     rt = Runtime()
     if hasattr(rt, "_ensure_bridge_poller"):
         rt._ensure_bridge_poller()
-    if hasattr(rt, "_start_notify_poll"):
-        rt._start_notify_poll()
     queue: asyncio.Queue = asyncio.Queue()
     _stdin_commands(rt, queue)   # 启动 daemon 读线程（非协程，不需要 create_task）
     try:
@@ -350,11 +346,6 @@ async def amain() -> None:
             if not await rt.handle(cmd):
                 break
     finally:
-        if hasattr(rt, "_stop_notify_poll"):
-            try:
-                await rt._stop_notify_poll()
-            except Exception:  # noqa: BLE001
-                pass
         if hasattr(rt, "_stop_bridge_poller"):
             try:
                 await rt._stop_bridge_poller()

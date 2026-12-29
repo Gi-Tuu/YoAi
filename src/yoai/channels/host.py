@@ -134,6 +134,7 @@ class ChannelHost:
         self._pending_clarify: dict[str, list[asyncio.Future]] = {}
         self._unauth_seen: dict[str, float] = {}
         self._run_inputs: dict[str, str] = {}
+        self._run_started: dict[str, float] = {}
         self._run_finals: dict[str, str] = {}
         self._bg_tasks: set[asyncio.Task] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -1310,8 +1311,11 @@ class ChannelHost:
         if not run_id:
             return
         self._run_inputs[run_id] = str(text or "").strip()[:160]
+        self._run_started[run_id] = time.monotonic()
         while len(self._run_inputs) > 200:
-            self._run_inputs.pop(next(iter(self._run_inputs)), None)
+            key = next(iter(self._run_inputs))
+            self._run_inputs.pop(key, None)
+            self._run_started.pop(key, None)
 
     def observe_runtime_message(self, msg: dict[str, Any]) -> None:
         """runtime.send 旁路：把桌面任务的关键节点推送到已启用的推送通道。"""
@@ -1329,7 +1333,11 @@ class ChannelHost:
             if state == "done":
                 text = self._run_finals.pop(run_id, "")
                 preview = self._run_inputs.pop(run_id, "")
-                self.notify("done", input=preview, text=text)
+                started = self._run_started.pop(run_id, None)
+                elapsed = (time.monotonic() - started) if started is not None else 1e9
+                min_s = int((self._config["platforms"].get("telegram") or {}).get("min_done_seconds", 0) or 0)
+                if elapsed >= min_s:
+                    self.notify("done", input=preview, text=text)
             elif state == "failed":
                 self._run_finals.pop(run_id, None)
                 preview = self._run_inputs.pop(run_id, "")

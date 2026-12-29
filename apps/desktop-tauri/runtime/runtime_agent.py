@@ -386,8 +386,6 @@ class RuntimeAgentMixin:
                 reason or "确认执行该操作？",
                 json.dumps(payload, ensure_ascii=False)[:800],
             ))
-            if hasattr(self, "_notify_approval_requested"):
-                self._notify_approval_requested(key, tool, reason or "确认执行该操作？")
         # clarify 走通用 event，前端用输入框回 reply
         elif kind == "clarify/request":
             self.pending_approvals[key] = fut

@@ -13,6 +13,7 @@ export interface ChannelPlatformPub {
   secret_set?: boolean;
   allowed_users?: string[];
   notify_chat_id?: string;
+  min_done_seconds?: number;
 }
 
 export interface ChannelBinding {

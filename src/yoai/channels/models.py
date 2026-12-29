@@ -23,6 +23,8 @@ PLATFORM_FIELDS: dict[str, dict[str, Any]] = {
         "bot_token": "",
         "allowed_users": [],
         "notify_chat_id": "",
+        # 完成通知仅推送运行时长达到该秒数的任务，避免几秒的闲聊也刷屏；失败与审批不受限制
+        "min_done_seconds": 0,
     },
     "feishu": {"enabled": False, "webhook_url": "", "secret": ""},
     "dingtalk": {"enabled": False, "webhook_url": "", "secret": ""},
@@ -104,6 +106,11 @@ def normalize_config(raw: Any) -> dict[str, Any]:
                 dst[field] = bool(value)
             elif field == "allowed_users":
                 dst[field] = _clean_users(value)
+            elif field == "min_done_seconds":
+                try:
+                    dst[field] = min(3600, max(0, int(value)))
+                except (TypeError, ValueError):
+                    dst[field] = 30
             else:
                 dst[field] = _clean_str(value)
     bindings_raw = raw.get("bindings") if isinstance(raw.get("bindings"), dict) else {}
@@ -166,6 +173,11 @@ def merge_config(current: dict[str, Any], patch: Any) -> dict[str, Any]:
                     dst[field] = bool(value)
                 elif field == "allowed_users":
                     dst[field] = _clean_users(value)
+                elif field == "min_done_seconds":
+                    try:
+                        dst[field] = min(3600, max(0, int(value)))
+                    except (TypeError, ValueError):
+                        pass
                 else:
                     dst[field] = _clean_str(value)
     return cfg
