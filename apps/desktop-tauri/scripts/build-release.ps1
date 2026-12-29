@@ -139,8 +139,15 @@ if (-not $NoBuild) {
   }
   if (-not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -and $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD_FILE) {
     if (Test-Path -LiteralPath $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD_FILE) {
-      $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = (Get-Content -LiteralPath $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD_FILE -Raw).Trim()
+      $pw = (Get-Content -LiteralPath $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD_FILE -Raw).Trim()
+      [System.Environment]::SetEnvironmentVariable('TAURI_SIGNING_PRIVATE_KEY_PASSWORD', $pw, 'Process')
     }
+  }
+  # updater.key 是「空密码」加密的 rsign 私钥。必须确保环境变量存在且为 ""（空字符串）：
+  # 变量缺失时 Tauri 会交互读取 stdin 提示密码，stdin 被 npm 管道挂住时后台构建永久卡死；
+  # 显式传空字符串则 Tauri 直接用它解密、不读 stdin。用 .NET API 避免 PS 下 $env:X="" 被当成删除变量。
+  if ($null -eq [System.Environment]::GetEnvironmentVariable('TAURI_SIGNING_PRIVATE_KEY_PASSWORD')) {
+    [System.Environment]::SetEnvironmentVariable('TAURI_SIGNING_PRIVATE_KEY_PASSWORD', '', 'Process')
   }
   $extraToolDirs = @("C:\Program Files\nodejs", "$env:USERPROFILE\.cargo\bin") | Where-Object { Test-Path $_ }
   & (Join-Path $PSScriptRoot "build-env.ps1")

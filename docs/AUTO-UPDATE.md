@@ -13,14 +13,15 @@ YoAi 桌面端使用 Tauri 2 官方 updater 插件，从 GitHub Releases 检查�
 
 ## 签名密钥
 
-- 私钥默认位于 `%USERPROFILE%\.yoai\updater.key`（不进主仓库、不要提交），当前生成时为 **无密码 minisign 私钥**。
+- 私钥默认位于 `%USERPROFILE%\.yoai\updater.key`（不进主仓库、不要提交），格式为单行 base64 包裹的 **空密码 rsign 私钥**（解码首行注释为 `rsign encrypted secret key`，密码为空字符串 `""`）。
 - 已建立私有备份仓库 `Gi-Tuu/YoAi-secrets`：里面只保存加密文件 `keys/updater.key.enc`（AES-256-CBC + HMAC-SHA256，PBKDF2 600k 次），不含明文私钥。恢复口令保存在本机 `%USERPROFILE%\.yoai\secrets-backup-passphrase.txt`，请尽快转入密码管理器并保留离线副本，不要提交到任何仓库。
-  - 注意：`secrets-backup-passphrase.txt` 是上述备份加密文件的 AES 恢复口令，**不是** minisign 私钥本身的密码；给无密码私钥设置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 反而会报 `Wrong password for that key`。
+  - 注意：`secrets-backup-passphrase.txt` 是上述备份加密文件的 AES 恢复口令，**不是** minisign 私钥本身的密码；把它填给 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 会报 `Wrong password for that key`（实测空密码 `""` 才是本机私钥的正确密码）。
 - 恢复方法见该私有仓库的 `README.md`（克隆后运行 `.\secrets.ps1 unprotect -In .\keys\updater.key.enc -Out .\updater.key`）。
 - **私钥丢失后旧版本将无法信任新更新**；请同时保留离线备份。
 - 公钥写在 `apps/desktop-tauri/src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey`。
-- `build-release.ps1` 默认读取 `%USERPROFILE%\.yoai\updater.key` 的**文本内容**写入 `TAURI_SIGNING_PRIVATE_KEY`：无密码私钥在后台/CI 非交互环境下会直接按空密码完成签名、退出码为 0，不会弹出交互式密码提示卡住构建。
-  - 切勿把 `TAURI_SIGNING_PRIVATE_KEY` 设为文件路径后跑后台/隐藏窗口构建：Tauri 对路径方式会走交互式 `expect a prompt for password`，无密码 key 也会卡死等待输入。
+- `build-release.ps1` 默认读取 `%USERPROFILE%\.yoai\updater.key` 的**文本内容**写入 `TAURI_SIGNING_PRIVATE_KEY`，并用 .NET API 显式写入空字符串 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""`。
+  - **为什么必须显式写 `""`**：Tauri 只在 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 变量**存在**（含空串）时直接拿它解密；变量不存在时会走交互读取 stdin（日志出现 `expect a prompt for password`）。stdin 立即 EOF 时才碰巧按空密码成功；stdin 被 npm 管道挂住时（如 NSIS+MSI 双包后台构建）会**永久卡死**。
+  - 切勿把 `TAURI_SIGNING_PRIVATE_KEY` 设为文件路径后跑后台/隐藏窗口构建。
   - 若将来主动换成带密码的加密私钥，请同时设置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（或 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD_FILE` 指向只存口令的文件），脚本会自动加载；也可以显式覆盖 `TAURI_SIGNING_PRIVATE_KEY`。
   - 构建前会自动把当前 `src/yoai`（以及可定位到的 `yai_core` 源码）同步进安装包内置 Python 的 `site-packages`，避免安装版使用旧源码快照。
 
