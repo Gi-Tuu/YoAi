@@ -52,22 +52,26 @@ function AttachmentThumb({ item }: { item: ParsedAttachment }) {
     return () => { alive = false; };
   }, [item.path, item.name, item.kind]);
 
-  if (item.kind === "image" && (item.path || resolvedPath)) {
+  if (item.kind === "image") {
     const targetPath = item.path || resolvedPath;
     return (
-      <div className="user-att-image" role="button" tabIndex={0} title="点击原尺寸查看图片"
-           onClick={() => void openPreviewInBrowser(targetPath)}
-           onKeyDown={(e) => { if (e.key === "Enter") void openPreviewInBrowser(targetPath); }}>
-        {src && !failed
-          ? <img src={src} alt={item.name} />
-          : failed ? <span className="user-att-placeholder">图片不可用</span> : <span className="user-att-placeholder">图片加载中…</span>}
-        <span className="user-att-name">{item.name}</span>
+      <div className={`user-att-pill${targetPath ? " clickable" : ""}`} role="button" tabIndex={0}
+           title={targetPath ? "悬停预览图片，点击原尺寸查看" : item.name}
+           onClick={() => { if (targetPath) void openPreviewInBrowser(targetPath); }}
+           onKeyDown={(e) => { if (e.key === "Enter" && targetPath) void openPreviewInBrowser(targetPath); }}>
+        <span className="user-att-badge">图</span>
+        <span className="user-att-fname">{item.name}</span>
+        {src && targetPath && !failed && (
+          <div className="user-att-hover-preview" aria-hidden="true">
+            <img src={src} alt={`preview-${item.name}`} />
+          </div>
+        )}
       </div>
     );
   }
   return (
     <div className="user-att-file" title={item.path || item.name}>
-      <span className="user-att-badge">{item.kind === "image" ? "图" : item.kind === "text" ? "文" : "件"}</span>
+      <span className="user-att-badge">{item.kind === "text" ? "文" : "件"}</span>
       <span className="user-att-fname">{item.name}</span>
       <span className="user-att-fmeta">{item.note}</span>
     </div>

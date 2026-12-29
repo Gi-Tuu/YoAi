@@ -1,7 +1,7 @@
 import {flushSync} from "react-dom";
 import {morphCapsule} from "./lib/capsuleMotion";
 import {correctionIntent} from "./components/memoryMatching";
-import {formatAttachmentBlock} from "./lib/attachmentBlocks";
+import {buildMessagePayload, stripAttachmentPlaceholders} from "./lib/attachmentBlocks";
 import { Palette, focusMessage, type Action as SearchAction } from "./components/Palette";
 import { useToasts } from "./components/Notice";
 import { QueueContext, type QueueAction, flyPaper } from "./components/Queue";
@@ -398,18 +398,18 @@ export default function App() {
       setToast("指令不能携带附件，请改为普通任务或移除附件。");
       return;
     }
-    const attachmentBlock = slash ? "" : attachmentsRef.current.map(formatAttachmentBlock).join("\n\n");
-    const payload = !slash && attachmentBlock ? `${text}\n\n${attachmentBlock}` : text;
+    const payload = slash ? text : buildMessagePayload(text, attachmentsRef.current);
+    const cleanText = slash ? text : stripAttachmentPlaceholders(text, attachmentsRef.current);
     if (working || pending.length) {
       const origin = motion ? document.querySelector(".composer-editor")?.getBoundingClientRect() : null;
       if(origin) requestAnimationFrame(()=>{
         const dest=document.querySelector<HTMLElement>(".paper-head");
-        if(dest) flyPaper(origin,dest,text);
+        if(dest) flyPaper(origin,dest,cleanText);
       });
-      setPending(prev => [...prev, { id: newId("q"), text, payload }]);
+      setPending(prev => [...prev, { id: newId("q"), text: cleanText, payload }]);
       if (busy) setQueueBurst(n => n + 1);
     } else {
-      void startTurn(payload, true, undefined, text);
+      void startTurn(payload, true, undefined, cleanText);
     }
     composerRef.current?.clear();
     attachmentsRef.current = [];

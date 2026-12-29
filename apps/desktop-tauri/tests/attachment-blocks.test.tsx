@@ -47,16 +47,28 @@ describe("attachmentBlocks", () => {
     const mention = "请帮我解析格式：[附件：foo] 的含义";
     expect(parseAttachmentBlocks(mention).items.length).toBe(0);
 
-    // 用户真机落盘格式：正文为空，首块只有一行 [附件：image.png]，第二块带占位说明
+    // 用户真机落盘格式：首块是输入框 chip 占位行，第二块是完整附件块 → 合并为 1 张图，正文为空
     const realOld = "[附件：image.png]\n\n[附件：image.png]\n(二进制附件，已登记到本地，内容未抽取)";
     const p3 = parseAttachmentBlocks(realOld);
     expect(p3.body).toBe("");
-    expect(p3.items.length).toBe(2);
+    expect(p3.items.length).toBe(1);
     expect(p3.items[0]?.name).toBe("image.png");
 
-    // 正文末尾单独一行 [附件：x] 不带说明时不误剥
+    // 正文末尾单独一行 [附件：备注] 没有同名附件块时不误剥
     const lone = "正文后面我手打一行\n\n[附件：备注]";
     expect(parseAttachmentBlocks(lone).items.length).toBe(0);
+  });
+
+  it("buildMessagePayload 自动剥离输入框附件占位标签，一张图只拼一次附件块", () => {
+    const payload = buildMessagePayload("[附件：image.png] 看看这个", [imgAtt]);
+    const matches = payload.match(/image\.png/g) || [];
+    // 块标题里 1 次 + 本地路径里 1 次，不会再有第二个块标题
+    expect(payload.match(/\[图片附件：/g)?.length).toBe(1);
+    expect(payload).not.toContain("[附件：image.png]");
+    expect(payload.startsWith("看看这个\n\n[图片附件：")).toBe(true);
+    expect(matches.length).toBe(2);
+    const pureImg = buildMessagePayload("[附件：image.png] ", [imgAtt]);
+    expect(pureImg.startsWith("[图片附件：image.png]")).toBe(true);
   });
 
   it("UserMessage 渲染干净正文与真实图片缩略图，复制回调只带干净正文", async () => {
@@ -78,7 +90,7 @@ describe("attachmentBlocks", () => {
     render(<UserMessage text={payload} onCopy={onCopy} onShare={vi.fn()} onFeedback={vi.fn()} />);
     expect(screen.getByText("这是什么情况")).not.toBeNull();
     expect(screen.queryByText(/内容未抽取/)).toBeNull();
-    await waitFor(() => expect(screen.getAllByAltText("image.png").length).toBe(2));
+    await waitFor(() => expect(screen.getAllByAltText("preview-image.png").length).toBe(2));
     fireEvent.click(screen.getByTitle("复制这条消息"));
     await waitFor(() => expect(onCopy).toHaveBeenCalledWith("这是什么情况"));
     offSpy.mockRestore();
@@ -101,9 +113,10 @@ describe("attachmentBlocks", () => {
       }, 5);
     });
     const legacyText = "[附件：image.png]\n\n[附件：image.png]\n(二进制附件，已登记到本地，内容未抽取)";
-    render(<UserMessage text={legacyText} onCopy={vi.fn()} onShare={vi.fn()} onFeedback={vi.fn()} />);
+    const { container } = render(<UserMessage text={legacyText} onCopy={vi.fn()} onShare={vi.fn()} onFeedback={vi.fn()} />);
     expect(screen.queryByText(/\[附件：/)).toBeNull();
-    await waitFor(() => expect(screen.getAllByAltText("image.png").length).toBe(2));
+    expect(container.querySelectorAll(".user-att-pill").length).toBe(1);
+    await waitFor(() => expect(screen.getByAltText("preview-image.png")).not.toBeNull());
     offSpy.mockRestore();
     sendSpy.mockRestore();
   });

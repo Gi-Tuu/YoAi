@@ -260,8 +260,26 @@ button.danger { background: var(--bad); color: var(--on-accent); border-color: v
   font-family: var(--font-title); font-size: var(--fs-lead); line-height: 1.7; color: var(--ink);
 }
 .user-msg-body { white-space: pre-wrap; overflow-wrap: anywhere; }
-.user-att-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.user-att-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .user-msg-body:empty + .user-att-list { margin-top: 0; }
+.user-att-pill {
+  position: relative; display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 10px 3px 4px; border-radius: 999px; border: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--surface) 85%, transparent);
+  font-family: var(--font); font-size: 12px; color: var(--ink); cursor: default;
+}
+.user-att-pill.clickable { cursor: zoom-in; }
+.user-att-pill.clickable:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--rule)); }
+.user-att-hover-preview {
+  display: none; position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 120;
+  padding: 6px; border-radius: 10px; border: 1px solid var(--rule);
+  background: var(--surface); box-shadow: 0 12px 32px rgba(0, 0, 0, .3);
+  white-space: normal;
+}
+.user-att-hover-preview img {
+  display: block; max-width: 360px; max-height: 320px; width: auto; height: auto; border-radius: 6px;
+}
+.user-att-pill:hover .user-att-hover-preview { display: block; }
 .user-att-image {
   display: flex; flex-direction: column; gap: 4px; max-width: 260px; cursor: zoom-in;
   padding: 6px; border-radius: 10px; border: 1px solid var(--rule);

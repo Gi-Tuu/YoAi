@@ -25,10 +25,27 @@ export function formatAttachmentBlock(a: AttachmentInfo): string {
   return `[文件附件：${name}]\n本地路径：${path}\n说明：该文件为二进制或特殊格式未直接抽取文本，本地路径如上，可按需用工具读取。`;
 }
 
+/** 去掉富文本输入框内附件 chip 序列化出的 `[附件：name]` 占位标签（每个附件只移除一个，避免与附件块重复）。 */
+export function stripAttachmentPlaceholders(text: string, attachments: AttachmentInfo[]): string {
+  let out = String(text ?? "");
+  for (const a of attachments) {
+    const name = a.name || "";
+    if (!name) continue;
+    const tag = `[附件：${name}]`;
+    const idx = out.indexOf(tag);
+    if (idx >= 0) out = out.slice(0, idx) + " " + out.slice(idx + tag.length);
+  }
+  return out
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/^\s+|\s+$/g, "");
+}
+
 export function buildMessagePayload(text: string, attachments: AttachmentInfo[]): string {
   if (!attachments.length) return text;
   const blocks = attachments.map(formatAttachmentBlock).join("\n\n");
-  return text.trim() ? `${text}\n\n${blocks}` : blocks;
+  const clean = stripAttachmentPlaceholders(text, attachments);
+  return clean ? `${clean}\n\n${blocks}` : blocks;
 }
 
 function parseBlock(seg: string): ParsedAttachment | null {
@@ -60,29 +77,29 @@ function isAttachmentSegment(seg: string): boolean {
 
 /** 从用户消息文本中剥离末尾由前端拼接的连续附件块（含消息开头就是附件块的情况），兼容新旧格式。 */
 export function parseAttachmentBlocks(raw: string): { body: string; items: ParsedAttachment[] } {
-  const text = String(raw ?? "");
-  const parts = text.split(/\r?\n{2,}/);
-  const tailParsed: Array<{ seg: string; p: ParsedAttachment }> = [];
+  const text = String(raw ?? "").replace(/\r\n/g, "\n");
+  const parts = text.split(/\n{2,}/);
+  const tailParsed: Array<{ p: ParsedAttachment; bare: boolean }> = [];
   let i = parts.length - 1;
   for (; i >= 0; i--) {
     const seg = parts[i] ?? "";
     if (!isAttachmentSegment(seg)) break;
     const p = parseBlock(seg);
-    if (p) tailParsed.push({ seg, p });
+    if (p) tailParsed.push({ p, bare: false });
   }
   if (!tailParsed.length) return { body: text, items: [] };
-  // 连带吸收紧邻在附件块前面的裸标题行 [附件：image.png]（历史拼接格式会出现只有标题的首块）
+  // 历史拼接会在真实附件块前多插一个同名裸占位行 `[附件：image.png]`：同名时连带剥掉但不计为第二张图
   while (i >= 0) {
     const seg = (parts[i] ?? "").trim();
-    if (/^\[(?:图片|文件)?附件：[^\]\n]+\]$/.test(seg)) {
-      const p = parseBlock(seg);
-      if (p) tailParsed.push({ seg, p });
-      i--;
-      continue;
-    }
-    break;
+    const m = seg.match(/^\[(?:图片|文件)?附件：([^\]\n]+)\]$/);
+    if (!m) break;
+    const p = parseBlock(seg);
+    if (!p) break;
+    if (!tailParsed.some((x) => x.p.name === p.name)) break;
+    tailParsed.push({ p, bare: true });
+    i--;
   }
   tailParsed.reverse();
   const body = parts.slice(0, i + 1).join("\n\n").trim();
-  return { body, items: tailParsed.map((x) => x.p) };
+  return { body, items: tailParsed.filter((x) => !x.bare).map((x) => x.p) };
 }
