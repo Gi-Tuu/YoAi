@@ -131,7 +131,15 @@ if (-not $NoBuild) {
   if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
     $defaultUpdaterKey = Join-Path $env:USERPROFILE ".yoai\updater.key"
     if (Test-Path $defaultUpdaterKey) {
-      $env:TAURI_SIGNING_PRIVATE_KEY = (Resolve-Path $defaultUpdaterKey).Path
+      # 必须传私钥文件文本内容而非文件路径：Tauri 对路径方式会走交互式密码提示，
+      # 无密码 key 在后台/CI 隐藏窗口下会卡死在「expect a prompt for password」；
+      # 传文本内容则无密码 key 直接按空密码签名完成（不弹提示），有密码 key 走下面的 PASSWORD。
+      $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content -LiteralPath $defaultUpdaterKey -Raw).Trim()
+    }
+  }
+  if (-not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -and $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD_FILE) {
+    if (Test-Path -LiteralPath $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD_FILE) {
+      $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = (Get-Content -LiteralPath $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD_FILE -Raw).Trim()
     }
   }
   $extraToolDirs = @("C:\Program Files\nodejs", "$env:USERPROFILE\.cargo\bin") | Where-Object { Test-Path $_ }

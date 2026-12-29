@@ -2,7 +2,19 @@
 
 > 2026-11-23 建立。只记录当前事实，不写计划（待办见 `PROJECT-LEDGER-PLAN.md`）。
 
-## 当前快照（2026-12-09 15:00）
+## 当前快照（2026-12-30 最新）
+
+- **版本与代码**：桌面安装版 **v0.2.44**（`master` 与 GitHub 同步）；手机端 Android Kotlin App 最新 **v0.16.6**（独立目录 `E:\agent\YoAi-Mobile`，本地 git 维护，APK 产物在 `release/`）。仓库历史 12 个已 squash 合入的实验分支（R6、scheduler S1–S5、responses-provider、offline-demo-banner 等）已于今日完成核对并全部清理，本地与 GitHub 远端仅保留 `master`；GitHub Releases 公开 `latest` 仍停在 `v0.2.16`（后续 0.2.17 起未发公开 Release，走本机直接构建分发）。
+- **当前主力模型与通道**：本机桌面 `model_config.json` 使用小红书 Dots 免费端点 `dots3-note-prev`（OpenAI 兼容）；IM 通道仅 Telegram 启用（双向对话、主动推送、审批），飞书/钉钉/企微/Discord 出站 webhook 未启用。已与一台安卓手机「手机·V2507A」配对。
+- **LoCoMo 长期记忆反超（285 题同题配对、零裁判 token、纯代码机制层无手册膨胀）**：
+  - `deepseek-v4.1-flash`：cat1~4 **62.22% vs 58.80%（+3.42）**，cat1~5 **68.73% vs 66.09%（+2.64）**，净胜 +37 题。
+  - `dots3-note-prev`（跨模型 held-out 冻结代码全量跑完，`bench_results/locomo_v2_full_285/paired_comparison.json`）：cat1~4 **60.07% vs 58.11%（+1.96）**，cat1~5 **68.13% vs 65.56%（+2.57）**，赢 83 / 输 61 / 平 141；多会话聚合 +8.89、时间推理 +10.57、对抗拒答 +4.61 领先；短板为 cat3 开放推断（-3.87，n=14）与 cat4 单跳事实（-3.59）。
+  - 核心机制：工具返回紧凑化避开 Core 4000 字截断/520 字旧工具折叠（3050 字预算装填 + 原句抽取 + 近重复去重）、核心字段与宽窗口证据分离计分及防跨人串答。
+- **近两周落地并已部署桌面安装版的能力**：预算软提醒（不设硬 token 硬停）；免焦点电脑操控（`auto` 瞬借即还与 `strict` 免打扰，纯后台 UIA 优先、跨窗口 ref 硬拦截、UWP 兼容，0.2.32 实测收口）；私人工作台保留原版 UI 原生内嵌并与智能体共用原生数据（0.2.30–31）；外部连接器底座与 GitHub/Gitee/Render/R2 连接器（0.2.33–34）；消息通道统一原生 Telegram 与主动推送（0.2.35–36）；聊天附件气泡精简与悬停 Portal 图片预览修复（0.2.37–0.2.41）；线上守望收敛（去重防刷屏/恢复通知）+ 零 Token 探针先行 + 探针高级项（POST/请求头/HTTPS 证书临期 14 天预警/变慢基线检测，正常仍 0 Token）+ 手机原生系统推送横幅（0.2.42–44）；手机通知栏「允许/拒绝」审批按钮（回执帧精确 resolve `pending_approvals`）、手机分片发图电脑落盘并预载 `preview_file` 看图修 bug（支持「自动接受手机任务」开关，默认关闭）、手机端定时任务无状态遥控（`scheduler_cmd`/`scheduler_reply`，仅在线直发绝不进离线队列）。
+- **验证边界（诚实记录）**：上述手机新交互（通知栏按钮点击、选图分片、定时任务遥控）已完成公网加密中继模拟端协议级端到端实测与 Android 构建签名核验，**尚未在真机安装 v0.16.5/v0.16.6 做 UI 点击实测**；免焦点电脑操控已在真实软件收口。RSI 自我进化（R0–R6.3）与 Blender 复杂建模任务收益仍属观察/改进期。
+- **构建与发布工程化**：正式本地构建统一走 `apps/desktop-tauri/scripts/build-release.ps1`（自动同步 `src/yoai`/`yai_core` 到内嵌 Python、校验 `core.lock.json` 与电脑操控/互联依赖门禁、自动做 minisign 更新签名）；发布 GitHub Release 才用 `publish-release.ps1`（读 `build-release.ps1` 产出的 `.sig` 拼 `latest.json`，已随修复自动受益）。本次修复了 `build-release.ps1` 把 `TAURI_SIGNING_PRIVATE_KEY` 设为**文件路径**导致 Tauri 走交互密码提示、后台构建卡死在 `expect a prompt for password` 的缺陷（改为读私钥文本内容写入环境变量，无密码 key 后台 1 秒签出 `.sig`、`EXIT_CODE=0`，并支持可选 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD_FILE`）；已用标准脚本同步并签名的官方包覆盖安装本机验证通过。安装包未做 Authenticode 商业代码签名（更新包用独立 minisign 签名 + 启动失败自动回滚守卫）。
+
+## 历史快照（2026-12-09 15:00）
 
 - **成绩**：权威仍为单轮递增+不截断+全量 500 题 **87.2%（436/500）**，CI 84.0–89.8%（11-23 产物，未重跑）。**2026-12-10 发现口径漂移**：12-09 新增的记忆写入门控会拦掉评测写入（prompt 含「不要记寒暄」被判整轮否定 +「记下来（类型枚举）」被当 scope 限制），导致 `events_recorded=0` 静默失真；已修门控误伤（`5d5b37e`）+ 评测 prompt 适配（`8efd849`），**串行 1 题验证写入恢复（11 条事件）**，但 500 题复现尚未完成——当前默认模型已从 deepseek 换成讯飞 `spark-x2.6`，工具调用行为不同，分数不可直接等同权威值。
 - **桌面**：Tauri 2 是唯一入口，Python runtime 走 IPC v1；消息动作/附件/项目模式/右侧三格工具面板已落地。全量 **521 passed + 3 skipped**，前端 **48 passed**，exe 已重打包（sha256 `1feeb6de…`）。**模型配置页**（PR #12）：左侧"模型"导航，用户自填 URL/API Key/模型名，支持测试连接 + 保存即生效（无需重启），key 脱敏显示、只落本地 `model_config.json`（gitignore）；未配网关时显示"离线演示模式"横幅。你已启动 exe 目视验收通过（按钮配色修复后）。含 R6.1 节点能力画像、对话区渐隐、统一验收口径与证据基线。

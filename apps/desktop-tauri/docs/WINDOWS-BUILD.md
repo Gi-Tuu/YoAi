@@ -58,13 +58,23 @@ Tauri 会拉起 Python runtime 子进程，握手 `hello`/`ready` 后即可发�
    Microsoft.VisualStudio.Workload.VCTools --includeRecommended"`）。
    脚本会验证 `link.exe` 确实来自 Visual Studio，否则直接报错。
 
-5. 构建（仅当已在正确的 MSVC 环境里）：
-   ```bash
+5. 正式构建（推荐走 `scripts/build-release.ps1`，会同步内嵌 Python 包并自动加载 updater 签名私钥）：
+   ```powershell
    cd apps/desktop-tauri
-   npm run build
-   npm run tauri build
-   # 或：node scripts/build-windows.mjs（不注入 MSVC 环境，需先跑 build-env.ps1）
+   .\scripts\build-release.ps1
    ```
+   - `build-release.ps1` 会自动从当前仓库 `src/yoai`（及可定位到的 `yai_core`）同步到
+     `src-tauri/resources/python/Lib/site-packages`，清理旧 `dist-info` 并用内嵌 Python 实测
+     `core.lock.json` 版本锁、Pillow/uiautomation/cryptography 与互联加解密自检；未配置 updater 私钥环境变量时
+     自动读取 `%USERPROFILE%\.yoai\updater.key` 的**文本内容**（无密码 key 按空密码直接签名，后台非交互不弹密码提示）。
+     构建结束即产出 NSIS（及 MSI）和 updater `.sig`，退出码为 0。
+   - 若手动跑 `npm run tauri build`：需先在同一会话执行 `.\scripts\build-env.ps1` 注入 MSVC 环境，并把
+     `$env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content "$env:USERPROFILE\.yoai\updater.key" -Raw).Trim()`（传私钥文本而非路径，
+     避免路径方式卡在交互密码输入），同时手动保证内嵌 `site-packages` 已同步最新 `src/yoai`；否则会在 makensis 打包完成后
+     因缺 updater 私钥报错退出（NSIS 安装包虽已生成但流程非 0 退出，且内嵌 Python 包可能还是旧快照）。
+     详见根目录 [`AUTO-UPDATE.md`](../../../docs/AUTO-UPDATE.md)。
+   - 发布到 GitHub Releases（生成 tag、`latest.json`、上传资产并设为 latest）才使用
+     `.\scripts\publish-release.ps1`；`build-release.ps1` 只做本地构建，不会发布。
 6. 产物：`src-tauri/target/release/bundle/msi/` 与 `nsis/`。
 
 `scripts/build-windows.mjs` 会检查嵌入式 Python 是否存在并给出警告，避免
