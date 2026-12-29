@@ -191,7 +191,7 @@ def schedule_tool_functions(host: Any) -> dict[str, Callable[..., str]]:
     def schedule_create(name: str, prompt: str, when: str = "", in_minutes: float = 0,
                         every_minutes: float = 0, daily_at: str = "", weekly: str = "",
                         cron: str = "", active_hours: str = "", notify: str = "",
-                        watch: bool = False) -> str:
+                        watch: bool = False, probe_urls: str = "") -> str:
         """创建一个定时任务：prompt 必须写成不依赖当前对话的完整指令；到点后自动执行，结果放在「⏰ 定时任务」会话。
 
         时间**只填一种**：
@@ -206,6 +206,8 @@ def schedule_tool_functions(host: Any) -> dict[str, Callable[..., str]]:
         也可写具体目标如 "telegram:12345"、"feishu"、"wecom"、"dingtalk"、"discord"。
         用户没要求推送 IM 就不要填；只在定时任务页配置过通道后才能推送成功。
         watch=True 用于线上守望：正常无事只回复 NO_REPLY（绝对不推送），有异常/新动态才推送；
+        probe_urls：可选，逗号或换行分隔的网站/API URL。填了后每轮先跑纯 Python 探针查 HTTP 状态/延迟/可达性，
+        全部正常时 0 Token 直接结束不叫醒模型，仅异常或正文变化才唤醒模型分析并推送（国内直连失败自动试本机代理）。
         相同告警在冷却时间内自动去重防刷屏，恢复正常自动发恢复通知；watch=True 且 notify 留空默认推 telegram。
 
         prompt 要写成**不依赖当前对话的完整指令**——执行时是一个新的会话，看不到现在的聊天。
@@ -227,11 +229,14 @@ def schedule_tool_functions(host: Any) -> dict[str, Callable[..., str]]:
             targets = [s.strip() for s in str(notify or "").replace("，", ",").split(",") if s.strip()]
             if watch and not targets:
                 targets = ["telegram"]
+            from yoai.scheduler.probe import build_probe_spec
+            probe_spec = build_probe_spec(probe_urls) if str(probe_urls or "").strip() else {}
             job = engine.add_job(Job(name=name.strip(), prompt=prompt.strip(), trigger=trigger,
                                      active_hours=active_hours.strip(), created_by="agent",
                                      notify_targets=targets,
-                                     watch_mode=bool(watch),
-                                     misfire=MISFIRE_SKIP if watch else MISFIRE_RUN_ONCE))
+                                     watch_mode=bool(watch) or bool(probe_spec),
+                                     probe=probe_spec,
+                                     misfire=MISFIRE_SKIP if (watch or probe_spec) else MISFIRE_RUN_ONCE))
         except SchedulerError as exc:
             return f"没有创建：{exc}"
         _changed()

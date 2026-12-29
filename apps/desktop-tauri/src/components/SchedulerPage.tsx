@@ -93,22 +93,20 @@ interface FormState {
   notifyFiles: boolean;
   watchMode: boolean;
   watchCooldownMin: string;
+  probeUrls?: string;
 }
 
 /** 线上守望开箱模板：共用「正常只回 NO_REPLY，异常输出简短原因」契约，收敛与去重由后端机制处理。 */
-export const WATCH_TEMPLATES: { key: string; label: string; name: string; everyMinutes: string; prompt: string }[] = [
+export const WATCH_TEMPLATES: { key: string; label: string; name: string; everyMinutes: string; prompt: string; probeUrls?: string }[] = [
   {
     key: "site",
-    label: "🌐 网站 / API 存活守望",
-    name: "网站/API 存活守望",
+    label: "🌐 网站 / API 零Token探针守望",
+    name: "网站/API 零Token探针守望",
     everyMinutes: "10",
+    probeUrls: "https://github.com",
     prompt:
-      "请用 web_fetch 依次检查以下 URL（可把示例地址替换成你要盯的网站或接口，建议不带 ? 查询参数）：\n" +
-      "1. https://github.com\n" +
-      "判定规则：读取每次返回 JSON 里的 ok 与 error 字段。\n" +
-      "- error 为连接超时、DNS/连接失败、SSL 错误或明确 HTTP 4xx/5xx 状态码，视为该站点异常；\n" +
-      "- 若 error 仅为「页面正文为空（可能需要登录或由脚本渲染）」，说明服务器有响应、站点在线，不算宕机。\n" +
-      "所有地址都正常时，只回复 NO_REPLY（不要解释检查过程）。只要有一个地址异常，用不超过 3 行中文列出异常地址、原因和建议动作，不要输出多余前言。",
+      "这是「零 Token 纯探针先行」任务：平时由纯代码机械探针直接检查下方填写的 URL（HTTP 状态码、延迟、可达性，国内直连失败自动试本机代理），一切正常时 0 Token 直接结束，根本不会唤醒你。\n" +
+      "只有机械探针发现连接失败、HTTP 4xx/5xx、超时等异常时才会把你叫醒，并在上方附上实测结果。请基于探针事实简明分析原因（如 CDN/证书/服务宕机/网络波动），用不超过 3 行中文给出告警与建议；若你判断是误报，只回复 NO_REPLY。",
   },
   {
     key: "github",
@@ -139,7 +137,7 @@ function emptyForm(): FormState {
     time: "09:00", weekdays: [0, 1, 2, 3, 4], expr: "", event: "app_started", staleDays: "3",
     tz: "", activeHours: "", idleOnly: true, scratch: "", allowedTools: "",
     notifyTargets: [], notifyOn: ["ok", "failed"], notifyFiles: true,
-    watchMode: false, watchCooldownMin: "30",
+    watchMode: false, watchCooldownMin: "30", probeUrls: "",
   };
 }
 
@@ -157,6 +155,7 @@ function formFromJob(job: ScheduleJob): FormState {
     notifyFiles: job.notify_files ?? true,
     watchMode: Boolean(job.watch_mode),
     watchCooldownMin: String(Math.max(1, Math.round((job.watch_cooldown_s ?? 1800) / 60))),
+    probeUrls: ((job.probe as { urls?: string[] } | undefined)?.urls ?? []).join("\n"),
   };
 }
 
@@ -186,6 +185,10 @@ export function draftFromForm(f: FormState): ScheduleJobDraft {
     watch_mode: f.watchMode,
     watch_cooldown_s: Math.max(60, Math.round(Number(f.watchCooldownMin || "30") * 60) || 1800),
     ...(f.watchMode ? { misfire: "skip" as const } : {}),
+    probe: (() => {
+      const urls = String(f.probeUrls ?? "").split(/[\s,，]+/).map((s) => s.trim()).filter((s) => s.startsWith("http://") || s.startsWith("https://"));
+      return urls.length ? { urls: urls.slice(0, 10) } : {};
+    })(),
   };
   if (f.id) draft.id = f.id;
   return draft;
@@ -252,6 +255,7 @@ function JobForm({ initial, readOnly, notifyTargets, onSave, onCancel }: {
                     ...old,
                     name: tpl.name, prompt: tpl.prompt, kind: "interval", everyMinutes: tpl.everyMinutes,
                     watchMode: true, watchCooldownMin: "30", idleOnly: false,
+                    probeUrls: tpl.probeUrls ?? "",
                     notifyTargets: Array.from(new Set([...old.notifyTargets, ...targets])),
                   }));
                   setHint("已填入守望模板：请把检查地址/仓库改成你要盯的对象后保存；平时安静，有异常才推 Telegram 和手机。");
@@ -339,6 +343,18 @@ function JobForm({ initial, readOnly, notifyTargets, onSave, onCancel }: {
           {f.watchMode && (
             <div style={{ marginTop: 6, paddingLeft: 24 }}>
               <small className="sched-dim">正常时只回 NO_REPLY 不推送；异常自动推 Telegram / 手机并去重防刷屏；恢复正常自动报平安。</small>
+              <label style={{ display: "block", marginTop: 8 }}>
+                <span style={{ fontSize: 12 }}>零 Token 纯探针 URL（可选，一行一个，最多 10 个）</span>
+                <textarea
+                  aria-label="零Token探针URL"
+                  rows={2}
+                  style={{ width: "100%", marginTop: 4 }}
+                  placeholder={"https://your-site.com\nhttps://api.example.com/health"}
+                  value={f.probeUrls ?? ""}
+                  onChange={(e) => set("probeUrls", e.target.value)}
+                />
+                <small className="sched-dim">填了 URL 后：每轮先用纯代码查 HTTP 状态与可达性，正常时 0 Token 完全不调用模型；只有异常才叫醒模型分析并推送。留空则每次都用模型检查。</small>
+              </label>
               <label style={{ display: "inline-flex", alignItems: "center", gap: 6, marginLeft: 10 }}>
                 <span style={{ fontSize: 12 }}>相同告警冷却（分钟）</span>
                 <input aria-label="守望冷却分钟" type="number" min={1} style={{ width: 64 }}
@@ -731,6 +747,7 @@ export function SchedulerPage({ initialJob,onOpenSession }: { initialJob?:string
                 <span className="sched-dim">
                   {j.running ? "运行中…" : j.waiting ? "等待空闲" : j.enabled ? `下次 ${fmt(j.next_fire_at)}` : (j.disabled_reason || "已暂停")}
                   {j.watch_mode && " · 🌐守望"}
+                  {(j.probe?.urls?.length ?? 0) > 0 && (j.state?.probe_last?.summary ? ` · ${j.state.probe_last.summary}` : " · 零Token探针")}
                   {!!j.notify_targets?.length && ` · 推送 ${j.notify_targets.length} 个通道`}
                 </span>
               </button>

@@ -19,7 +19,7 @@ export interface ScheduleTrigger {
 }
 
 export interface ScheduleJob {
-  state?: {moves?: Record<string,string>};
+  state?: {moves?: Record<string,string>; probe_last?: {ts?: number; summary?: string; triggered?: boolean}};
   id: string;
   name: string;
   trigger: ScheduleTrigger;
@@ -38,6 +38,7 @@ export interface ScheduleJob {
   notify_files?: boolean;
   watch_mode?: boolean;
   watch_cooldown_s?: number;
+  probe?: { urls?: string[]; timeout_s?: number; max_latency_ms?: number; expect_contains?: string; watch_change?: boolean; [k: string]: unknown };
   next_fire_at: string;
   last_run_id: string;
   last_state: ScheduleRunState | "";
@@ -55,7 +56,7 @@ export interface ScheduleJob {
 export type ScheduleJobDraft = Partial<Pick<ScheduleJob,
   "id" | "name" | "trigger" | "prompt" | "enabled" | "allowed_tools" | "misfire" | "on_interrupt"
   | "timeout_s" | "active_hours" | "idle_only" | "scratch" | "skip_if_scratch_empty"
-  | "notify_targets" | "notify_on" | "notify_files" | "watch_mode" | "watch_cooldown_s">>;
+  | "notify_targets" | "notify_on" | "notify_files" | "watch_mode" | "watch_cooldown_s" | "probe">>;
 
 export interface ScheduleNotifyTarget {
   id: string;

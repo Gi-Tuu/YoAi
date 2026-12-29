@@ -314,7 +314,7 @@ class InteropClient:
 
     def _queue_offline(self, payload: dict[str, Any]) -> None:
         # 只缓存非心跳类业务消息，且避免重复堆积同一任务的状态进度（只保留最新一条进度）
-        if payload.get("type") == "presence":
+        if payload.get("type") in ("presence", "file_chunk"):
             return
         q = self._ws.offline_outbox
         if payload.get("type") in ("task_progress", "task_response"):
@@ -433,13 +433,24 @@ class InteropClient:
         })
         return True
 
-    async def send_system_notify(self, title: str, body: str, kind: str = "info") -> bool:
-        """向手机端发送原生系统通知帧（端到端加密）。返回 True 表示已即时发出，False 表示已暂存离线补发。"""
+    async def send_system_notify(self, title: str, body: str, kind: str = "info",
+                                 approval: dict[str, Any] | None = None) -> bool:
+        """向手机端发送原生系统通知帧（端到端加密）。返回 True 表示已即时发出，False 表示已暂存离线补发。
+
+        approval 可选：{"run_id":..., "task_id":..., "request_seq":int}，非空时手机横幅下方显示「允许/拒绝」按钮。
+        """
         clean_title = str(title or "").strip()[:200] or "电脑通知"
         clean_body = str(body or "").strip()[:3500]
         if not clean_body:
             return False
-        return await self._safe_send_inner({
+        payload: dict[str, Any] = {
             "type": "system_notify", "title": clean_title, "body": clean_body,
             "kind": str(kind or "info")[:20], "ts": time.time(),
-        })
+        }
+        if isinstance(approval, dict) and type(approval.get("request_seq")) is int:
+            payload["approval"] = {
+                "run_id": str(approval.get("run_id") or "")[:80],
+                "task_id": str(approval.get("task_id") or "")[:80],
+                "request_seq": int(approval.get("request_seq")),
+            }
+        return await self._safe_send_inner(payload)

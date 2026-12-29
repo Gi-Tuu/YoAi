@@ -50,7 +50,7 @@ EDITABLE_FIELDS = (
     "name", "trigger", "prompt", "enabled", "allowed_tools", "misfire", "on_interrupt",
     "timeout_s", "active_hours", "idle_only", "scratch", "skip_if_scratch_empty",
     "notify_targets", "notify_on", "notify_files",
-    "watch_mode", "watch_cooldown_s",
+    "watch_mode", "watch_cooldown_s", "probe",
 )
 
 RequestHost = Callable[[str, dict[str, Any]], Awaitable[Any]]
@@ -448,6 +448,27 @@ class SchedulerHost:
 
     # ================= 执行 =================
     async def _run_job(self, job: Job, record: RunRecord, prompt: str) -> RunResult:
+        if job is not None and getattr(job, "probe", None):
+            import time as _time
+            from yoai.scheduler.probe import run_probe
+            prev_state = dict((getattr(job, "state", None) or {}).get("probe_state") or {})
+            outcome = await asyncio.to_thread(run_probe, job.probe, prev_state)
+            try:
+                fresh = self.store.get(job.id)
+                if fresh is not None:
+                    st = dict(fresh.state or {})
+                    st["probe_state"] = outcome.next_state
+                    st["probe_last"] = {
+                        "ts": _time.time(), "summary": outcome.summary, "triggered": outcome.triggered,
+                    }
+                    fresh.state = st
+                    self.store.save(fresh)
+                    job.state = dict(fresh.state)
+            except Exception as exc:  # noqa: BLE001
+                self._log(f"scheduler probe state save failed: {exc}")
+            if not outcome.triggered:
+                return RunResult(ok=True, summary="NO_REPLY")
+            prompt = f"{prompt}\n\n【纯探针机械探测结果（正常轮次 0 Token，本轮因触发条件才唤醒）】\n{outcome.prompt_context}"
         if self.sessions.get(self.session_id) is None:   # 用户删了专用会话 → 重建
             self.session_id = self._ensure_session()
         agent = self.sessions.agent_for(self.session_id)

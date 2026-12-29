@@ -172,6 +172,7 @@ class Job:
     notify_files: bool = True          # 推送时附带产物文件（不支持的平台回退为文本摘要）
     watch_mode: bool = False           # 线上守望模式：平时安静、异常收敛防刷屏、恢复报平安
     watch_cooldown_s: int = 1800       # 守望相同告警的最小推送间隔（秒）
+    probe: dict[str, Any] = field(default_factory=dict)  # 零 Token 纯探针配置（非空时先跑探针，正常不进模型）
     next_fire_at: str = ""
     last_run_id: str = ""
     last_state: str = ""
@@ -226,6 +227,21 @@ class Job:
             self.watch_cooldown_s = max(60, min(86400, int(self.watch_cooldown_s or 1800)))
         except (TypeError, ValueError):
             self.watch_cooldown_s = 1800
+        if self.probe:
+            from yoai.scheduler.probe import build_probe_spec
+            try:
+                self.probe = build_probe_spec(
+                    (self.probe or {}).get("urls") or [],
+                    max_latency_ms=int((self.probe or {}).get("max_latency_ms") or 0),
+                    expect_contains=str((self.probe or {}).get("expect_contains") or ""),
+                    watch_change=bool((self.probe or {}).get("watch_change")),
+                )
+            except (ValueError, TypeError) as exc:
+                raise SchedulerError(str(exc)) from exc
+            if self.probe:
+                self.watch_mode = True
+                self.idle_only = False
+                self.misfire = MISFIRE_SKIP
         self.trigger.validate()
 
     def touch(self) -> None:

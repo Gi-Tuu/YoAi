@@ -32,6 +32,7 @@ export interface InteropStateMsg extends BaseMsg {
   connection_state: string;
   peer_online: boolean;
   mobile_push?: boolean;
+  auto_accept_mobile?: boolean;
   device_id: string;
   device_name: string;
   peer_device_id: string;

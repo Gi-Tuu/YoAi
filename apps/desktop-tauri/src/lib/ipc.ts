@@ -163,6 +163,9 @@ export class IpcClient {
   async interopMobilePushConfig(enabled: boolean): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "interop.mobile_push_config", enabled });
   }
+  async interopAutoAcceptConfig(enabled: boolean): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "interop.auto_accept_config", enabled });
+  }
   async interopTestNotify(): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "interop.test_notify" });
   }

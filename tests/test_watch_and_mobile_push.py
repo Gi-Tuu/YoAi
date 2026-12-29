@@ -197,7 +197,7 @@ def test_runtime_mobile_push_observation(tmp_path: Path):
         mixin.business = SimpleNamespace(session_id="sess-biz")
         sent: list[tuple[str, str, str]] = []
 
-        async def fake_send(title, body, kind="info", force=False):
+        async def fake_send(title, body, kind="info", force=False, approval=None):
             sent.append((title, body, kind))
             return True
 

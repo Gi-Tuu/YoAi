@@ -105,6 +105,20 @@ export function InteropPanel() {
             >
               发送测试推送
             </button>
+            <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px dashed var(--border, rgba(128,128,128,.18))" }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  aria-label="自动接受手机派来的任务"
+                  checked={st?.auto_accept_mobile ?? false}
+                  onChange={(e) => void ipc.interopAutoAcceptConfig(e.target.checked)}
+                />
+                <strong>自动接受已配对手机派来的任务 / 图片</strong>
+              </label>
+              <p className="interop-dim" style={{ margin: "5px 0 0", fontSize: 12 }}>
+                默认关闭：手机发来的任务需你在电脑前点「接受」。开启后（手机端 ≥ v0.16.5）可直接在手机给电脑发截图/照片修 bug、远程跑任务；电脑任务里的审批也可直接点手机通知横幅上的「允许 / 拒绝」按钮处理。
+              </p>
+            </div>
           </div>
           <label className="interop-field">
             <span>公网中继地址（已部署 Fly 香港/新加坡节点，一般无需修改）</span>

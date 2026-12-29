@@ -279,4 +279,5 @@ export type Command =
   | { v: 1; type: "interop.task_cancel"; task_id: string }
   | { v: 1; type: "interop.mobile_push_config"; enabled: boolean }
   | { v: 1; type: "interop.test_notify" }
+  | { v: 1; type: "interop.auto_accept_config"; enabled: boolean }
   | { v: 1; type: "shutdown" };

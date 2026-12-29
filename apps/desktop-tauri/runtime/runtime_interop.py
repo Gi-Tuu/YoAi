@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import json
 import os
 import time
@@ -90,6 +92,7 @@ class RuntimeInteropMixin:
         ) if k in cfg}
         if "mobile_push" in cfg or True:
             clean["mobile_push"] = bool(cfg.get("mobile_push", True))
+        clean["auto_accept_mobile"] = bool(cfg.get("auto_accept_mobile", False))
         # 清理值为 None 的可选键，保留原有非空字段
         clean = {k: v for k, v in clean.items() if v is not None}
         _write_json(self._interop_state_path(), clean)
@@ -221,6 +224,7 @@ class RuntimeInteropMixin:
             "connection_state": state,
             "peer_online": peer_online,
             "mobile_push": bool(cfg.get("mobile_push", True)),
+            "auto_accept_mobile": bool(cfg.get("auto_accept_mobile", False)),
             "device_id": cfg["device_id"], "device_name": cfg["device_name"],
             "peer_device_id": (getattr(client.config, "peer_device_id", "") if client is not None else "") or cfg.get("peer_device_id") or "",
             "peer_name": peer_name,
@@ -245,7 +249,8 @@ class RuntimeInteropMixin:
             _log(f"interop auto connect failed: {exc}")
 
     async def _interop_send_mobile_notify(self, title: str, body: str, kind: str = "info",
-                                          force: bool = False) -> bool:
+                                          force: bool = False,
+                                          approval: dict[str, Any] | None = None) -> bool:
         cfg = self._interop_config()
         if not force and not bool(cfg.get("mobile_push", True)):
             return False
@@ -255,7 +260,7 @@ class RuntimeInteropMixin:
             client = await self._interop_get_client(create=True)
             if client is None:
                 return False
-            return await client.send_system_notify(title, body, kind)
+            return await client.send_system_notify(title, body, kind, approval=approval)
         except Exception as exc:  # noqa: BLE001
             _log(f"interop mobile notify failed: {exc}")
             return False
@@ -317,7 +322,7 @@ class RuntimeInteropMixin:
                 finals.pop(next(iter(finals)), None)
             return
 
-        title, body, kind = "", "", ""
+        title, body, kind, approval_info = "", "", "", None
         if typ == "status" and run_id:
             state = str(msg.get("state") or "")
             if state not in ("done", "failed"):
@@ -348,24 +353,32 @@ class RuntimeInteropMixin:
                 body = (f"任务：{preview}\n" if preview else "") + (detail or "执行未成功完成。")
                 kind = "failed"
         elif typ == "approval.request":
-            apv_id = str(msg.get("id") or msg.get("approval_id") or "") or run_id
+            seq = msg.get("seq")
+            req_seq = int(seq) if type(seq) is int else 0
+            tid_str = str(msg.get("task_id") or "")
+            apv_id = f"{run_id}:{req_seq}"
             seen = getattr(self, "_mob_seen_approvals", None)
             if seen is None:
                 seen = self._mob_seen_approvals = set()
-            if apv_id and apv_id in seen:
+            if apv_id in seen:
                 return
-            if apv_id:
-                seen.add(apv_id)
-                if len(seen) > 300:
-                    seen.clear()
+            seen.add(apv_id)
+            if len(seen) > 300:
+                seen.clear()
             tool = str(msg.get("tool") or "")
             question = str(msg.get("question") or "")[:300]
+            detail_raw = msg.get("detail")
+            detail = (detail_raw if isinstance(detail_raw, str) else json.dumps(detail_raw, ensure_ascii=False)[:400]) if detail_raw else ""
             title = "⚠️ 电脑需要审批"
             body = (f"工具：{tool}\n" if tool else "") + (question or "有一项操作等待你确认。")
+            if detail:
+                body += f"\n参数摘要：{detail[:260]}"
+            body += "\n可直接点下方「允许」或「拒绝」按钮远程处理。"
             kind = "approval"
+            approval_info = {"run_id": run_id, "task_id": tid_str, "request_seq": req_seq}
 
         if title and body:
-            task = loop.create_task(self._interop_send_mobile_notify(title, body, kind))
+            task = loop.create_task(self._interop_send_mobile_notify(title, body, kind, approval=approval_info))
             tasks = getattr(self, "_mob_notify_tasks", None)
             if tasks is None:
                 tasks = self._mob_notify_tasks = set()
@@ -382,8 +395,19 @@ class RuntimeInteropMixin:
         if kind == "_state":
             await self._interop_push_state()
             return
+        if kind == "file_chunk":
+            self._handle_mobile_file_chunk(inner)
+            return
+        if kind == "approval_decision":
+            self._handle_mobile_approval_decision(inner)
+            await self._interop_push_state()
+            return
         if kind == "task_offer":
             await self._interop_push_state()
+            cfg = self._interop_config()
+            tid = str(inner.get("task_id") or "")
+            if tid and bool(cfg.get("auto_accept_mobile", False)):
+                asyncio.create_task(self._interop_auto_accept_and_run(tid))
         elif kind == "chat":
             self._interop_record_chat(
                 "mobile", str(inner.get("from_name") or "手机"),
@@ -443,10 +467,27 @@ class RuntimeInteropMixin:
         title = str(offer.get("title") or "来自手机的任务")
         goal = str(offer.get("goal") or "")
         context = str(offer.get("context") or "")
+        img_map = getattr(self, "_mob_received_images", {})
+        local_images = list(dict.fromkeys(
+            [str(p) for p in (offer.get("local_images") or []) if p]
+            + [str(p) for p in (img_map.pop(task_id, None) or []) if p]
+        ))
+        img_block = ""
+        if local_images:
+            parts = []
+            for p in local_images:
+                parts.append(f"[图片附件：{Path(p).name}]\n本地路径：{p}")
+            img_block = (
+                "\n\n" + "\n\n".join(parts)
+                + "\n\n【看图要求】以上图片是手机主人刚发来的真实截图/照片，已保存在电脑本地。请先调用 "
+                  "preview_file(path=本地路径, question=\"请看清图中所有文字、报错信息和界面细节\") 逐张查看图片实际画面，"
+                  "再结合用户目标干活。最终回复里先说明你从图片里实际看到了什么，再给出处理结论（若涉及改代码/修 bug，在本机对应项目里完成修复并说明改了什么）。"
+            )
         prompt = (
-            f"【来自手机端主人的远程任务（已在电脑端经本人点击确认接受）】\n"
+            f"【来自手机端主人的远程任务（已获主人授权执行）】\n"
             f"标题：{title}\n目标：{goal}"
             + (f"\n补充背景：{context}" if context else "")
+            + img_block
             + "\n请直接执行并在最后给出清晰的结果总结，你的最终回复会原样回传到手机端。"
         )
         try:
@@ -518,6 +559,142 @@ class RuntimeInteropMixin:
             except Exception:
                 pass
 
+    # ---- 手机远程审批 / 图片分片接收 / 自动接受派单 -----------------------
+
+    def _resolve_mobile_approval(self, task_id: str, run_id: str, request_seq: int, allow: bool) -> bool:
+        """按与 runtime_handle_core approval.reply 完全一致的规则 resolve 待审批 future。"""
+        pend = getattr(self, "pending_approvals", None)
+        if not isinstance(pend, dict):
+            return False
+        for key, fut in list(pend.items()):
+            if fut.done() or not str(key).startswith("approval/request:"):
+                continue
+            try:
+                expected_task, expected_run, expected_seq = json.loads(str(key).split(":", 1)[1])
+            except Exception:
+                continue
+            if (task_id, run_id) != (expected_task, expected_run):
+                continue
+            if request_seq != expected_seq:
+                continue
+            fut.set_result(bool(allow))
+            return True
+        return False
+
+    def _handle_mobile_approval_decision(self, inner: dict[str, Any]) -> None:
+        approved = inner.get("approved")
+        req_seq = inner.get("request_seq")
+        if type(approved) is not bool or type(req_seq) is not int:
+            return
+        task_id = str(inner.get("task_id") or "")
+        run_id = str(inner.get("run_id") or "")
+        dedup = f"{task_id}:{run_id}:{req_seq}"
+        seen = getattr(self, "_mob_processed_apv", None)
+        if seen is None:
+            seen = self._mob_processed_apv = {}
+        if dedup in seen:
+            return
+        seen[dedup] = time.time()
+        ok = self._resolve_mobile_approval(task_id, run_id, req_seq, approved)
+        label = "批准（允许）" if approved else "拒绝"
+        note = f"手机远程{label}审批 (run={run_id[:8]} seq={req_seq})：" + ("已生效" if ok else "该审批已处理或超时")
+        self._interop_record_chat("mobile", "手机远程审批", note, False)
+
+    def _handle_mobile_file_chunk(self, inner: dict[str, Any]) -> None:
+        """重组手机发来的图片分片并落盘（WebSocket 有序，task_offer 到达前已完成）。"""
+        import re as _re
+        tid = str(inner.get("task_id") or "")[:64]
+        name_raw = str(inner.get("name") or "image.jpg")
+        safe_name = _re.sub(r"[^0-9A-Za-z._\-\u4e00-\u9fff()（）\[\]]+", "_", Path(name_raw.replace("\\", "/")).name)[:120]
+        if not safe_name or safe_name in (".", ".."):
+            safe_name = f"image_{int(time.time())}.jpg"
+        safe_tid = _re.sub(r"[^0-9A-Za-z_-]+", "_", tid or "unknown")[:64]
+        idx, total = inner.get("idx"), inner.get("total")
+        b64 = inner.get("data_b64")
+        if type(idx) is not int or type(total) is not int or not isinstance(b64, str):
+            return
+        if total <= 0 or total > 80 or idx < 0 or idx >= total or len(b64) > 48_000:
+            return
+        bufs = getattr(self, "_mob_img_bufs", None)
+        if bufs is None:
+            bufs = self._mob_img_bufs = {}
+        now = time.time()
+        for k in [k for k, v in list(bufs.items()) if now - float(v.get("ts") or 0) > 180]:
+            bufs.pop(k, None)
+        if len(bufs) > 24:
+            return
+        key = f"{safe_tid}:{safe_name}"
+        entry = bufs.get(key)
+        if entry is None:
+            entry = {"total": total, "mime": str(inner.get("mime") or "image/jpeg")[:60],
+                     "sha256": str(inner.get("sha256") or "")[:64], "chunks": {}, "ts": now}
+            bufs[key] = entry
+        entry["chunks"][idx] = b64
+        if len(entry["chunks"]) < total:
+            return
+        try:
+            raw = b"".join(base64.b64decode(entry["chunks"][i], validate=True) for i in range(total))
+        except Exception:
+            bufs.pop(key, None)
+            return
+        bufs.pop(key, None)
+        if len(raw) > 2_500_000 or not raw:
+            return
+        expected_sha = str(inner.get("sha256") or entry.get("sha256") or "")
+        if expected_sha and hashlib.sha256(raw).hexdigest() != expected_sha:
+            _log(f"interop image sha256 mismatch: {safe_name}")
+            return
+        inbox_dir = _interop_dir() / "inbox" / safe_tid
+        inbox_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            for d in (_interop_dir() / "inbox").iterdir():
+                if d.is_dir() and now - d.stat().st_mtime > 48 * 3600:
+                    import shutil
+                    shutil.rmtree(d, ignore_errors=True)
+        except Exception:
+            pass
+        dest = inbox_dir / safe_name
+        n = 1
+        while dest.exists():
+            dest = inbox_dir / f"{dest.stem}_{n}{dest.suffix}"
+            n += 1
+        dest.write_bytes(raw)
+        store = getattr(self, "_mob_received_images", None)
+        if store is None:
+            store = self._mob_received_images = {}
+        lst = store.setdefault(tid, [])
+        lst.append(str(dest.resolve()))
+        client = getattr(self, "_interop_client", None)
+        if client is not None and tid in client.pending_offers:
+            offer = client.pending_offers[tid]
+            offer.setdefault("local_images", []).append(str(dest.resolve()))
+
+    async def _interop_accept_and_run(self, task_id: str) -> tuple[bool, str]:
+        tid = str(task_id or "")
+        client = await self._interop_get_client(create=True)
+        if client is None or not tid:
+            return False, "任务不存在或互联未连接"
+        offer = await client.accept_offer(tid)
+        if offer is None:
+            return False, "该待确认任务已不存在（可能已处理过）"
+        imgs = (getattr(self, "_mob_received_images", {}) or {}).get(tid)
+        if imgs:
+            offer["local_images"] = list(imgs)
+        runs = getattr(self, "_interop_runs", None)
+        if runs is None:
+            runs = self._interop_runs = {}
+        runs[tid] = asyncio.create_task(self._interop_run_task(tid, offer))
+        return True, "已接受，电脑开始后台执行"
+
+    async def _interop_auto_accept_and_run(self, task_id: str) -> None:
+        try:
+            ok, msg = await self._interop_accept_and_run(task_id)
+            if ok:
+                self._interop_record_chat("task", "自动接受", "已按你的设置自动接受并开始执行手机任务", True)
+                await self._interop_push_state()
+        except Exception as exc:  # noqa: BLE001
+            _log(f"interop auto accept failed: {exc}")
+
     # ---- IPC 命令入口 ---------------------------------------------------
 
     async def _handle_interop(self, typ: str, cmd: dict[str, Any]) -> bool:
@@ -572,17 +749,15 @@ class RuntimeInteropMixin:
                 self._interop_persist_config(cfg)
             elif typ == "interop.task_accept":
                 tid = str(cmd.get("task_id") or "")
-                client = await self._interop_get_client(create=True)
-                if client is None or not tid:
-                    raise ValueError("任务不存在或互联未连接")
-                offer = await client.accept_offer(tid)
-                if offer is None:
-                    raise ValueError("该待确认任务已不存在（可能已处理过）")
-                runs = getattr(self, "_interop_runs", None)
-                if runs is None:
-                    runs = self._interop_runs = {}
-                runs[tid] = asyncio.create_task(self._interop_run_task(tid, offer))
+                ok_acc, msg_acc = await self._interop_accept_and_run(tid)
+                if not ok_acc:
+                    raise ValueError(msg_acc)
                 message = "已接受，电脑开始后台执行"
+            elif typ == "interop.auto_accept_config":
+                cfg["auto_accept_mobile"] = bool(cmd.get("enabled", False))
+                self._interop_persist_config(cfg)
+                message = ("已开启「自动接受手机任务」：之后手机派来的指令和图片无需在电脑前点确认就会直接执行"
+                           if cfg["auto_accept_mobile"] else "已关闭自动接受，手机任务仍需在电脑端点击确认")
             elif typ == "interop.task_reject":
                 tid = str(cmd.get("task_id") or "")
                 reason = str(cmd.get("reason") or "电脑主人暂未接受")[:200]
