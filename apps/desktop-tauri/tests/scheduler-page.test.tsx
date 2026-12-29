@@ -161,11 +161,38 @@ describe("表单辅助", () => {
       staleDays: "3", tz: "", activeHours: "08:00-23:00", idleOnly: true,
       scratch: "   ", allowedTools: "web_search， custom_tool",
       notifyTargets: ["feishu"], notifyOn: ["ok"], notifyFiles: false,
+      watchMode: false, watchCooldownMin: "30",
     });
     expect(d).toMatchObject({ id: "j1", name: "名称", prompt: "内容", scratch: null,
       trigger: { kind: "interval", every_s: 1800 }, allowed_tools: ["web_search", "custom_tool"],
       active_hours: "08:00-23:00", notify_targets: ["feishu"], notify_on: ["ok"],
-      notify_files: false });
+      notify_files: false, watch_mode: false, watch_cooldown_s: 1800 });
+  });
+
+  it("点击网站守望模板自动勾选守望模式并提交收敛参数", async () => {
+    const save = vi.spyOn(ipc, "saveScheduleJob").mockResolvedValue();
+    render(<SchedulerPage />);
+    await feed({
+      v: 1, type: "schedule.state", enabled: true, jobs: [], session_id: "s9",
+      session_name: "⏰ 定时任务",
+      notify_targets: [
+        { id: "telegram:99", label: "Telegram · 通知聊天", platform: "telegram", ready: true },
+      ],
+    });
+    fireEvent.click(screen.getByText("＋ 新建"));
+    fireEvent.click(screen.getByTestId("watch-tpl-site"));
+    expect((screen.getByLabelText("线上守望模式") as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByText("创建"));
+    expect(save).toHaveBeenCalledTimes(1);
+    const draft = save.mock.calls[0]![0];
+    expect(draft.watch_mode).toBe(true);
+    expect(draft.watch_cooldown_s).toBe(1800);
+    expect(draft.notify_targets).toEqual(["telegram:99"]);
+    expect(draft.trigger).toEqual({ kind: "interval", every_s: 600 });
+    expect(draft.notify_on).toEqual(["failed"]);
+    expect(draft.idle_only).toBe(false);
+    expect(draft.misfire).toBe("skip");
+    save.mockRestore();
   });
 
   it("新建表单可以选择 IM 推送目标和推送时机", async () => {

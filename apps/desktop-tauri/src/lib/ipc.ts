@@ -160,6 +160,12 @@ export class IpcClient {
   async interopCancelTask(taskId: string): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "interop.task_cancel", task_id: taskId });
   }
+  async interopMobilePushConfig(enabled: boolean): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "interop.mobile_push_config", enabled });
+  }
+  async interopTestNotify(): Promise<void> {
+    await this.send({ v: PROTOCOL_VERSION, type: "interop.test_notify" });
+  }
   async chatState(): Promise<void> {
     await this.send({ v: PROTOCOL_VERSION, type: "chat.state" });
   }

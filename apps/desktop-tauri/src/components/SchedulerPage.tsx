@@ -91,7 +91,47 @@ interface FormState {
   notifyTargets: string[];
   notifyOn: ("ok" | "failed")[];
   notifyFiles: boolean;
+  watchMode: boolean;
+  watchCooldownMin: string;
 }
+
+/** 线上守望开箱模板：共用「正常只回 NO_REPLY，异常输出简短原因」契约，收敛与去重由后端机制处理。 */
+export const WATCH_TEMPLATES: { key: string; label: string; name: string; everyMinutes: string; prompt: string }[] = [
+  {
+    key: "site",
+    label: "🌐 网站 / API 存活守望",
+    name: "网站/API 存活守望",
+    everyMinutes: "10",
+    prompt:
+      "请用 web_fetch 依次检查以下 URL（可把示例地址替换成你要盯的网站或接口，建议不带 ? 查询参数）：\n" +
+      "1. https://github.com\n" +
+      "判定规则：读取每次返回 JSON 里的 ok 与 error 字段。\n" +
+      "- error 为连接超时、DNS/连接失败、SSL 错误或明确 HTTP 4xx/5xx 状态码，视为该站点异常；\n" +
+      "- 若 error 仅为「页面正文为空（可能需要登录或由脚本渲染）」，说明服务器有响应、站点在线，不算宕机。\n" +
+      "所有地址都正常时，只回复 NO_REPLY（不要解释检查过程）。只要有一个地址异常，用不超过 3 行中文列出异常地址、原因和建议动作，不要输出多余前言。",
+  },
+  {
+    key: "github",
+    label: "🐙 GitHub 新 Issue / PR 守望",
+    name: "GitHub 仓库动态守望",
+    everyMinutes: "30",
+    prompt:
+      "请用 web_fetch 抓取 https://api.github.com/repos/Gi-Tuu/YoAi/issues（可换成你要盯的 owner/repo，不要带 ? 查询参数）。\n" +
+      "检查返回 JSON 中 issues 列表里的标题与创建时间：若没有未关闭的新 issue（或只有 PR），只回复 NO_REPLY；\n" +
+      "若发现近 24 小时内新建的非 PR 外部 issue 或值得关注的 bug 反馈，用不超过 4 行列出标题、链接与一句话摘要。" +
+      "若 web_fetch 返回 ok=false，只有 error 含连接超时/网络错误/HTTP 5xx 时才报告接口异常，其余情况回复 NO_REPLY。",
+  },
+  {
+    key: "custom",
+    label: "🛠 自定义线上指标守望",
+    name: "自定义线上守望",
+    everyMinutes: "15",
+    prompt:
+      "请检查以下线上指标（在此写清网址或检查方法与异常阈值，只使用只读的 web_fetch / web_search 工具，URL 不带查询参数）：\n" +
+      "1. 检查对象：https://github.com\n2. 异常条件：连接失败、超时或内容显示服务维护中。\n" +
+      "一切正常时只回复 NO_REPLY；只有触发异常条件时才用不超过 3 行中文说明发生了什么、影响和建议处理。",
+  },
+];
 
 function emptyForm(): FormState {
   return {
@@ -99,6 +139,7 @@ function emptyForm(): FormState {
     time: "09:00", weekdays: [0, 1, 2, 3, 4], expr: "", event: "app_started", staleDays: "3",
     tz: "", activeHours: "", idleOnly: true, scratch: "", allowedTools: "",
     notifyTargets: [], notifyOn: ["ok", "failed"], notifyFiles: true,
+    watchMode: false, watchCooldownMin: "30",
   };
 }
 
@@ -114,6 +155,8 @@ function formFromJob(job: ScheduleJob): FormState {
     notifyTargets: [...(job.notify_targets ?? [])],
     notifyOn: [...(job.notify_on ?? ["ok", "failed"])],
     notifyFiles: job.notify_files ?? true,
+    watchMode: Boolean(job.watch_mode),
+    watchCooldownMin: String(Math.max(1, Math.round((job.watch_cooldown_s ?? 1800) / 60))),
   };
 }
 
@@ -132,13 +175,17 @@ export function draftFromForm(f: FormState): ScheduleJobDraft {
   if (f.tz.trim()) trigger.tz = f.tz.trim();
   const draft: ScheduleJobDraft = {
     name: f.name.trim(), prompt: f.prompt.trim(), enabled: f.enabled, trigger,
-    active_hours: f.activeHours.trim(), idle_only: f.idleOnly,
+    active_hours: f.activeHours.trim(),
+    idle_only: f.watchMode ? false : f.idleOnly,
     // 清单留空 = 没有清单（照常运行）；有内容才作为检查清单附在任务后面
     scratch: f.scratch.trim() ? f.scratch : null,
     allowed_tools: f.allowedTools.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean),
     notify_targets: [...f.notifyTargets],
-    notify_on: [...f.notifyOn],
-    notify_files: f.notifyFiles,
+    notify_on: f.watchMode ? ["failed"] : [...f.notifyOn],
+    notify_files: f.watchMode ? false : f.notifyFiles,
+    watch_mode: f.watchMode,
+    watch_cooldown_s: Math.max(60, Math.round(Number(f.watchCooldownMin || "30") * 60) || 1800),
+    ...(f.watchMode ? { misfire: "skip" as const } : {}),
   };
   if (f.id) draft.id = f.id;
   return draft;
@@ -190,6 +237,31 @@ function JobForm({ initial, readOnly, notifyTargets, onSave, onCancel }: {
             onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();parse()}}}/>
           <button type="button" onClick={parse}>生成草稿</button>
         </div><small>{hint}</small></>}
+        {!initial.id && (
+          <div className="sched-watch-presets" style={{ margin: "6px 0 10px", display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+            <small className="sched-dim">线上守望模板：</small>
+            {WATCH_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.key}
+                type="button"
+                data-testid={`watch-tpl-${tpl.key}`}
+                onClick={() => {
+                  const tgIds = notifyTargets.filter((t) => t.platform === "telegram").map((t) => t.id);
+                  const targets = tgIds.length ? tgIds : ["telegram"];
+                  setF((old) => ({
+                    ...old,
+                    name: tpl.name, prompt: tpl.prompt, kind: "interval", everyMinutes: tpl.everyMinutes,
+                    watchMode: true, watchCooldownMin: "30", idleOnly: false,
+                    notifyTargets: Array.from(new Set([...old.notifyTargets, ...targets])),
+                  }));
+                  setHint("已填入守望模板：请把检查地址/仓库改成你要盯的对象后保存；平时安静，有异常才推 Telegram 和手机。");
+                }}
+              >
+                {tpl.label}
+              </button>
+            ))}
+          </div>
+        )}
         <label>名称
           <input aria-label="任务名称" value={f.name} onChange={(e) => set("name", e.target.value)} />
         </label>
@@ -258,6 +330,24 @@ function JobForm({ initial, readOnly, notifyTargets, onSave, onCancel }: {
         )}
         {f.kind === "cron" && <p className="sched-hint">cron 表达式由后端的 croniter 解析，需要先安装 croniter。</p>}
 
+        <div className="sched-check" style={{ padding: "8px 10px", border: "1px solid var(--border, rgba(128,128,128,.2))", borderRadius: 8, marginBottom: 8 }}>
+          <label className="sched-check" style={{ fontWeight: 600 }}>
+            <input type="checkbox" aria-label="线上守望模式" checked={f.watchMode}
+                   onChange={(e) => set("watchMode", e.target.checked)} />
+            🌐 线上守望模式（平时安静，异常才推送）
+          </label>
+          {f.watchMode && (
+            <div style={{ marginTop: 6, paddingLeft: 24 }}>
+              <small className="sched-dim">正常时只回 NO_REPLY 不推送；异常自动推 Telegram / 手机并去重防刷屏；恢复正常自动报平安。</small>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, marginLeft: 10 }}>
+                <span style={{ fontSize: 12 }}>相同告警冷却（分钟）</span>
+                <input aria-label="守望冷却分钟" type="number" min={1} style={{ width: 64 }}
+                       value={f.watchCooldownMin} onChange={(e) => set("watchCooldownMin", e.target.value)} />
+              </label>
+            </div>
+          )}
+        </div>
+
         <div className="sched-notify" aria-label="结果推送到 IM">
           <div className="sched-notify-head">
             <b>结果推送到 IM</b>
@@ -276,7 +366,7 @@ function JobForm({ initial, readOnly, notifyTargets, onSave, onCancel }: {
               ))}
             </div>
           )}
-          {f.notifyTargets.length > 0 && (
+          {f.notifyTargets.length > 0 && !f.watchMode && (
             <div className="sched-notify-when">
               <span>推送时机</span>
               <label className="sched-check">
@@ -640,6 +730,7 @@ export function SchedulerPage({ initialJob,onOpenSession }: { initialJob?:string
                 <span className="sched-dim">{j.schedule_text}</span>
                 <span className="sched-dim">
                   {j.running ? "运行中…" : j.waiting ? "等待空闲" : j.enabled ? `下次 ${fmt(j.next_fire_at)}` : (j.disabled_reason || "已暂停")}
+                  {j.watch_mode && " · 🌐守望"}
                   {!!j.notify_targets?.length && ` · 推送 ${j.notify_targets.length} 个通道`}
                 </span>
               </button>

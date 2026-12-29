@@ -170,6 +170,8 @@ class Job:
     notify_targets: list[str] = field(default_factory=list)   # 结果推送到 IM：平台名 / telegram:<chat_id> / all
     notify_on: list[str] = field(default_factory=lambda: list(DEFAULT_NOTIFY_ON))  # ok / failed(含超时/中断)
     notify_files: bool = True          # 推送时附带产物文件（不支持的平台回退为文本摘要）
+    watch_mode: bool = False           # 线上守望模式：平时安静、异常收敛防刷屏、恢复报平安
+    watch_cooldown_s: int = 1800       # 守望相同告警的最小推送间隔（秒）
     next_fire_at: str = ""
     last_run_id: str = ""
     last_state: str = ""
@@ -220,6 +222,10 @@ class Job:
         if bad:
             raise SchedulerError(f"未知推送时机：{bad[0]}")
         self.notify_on = [m for m in NOTIFY_ON_VALUES if m in modes]
+        try:
+            self.watch_cooldown_s = max(60, min(86400, int(self.watch_cooldown_s or 1800)))
+        except (TypeError, ValueError):
+            self.watch_cooldown_s = 1800
         self.trigger.validate()
 
     def touch(self) -> None:

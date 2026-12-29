@@ -50,6 +50,7 @@ EDITABLE_FIELDS = (
     "name", "trigger", "prompt", "enabled", "allowed_tools", "misfire", "on_interrupt",
     "timeout_s", "active_hours", "idle_only", "scratch", "skip_if_scratch_empty",
     "notify_targets", "notify_on", "notify_files",
+    "watch_mode", "watch_cooldown_s",
 )
 
 RequestHost = Callable[[str, dict[str, Any]], Awaitable[Any]]
@@ -196,6 +197,8 @@ class SchedulerHost:
         self._file_change_store = file_change_store
         self._artifact_resolver = artifact_resolver
         self._push_tasks: set[asyncio.Task] = set()
+        from yoai.scheduler.watch import WatchTracker
+        self._watch_tracker = WatchTracker(clock=clock or __import__("time").time)
         self._active_run: dict[str, Any] | None = None
         self._collected_tool_artifacts: list[dict[str, Any]] = []
         if fresh_context is None:
@@ -626,11 +629,26 @@ class SchedulerHost:
         if job is None or not job.notify_targets:
             return
         state = str(run.get("state") or "")
-        if state == "skipped" or bool(run.get("quiet")) or not self._should_notify(job, state):
-            return
-        artifacts = list(run.get("artifacts") or []) if job.notify_files else []
-        text = build_job_notification(job, run, artifacts)
-        retry_job_id = job.id if state in ("failed", "timeout", "interrupted") else ""
+        watch_kind = ""
+        if getattr(job, "watch_mode", False):
+            from yoai.scheduler.models import is_quiet
+            is_q = bool(run.get("quiet")) or is_quiet(str(run.get("summary") or ""))
+            decision = self._watch_tracker.evaluate(
+                job.id, job.name, state, str(run.get("summary") or ""),
+                is_q, int(getattr(job, "watch_cooldown_s", 1800) or 1800),
+            )
+            if not decision.push:
+                return
+            watch_kind = decision.kind
+            artifacts = []
+            text = decision.text
+            retry_job_id = job.id if state in ("failed", "timeout", "interrupted") else ""
+        else:
+            if state == "skipped" or bool(run.get("quiet")) or not self._should_notify(job, state):
+                return
+            artifacts = list(run.get("artifacts") or []) if job.notify_files else []
+            text = build_job_notification(job, run, artifacts)
+            retry_job_id = job.id if state in ("failed", "timeout", "interrupted") else ""
         try:
             await self._notify_push({
                 "job_id": job.id,
@@ -640,6 +658,7 @@ class SchedulerHost:
                 "text": text,
                 "files": [a for a in artifacts if isinstance(a, dict) and a.get("path")],
                 "retry_job_id": retry_job_id,
+                "watch_kind": watch_kind,
             })
         except Exception as exc:  # noqa: BLE001 - 推送失败不影响调度结果
             self._log(f"scheduler channel push failed: {exc}")

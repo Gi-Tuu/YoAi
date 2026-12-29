@@ -191,6 +191,12 @@ class Runtime(
                 host.observe_runtime_message(msg)
             except Exception:  # noqa: BLE001
                 pass
+        # 旁路：同时推送到手机 YoAi App 系统通知（内部按开关与专用会话去重）
+        if isinstance(msg, dict):
+            try:
+                self.observe_mobile_runtime_message(msg)
+            except Exception:  # noqa: BLE001
+                pass
 
     # ---- 调度器产物收集：把本次定时运行写入的文件交给 IM 推送 ----
     def _scheduler_artifacts(self, run_id: str) -> list[dict[str, Any]]:

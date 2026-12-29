@@ -132,6 +132,11 @@ class RuntimeHandleCoreMixin:
                     await self.channel_host.start()
                 except Exception as exc:  # noqa: BLE001
                     _log(f"channel host start failed: {exc}")
+            # 已配对手机时自动拉起加密长连接，后台即可接收电脑推送与远程派单
+            try:
+                asyncio.create_task(self._interop_auto_connect())
+            except Exception as exc:  # noqa: BLE001
+                _log(f"interop auto connect schedule failed: {exc}")
             self._ensure_fingerprint_monitor()
             await self._push_interrupted()
             await self._push_checkpoints()

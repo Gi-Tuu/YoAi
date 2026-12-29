@@ -250,6 +250,10 @@ class RuntimeTaskMixin:
                 ch_host.note_run_input(run_id, user_input)
             except Exception as exc:  # noqa: BLE001
                 _log(f"channel note input failed: {exc}")
+        try:
+            self.note_mobile_run_input(run_id, user_input)
+        except Exception:  # noqa: BLE001
+            pass
 
         if (self.scheduler is not None and self.scheduler.is_session(self._session_id())
                 and self.scheduler.busy()):

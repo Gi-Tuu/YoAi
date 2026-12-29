@@ -85,6 +85,27 @@ export function InteropPanel() {
           </div>
           <p className="interop-kv">本机标识：<code>{st?.device_id || "…"}</code></p>
           {st?.peer_device_id && <p className="interop-kv">已锁定配对设备：<code>{st.peer_device_id}</code></p>}
+          <div className="interop-mobile-push" style={{ marginTop: 10, padding: "10px 0", borderTop: "1px solid var(--border, rgba(128,128,128,.18))" }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                aria-label="推送系统通知到手机"
+                checked={st?.mobile_push ?? true}
+                onChange={(e) => void ipc.interopMobilePushConfig(e.target.checked)}
+              />
+              <strong>推送系统通知到手机 YoAi</strong>
+            </label>
+            <p className="interop-dim" style={{ margin: "6px 0 8px", fontSize: 12 }}>
+              电脑任务完成/失败、需要审批、线上守望告警与定时结果会作为手机原生系统通知直达（需手机端 ≥ v0.16.4 并保持互联保活）。平时低于阈值的短任务不打扰。
+            </p>
+            <button
+              type="button"
+              disabled={!st?.paired}
+              onClick={() => void ipc.interopTestNotify()}
+            >
+              发送测试推送
+            </button>
+          </div>
           <label className="interop-field">
             <span>公网中继地址（已部署 Fly 香港/新加坡节点，一般无需修改）</span>
             <div className="interop-inline">

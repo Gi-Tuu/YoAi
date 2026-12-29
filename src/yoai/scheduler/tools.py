@@ -25,6 +25,8 @@ from typing import Any, Callable
 
 from yoai.scheduler.models import (
     MIN_INTERVAL_S,
+    MISFIRE_RUN_ONCE,
+    MISFIRE_SKIP,
     SCHEDULER_SESSION_NAME,
     Job,
     SchedulerError,
@@ -188,7 +190,8 @@ def schedule_tool_functions(host: Any) -> dict[str, Callable[..., str]]:
 
     def schedule_create(name: str, prompt: str, when: str = "", in_minutes: float = 0,
                         every_minutes: float = 0, daily_at: str = "", weekly: str = "",
-                        cron: str = "", active_hours: str = "", notify: str = "") -> str:
+                        cron: str = "", active_hours: str = "", notify: str = "",
+                        watch: bool = False) -> str:
         """创建一个定时任务：prompt 必须写成不依赖当前对话的完整指令；到点后自动执行，结果放在「⏰ 定时任务」会话。
 
         时间**只填一种**：
@@ -202,6 +205,8 @@ def schedule_tool_functions(host: Any) -> dict[str, Callable[..., str]]:
         notify 可选：结果推送到 IM 的目标，逗号分隔；"all" 表示全部已启用的消息通道，
         也可写具体目标如 "telegram:12345"、"feishu"、"wecom"、"dingtalk"、"discord"。
         用户没要求推送 IM 就不要填；只在定时任务页配置过通道后才能推送成功。
+        watch=True 用于线上守望：正常无事只回复 NO_REPLY（绝对不推送），有异常/新动态才推送；
+        相同告警在冷却时间内自动去重防刷屏，恢复正常自动发恢复通知；watch=True 且 notify 留空默认推 telegram。
 
         prompt 要写成**不依赖当前对话的完整指令**——执行时是一个新的会话，看不到现在的聊天。
         例如写"提醒用户：今晚 8 点和男朋友吃饭"，而不是"提醒我那件事"。
@@ -220,9 +225,13 @@ def schedule_tool_functions(host: Any) -> dict[str, Callable[..., str]]:
                     return (f"已有完全相同的任务「{existing.name}」（id {existing.id}），没有重复创建。"
                             f"下次运行：{_fmt(existing.next_fire_at)}")
             targets = [s.strip() for s in str(notify or "").replace("，", ",").split(",") if s.strip()]
+            if watch and not targets:
+                targets = ["telegram"]
             job = engine.add_job(Job(name=name.strip(), prompt=prompt.strip(), trigger=trigger,
                                      active_hours=active_hours.strip(), created_by="agent",
-                                     notify_targets=targets))
+                                     notify_targets=targets,
+                                     watch_mode=bool(watch),
+                                     misfire=MISFIRE_SKIP if watch else MISFIRE_RUN_ONCE))
         except SchedulerError as exc:
             return f"没有创建：{exc}"
         _changed()

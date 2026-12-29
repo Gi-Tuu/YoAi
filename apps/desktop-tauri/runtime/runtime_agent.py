@@ -158,6 +158,17 @@ class RuntimeAgentMixin:
                     host = getattr(self, "channel_host", None)
                     if host is not None:
                         await host.push(payload)
+                    # 同步推一条到手机系统通知（守望告警/恢复/失败与定时结果）
+                    text = str(payload.get("text") or "").strip()
+                    if text:
+                        kind = str(payload.get("watch_kind") or "schedule")
+                        lines = text.splitlines()
+                        first_line = lines[0][:120] or "🔔 YoAi 守望与定时提醒"
+                        rest = "\n".join(lines[1:]).strip() or text
+                        try:
+                            await self._interop_send_mobile_notify(first_line, rest, kind)
+                        except Exception:  # noqa: BLE001
+                            pass
 
                 def _schedule_push_targets() -> list[dict[str, Any]]:
                     host = getattr(self, "channel_host", None)
@@ -187,9 +198,17 @@ class RuntimeAgentMixin:
 
                 async def _push_business_notice(payload: dict[str, Any]) -> list[dict[str, Any]]:
                     host = getattr(self, "channel_host", None)
-                    if host is not None:
-                        return await host.push(payload)
-                    return []
+                    results = await host.push(payload) if host is not None else []
+                    text = str(payload.get("text") or "").strip()
+                    if text:
+                        lines = text.splitlines()
+                        first_line = lines[0][:120] or "YoAi 业务任务提醒"
+                        rest = "\n".join(lines[1:]).strip() or text
+                        try:
+                            await self._interop_send_mobile_notify(first_line, rest, "business")
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return results
 
                 def _business_push_targets() -> list[dict[str, Any]]:
                     host = getattr(self, "channel_host", None)

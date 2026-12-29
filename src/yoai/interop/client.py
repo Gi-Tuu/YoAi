@@ -320,6 +320,10 @@ class InteropClient:
         if payload.get("type") in ("task_progress", "task_response"):
             tid = payload.get("task_id")
             q[:] = [(p, ts) for p, ts in q if not (p.get("type") == payload.get("type") and p.get("task_id") == tid)]
+        elif payload.get("type") == "system_notify":
+            # 同一标题的通知离线期间只保留最新一条，避免上线后连收一屏重复横幅
+            title = payload.get("title")
+            q[:] = [(p, ts) for p, ts in q if not (p.get("type") == "system_notify" and p.get("title") == title)]
         q.append((payload, time.time()))
         while len(q) > OFFLINE_QUEUE_MAX:
             q.pop(0)
@@ -330,7 +334,8 @@ class InteropClient:
         now = time.time()
         pending, self._ws.offline_outbox = self._ws.offline_outbox, []
         for payload, ts in pending:
-            if now - ts <= 120.0:  # 只补发 2 分钟内的未送达消息，避免过时状态刷屏
+            ttl = 1800.0 if payload.get("type") == "system_notify" else 120.0
+            if now - ts <= ttl:  # 通知 30 分钟内上线可补收，其他状态消息 2 分钟
                 await self._safe_send_inner(payload)
 
     # ---- 对外业务 API ---------------------------------------------------
@@ -427,3 +432,14 @@ class InteropClient:
             "from_name": self.config.device_name, "ts": time.time(),
         })
         return True
+
+    async def send_system_notify(self, title: str, body: str, kind: str = "info") -> bool:
+        """向手机端发送原生系统通知帧（端到端加密）。返回 True 表示已即时发出，False 表示已暂存离线补发。"""
+        clean_title = str(title or "").strip()[:200] or "电脑通知"
+        clean_body = str(body or "").strip()[:3500]
+        if not clean_body:
+            return False
+        return await self._safe_send_inner({
+            "type": "system_notify", "title": clean_title, "body": clean_body,
+            "kind": str(kind or "info")[:20], "ts": time.time(),
+        })

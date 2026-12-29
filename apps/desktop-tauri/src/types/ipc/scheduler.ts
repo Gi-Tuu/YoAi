@@ -36,6 +36,8 @@ export interface ScheduleJob {
   notify_targets?: string[];
   notify_on?: ("ok" | "failed")[];
   notify_files?: boolean;
+  watch_mode?: boolean;
+  watch_cooldown_s?: number;
   next_fire_at: string;
   last_run_id: string;
   last_state: ScheduleRunState | "";
@@ -53,7 +55,7 @@ export interface ScheduleJob {
 export type ScheduleJobDraft = Partial<Pick<ScheduleJob,
   "id" | "name" | "trigger" | "prompt" | "enabled" | "allowed_tools" | "misfire" | "on_interrupt"
   | "timeout_s" | "active_hours" | "idle_only" | "scratch" | "skip_if_scratch_empty"
-  | "notify_targets" | "notify_on" | "notify_files">>;
+  | "notify_targets" | "notify_on" | "notify_files" | "watch_mode" | "watch_cooldown_s">>;
 
 export interface ScheduleNotifyTarget {
   id: string;

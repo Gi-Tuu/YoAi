@@ -87,7 +87,11 @@ class RuntimeInteropMixin:
         clean = {k: cfg.get(k) for k in (
             "device_id", "device_name", "ws_url", "pid", "secret",
             "peer_device_id", "peer_name", "session_id",
-        )}
+        ) if k in cfg}
+        if "mobile_push" in cfg or True:
+            clean["mobile_push"] = bool(cfg.get("mobile_push", True))
+        # 清理值为 None 的可选键，保留原有非空字段
+        clean = {k: v for k, v in clean.items() if v is not None}
         _write_json(self._interop_state_path(), clean)
 
     def _interop_sync_peer_binding(self, client: Any) -> None:
@@ -216,6 +220,7 @@ class RuntimeInteropMixin:
             "paired": bool(cfg.get("pid") and cfg.get("secret")),
             "connection_state": state,
             "peer_online": peer_online,
+            "mobile_push": bool(cfg.get("mobile_push", True)),
             "device_id": cfg["device_id"], "device_name": cfg["device_name"],
             "peer_device_id": (getattr(client.config, "peer_device_id", "") if client is not None else "") or cfg.get("peer_device_id") or "",
             "peer_name": peer_name,
@@ -226,6 +231,146 @@ class RuntimeInteropMixin:
             "chat": list(self._interop_chat_log())[-80:],
         }
         await self.send(msg)
+
+    # ---- 手机系统通知推送桥（桌面任务 / 守望定时 / 业务任务 → 手机 App 横幅） ----
+
+    async def _interop_auto_connect(self) -> None:
+        """桌面启动后若已配对手机，自动拉起加密长连接（无需先打开互联面板）。"""
+        try:
+            cfg = self._interop_config()
+            if cfg.get("pid") and cfg.get("secret"):
+                await self._interop_get_client(create=True)
+                await self._interop_push_state()
+        except Exception as exc:  # noqa: BLE001
+            _log(f"interop auto connect failed: {exc}")
+
+    async def _interop_send_mobile_notify(self, title: str, body: str, kind: str = "info",
+                                          force: bool = False) -> bool:
+        cfg = self._interop_config()
+        if not force and not bool(cfg.get("mobile_push", True)):
+            return False
+        if not (cfg.get("pid") and cfg.get("secret")):
+            return False
+        try:
+            client = await self._interop_get_client(create=True)
+            if client is None:
+                return False
+            return await client.send_system_notify(title, body, kind)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"interop mobile notify failed: {exc}")
+            return False
+
+    def _interop_is_background_session(self, session_id: str) -> bool:
+        """定时/业务/互联任务已有各自的汇总推送桥，桌面事件旁路不重复推。"""
+        sid = str(session_id or "")
+        if not sid:
+            return False
+        for attr in ("scheduler", "business"):
+            host = getattr(self, attr, None)
+            if host is not None and getattr(host, "session_id", None) == sid:
+                return True
+        interop_sid = str(self._interop_config().get("session_id") or "")
+        if interop_sid and interop_sid == sid:
+            return True
+        cached = getattr(self, "_interop_known_session_ids", None)
+        if isinstance(cached, (set, list, tuple)) and sid in cached:
+            return True
+        return False
+
+    def note_mobile_run_input(self, run_id: str, text: str) -> None:
+        if not run_id:
+            return
+        store = getattr(self, "_mob_run_inputs", None)
+        if store is None:
+            store = self._mob_run_inputs = {}
+        store[str(run_id)] = {"text": str(text or "").strip()[:120], "ts": time.monotonic()}
+        while len(store) > 200:
+            store.pop(next(iter(store)), None)
+
+    def observe_mobile_runtime_message(self, msg: dict[str, Any]) -> None:
+        """runtime.send 同步旁路：桌面主会话完成/失败/审批时异步推送到手机系统通知。"""
+        if not isinstance(msg, dict):
+            return
+        cfg = self._interop_config()
+        if not bool(cfg.get("mobile_push", True)):
+            return
+        if not (cfg.get("pid") and cfg.get("secret")):
+            return
+        typ = str(msg.get("type") or "")
+        run_id = str(msg.get("run_id") or "")
+        sid = str(msg.get("session_id") or "")
+        if self._interop_is_background_session(sid):
+            return
+
+        loop = None
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        if typ == "final" and run_id:
+            finals = getattr(self, "_mob_run_finals", None)
+            if finals is None:
+                finals = self._mob_run_finals = {}
+            finals[run_id] = str(msg.get("text") or "")[:900]
+            while len(finals) > 100:
+                finals.pop(next(iter(finals)), None)
+            return
+
+        title, body, kind = "", "", ""
+        if typ == "status" and run_id:
+            state = str(msg.get("state") or "")
+            if state not in ("done", "failed"):
+                return
+            pushed = getattr(self, "_mob_pushed_runs", None)
+            if pushed is None:
+                pushed = self._mob_pushed_runs = set()
+            dedup_key = f"{run_id}:{state}"
+            if dedup_key in pushed:
+                return
+            pushed.add(dedup_key)
+            if len(pushed) > 500:
+                pushed.clear()
+            raw_preview = (getattr(self, "_mob_run_inputs", {}) or {}).pop(run_id, None)
+            preview = str(raw_preview.get("text") or "") if isinstance(raw_preview, dict) else str(raw_preview or "")
+            elapsed = (time.monotonic() - float(raw_preview.get("ts") or 0)) if isinstance(raw_preview, dict) and raw_preview.get("ts") else 1e9
+            final_text = (getattr(self, "_mob_run_finals", {}) or {}).pop(run_id, "")
+            if state == "done":
+                min_done = float(cfg.get("mobile_min_done_seconds") or 20)
+                if elapsed < min_done or (not preview and not final_text):
+                    return
+                title = "✅ 电脑任务完成"
+                body = (f"任务：{preview}\n\n" if preview else "") + (final_text[:600] or "已完成，打开电脑查看详情。")
+                kind = "done"
+            else:
+                detail = str(msg.get("detail") or "").strip()[:400]
+                title = "❌ 电脑任务失败"
+                body = (f"任务：{preview}\n" if preview else "") + (detail or "执行未成功完成。")
+                kind = "failed"
+        elif typ == "approval.request":
+            apv_id = str(msg.get("id") or msg.get("approval_id") or "") or run_id
+            seen = getattr(self, "_mob_seen_approvals", None)
+            if seen is None:
+                seen = self._mob_seen_approvals = set()
+            if apv_id and apv_id in seen:
+                return
+            if apv_id:
+                seen.add(apv_id)
+                if len(seen) > 300:
+                    seen.clear()
+            tool = str(msg.get("tool") or "")
+            question = str(msg.get("question") or "")[:300]
+            title = "⚠️ 电脑需要审批"
+            body = (f"工具：{tool}\n" if tool else "") + (question or "有一项操作等待你确认。")
+            kind = "approval"
+
+        if title and body:
+            task = loop.create_task(self._interop_send_mobile_notify(title, body, kind))
+            tasks = getattr(self, "_mob_notify_tasks", None)
+            if tasks is None:
+                tasks = self._mob_notify_tasks = set()
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
 
     # ---- InteropClient 事件回调 ----------------------------------------
 
@@ -469,6 +614,21 @@ class RuntimeInteropMixin:
                     raise ValueError("请先完成配对")
                 await client.send_chat(text)
                 self._interop_record_chat("desktop", cfg.get("device_name") or "桌面电脑", text, True)
+            elif typ == "interop.mobile_push_config":
+                cfg["mobile_push"] = bool(cmd.get("enabled", True))
+                self._interop_persist_config(cfg)
+                if cfg["mobile_push"] and cfg.get("pid") and cfg.get("secret"):
+                    await self._interop_get_client(create=True)
+                message = "已开启推送到手机" if cfg["mobile_push"] else "已关闭推送到手机"
+            elif typ == "interop.test_notify":
+                if not (cfg.get("pid") and cfg.get("secret")):
+                    raise ValueError("请先扫码配对手机")
+                sent_now = await self._interop_send_mobile_notify(
+                    "🔔 YoAi 测试通知",
+                    "电脑 → 手机原生系统推送已打通。收到这条横幅就说明链路正常！",
+                    "info", force=True,
+                )
+                message = "测试推送已发出，看手机通知栏" if sent_now else "手机暂未连接，通知已暂存，30 分钟内上线会自动补发"
             elif typ == "interop.task_cancel":
                 tid = str(cmd.get("task_id") or "")
                 runs = getattr(self, "_interop_runs", {})
