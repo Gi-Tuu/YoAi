@@ -46,6 +46,17 @@ describe("attachmentBlocks", () => {
 
     const mention = "请帮我解析格式：[附件：foo] 的含义";
     expect(parseAttachmentBlocks(mention).items.length).toBe(0);
+
+    // 用户真机落盘格式：正文为空，首块只有一行 [附件：image.png]，第二块带占位说明
+    const realOld = "[附件：image.png]\n\n[附件：image.png]\n(二进制附件，已登记到本地，内容未抽取)";
+    const p3 = parseAttachmentBlocks(realOld);
+    expect(p3.body).toBe("");
+    expect(p3.items.length).toBe(2);
+    expect(p3.items[0]?.name).toBe("image.png");
+
+    // 正文末尾单独一行 [附件：x] 不带说明时不误剥
+    const lone = "正文后面我手打一行\n\n[附件：备注]";
+    expect(parseAttachmentBlocks(lone).items.length).toBe(0);
   });
 
   it("UserMessage 渲染干净正文与真实图片缩略图，复制回调只带干净正文", async () => {

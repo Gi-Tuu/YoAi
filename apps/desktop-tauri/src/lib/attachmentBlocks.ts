@@ -28,11 +28,11 @@ export function formatAttachmentBlock(a: AttachmentInfo): string {
 export function buildMessagePayload(text: string, attachments: AttachmentInfo[]): string {
   if (!attachments.length) return text;
   const blocks = attachments.map(formatAttachmentBlock).join("\n\n");
-  return `${text}\n\n${blocks}`;
+  return text.trim() ? `${text}\n\n${blocks}` : blocks;
 }
 
-function parseBlock(rest: string): ParsedAttachment | null {
-  const m = rest.match(/^\[((?:图片|文件)?附件)：([^\]\n]+)\]\n([\s\S]*)$/);
+function parseBlock(seg: string): ParsedAttachment | null {
+  const m = seg.match(/^\[((?:图片|文件)?附件)：([^\]\n]+)\](?:\r?\n([\s\S]*))?$/);
   if (!m) return null;
   const tag = m[1] ?? "";
   const name = (m[2] ?? "").trim();
@@ -40,7 +40,7 @@ function parseBlock(rest: string): ParsedAttachment | null {
   const pm = body.match(/(?:^|\n)本地路径：([^\r\n]+)/);
   const path = pm ? (pm[1] ?? "").trim() : "";
   const isImg = IMAGE_EXTS.test(name) || (tag === "图片附件");
-  const isText = body.startsWith("文件内容：\n");
+  const isText = body.startsWith("文件内容：");
   const kind = isImg ? "image" : (isText ? "text" : "file");
   let note = "附件";
   if (kind === "image") note = "图片";
@@ -49,16 +49,40 @@ function parseBlock(rest: string): ParsedAttachment | null {
   return { name, path, kind, note };
 }
 
-/** 从用户消息文本中剥离末尾由前端拼接的连续附件块，兼容新旧格式；正文里偶然提到 [附件：] 不误判。 */
+/** 判断切分出的段是否是真实的附件上下文块（区别于用户在正文里手打的一行 [附件：xx]）。 */
+function isAttachmentSegment(seg: string): boolean {
+  const p = parseBlock(seg);
+  if (!p) return false;
+  const body = seg.slice(seg.indexOf("\n") + 1);
+  if (!seg.includes("\n")) return false; // 纯单行 [附件：xx] 不单独判为附件块，需由邻近附件块连带吸收
+  return body.includes("本地路径：") || body.includes("内容未抽取") || body.startsWith("文件内容：");
+}
+
+/** 从用户消息文本中剥离末尾由前端拼接的连续附件块（含消息开头就是附件块的情况），兼容新旧格式。 */
 export function parseAttachmentBlocks(raw: string): { body: string; items: ParsedAttachment[] } {
   const text = String(raw ?? "");
-  const parts = text.split(/\n\n(?=\[(?:图片|文件)?附件：[^\]\n]+\]\n)/);
-  if (parts.length < 2) return { body: text, items: [] };
-  const items: ParsedAttachment[] = [];
-  for (const seg of parts.slice(1)) {
+  const parts = text.split(/\r?\n{2,}/);
+  const tailParsed: Array<{ seg: string; p: ParsedAttachment }> = [];
+  let i = parts.length - 1;
+  for (; i >= 0; i--) {
+    const seg = parts[i] ?? "";
+    if (!isAttachmentSegment(seg)) break;
     const p = parseBlock(seg);
-    if (!p) return { body: text, items: [] };
-    items.push(p);
+    if (p) tailParsed.push({ seg, p });
   }
-  return { body: parts[0] ?? "", items };
+  if (!tailParsed.length) return { body: text, items: [] };
+  // 连带吸收紧邻在附件块前面的裸标题行 [附件：image.png]（历史拼接格式会出现只有标题的首块）
+  while (i >= 0) {
+    const seg = (parts[i] ?? "").trim();
+    if (/^\[(?:图片|文件)?附件：[^\]\n]+\]$/.test(seg)) {
+      const p = parseBlock(seg);
+      if (p) tailParsed.push({ seg, p });
+      i--;
+      continue;
+    }
+    break;
+  }
+  tailParsed.reverse();
+  const body = parts.slice(0, i + 1).join("\n\n").trim();
+  return { body, items: tailParsed.map((x) => x.p) };
 }

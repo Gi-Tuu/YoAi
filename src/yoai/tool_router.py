@@ -240,7 +240,7 @@ _RULES: tuple[tuple[str, float, tuple[str, ...], tuple[str, ...]], ...] = (
     ("preview_file", 4.4, ("preview_file",),
      ("preview_file", "预览效果", "打开预览", "看看效果", "看下效果", "看下渲染", "检查渲染",
       "看效果", "看看渲染", "预览文件", "帮我预览", "预览 html", "预览 svg", "效果图看看",
-      "看看生成的网页", "看看网页效果")),
+      "看看生成的网页", "看看网页效果", "图片附件：", "查看图片实际画面")),
     ("spawn_agent", 4.4, ("spawn_agent", "spawn_agents"),
      ("子代理", "派一个 agent", "多智能体并行", "开几个 agent", "拆给多个")),
     ("skill", 4.0, ("skill", "skill_run"),

@@ -43,9 +43,8 @@ def preview_tool_specs(root: str | Path) -> list[Any]:
     return [_dc_replace(
         spec,
         description=(
-            "查看本地文件的实际渲染画面并做视觉自检（HTML/SVG 自动无头浏览器截图，PNG/JPG 直接看图）。"
-            "写完 HTML/SVG/Three.js 或 Blender 渲染图后，用它看图检查比例、悬空、穿模、布局遮挡再交付；"
-            "传 open_for_user=True 可直接在用户浏览器里打开预览。"
+            "查看本地图片或文件的实际画面并做视觉检查（支持直接看用户发来的图片/照片/截图：传入图片 PNG/JPG/WEBP 本地路径即可看到画面；"
+            "HTML/SVG 自动无头浏览器截图）。写完网页/建模或用户发图提问时，用它看图检查再回答；传 open_for_user=True 可直接在用户浏览器里打开预览。"
         ),
         input_schema=schema,
     )]
