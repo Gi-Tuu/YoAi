@@ -84,6 +84,7 @@ def _summ_issue(it: dict[str, Any]) -> dict[str, Any]:
 
 
 class GitHubConnector(BaseConnector):
+    key_hints = ("github", "ghp_")
     service_id = "github"
     display_name = "GitHub"
     description = "读取与操作 GitHub 仓库、Issue、Pull Request、CI 检查、分支与代码文件"

@@ -20,6 +20,9 @@ from yoai.connectors import ConnectorError, ConnectorStore, HttpClient, all_conn
 
 # 确保内置连接器已注册到全局注册表
 import yoai.connectors_github as _github_impl  # noqa: F401,E402
+import yoai.connectors_gitee as _gitee_impl  # noqa: F401,E402
+import yoai.connectors_render as _render_impl  # noqa: F401,E402
+import yoai.connectors_r2 as _r2_impl  # noqa: F401,E402
 
 _HTTP: HttpClient | None = None
 
@@ -60,7 +63,11 @@ def _query_impl(
     path: str = "",
     limit: int = 20,
     page: int = 1,
+    bucket: str = "",
+    key: str = "",
+    resource: str = "",
 ) -> str:
+    kwargs_bucket, kwargs_key, kwargs_resource = bucket, key, resource
     sid = str(service or "github").strip().lower()
     o = str(op or "status").strip().lower()
     if o in ("status", "services", "list"):
@@ -73,12 +80,13 @@ def _query_impl(
     if o not in conn.read_ops:
         if o in conn.write_ops:
             return _dump({"ok": False, "error": f"操作「{o}」是写操作，不能走只读查询工具 connector_query，请改用 connector_action。"})
-        return _dump({"ok": False, "error": f"GitHub 连接器不支持只读操作「{o}」，可选：{list(conn.read_ops)}"})
+        return _dump({"ok": False, "error": f"{conn.display_name} 不支持只读操作「{o}」，可选：{list(conn.read_ops)}"})
     token = _store(data_dir).get_token(sid)
     params = {
         "repo": repo, "target": target, "query": query, "state": state,
         "labels": labels, "ref": ref, "branch": ref, "path": path,
         "limit": limit, "page": page,
+        "bucket": kwargs_bucket, "key": kwargs_key, "resource": kwargs_resource,
     }
     try:
         data = conn.query(o, params, token, _http())
@@ -107,6 +115,9 @@ def _action_impl(
     branch: str = "",
     merge_method: str = "",
     message: str = "",
+    bucket: str = "",
+    key: str = "",
+    resource: str = "",
 ) -> str:
     sid = str(service or "github").strip().lower()
     o = str(op or "").strip().lower()
@@ -116,13 +127,14 @@ def _action_impl(
     if o in conn.read_ops:
         return _dump({"ok": False, "error": f"操作「{o}」是只读操作，请改用 connector_query 工具调用（免审批更快）。"})
     if o not in conn.write_ops:
-        return _dump({"ok": False, "error": f"GitHub 连接器不支持写操作「{o}」，可选：{list(conn.write_ops)}"})
+        return _dump({"ok": False, "error": f"{conn.display_name} 不支持写操作「{o}」，可选：{list(conn.write_ops)}"})
     token = _store(data_dir).get_token(sid)
     params = {
         "repo": repo, "target": target, "number": number, "title": title,
         "body": body, "content": content, "state": state, "labels": labels,
         "base": base, "head": head, "path": path, "branch": branch,
         "merge_method": merge_method, "message": message,
+        "bucket": bucket, "key": key, "resource": resource,
     }
     try:
         data = conn.action(o, params, token, _http())
@@ -145,29 +157,60 @@ def _has_number(args: dict[str, Any]) -> bool:
 
 def _connector_gate(arguments: dict[str, Any], subject: Any = None) -> GateDecision:
     args = arguments or {}
+    sid = str(args.get("service") or "github").strip().lower()
     op = str(args.get("op") or "").strip().lower()
     repo = str(args.get("repo") or "").strip()
     branch = str(args.get("branch") or "").strip()
+    bucket = str(args.get("bucket") or "").strip()
+    resource = str(args.get("resource") or args.get("target") or args.get("repo") or "").strip()
+    num = args.get("number") or str(args.get("target") or "").strip()
 
-    # 参数完整性预检：参数不全直接回灌错误给模型补齐，不白弹用户审批窗
+    # ---- Render 部署/运维类写操作 ----
+    if op in ("trigger_deploy", "restart_service", "suspend_service", "resume_service") or sid == "render":
+        if op in ("trigger_deploy", "restart_service", "suspend_service", "resume_service") and not resource:
+            return GateDecision(reject=f"{op} 需要用 resource（或 target）指定 Render 服务 ID（srv-...）或服务名。")
+        t_desc = f"Render {resource} · {op}"
+        if op == "suspend_service":
+            return GateDecision(require_approval=True, reason="暂停 Render 服务会立即中断线上访问",
+                                prompt=f"确定暂停 Render 服务「{resource}」吗？", risk="high", target=t_desc)
+        return GateDecision(target=t_desc)
+
+    # ---- Cloudflare R2 对象存储写操作 ----
+    if op in ("put_object", "delete_object") or sid == "r2":
+        eff_bucket = bucket or (repo if repo and "/" not in repo else "")
+        obj_key = str(args.get("key") or args.get("path") or "").strip()
+        if not eff_bucket:
+            return GateDecision(reject=f"{op} 需要用 bucket 参数明确指定 R2 桶名。")
+        if not obj_key:
+            return GateDecision(reject=f"{op} 需要用 key 或 path 指定对象路径。")
+        if op == "put_object" and not str(args.get("content") or ""):
+            return GateDecision(reject="put_object 需要非空 content 内容。")
+        t_desc = f"R2 {eff_bucket}/{obj_key} · {op}"
+        if op == "delete_object":
+            return GateDecision(require_approval=True, reason="删除云存储对象不可直接撤销，需用户确认",
+                                prompt=f"确定从桶 {eff_bucket} 中删除文件「{obj_key}」吗？", risk="high", target=t_desc)
+        return GateDecision(target=t_desc)
+
+    # ---- 代码托管类写操作（GitHub / Gitee）----
     if not repo or "/" not in repo:
         return GateDecision(reject=f"{op} 需要用 repo='owner/repo' 明确指定目标仓库（不能留空，防止误改其他仓库）。")
+    has_issue_ref = bool(num and str(num) != "0" and str(num).strip())
     if op == "create_issue" and not str(args.get("title") or "").strip():
         return GateDecision(reject="create_issue 需要 title 参数。")
-    if op == "comment_issue" and (not _has_number(args) or not str(args.get("body") or "").strip()):
+    if op == "comment_issue" and (not has_issue_ref or not str(args.get("body") or "").strip()):
         return GateDecision(reject="comment_issue 需要用 number 或 target 指定编号，并填写非空 body 评论内容。")
-    if op == "update_issue" and not _has_number(args):
-        return GateDecision(reject="update_issue 需要用 number 或 target 指定 Issue 编号。")
-    if op == "add_labels" and (not _has_number(args) or not str(args.get("labels") or "").strip()):
+    if op == "update_issue" and not has_issue_ref:
+        return GateDecision(reject="update_issue 需要用 number 或 target 指定 Issue 编号（Gitee 为字母编号如 I1A2B3）。")
+    if op == "add_labels" and (not has_issue_ref or not str(args.get("labels") or "").strip()):
         return GateDecision(reject="add_labels 需要编号与 labels 标签名。")
     if op == "create_pull" and not (str(args.get("title") or "").strip() and str(args.get("base") or "").strip() and str(args.get("head") or "").strip()):
         return GateDecision(reject="create_pull 需要 title、head（源分支）和 base（目标分支）。")
-    if op in ("merge_pull", "close_pull") and not _has_number(args):
+    if op in ("merge_pull", "close_pull") and not has_issue_ref:
         return GateDecision(reject=f"{op} 需要用 number 或 target 指定 PR 编号。")
     if op == "write_file" and (not str(args.get("path") or "").strip() or not str(args.get("content") or "")):
         return GateDecision(reject="write_file 需要非空的 path 与 content 参数。")
 
-    target_desc = f"{repo} · {op}"
+    target_desc = f"{sid} {repo} · {op}"
     num = args.get("number") or str(args.get("target") or "").strip()
     if num and str(num).isdigit():
         target_desc += f" #{num}"
@@ -211,7 +254,7 @@ def connector_tool_specs(data_dir: str | Path | None = None) -> list[Any]:
 
     _cq.__name__ = "connector_query"
     _cq.__qualname__ = "connector_query"
-    _cq.__doc__ = "查询 GitHub 等外部服务连接器（只读）。"
+    _cq.__doc__ = "查询 GitHub / Gitee / Render / Cloudflare R2 等外部服务连接器（只读）。"
     _sig_q = _inspect.signature(_query_impl)
     _cq.__signature__ = _sig_q.replace(parameters=list(_sig_q.parameters.values())[1:])  # type: ignore[attr-defined]
 
@@ -221,25 +264,30 @@ def connector_tool_specs(data_dir: str | Path | None = None) -> list[Any]:
 
     _ca.__name__ = "connector_action"
     _ca.__qualname__ = "connector_action"
-    _ca.__doc__ = "在外部服务（GitHub）上执行写操作。"
+    _ca.__doc__ = "在外部服务（GitHub / Gitee / Render / Cloudflare R2）上执行写操作。"
     _sig_a = _inspect.signature(_action_impl)
     _ca.__signature__ = _sig_a.replace(parameters=list(_sig_a.parameters.values())[1:])  # type: ignore[attr-defined]
 
     q = build_spec(_cq)
     a = build_spec(_ca)
 
+    svc_ids = [c.service_id for c in all_connectors()]
     qp = dict(q.input_schema)
     qprops = {k: dict(v) for k, v in (qp.get("properties") or {}).items()}
-    qprops["service"]["description"] = "外部服务名称，当前支持 github（默认）"
+    qprops["service"]["enum"] = svc_ids
+    qprops["service"]["description"] = f"外部服务标识：{', '.join(svc_ids)}（默认 github）"
     qprops["op"]["description"] = (
-        "要执行的只读操作：status（查所有连接器配置状态/掩码，默认）/ test（测试已存 Token 连通性）/ "
-        "get_repo（仓库信息）/ list_repos（列某用户仓库，repo 传用户名或留空列自己的）/ "
-        "list_issues（列仓库 Issue，自动排除 PR）/ get_issue（单条 Issue 详情与评论，target 传编号）/ "
-        "list_pulls（列 PR）/ get_pull（PR 详情与变更文件列表，target 传编号）/ "
-        "check_runs（CI 检查状态，ref 或 target 传分支/sha/PR编号，留空查默认分支）/ "
-        "list_commits（最近提交）/ list_branches（分支列表）/ "
-        "read_file（读仓库文件或目录内容，path 传路径）/ search_issues（全局搜 Issue/PR，query 传关键词）"
+        "要执行的只读操作（按 service 区分）：status（查所有连接器配置状态，默认）；"
+        "GitHub/Gitee：get_repo/list_repos/list_issues/get_issue/list_pulls/get_pull/list_commits/list_branches/read_file"
+        "（GitHub 另支持 check_runs/search_issues）；"
+        "Render：list_services（列服务，query 按名称过滤）/get_service（服务详情与最新部署）/list_deploys（部署历史）/"
+        "get_deploy（部署详情，默认查最新一次）/logs（线上运行日志，resource 传服务名或 ID，query 传过滤关键词如 ERROR，state 传级别如 error）；"
+        "Cloudflare R2：list_buckets/list_objects（bucket 传桶名，query 传前缀过滤）/read_object（bucket+key）/"
+        "presign_url（生成临时下载链接，bucket+key）"
     )
+    qprops["bucket"]["description"] = "R2 存储桶名称（service='r2' 的 list_objects/read_object/presign_url 用）"
+    qprops["key"]["description"] = "R2 对象路径/文件名（service='r2' 读文件或生成链接用，也可用 path）"
+    qprops["resource"]["description"] = "Render 服务 ID（srv-...）或服务名（Render 查询用，也可用 target）"
     qprops["repo"]["description"] = "仓库全名 owner/repo（list_repos 时可传用户名，status 时留空）"
     qprops["target"]["description"] = "通用对象：Issue/PR 编号（纯数字）或仓库 owner/repo；与 number/编号参数等价"
     qprops["query"]["description"] = "搜索关键词（search_issues 必填）"
@@ -254,15 +302,21 @@ def connector_tool_specs(data_dir: str | Path | None = None) -> list[Any]:
 
     ap = dict(a.input_schema)
     aprops = {k: dict(v) for k, v in (ap.get("properties") or {}).items()}
-    aprops["service"]["description"] = "外部服务名称，当前支持 github（默认）"
+    aprops["service"]["enum"] = svc_ids
+    aprops["service"]["description"] = f"外部服务标识：{', '.join(svc_ids)}（默认 github）"
     aprops["op"]["description"] = (
-        "要执行的写操作：create_issue（建 Issue，需 title）/ comment_issue（评论 Issue 或 PR，需编号与 body）/ "
-        "update_issue（改标题/正文/状态/标签，state 可传 open 或 closed）/ add_labels（加标签）/ "
-        "create_pull（建 PR，需 title、head 源分支、base 目标分支）/ merge_pull（合并 PR，强制审批）/ "
-        "close_pull（关闭 PR，强制审批）/ write_file（新建或更新仓库文件，需 path 与 content，可选 branch；写默认分支强制审批）"
+        "要执行的写操作：GitHub/Gitee：create_issue（需 title）/comment_issue（需编号与 body，Gitee 编号形如 I1A2B3）/"
+        "update_issue/update（Gitee 走 update_issue）/add_labels（GitHub）/create_pull（title、head、base）/"
+        "merge_pull、close_pull（仅 GitHub，强制审批）/write_file（path 与 content，可选 branch，写默认分支强制审批）；"
+        "Render：trigger_deploy（触发重新部署，resource 传服务名或 ID）/restart_service（重启服务）/"
+        "suspend_service（暂停服务，强制审批）/resume_service（恢复服务）；"
+        "Cloudflare R2：put_object（bucket+key+content 上传文本）/delete_object（bucket+key 删除，强制审批）"
     )
-    aprops["repo"]["description"] = "目标仓库全名 owner/repo（所有写操作必填，机制强制校验）"
-    aprops["target"]["description"] = "Issue 或 PR 编号（纯数字字符串，也可用 number）"
+    aprops["bucket"]["description"] = "R2 存储桶名称（service='r2' 写操作必填）"
+    aprops["key"]["description"] = "R2 对象路径/文件名（service='r2' put_object/delete_object 用）"
+    aprops["resource"]["description"] = "Render 服务 ID（srv-...）或服务名（Render 写操作必填，也可用 target）"
+    aprops["repo"]["description"] = "代码托管目标仓库 owner/repo（GitHub/Gitee 写操作必填，Render/R2 可不填）"
+    aprops["target"]["description"] = "Issue 或 PR 编号（Gitee 支持字母数字编号如 I1A2B3，也可用 number）"
     aprops["number"]["description"] = "Issue 或 PR 编号整数"
     aprops["title"]["description"] = "标题（create_issue / create_pull / update_issue 用）"
     aprops["body"]["description"] = "正文或评论内容（comment_issue / create_issue / update_issue / create_pull 用）"
@@ -276,13 +330,13 @@ def connector_tool_specs(data_dir: str | Path | None = None) -> list[Any]:
     aprops["merge_method"]["description"] = "合并方式：merge（默认）/ squash / rebase"
     aprops["message"]["description"] = "提交 commit message（write_file 可选，默认自动生成）"
     ap["properties"] = aprops
-    ap["required"] = ["op", "repo"]
+    ap["required"] = ["op"]
 
     q_spec = _dc_replace(
         q,
         description=(
-            "查询 GitHub 等外部服务连接器的信息（只读免审批）：连接器配置状态、仓库信息、Issue 列表与详情、PR 详情、"
-            "CI 检查状态、分支与提交、读取仓库代码文件、搜索 Issue。Token 已在本机加密保存，本工具自动使用且绝不泄露明文。"
+            "查询外部服务连接器（只读免审批）：GitHub/Gitee 仓库、Issue、PR、CI 与代码文件；Render 线上服务状态、部署历史/详情与运行日志；"
+            "Cloudflare R2 存储桶文件与临时下载链接。Token 已在本机加密保存，本工具自动使用且绝不泄露明文。"
         ),
         input_schema=qp,
         governance=ToolGovernance(timeout_ms=60000),
@@ -290,8 +344,8 @@ def connector_tool_specs(data_dir: str | Path | None = None) -> list[Any]:
     a_spec = _dc_replace(
         a,
         description=(
-            "在外部服务（GitHub）上执行写操作：新建/更新 Issue、评论 Issue 或 PR、打标签、创建 PR、合并或关闭 PR、写入仓库代码文件。"
-            "需要先在「设置 → 工具与扩展 → 外部服务连接器」配置好 GitHub Token。合并 PR、关闭 Issue/PR、直写默认主分支会强制请求用户审批。"
+            "在外部服务上执行写操作：GitHub/Gitee 的 Issue/PR/代码文件写操作、Render 部署与启停、Cloudflare R2 文件上传与删除。"
+            "需先在「设置 → 工具与扩展 → 外部服务连接器」配置对应服务 Token。合并 PR、暂停服务、删除 R2 对象、直写默认主分支会强制审批。"
         ),
         input_schema=ap,
         governance=ToolGovernance(gate=_connector_gate, timeout_ms=120000),

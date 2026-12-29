@@ -134,7 +134,7 @@ def test_specs_schema_and_wrappers(tmp_path):
     ap = specs[1].input_schema["properties"]
     assert "data_dir" not in qp and "data_dir" not in ap
     assert specs[0].input_schema.get("required") == []
-    assert specs[1].input_schema.get("required") == ["op", "repo"]
+    assert specs[1].input_schema.get("required") == ["op"]
     # 包装器实际调用不炸（status 纯本地）
     out = specs[0].handler(op="status")
     assert json.loads(out)["ok"] is True
@@ -232,4 +232,5 @@ def test_http_client_against_local_server():
     finally:
         srv.shutdown()
         srv.server_close()
+
 

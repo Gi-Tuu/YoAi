@@ -27,10 +27,11 @@ from yoai.computer_policy import resolve_data_dir
 class ConnectorError(Exception):
     """连接器统一异常：code 用于程序判别，message 为可直接给用户/模型看的中文原因。"""
 
-    def __init__(self, message: str, code: str = "error", status: int = 0) -> None:
+    def __init__(self, message: str, code: str = "error", status: int = 0, raw_code: str = "") -> None:
         super().__init__(message)
         self.code = code
         self.status = status
+        self.raw_code = raw_code
 
 
 def mask_token(token: str) -> str:
@@ -104,7 +105,8 @@ class HttpClient:
         *,
         token: str = "",
         params: dict[str, Any] | None = None,
-        body: dict[str, Any] | None = None,
+        body: Any = None,
+        form: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
         timeout: int | None = None,
     ) -> HttpResponse:
@@ -114,14 +116,21 @@ class HttpClient:
                 url = url + ("&" if "?" in url else "?") + urllib.parse.urlencode(clean_q)
         hdrs = {
             "User-Agent": "YoAi-Desktop-Connector/1.0",
-            "Accept": "application/vnd.github+json, application/json;q=0.9",
+            "Accept": "application/json;q=0.9, */*;q=0.8",
         }
         if headers:
             hdrs.update({k: str(v) for k, v in headers.items()})
         if token:
             hdrs["Authorization"] = f"Bearer {token}"
         data_bytes: bytes | None = None
-        if body is not None:
+        if isinstance(body, (bytes, bytearray)):
+            data_bytes = bytes(body)
+            hdrs.setdefault("Content-Type", "application/octet-stream")
+        elif form is not None:
+            clean_form = {k: v for k, v in form.items() if v is not None}
+            data_bytes = urllib.parse.urlencode(clean_form, doseq=True).encode("utf-8")
+            hdrs.setdefault("Content-Type", "application/x-www-form-urlencoded")
+        elif body is not None:
             hdrs["Content-Type"] = "application/json"
             data_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(url, data=data_bytes, headers=hdrs, method=method.upper())
@@ -169,12 +178,27 @@ class HttpClient:
         except Exception:  # noqa: BLE001
             pass
         msg = ""
+        raw_code = ""
+        text_body = raw.decode("utf-8", errors="replace") if raw else ""
         try:
-            obj = json.loads(raw.decode("utf-8", errors="replace"))
+            obj = json.loads(text_body)
             if isinstance(obj, dict):
-                msg = str(obj.get("message") or "")[:200]
+                msg = str(obj.get("message") or obj.get("error_description") or obj.get("error") or "")[:200]
         except Exception:  # noqa: BLE001
-            msg = _redact(raw.decode("utf-8", errors="replace"), [token])[:160]
+            pass
+        if not msg and "<Code>" in text_body:
+            # S3 / Cloudflare R2 等 XML 错误格式
+            import re as _re
+            mc = _re.search(r"<Code>(.*?)</Code>", text_body, _re.S)
+            mm = _re.search(r"<Message>(.*?)</Message>", text_body, _re.S)
+            raw_code = (mc.group(1).strip() if mc else "")[:40]
+            msg = (mm.group(1).strip() if mm else "")[:200]
+            if raw_code in ("SignatureDoesNotMatch", "InvalidAccessKeyId", "InvalidToken"):
+                raise ConnectorError("R2/S3 凭据无效（Access Key 或 Secret 不正确，请核对后重新导入）。",
+                                     code="auth", status=403, raw_code=raw_code)
+            msg = f"[{raw_code}] {msg}" if raw_code else msg
+        if not msg and text_body and msg != text_body[:160] and "<" not in text_body[:1]:
+            msg = text_body[:160]
         msg = _redact(msg, [token])
         code_num = int(exc.code or 0)
         if code_num == 401:
@@ -185,9 +209,10 @@ class HttpClient:
             if "rate limit" in msg.lower():
                 raise ConnectorError("未认证或当前 Token 的接口速率额度已用尽（403 rate limit）：请配置/更新 Token 或稍后再试。",
                                      code="rate_limit", status=403)
+            extra = "。" if code_num == 404 else "。私有资源需确认 Token 有对应权限范围"
             raise ConnectorError(
-                f"无权限访问或资源不存在（{code_num}）{('：' + msg) if msg else '。私有仓库需要带 repo 权限的 Token。'}",
-                code="forbidden" if code_num == 403 else "not_found", status=code_num,
+                f"无权限访问或资源不存在（{code_num}）{('：' + msg) if msg else extra}",
+                code="forbidden" if code_num == 403 else "not_found", status=code_num, raw_code=raw_code,
             )
         if 400 <= code_num < 500:
             raise ConnectorError(f"请求参数被拒绝（{code_num}）{('：' + msg) if msg else ''}", code="bad_request", status=code_num)
@@ -204,6 +229,26 @@ class BaseConnector:
     token_url: ClassVar[str] = ""
     read_ops: ClassVar[tuple[str, ...]] = ()
     write_ops: ClassVar[tuple[str, ...]] = ()
+    # 多字段凭据描述（空列表表示单 Token 输入框）；前端据此渲染表单并调用 encode_credential
+    fields: ClassVar[list[dict[str, Any]]] = []
+    # 工作台钥匙库中匹配本服务钥匙的名称/分组关键词（小写包含匹配）
+    key_hints: ClassVar[tuple[str, ...]] = ()
+
+    def encode_credential(self, args: dict[str, Any]) -> str:
+        """把界面保存参数编码为传给 save_token 的凭据字符串（子类可多字段编码）。"""
+        return str((args or {}).get("token") or "").strip()
+
+    def candidates_from_keys(self, items: list[dict[str, Any]]) -> list[str]:
+        """从工作台钥匙库 items（reveal=True）中找出本服务的候选凭据列表。"""
+        hints = tuple(h.lower() for h in (self.key_hints or ())) or (self.display_name.lower(),)
+        out = []
+        for it in items or []:
+            blob = f"{it.get('service', '')} {it.get('name', '')}".lower()
+            k = str(it.get("key") or "").strip()
+            if k and any(h in blob for h in hints if h):
+                if k not in out:
+                    out.append(k)
+        return out
 
     def test_connection(self, token: str, http: HttpClient) -> dict[str, Any]:
         raise NotImplementedError
@@ -304,14 +349,15 @@ class ConnectorStore:
         if not t:
             raise ConnectorError("Token 不能为空；如需清除已保存的 Token 请使用清除操作。", code="config")
         if len(t) > 512 or any(c in t for c in ("\r", "\n", " ")):
-            raise ConnectorError("Token 格式不正确（不应包含空格或换行，请检查是否复制完整）。", code="config")
+            raise ConnectorError("凭据格式不正确（编码后不应包含空格或换行）。", code="config")
+        hint_override = str((meta or {}).get("token_hint") or "")
         with self._lock:
             obj = self._load()
             prev = self._entry(obj, sid)
             entry = {
                 "enabled": True,
                 "token_enc": protect_secret(t),
-                "token_hint": mask_token(t),
+                "token_hint": hint_override or mask_token(t),
                 "login": str((meta or {}).get("login") or prev.get("login") or ""),
                 "scopes": list((meta or {}).get("scopes") or prev.get("scopes") or []),
                 "updated_at": int(time.time()),
@@ -366,6 +412,7 @@ class ConnectorStore:
                 "description": c.description,
                 "auth_hint": c.auth_hint,
                 "token_url": c.token_url,
+                "fields": list(getattr(c, "fields", []) or []),
                 "read_ops": list(c.read_ops),
                 "write_ops": list(c.write_ops),
             })

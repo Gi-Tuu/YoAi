@@ -17,7 +17,10 @@ from runtime_helpers import runtime_data_dir
 class RuntimeConnectorMixin:
     def _conn_dispatch(self, op: str, args: dict[str, Any]) -> Any:
         from yoai.connectors import ConnectorError, ConnectorStore, HttpClient, get_connector
-        import yoai.connectors_github  # noqa: F401  确保 GitHub 已注册
+        import yoai.connectors_github  # noqa: F401  确保内置连接器均已注册
+        import yoai.connectors_gitee  # noqa: F401
+        import yoai.connectors_render  # noqa: F401
+        import yoai.connectors_r2  # noqa: F401
 
         store = ConnectorStore.shared(runtime_data_dir())
         http = HttpClient(default_timeout=20)
@@ -31,22 +34,26 @@ class RuntimeConnectorMixin:
             raise ConnectorError(f"暂不支持的外部服务：{sid}", code="config")
 
         if op == "save_token":
-            token = str(args.get("token") or "").strip()
+            token = conn.encode_credential(args)
             if not token:
-                raise ConnectorError("请先填入 Token 再保存。", code="config")
-            # 保存前在线验证，避免把无效 Token 存进去误导用户
+                raise ConnectorError("请先填入完整凭据再保存。", code="config")
+            # 保存前在线验证，避免把无效凭据存进去误导用户
             test_res = conn.test_connection(token, http)
-            info = store.save_token(sid, token, meta={"login": test_res.get("login"), "scopes": test_res.get("scopes")})
+            meta = {"login": test_res.get("login"), "scopes": test_res.get("scopes")}
+            if test_res.get("token_hint"):
+                meta["token_hint"] = test_res["token_hint"]
+            info = store.save_token(sid, token, meta=meta)
             return {"info": info, "test": test_res}
 
         if op == "test":
-            new_token = str(args.get("token") or "").strip()
+            new_token = conn.encode_credential(args) if (args.get("token") or args.get("endpoint") or args.get("access_key_id")) else ""
             token = new_token or store.get_token(sid)
             if not token:
-                raise ConnectorError("尚未配置 Token，请先填入并保存。", code="config")
+                raise ConnectorError("尚未配置凭据，请先填入并保存。", code="config")
             test_res = conn.test_connection(token, http)
             if not new_token:
-                store.update_meta(sid, {"login": test_res.get("login"), "scopes": test_res.get("scopes")})
+                meta: dict[str, Any] = {"login": test_res.get("login"), "scopes": test_res.get("scopes")}
+                store.update_meta(sid, meta)
             return {"test": test_res, "info": store.get_token_info(sid)}
 
         if op == "clear":
@@ -57,26 +64,28 @@ class RuntimeConnectorMixin:
             return {"info": store.set_enabled(sid, enabled), "connectors": store.status_view()}
 
         if op == "import_from_keys":
-            # 从私人工作台「钥匙」库导入已有的 GitHub Token（全程本机内存传递，不外显明文）
+            # 从私人工作台「钥匙」库导入已有凭据（全程本机内存传递，不外显明文；按各连接器规则匹配）
             from yoai.workbench_store import get_workbench_store
             items = get_workbench_store().keys_list(reveal=True)
-            matched = []
-            for it in items:
-                blob = f"{it.get('service', '')} {it.get('name', '')}".lower()
-                k = str(it.get("key") or "").strip()
-                if "github" in blob and k and len(k) >= 10:
-                    matched.append(k)
+            matched = conn.candidates_from_keys(items)
             if not matched:
-                raise ConnectorError("工作台「钥匙」库里没有找到名称或分组含 GitHub 的可用钥匙。", code="config")
+                raise ConnectorError(
+                    f"工作台「钥匙」库里没有找到 {conn.display_name} 的可用凭据"
+                    + ("（需要 R2-account id / R2-access key id / R2-secret access key 三项齐全）。" if sid == "r2" else "。"),
+                    code="config",
+                )
             last_err: Exception | None = None
-            for k in matched[:5]:
+            for k in matched[:6]:
                 try:
                     test_res = conn.test_connection(k, http)
-                    info = store.save_token(sid, k, meta={"login": test_res.get("login"), "scopes": test_res.get("scopes")})
+                    meta = {"login": test_res.get("login"), "scopes": test_res.get("scopes")}
+                    if test_res.get("token_hint"):
+                        meta["token_hint"] = test_res["token_hint"]
+                    info = store.save_token(sid, k, meta=meta)
                     return {"info": info, "test": test_res, "imported": True, "connectors": store.status_view()}
                 except Exception as exc:  # noqa: BLE001
                     last_err = exc
-            raise ConnectorError(f"钥匙库中的 GitHub Token 测试连接未通过：{last_err}", code="auth")
+            raise ConnectorError(f"钥匙库中的 {conn.display_name} 凭据测试连接未通过：{last_err}", code="auth")
 
         raise ConnectorError(f"不支持的连接器管理操作：{op}")
 

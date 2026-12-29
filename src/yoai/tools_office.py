@@ -95,6 +95,7 @@ class OfficeBrowserAllowlistPolicy(AllowlistPolicy):
                     op in ("merge_pull", "close_pull")
                     or (op == "update_issue" and str(args.get("state") or "").strip().lower() in ("close", "closed"))
                     or (op == "write_file" and str(args.get("branch") or "").strip().lower() in ("", "main", "master"))
+                    or op in ("trigger_deploy", "restart_service", "suspend_service", "resume_service", "delete_object")
                 )
                 return PermissionDecision.ASK if smart_ask else PermissionDecision.ALLOW
             return PermissionDecision.ALLOW
