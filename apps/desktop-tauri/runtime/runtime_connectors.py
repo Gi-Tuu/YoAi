@@ -20,6 +20,7 @@ class RuntimeConnectorMixin:
         import yoai.connectors_github  # noqa: F401  确保内置连接器均已注册
         import yoai.connectors_gitee  # noqa: F401
         import yoai.connectors_render  # noqa: F401
+        import yoai.notify_telegram  # noqa: F401  确保 telegram 服务注册
         import yoai.connectors_r2  # noqa: F401
 
         store = ConnectorStore.shared(runtime_data_dir())
@@ -111,6 +112,16 @@ class RuntimeConnectorMixin:
         ticket = str(cmd.get("ticket") or "")
         op = str(cmd.get("op") or "").strip()
         args = cmd.get("args") if isinstance(cmd.get("args"), dict) else {}
+        if op.lower().startswith("notify."):
+            from runtime_notify import dispatch_notify_ipc
+            try:
+                data = await dispatch_notify_ipc(self, op, args)
+                await self.send({"type": "connectors.reply", "ticket": ticket, "ok": True, "data": data})
+            except Exception as exc:  # noqa: BLE001
+                code = exc.code if isinstance(exc, ConnectorError) else "error"
+                await self.send({"type": "connectors.reply", "ticket": ticket, "ok": False,
+                                 "error": str(exc)[:400], "code": code})
+            return True
         task = asyncio.create_task(self._conn_run_request(ticket, op, args))
         tasks = getattr(self, "_conn_tasks", None)
         if tasks is not None:

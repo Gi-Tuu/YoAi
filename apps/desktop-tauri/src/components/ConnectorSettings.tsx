@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ipc } from "../lib/ipc";
+import { TelegramNotifyPanel } from "./TelegramNotifyPanel";
 import "./ConnectorSettings.css";
 
 type FieldSpec = { name: string; label: string; placeholder?: string };
@@ -264,7 +265,8 @@ export function ConnectorSettings({ tauri = true }: { tauri?: boolean }) {
       {tauri && loading && items.length === 0 && <p className="connector-hint">正在读取连接器状态…</p>}
       {loadErr && <div className="connector-notice err">{loadErr}</div>}
 
-      {tauri && items.map((c) => <ConnectorCard key={c.service} item={c} />)}
+      <TelegramNotifyPanel />
+      {tauri && items.filter((c) => c.service !== "telegram").map((c) => <ConnectorCard key={c.service} item={c} />)}
 
       {tauri && (
         <div className="connector-guide">

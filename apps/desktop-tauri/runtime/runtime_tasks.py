@@ -957,6 +957,15 @@ class RuntimeTaskMixin:
                             events=run_events, user_input=user_input, user_index=u_idx)
                     except Exception as exc:  # noqa: BLE001
                         _log(f"run trace persist failed: {exc}")
+                # 消息主动触达（后台非阻塞，异常绝不影响任务收尾）
+                try:
+                    if hasattr(self, "_notify_task_finished"):
+                        self._notify_task_finished(
+                            task_id, run_id, user_input, run_status, run_final_text,
+                            max(0.0, time.monotonic() - run_started), run_status == "cancelled",
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"notify task hook failed: {exc}")
             # 证据落盘（旁路，失败不影响任务结果；旧端 worker.py 语义）
             if collector is not None and self.evidence_store is not None:
                 try:
