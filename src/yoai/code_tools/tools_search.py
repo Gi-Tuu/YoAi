@@ -45,15 +45,17 @@ class SearchTools:
         matches: list[dict] = []
         scanned = 0
         truncated = False
+        search = regex.search
+        glob_pat = str(glob) if glob else ""
         for full, rel in _walk_files(self.base, start, patterns):
-            if glob and not fnmatch.fnmatchcase(Path(rel).name, str(glob)):
+            if glob_pat and not fnmatch.fnmatchcase(Path(rel).name, glob_pat):
                 continue
             text = _read_text_file(full, _MAX_FILE_BYTES)
             if text is None:
                 continue
             scanned += 1
             for lineno, line in enumerate(text.splitlines(), 1):
-                if regex.search(line):
+                if search(line):
                     if len(matches) >= limit:
                         truncated = True
                         break

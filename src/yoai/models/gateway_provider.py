@@ -109,6 +109,9 @@ class GatewayModelProvider:
         # 最近一次出站上下文治理统计（截断/折叠/丢弃条数、节省 token），供 trace 观测。
         self.last_governance: dict[str, Any] = {}
         self._context_governor: Any = None
+        self._tools_chars_src: Any = None
+        self._tools_chars_len: int = -1
+        self._tools_chars_val: int = 0
         # 真实 token 用量累计：Core 的 DONE 只在配置 Budget 时带 usage，
         # 未配置时宿主可从这里读（来自真实 ModelResponse.usage，不臆造）。
         self.total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
@@ -163,15 +166,24 @@ class GatewayModelProvider:
         self.last_call_meta = {}
         self.last_governance = {}
         self._last_finish_reason = ""
-        tools = clean_outbound_tools(tools)
+        raw_tools = tools
+        tools = clean_outbound_tools(raw_tools)
         messages = self._govern_outbound(messages, tools=tools)
         started = time.monotonic()
         tools_chars = 0
         if tools:
-            try:
-                tools_chars = len(json.dumps(tools, ensure_ascii=False, default=str))
-            except (TypeError, ValueError):
-                tools_chars = 0
+            if (isinstance(raw_tools, list) and self._tools_chars_src is raw_tools
+                    and self._tools_chars_len == len(raw_tools)):
+                tools_chars = self._tools_chars_val
+            else:
+                try:
+                    tools_chars = len(json.dumps(tools, ensure_ascii=False, default=str))
+                except (TypeError, ValueError):
+                    tools_chars = 0
+                if isinstance(raw_tools, list):
+                    self._tools_chars_src = raw_tools
+                    self._tools_chars_len = len(raw_tools)
+                    self._tools_chars_val = tools_chars
         try:
             if self.tool_mode:
                 # 工具模式：透传完整对话与工具 schema，保留 tool 结果轮次

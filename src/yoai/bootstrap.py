@@ -273,6 +273,18 @@ def available_main_models(data_dir=None) -> dict[str, str]:
     return choices
 
 
+def _reask_kw(enabled: bool) -> dict:
+    """默认开启时不传新关键字参数，兼容只接受旧签名的 provider/mock 子类。"""
+    return {} if enabled else {"reask_on_stall": False}
+
+
+def _env_reask_on_stall(profile: dict | None = None) -> bool:
+    """reask_on_stall 默认开启；档案 reask_on_stall 或环境变量 YOAI_REASK_ON_STALL 可显式关闭。"""
+    val = profile.get("reask_on_stall") if isinstance(profile, dict) and "reask_on_stall" in profile else os.environ.get("YOAI_REASK_ON_STALL", True)
+    if isinstance(val, str):
+        return val.strip().lower() not in ("0", "false", "no", "off", "")
+    return bool(val)
+
 def build_main_model(data_dir=None, *, model_id: str = ""):
     """主对话模型：真实网关优先，不可用时降级 DemoModel（离线可跑）。
 
@@ -299,7 +311,7 @@ def build_main_model(data_dir=None, *, model_id: str = ""):
                     provider_config=p,
                 )
                 if adapter.available():
-                    gateway = GatewayModelProvider(adapter)
+                    gateway = GatewayModelProvider(adapter, **_reask_kw(_env_reask_on_stall(p)))
                     gateway.provider_id = pid
                     gateway.provider_label = str(p.get("name") or pid)
                     gateway.model_name_hint = str(p.get("model") or "")
@@ -312,7 +324,7 @@ def build_main_model(data_dir=None, *, model_id: str = ""):
     backend = os.environ.get("YOAI_MODEL_BACKEND", "").strip().lower()
     responses = ResponsesAdapter()
     if base is None and (backend == "responses" or model_id == "responses") and responses.available():
-        base = GatewayModelProvider(responses)
+        base = GatewayModelProvider(responses, **_reask_kw(_env_reask_on_stall()))
     if base is None and model_id == "anthropic" and core_anthropic_available():
         # Anthropic 兼容网关（DeepSeek）：走 Core 官方 AnthropicProvider。
         # 协议翻译/thinking 回传/prompt cache 由 Core 维护；异常降级与
@@ -324,7 +336,7 @@ def build_main_model(data_dir=None, *, model_id: str = ""):
         adapter = OpenAICompatAdapter()
         if model_id in ("", "openai") and adapter.available():
             # OpenAI 兼容网关：仍走自写适配器桥接
-            base = GatewayModelProvider(adapter)
+            base = GatewayModelProvider(adapter, **_reask_kw(_env_reask_on_stall()))
     if base is None:
         base = DemoModel()
 

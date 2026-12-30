@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import email.utils
+import http.client
 import json
 import time
 import urllib.error
@@ -42,17 +43,20 @@ def post_json(
     """发一个 JSON POST，返回解析后的 dict；错误统一抛 model_error。"""
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     all_headers = {"Content-Type": "application/json", "User-Agent": UA, **headers}
-    req = urllib.request.Request(url, data=body, headers=all_headers, method="POST")
+    from yoai.models import http_pool
     try:
-        resp = urllib.request.urlopen(req, timeout=timeout_s)
-        return json.loads(resp.read().decode("utf-8", "replace"))
-    except urllib.error.HTTPError as exc:
-        raw = exc.read().decode("utf-8", "replace")
-        retry_after = _parse_retry_after(
-            exc.headers.get("Retry-After") if exc.headers else None)
-        raise ModelHTTPError(exc.code, _extract_api_message(raw),
-                             retry_after=retry_after) from None
-    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        status, resp_headers, payload_raw = http_pool.post_bytes(
+            url, body, all_headers, timeout_s)
+        if status >= 400:
+            raw = payload_raw.decode("utf-8", "replace")
+            retry_after = _parse_retry_after(
+                resp_headers.get("Retry-After") if resp_headers else None)
+            raise ModelHTTPError(status, _extract_api_message(raw),
+                                 retry_after=retry_after)
+        return json.loads(payload_raw.decode("utf-8", "replace"))
+    except ModelHTTPError:
+        raise
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException, json.JSONDecodeError) as exc:  # type: ignore[name-defined]
         raise ModelTransportError(f"{type(exc).__name__}: {exc}") from None
 
 

@@ -13,7 +13,11 @@ import { OrbitScroll } from "./OrbitScroll";
 import { useEffect, useId, useRef, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { destinations, detailCategory, isWorkspace, isShortcut, type Destination, type Shortcut } from "../lib/sidebar";
-import { ManagementPage } from "./ManagementPage";
+import { createLazyPage } from "../lib/lazyPage";
+const managementMod = createLazyPage(() => import("./ManagementPage").then(m => ({ default: m.ManagementPage })));
+const ManagementPage = managementMod.View;
+export const preloadManagementPage = managementMod.preload;
+void preloadManagementPage(); // 模块初始化即后台预热，打开设置切到模型/MCP时无需等待分包
 import type { ComputerFocusMode, ComputerVisionMode, PermissionLevel } from "../types/ipc";
 import type { UpdateState } from "../lib/updater";
 import { freezePage, PreviousPage } from "./PagePulse";
@@ -224,6 +228,7 @@ export function SettingsPage({ guardRef, onLocate, sharedDock, initialTarget="ge
   permissionLevel, permissionDesc, permissionDefault, onPermissionChange, onPermissionDefaultChange,
   updateState = { phase: "idle" }, onCheckUpdate = () => {}, onInstallUpdate = () => {},
   autoCheckUpdate = true, onToggleAutoCheckUpdate = () => {} }: SettingsPageProps) {
+  useEffect(() => { void preloadManagementPage(); }, []);
   const [focusRow,locate]=useState("");
   const [leave,setLeave]=useState<null|{run:()=>void}>(null);
   function protect(run:()=>void){

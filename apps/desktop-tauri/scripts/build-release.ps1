@@ -17,8 +17,16 @@ $repo = Split-Path -Parent (Split-Path -Parent $appDir)
 # ship a stale yoai/yai_core snapshot even though the portable build uses repo sources.
 function Sync-BundledPackage([string]$Source, [string]$Dest, [string]$Label) {
   if (-not (Test-Path -LiteralPath $Source)) { return $false }
-  if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Recurse -Force }
-  Copy-Item -LiteralPath $Source -Destination $Dest -Recurse -Force
+  for ($attempt = 1; $attempt -le 5; $attempt++) {
+    try {
+      if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Recurse -Force -ErrorAction Stop }
+      Copy-Item -LiteralPath $Source -Destination $Dest -Recurse -Force -ErrorAction Stop
+      break
+    } catch {
+      if ($attempt -eq 5) { throw }
+      Start-Sleep -Milliseconds (400 * $attempt)
+    }
+  }
   Get-ChildItem -LiteralPath $Dest -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
     Remove-Item -Recurse -Force
   Write-Host "[release] Synced bundled $Label from $Source"
@@ -105,6 +113,12 @@ if (-not $NoBuild) {
   Get-ChildItem -LiteralPath $sitePackages -Directory -Filter "yai_agent_core-*.dist-info" -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -ne "yai_agent_core-$lockVer.dist-info" } |
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+  # 本地源码同步 Core 时补齐对应版本的 dist-info/METADATA，保证 importlib.metadata.version 与源码版本一致
+  $coreDistInfo = Join-Path $sitePackages "yai_agent_core-$lockVer.dist-info"
+  if (-not (Test-Path -LiteralPath (Join-Path $coreDistInfo "METADATA"))) {
+    New-Item -ItemType Directory -Path $coreDistInfo -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $coreDistInfo "METADATA") -Encoding ASCII -Value "Metadata-Version: 2.1`nName: yai-agent-core`nVersion: $lockVer`n"
+  }
   Sync-BundledRuntimeDeps $sitePackages
   & (Join-Path $PSScriptRoot "ensure-office-deps.ps1") -SitePackages $sitePackages
   $bundledPython = Join-Path $appDir "src-tauri\resources\python\python.exe"

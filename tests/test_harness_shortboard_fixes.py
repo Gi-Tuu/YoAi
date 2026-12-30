@@ -138,7 +138,8 @@ def _make_adapter(tmp_path, monkeypatch, payload_resp=None, sse_lines=None):
             def __iter__(self):
                 return iter([(line + "\n").encode() for line in sse_lines])
 
-        monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout: _Resp())
+        import yoai.models.openai_compat_adapter as _oca
+        monkeypatch.setattr(_oca, "open_stream", lambda req, timeout: _Resp())
         import urllib.request as ureq
 
         orig_req = ureq.Request

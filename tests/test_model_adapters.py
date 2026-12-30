@@ -248,7 +248,8 @@ def test_suanli_stream_sse(monkeypatch, tmp_path):
             return iter([(line + "\n").encode() for line in lines])
 
     import urllib.request
-    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout: _Resp())
+    import yoai.models.openai_compat_adapter as _oca
+    monkeypatch.setattr(_oca, "open_stream", lambda req, timeout: _Resp())
     a = SuanliAdapter(env_path=p)
     assert a.stream is True
     r = a.send("hi")
@@ -298,7 +299,8 @@ def test_suanli_stream_transport_retry_rolls_back_partial(monkeypatch, tmp_path)
         calls.append(timeout)
         return _PartialThenFail() if len(calls) == 1 else _Good()
 
-    monkeypatch.setattr(urllib.request, "urlopen", flaky)
+    import yoai.models.openai_compat_adapter as _oca
+    monkeypatch.setattr(_oca, "open_stream", flaky)
     monkeypatch.setattr("time.sleep", lambda _s: None)   # 不为退避等待测试时间
     a = SuanliAdapter(env_path=p, transport_retries=1)
     r = a.send("hi")

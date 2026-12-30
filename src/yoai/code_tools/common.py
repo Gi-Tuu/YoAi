@@ -87,11 +87,47 @@ def _ignored(rel_posix: str, is_dir: bool, patterns: list[str]) -> bool:
     return False
 
 
+def _make_ignorer(patterns: list[str]):
+    """把一次搜索的 .gitignore 规则预编译成正则闭包（与 _ignored 布尔语义逐分支等价），
+    避免每条路径的每个 segment 反复走 fnmatchcase 解释器调用。"""
+    rules: list[tuple[int, re.Pattern, object]] = []
+    for pat in patterns:
+        p = pat.rstrip("/")
+        if not p:
+            continue
+        p = p.lstrip("/")
+        if "/" not in p:
+            rules.append((0, re.compile(fnmatch.translate(p)), None))
+        else:
+            rules.append((1, re.compile(fnmatch.translate(p)),
+                          re.compile(fnmatch.translate(p + "/*"))))
+    ignored_dirs = IGNORED_DIRS
+
+    def ignorer(rel_posix: str) -> bool:
+        parts = rel_posix.split("/")
+        if not ignored_dirs.isdisjoint(parts):
+            return True
+        for kind, rx, rx_sub in rules:
+            if kind == 0:
+                for part in parts:
+                    if rx.match(part) is not None:
+                        return True
+            elif rx.match(rel_posix) is not None or rx_sub.match(rel_posix) is not None:
+                return True
+        return False
+
+    return ignorer
+
+
 def _walk_files(root: Path, start: Path, patterns: list[str]):
     """产出 (绝对路径, 相对根 posix) —— start 须在根内_sorted 确定性顺序。"""
+    # root.resolve() 在 Windows 会走 _getfinalpathname 开句柄解析路径，必须只算一次；
+    # 原先在循环里每文件调一次 root.resolve()，单次搜索产生上万次系统调用，是最大瓶颈。
+    root_resolved = root.resolve()
+    ignorer = _make_ignorer(patterns)
     if start.is_file():
-        rel = start.relative_to(root.resolve()).as_posix()
-        if not _ignored(rel, False, patterns):
+        rel = start.relative_to(root_resolved).as_posix()
+        if not ignorer(rel):
             yield start, rel
         return
     for dirpath, dirnames, filenames in os.walk(start):
@@ -100,27 +136,27 @@ def _walk_files(root: Path, start: Path, patterns: list[str]):
         kept = []
         for d in dirnames:
             full = Path(dirpath) / d
-            rel = full.relative_to(root.resolve()).as_posix()
-            if not _ignored(rel, True, patterns):
+            rel = full.relative_to(root_resolved).as_posix()
+            if not ignorer(rel):
                 kept.append(d)
         dirnames[:] = kept
         for name in filenames:
             full = Path(dirpath) / name
-            rel = full.relative_to(root.resolve()).as_posix()
-            if _ignored(rel, False, patterns):
+            rel = full.relative_to(root_resolved).as_posix()
+            if ignorer(rel):
                 continue
             yield full, rel
 
 
 def _read_text_file(p: Path, max_bytes: int) -> str | None:
+    # 单次 open + 限长读取，省掉独立的 stat 系统调用；大小、NUL 二进制与 UTF-8 判定口径不变。
     try:
-        if p.stat().st_size > max_bytes:
-            return None
-        raw = p.read_bytes()
+        with open(p, "rb") as f:
+            raw = f.read(max_bytes + 1)
     except OSError:
         return None
-    if b"\x00" in raw[:4096]:
-        return None                      # 二进制
+    if len(raw) > max_bytes or b"\x00" in raw[:4096]:
+        return None                      # 超限或二进制
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:

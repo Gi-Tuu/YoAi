@@ -1,17 +1,14 @@
-import {todayCards} from "./app/TodayWindows";
-import { CommsPage } from "./components/CommsPage";
 import { migrateNotes } from "./lib/notesExtension";
-import { DeliveryContext } from "./components/FileChanges";
 import { FloatingControls } from "./components/FloatingControls";
-import { QueueContext } from "./components/Queue";
-import { queueFromPanel, revertFromPanel } from "./lib/panels";
 import React from "react";
+import { Suspense, lazy } from "react";
 import ReactDOM from "react-dom/client";
 import { panelId } from "./lib/panels";
-import { ToolDock } from "./components/ToolDock";
-import { DesktopPanel,usePanelPacket } from "./components/DesktopPanel";
 import App from "./App";
 import { OverlayBar, OverlayHighlightWindow } from "./components/OverlayBar";
+
+// 独立拆出面板窗口才用到的子树按需分包；主窗口不加载 CommsPage/ToolDock/DesktopPanel 入口代码
+const LazyPanelRoot = lazy(() => import("./PanelRoot").then(m => ({ default: m.PanelRoot })));
 import "./styles/app.css";
 import "./styles/landscape.css";
 import "./styles/sceneState.css";
@@ -26,19 +23,8 @@ if (overlay === "bar" || overlay === "highlight") {
   document.body.classList.add("overlay-root");
 }
 
-function PanelRoot() {
-  const props = usePanelPacket();
-  if(panelId.startsWith("today-"))return <DesktopPanel card={todayCards(props).find(c=>c.id===panelId)!}/>;
-  if(panelId.startsWith("comm-")) return <CommsPage/>;
-  return <QueueContext.Provider value={props.queue?{...props.queue,act:queueFromPanel}:null}>
-    <DeliveryContext.Provider value={{view:props.delivery??null,revert:revertFromPanel}}>
-      <ToolDock {...props} />
-    </DeliveryContext.Provider>
-  </QueueContext.Provider>;
-}
-
 function Root() {
-  if (panelId) return <PanelRoot />;
+  if (panelId) return <Suspense fallback={null}><LazyPanelRoot /></Suspense>;
   if (overlay === "bar") return <OverlayBar />;
   if (overlay === "highlight") return <OverlayHighlightWindow />;
   return <App />;

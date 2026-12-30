@@ -2,14 +2,23 @@ import type { ReactNode } from "react";
 import type { PageId } from "../components/PagePulse";
 import type { ProjectInfo, SessionInfo, SnapshotMsg } from "../types/ipc";
 import { ipc } from "../lib/ipc";
-import { BusinessPage } from "../components/BusinessPage";
-import { CanvasPage } from "../components/CanvasPage";
-import { CommsPage } from "../components/CommsPage";
-import { GalaxyPage } from "../components/GalaxyPage";
+import { useEffect } from "react";
 import { GoalsPage } from "../components/GoalsPage";
-import { KnowledgePage } from "../components/KnowledgePage";
 import { ProjectSpace } from "../components/ProjectSpace";
-import { SchedulerPage } from "../components/SchedulerPage";
+import { createLazyPage } from "../lib/lazyPage";
+
+const businessMod = createLazyPage(() => import("../components/BusinessPage").then(m => ({ default: m.BusinessPage })));
+const canvasMod = createLazyPage(() => import("../components/CanvasPage").then(m => ({ default: m.CanvasPage })));
+const commsMod = createLazyPage(() => import("../components/CommsPage").then(m => ({ default: m.CommsPage })));
+const galaxyMod = createLazyPage(() => import("../components/GalaxyPage").then(m => ({ default: m.GalaxyPage })));
+const knowledgeMod = createLazyPage(() => import("../components/KnowledgePage").then(m => ({ default: m.KnowledgePage })));
+const schedulerMod = createLazyPage(() => import("../components/SchedulerPage").then(m => ({ default: m.SchedulerPage })));
+const BusinessPage = businessMod.View;
+const CanvasPage = canvasMod.View;
+const CommsPage = commsMod.View;
+const GalaxyPage = galaxyMod.View;
+const KnowledgePage = knowledgeMod.View;
+const SchedulerPage = schedulerMod.View;
 
 type Props = {
   businessTarget?:string;
@@ -39,6 +48,14 @@ export function AppPages({
   goalTarget, archiveTarget, jobTarget, navFlags, pulseLayer,
   enterSession, setSpace, navigate, focusJob, setArchiveTarget, editSession,
 }: Props) {
+  // 首屏渲染完成后并行预热次级页面分包，首次点击时多数已就绪（已就绪则直接同步渲染）
+  useEffect(() => {
+    void Promise.allSettled([
+      businessMod.preload(), canvasMod.preload(), commsMod.preload(),
+      galaxyMod.preload(), knowledgeMod.preload(), schedulerMod.preload(),
+    ]);
+  }, []);
+
   return (
     <>
       {page === "project" && project && (

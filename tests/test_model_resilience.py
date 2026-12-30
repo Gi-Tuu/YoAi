@@ -81,7 +81,8 @@ def test_stream_transport_timeout_status_and_meta(monkeypatch, tmp_path):
         calls.append(timeout)
         raise TimeoutError("read timed out")
 
-    monkeypatch.setattr(urllib.request, "urlopen", timeout_urlopen)
+    import yoai.models.openai_compat_adapter as _oca
+    monkeypatch.setattr(_oca, "open_stream", timeout_urlopen)
     monkeypatch.setattr(time, "sleep", lambda _s: None)
     adapter = OpenAICompatAdapter(env_path=p, transport_retries=1)
     adapter.stream = True
@@ -112,7 +113,8 @@ def test_stream_records_ttft_metric(monkeypatch, tmp_path):
         def __iter__(self):
             return iter([(ln + "\n").encode("utf-8") for ln in lines])
 
-    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout: _Resp())
+    import yoai.models.openai_compat_adapter as _oca
+    monkeypatch.setattr(_oca, "open_stream", lambda req, timeout: _Resp())
     adapter = OpenAICompatAdapter(env_path=p, transport_retries=0)
     adapter.stream = True
     res = adapter.send("hi")

@@ -22,6 +22,7 @@ from typing import Any
 
 from yoai.adapters.base import AdapterResult, PeerAdapter
 from yoai.models.http_base import (
+
     ModelHTTPError,
     ModelTransportError,
     friendly_http_error,
@@ -29,6 +30,13 @@ from yoai.models.http_base import (
     read_env_file,
     retry_delay,
 )
+
+
+def open_stream(req, timeout):  # noqa: ANN001 - 与 urlopen 调用签名保持一致
+    """流式 HTTP 打开接缝：默认走 keep-alive 连接池；测试可 monkeypatch 本模块符号。"""
+    from yoai.models import http_pool
+    return http_pool.open_stream(req, timeout)
+
 
 def _default_core_env() -> Path:
     """定位 Core 的 .env：环境变量优先，其次按常见相对位置探测。
@@ -446,7 +454,7 @@ class OpenAICompatAdapter(PeerAdapter):
             first_delta_at: float | None = None
             outbox_mark = (len(self.text_outbox), len(self.thinking_outbox))
             try:
-                with _urlreq.urlopen(req, timeout=attempt_timeout) as resp:
+                with open_stream(req, attempt_timeout) as resp:
                     for raw_line in resp:
                         line = raw_line.decode("utf-8", "replace").strip()
                         if not line.startswith("data:"):

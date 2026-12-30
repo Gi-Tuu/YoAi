@@ -15,11 +15,18 @@ export class IpcClient {
   private queue: RuntimeMsg[] = [];
   private flushScheduled = false;
   private unlisten: (() => void) | null = null;
+  private unlistenBatch: (() => void) | null = null;
   connected = false;
 
   /** 订阅 Tauri 发出的 runtime 消息。 */
   async connect(): Promise<void> {
     if (this.unlisten) return;
+    // Rust 微批通道：payload 为 RuntimeMsg 数组时逐条按序入队；单对象负载忽略，避免测试广播时重复消费
+    this.unlistenBatch = await listen<RuntimeMsg[]>("runtime://message-batch", (e) => {
+      const payload: unknown = e.payload;
+      if (!Array.isArray(payload)) return;
+      for (const m of payload) this.enqueue(m as RuntimeMsg);
+    });
     this.unlisten = await listen<RuntimeMsg>("runtime://message", (e) => {
       this.enqueue(e.payload);
     });
@@ -30,6 +37,8 @@ export class IpcClient {
   disconnect(): void {
     this.unlisten?.();
     this.unlisten = null;
+    this.unlistenBatch?.();
+    this.unlistenBatch = null;
     this.connected = false;
     this.queue = [];
     this.drafts.clear();

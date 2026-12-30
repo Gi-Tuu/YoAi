@@ -40,6 +40,25 @@ ROLE_LABELS = {
 }
 
 
+def _pool_inner_retries(p: dict[str, Any]) -> int:
+    """故障转移池内单供应商的内层传输重试：默认 0（池本身负责切下一渠道，避免内层多次超时叠加卡顿）。
+    档案显式配置 transport_retries / retries 时尊重配置；非法值回落 0 不影响该供应商入池。"""
+    raw = p.get("transport_retries", p.get("retries"))
+    if raw is None or raw == "":
+        return 0
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return 0
+
+def _reask_stall_for(p: dict) -> bool:
+    """模型档案支持显式关闭 stall 过渡语重问；缺省保持 True 与历史行为一致。"""
+    val = p.get("reask_on_stall", True)
+    if isinstance(val, str):
+        return val.strip().lower() not in ("0", "false", "no", "off", "")
+    return bool(val)
+
+
 def _safe_error(text: Any, limit: int = 200) -> str:
     """错误摘要脱敏 + 截断（防止异常文本里夹带 key）。"""
     cleaned = sanitize_for_audit(str(text or ""))
@@ -355,15 +374,17 @@ class ModelRouterProvider:
                     adapter = ResponsesAdapter(
                         name=str(p.get("name") or "Responses API"),
                         provider_config=p,
+                        retries=_pool_inner_retries(p),
                     )
                 else:
                     adapter = OpenAICompatAdapter(
                         name=str(p.get("name") or "OpenAI 兼容网关"),
                         provider_config=p,
+                        transport_retries=_pool_inner_retries(p),
                     )
                 if adapter is None or not adapter.available():
                     continue
-                gateway = GatewayModelProvider(adapter)
+                gateway = GatewayModelProvider(adapter, **({} if _reask_stall_for(p) else {'reask_on_stall': False}))
                 gateway.provider_id = pid
                 gateway.provider_label = str(p.get("name") or pid)
                 gateway.model_name_hint = model

@@ -360,34 +360,62 @@ fn spawn_runtime(app: &tauri::AppHandle, state: &RuntimeState) -> Result<(), Str
         });
     }
 
-    // stdout 读线程：每行 JSON → emit 到前端（后台接收与前台渲染分离）
+    // stdout 读线程：管道逐行读取与 IPC 发送解耦，12ms 窗口或满 64 条微批合并 emit，减少突发 delta 的 IPC 开销。
+    // 单条消息仍走原 runtime://message 通道，多条打包走 runtime://message-batch，前端按序解包入队，协议字段不变。
     let emitter = app.clone();
     let guard_app = app.clone();
     std::thread::spawn(move || {
-        let reader = BufReader::new(stdout);
-        for line in reader.lines() {
-            match line {
-                Ok(line) if line.trim().is_empty() => continue,
-                Ok(line) => {
-                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
-                        // runtime 吐出 ready = 前端 hello 握手成功 = 新版本启动健康，更新守卫放行。
-                        if value.get("type").and_then(|v| v.as_str()) == Some("ready") {
-                            update_guard::mark_healthy(&guard_app);
-                        }
-                        let _ = emitter.emit("runtime://message", value);
-                    } else {
-                        let _ = emitter.emit("runtime://message", serde_json::json!({
-                            "v": 1, "type": "error", "stage": "protocol",
-                            "message": "runtime 输出非法 JSON（stdout 被污染？）"
-                        }));
-                    }
-                }
-                Err(e) => {
-                    let _ = emitter.emit("runtime://message", serde_json::json!({
-                        "v": 1, "type": "error", "stage": "runtime", "message": e.to_string()
-                    }));
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let (tx, rx) = mpsc::channel::<std::io::Result<String>>();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines() {
+                let is_err = line.is_err();
+                if tx.send(line).is_err() || is_err {
                     break;
                 }
+            }
+        });
+
+        let mut batch: Vec<serde_json::Value> = Vec::with_capacity(64);
+        let mut deadline: Option<Instant> = None;
+        loop {
+            let item = match deadline {
+                Some(dl) => {
+                    let now = Instant::now();
+                    if now >= dl {
+                        flush_runtime_batch(&emitter, &mut batch);
+                        deadline = None;
+                        continue;
+                    }
+                    match rx.recv_timeout(dl - now) {
+                        Ok(m) => m,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            flush_runtime_batch(&emitter, &mut batch);
+                            deadline = None;
+                            continue;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            flush_runtime_batch(&emitter, &mut batch);
+                            break;
+                        }
+                    }
+                }
+                None => match rx.recv() {
+                    Ok(m) => m,
+                    Err(_) => break,
+                },
+            };
+            if !handle_stdout_line(item, &emitter, &guard_app, &mut batch) {
+                break;
+            }
+            if batch.len() >= 64 {
+                flush_runtime_batch(&emitter, &mut batch);
+                deadline = None;
+            } else if deadline.is_none() && !batch.is_empty() {
+                deadline = Some(Instant::now() + Duration::from_millis(12));
             }
         }
     });
@@ -395,6 +423,55 @@ fn spawn_runtime(app: &tauri::AppHandle, state: &RuntimeState) -> Result<(), Str
     // stderr 读线程：只 logging，不进协议
     // （此处不 emit 到前端，避免污染事件流；打包版可写日志文件）
     Ok(())
+}
+
+fn flush_runtime_batch(emitter: &tauri::AppHandle, batch: &mut Vec<serde_json::Value>) {
+    if batch.is_empty() {
+        return;
+    }
+    if batch.len() == 1 {
+        if let Some(value) = batch.pop() {
+            let _ = emitter.emit("runtime://message", value);
+        }
+    } else {
+        let items = std::mem::take(batch);
+        let _ = emitter.emit("runtime://message-batch", items);
+    }
+}
+
+/// 处理一行 stdout；返回 false 表示底层管道读取错误、主循环应结束。
+fn handle_stdout_line(
+    item: std::io::Result<String>,
+    emitter: &tauri::AppHandle,
+    guard_app: &tauri::AppHandle,
+    batch: &mut Vec<serde_json::Value>,
+) -> bool {
+    match item {
+        Ok(line) if line.trim().is_empty() => true,
+        Ok(line) => {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
+                // runtime 吐出 ready = 前端 hello 握手成功 = 新版本启动健康；先冲刷前序批次再放行守卫，保证顺序。
+                if value.get("type").and_then(|v| v.as_str()) == Some("ready") {
+                    flush_runtime_batch(emitter, batch);
+                    update_guard::mark_healthy(guard_app);
+                }
+                batch.push(value);
+            } else {
+                batch.push(serde_json::json!({
+                    "v": 1, "type": "error", "stage": "protocol",
+                    "message": "runtime 输出非法 JSON（stdout 被污染？）"
+                }));
+            }
+            true
+        }
+        Err(e) => {
+            flush_runtime_batch(emitter, batch);
+            let _ = emitter.emit("runtime://message", serde_json::json!({
+                "v": 1, "type": "error", "stage": "runtime", "message": e.to_string()
+            }));
+            false
+        }
+    }
 }
 
 #[tauri::command]
@@ -411,7 +488,7 @@ fn runtime_status(state: State<'_, RuntimeState>) -> bool {
 }
 
 #[cfg(windows)]
-const AUTOSTART_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+const AUTOSTART_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(windows)]
 const AUTOSTART_VALUE: &str = "YoAi";
 
@@ -424,15 +501,15 @@ fn get_autostart() -> Result<bool, String> {
     }
     #[cfg(windows)]
     {
-        let out = Command::new("reg")
-            .args(["query", AUTOSTART_KEY, "/v", AUTOSTART_VALUE])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| format!("查询开机自启失败：{e}"))?;
-        if !out.status.success() {
-            return Ok(false);
-        }
-        let text = String::from_utf8_lossy(&out.stdout);
+        let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+        let key = match hkcu.open_subkey(AUTOSTART_SUBKEY) {
+            Ok(k) => k,
+            Err(_) => return Ok(false),
+        };
+        let text: String = match key.get_value(AUTOSTART_VALUE) {
+            Ok(v) => v,
+            Err(_) => return Ok(false),
+        };
         Ok(text.contains("--autostart"))
     }
 }
@@ -447,27 +524,23 @@ fn set_autostart(enabled: bool) -> Result<bool, String> {
     }
     #[cfg(windows)]
     {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         if enabled {
             let exe = std::env::current_exe().map_err(|e| format!("无法定位 YoAi 程序：{e}"))?;
             let command = format!("\"{}\" --autostart", exe.display());
-            let out = Command::new("reg")
-                .args(["add", AUTOSTART_KEY, "/v", AUTOSTART_VALUE, "/t", "REG_SZ",
-                       "/d", &command, "/f"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
+            let (key, _) = hkcu.create_subkey(AUTOSTART_SUBKEY)
                 .map_err(|e| format!("写入开机自启失败：{e}"))?;
-            if !out.status.success() {
-                return Err(format!("写入开机自启失败：{}", String::from_utf8_lossy(&out.stderr).trim()));
-            }
+            key.set_value(AUTOSTART_VALUE, &command)
+                .map_err(|e| format!("写入开机自启失败：{e}"))?;
         } else {
-            let out = Command::new("reg")
-                .args(["delete", AUTOSTART_KEY, "/v", AUTOSTART_VALUE, "/f"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .map_err(|e| format!("关闭开机自启失败：{e}"))?;
-            // 本来就没有登记时 reg delete 返回非零，视为关闭成功。
-            if !out.status.success() && get_autostart()? {
-                return Err(format!("关闭开机自启失败：{}", String::from_utf8_lossy(&out.stderr).trim()));
+            // 本来就没有登记时视为关闭成功；若删除失败且仍能查到登记才报错（与原 reg.exe 语义一致）。
+            if let Ok(key) = hkcu.open_subkey(AUTOSTART_SUBKEY) {
+                let _ = key.delete_value(AUTOSTART_VALUE);
+            }
+            if get_autostart()? {
+                return Err("关闭开机自启失败：注册表项删除未生效".into());
             }
         }
         Ok(enabled)
