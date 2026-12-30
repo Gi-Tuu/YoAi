@@ -116,6 +116,7 @@ export default function App() {
   const commandPullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dialog, setDialog] = useState<SessionDialog | null>(null);
   const [selTip, setSelTip] = useState<{ x: number; y: number; text: string } | null>(null);
+  const selTipBtnRef = useRef<HTMLButtonElement | null>(null);
   const [theme, applyTheme] = useTheme();
   const { settingsTarget, setSettingsTarget, settingsOpen, openSettings, toggleThemeFromSun } =
     useSettingsOverlay(motion, theme, applyTheme);
@@ -553,6 +554,56 @@ export default function App() {
     document.addEventListener("mouseup", onMouseUp);
     return () => document.removeEventListener("mouseup", onMouseUp);
   }, []);
+
+  // 滚动/缩放时让「临时问这段」实时跟随选区：直接改按钮 DOM 位置，滚动过程零 React 重渲染
+  useEffect(() => {
+    if (!selTip) return;
+    let raf = 0;
+    const update = () => {
+      raf = 0;
+      const el = selTipBtnRef.current;
+      const scroller = chatScrollRef.current;
+      if (!el) return;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !scroller) {
+        setSelTip(null);
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      if (!scroller.contains(range.commonAncestorContainer)) {
+        setSelTip(null);
+        return;
+      }
+      const rect = range.getBoundingClientRect();
+      const box = scroller.getBoundingClientRect();
+      if (box.height > 0) {
+        // 选区完全滚出聊天可视区时暂时隐藏，滚回来自动恢复（不销毁按钮与文案状态）
+        const out = rect.bottom < box.top || rect.top > box.bottom;
+        el.style.display = out ? "none" : "";
+        if (out) return;
+      }
+      const x = rect.left + rect.width / 2;
+      const minTop = box.height > 0 ? box.top + 8 : 8;
+      const maxTop = box.height > 0
+        ? Math.min(window.innerHeight - 46, box.bottom - 36)
+        : window.innerHeight - 46;
+      const y = Math.max(minTop, Math.min(maxTop, rect.bottom + 8));
+      el.style.left = `${x}px`;
+      el.style.top = `${y}px`;
+    };
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(update);
+    };
+    document.addEventListener("scroll", schedule, { capture: true, passive: true });
+    document.addEventListener("selectionchange", schedule);
+    window.addEventListener("resize", schedule);
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      document.removeEventListener("scroll", schedule, true);
+      document.removeEventListener("selectionchange", schedule);
+      window.removeEventListener("resize", schedule);
+    };
+  }, [selTip]);
 
   const regenerate = useCallback((index: number, input: string) => {
     const taskId = newId("t"); const runId = newId("r");
@@ -1183,7 +1234,7 @@ export default function App() {
       />
       <SideChatHost onSetError={setErr} />
       {selTip && (
-        <button type="button" className="sidechat-selection-tip" style={{ left: selTip.x, top: selTip.y }}
+        <button ref={selTipBtnRef} type="button" className="sidechat-selection-tip" style={{ left: selTip.x, top: selTip.y }}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
             const quoted = selTip.text.split(/\r?\n/).map(line => `> ${line}`).join("\n");
