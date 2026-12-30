@@ -1,5 +1,6 @@
 # YoAi 本地产物（个人状态，含隐私，不提交）
 output/
+blender/
 __pycache__/
 *.py[cod]
 *.so
