@@ -106,6 +106,7 @@ export function CanvasPage({ dark, onGoChat, initialBoardId }: {
   const [chainRunning, setChainRunning] = useState(false);
   const [chainTpls, setChainTpls] = useState<ChainTemplateInfo[]>(CHAIN_TEMPLATES_FALLBACK);
   const [chainUseRef, setChainUseRef] = useState(true);
+  const [chainStyle, setChainStyle] = useState("");
 
   const [exportOpen, setExportOpen] = useState(false);
   const [exportProjects, setExportProjects] = useState<ProjectOption[]>([]);
@@ -1077,6 +1078,7 @@ export function CanvasPage({ dark, onGoChat, initialBoardId }: {
       const params: Record<string, unknown> = {
         template: chainTpl, prompt: p, resume: true, fresh: true,
         ...(refIds.length ? { ref_ids: refIds } : {}),
+        ...(chainStyle.trim() ? { style: chainStyle.trim() } : {}),
       };
       let ctrlId = "";
       let resolvedKey = chainTpl;
@@ -1107,12 +1109,13 @@ export function CanvasPage({ dark, onGoChat, initialBoardId }: {
       } catch { /* canvas.changed 后续也会推送刷新 */ }
       if (ctrlId) setSelected([ctrlId]);
       setChainPrompt("");
+      setChainStyle("");
       const chosenInfo = chainTpls.find((t) => t.key === resolvedKey);
       showTip(`创作链已启动：${chosenInfo?.short || "自动串联"}（控制器卡可看进度、取消或断点续跑）`);
     } finally {
       setChainRunning(false);
     }
-  }, [chainPrompt, chainTpl, collabInput, chainUseRef, chainTpls, fetchMediaUrls, getChainRefIds, persistNow, runBoardAction, showTip]);
+  }, [chainPrompt, chainTpl, chainStyle, collabInput, chainUseRef, chainTpls, fetchMediaUrls, getChainRefIds, persistNow, runBoardAction, showTip]);
 
   // 右键菜单回调
   const onContextMenuCard = useCallback((e: React.MouseEvent, n: CanvasNode) => {
@@ -1494,9 +1497,9 @@ export function CanvasPage({ dark, onGoChat, initialBoardId }: {
             if (curTpl?.needs_ref && refCount === 0) depNotes.push("未选中图片参考卡，将按提示词自由发挥");
             return (
               <div className="cv-chain-pop">
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-                  <span style={{ fontWeight: 600, fontSize: 13 }}>⚡ 一键创作链（自动排布、连线与推进）</span>
-                  <span style={{ fontSize: 11, color: "var(--cv-dim)" }}>{chainTpls.length - 1} 条预设</span>
+                <div className="cv-chain-head">
+                  <span className="cv-chain-title">一键创作链</span>
+                  <span className="cv-chain-count">{chainTpls.length - 1} 条预设</span>
                 </div>
                 <div className="cv-chain-tpl-grid">
                   {chainTpls.map((t) => (
@@ -1508,7 +1511,7 @@ export function CanvasPage({ dark, onGoChat, initialBoardId }: {
                       title={t.label}
                     >
                       <div className="cv-chain-tpl-top">
-                        <span>{t.short}</span>
+                        <span className="cv-chain-tpl-name">{t.short}</span>
                         <span className="cv-chain-cost">{t.cost_tag}</span>
                       </div>
                       <div className="cv-chain-flow">{t.flow}</div>
@@ -1524,13 +1527,16 @@ export function CanvasPage({ dark, onGoChat, initialBoardId }: {
                 <input className="cv-input" style={{ width: "100%", marginBottom: 6, boxSizing: "border-box" }}
                   value={chainPrompt} placeholder="一句话描述，如：森林小屋四季分镜短片 / 复古未来主义咖啡机"
                   onChange={(e) => setChainPrompt(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void startChain(); }} />
+                <input className="cv-input" style={{ width: "100%", marginBottom: 6, boxSizing: "border-box", fontSize: 12 }}
+                  value={chainStyle} placeholder="统一画风（选填）：如 吉卜力水彩 / 3D 盲盒质感 / 水墨，留空自动统一"
+                  onChange={(e) => setChainStyle(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void startChain(); }} />
                 {refCount > 0 && (
                   <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, color: "var(--cv-dim)", marginBottom: 8, cursor: "pointer" }}>
                     <input type="checkbox" checked={chainUseRef} onChange={(e) => setChainUseRef(e.target.checked)} />
                     带入画布上已选中的 {refCount} 张图片作为参考 / 首帧（自动连线）
                   </label>
                 )}
-                <div style={{ fontSize: 11, color: "var(--cv-dim)", marginBottom: 8 }}>
+                <div className="cv-chain-note">
                   生图优先走魔搭免费额度；任一步失败会停住并保留已完成卡，点链卡「从断点继续」接着跑。
                 </div>
                 <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>

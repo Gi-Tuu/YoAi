@@ -236,10 +236,10 @@ export function CanvasNodeCard(props: {
               const nextIdx = Number(cs?.next_index || 0);
               const st = String(cs?.status || "");
               return (
-                <div style={{ flexShrink: 0, margin: "6px 8px 2px", padding: "6px 8px", borderRadius: 8, border: "1px solid var(--cv-border)", background: "var(--cv-panel-2)", fontSize: 11.5 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", color: "var(--cv-dim)", marginBottom: steps.length ? 4 : 0 }}>
+                <div className="cv-chain-panel">
+                  <div className="cv-chain-panel-head">
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{String(meta.chain_label || cs?.label || "多步创作链")}</span>
-                    {steps.length > 0 && <span style={{ flexShrink: 0 }}>{st === "done" ? `${steps.length}/${steps.length}` : `${Math.min(nextIdx, steps.length)}/${steps.length}`}</span>}
+                    {steps.length > 0 && <span className="cv-chain-count-num">{st === "done" ? `${steps.length}/${steps.length}` : `${Math.min(nextIdx, steps.length)}/${steps.length}`}</span>}
                   </div>
                   {steps.length > 0 && (
                     <div style={{ maxHeight: 92, overflowY: "auto" }}>
@@ -247,8 +247,8 @@ export function CanvasNodeCard(props: {
                         const doneStep = st === "done" || idx < nextIdx;
                         const curStep = !doneStep && idx === nextIdx && (st === "running" || st === "queued");
                         return (
-                          <div key={idx} style={{ display: "flex", gap: 6, lineHeight: 1.55, color: doneStep || curStep ? "var(--cv-text)" : "var(--cv-dim)" }}>
-                            <span style={{ width: 14, flexShrink: 0 }}>{doneStep ? "✓" : curStep ? "▸" : "○"}</span>
+                          <div key={idx} className={`cv-chain-step ${doneStep ? "done" : curStep ? "cur" : "todo"}`}>
+                            <span className="cv-chain-step-mark">{doneStep ? "✓" : curStep ? "▸" : "○"}</span>
                             <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{stItem.title || stItem.type || `步骤 ${idx + 1}`}</span>
                           </div>
                         );
@@ -256,7 +256,7 @@ export function CanvasNodeCard(props: {
                     </div>
                   )}
                   {st === "error" && cs?.error && (
-                    <div style={{ color: "#dc4c4c", fontSize: 10.5, marginTop: 3, lineHeight: 1.35 }}>{String(cs.error).slice(0, 80)}</div>
+                    <div className="cv-chain-error">{String(cs.error).slice(0, 80)}</div>
                   )}
                 </div>
               );

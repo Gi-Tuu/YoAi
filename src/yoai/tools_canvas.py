@@ -321,6 +321,7 @@ def canvas_tool_specs(root: str | Path | None = None, data_dir: Any = None,
         "run_chain 传 prompt 与可选 template（auto=智能选链；或 concept_variations/idea_to_3d_turntable/refine_and_3d_turntable/"
         "poster_pack/storyboard_video/refine_pack/image_to_video/product_ad_clip）或自定义 steps 数组（支持 image/edit_image/model3d/"
         "turntable3d/generate_video/storyboard/concat_video 步骤）；用 ref_ids 传入参考图卡片 id（会自动连线且不会被当作控制器卡）；"
+        "可选 style 统一整套生图/分镜的画风关键词；"
         "run_concat 传 node_ids；run_extract_frame 传 at_sec；node_import 传 path"
     )
     ap["key_ref"]["description"] = "钥匙库中的钥匙名称或 id（生图/视频 API 密钥引用，明文绝不进对话；不填时自动优先用钥匙库魔搭免费生图钥匙）"

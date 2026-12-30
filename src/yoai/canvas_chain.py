@@ -386,10 +386,41 @@ def normalize_steps(params: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
     return [dict(s) for s in tpl["steps"]], str(tpl["label"])
 
 
+_STYLE_HINTS = (
+    "水墨", "水彩", "油画", "像素", "赛博朋克", "吉卜力", "宫崎骏", "二次元", "日系动漫", "动漫", "写实摄影", "写实",
+    "盲盒", "黏土", "粘土", "剪纸", "浮世绘", "素描", "铅笔稿", "线稿", "胶片摄影", "国潮", "敦煌", "蒸汽朋克",
+    "低多边形", "low poly", "像素风", "厚涂", "扁平插画", "儿童绘本", "黑白漫画", "美漫", "3D 卡通", "3d 卡通",
+)
+
+
+def _detect_style_in_text(text: str) -> str:
+    t = (text or "").lower()
+    for kw in _STYLE_HINTS:
+        if kw.lower() in t:
+            return kw
+    return ""
+
+
+def _default_style(prompt: str) -> str:
+    hint = _detect_style_in_text(prompt)
+    if hint:
+        return f"{hint}美术风格，统一色调与笔触质感"
+    return "电影级数字插画风格，统一冷暖色调、柔和光影与细腻质感"
+
+
+def apply_unified_style(core_prompt: str, style: str) -> str:
+    """把共享画风锚点放在首尾包住单图内容，避免不同分镜各自漂移画风。"""
+    core = (core_prompt or "").strip(" ，。")
+    st = (style or "").strip(" ，。")
+    if not st:
+        return core
+    return f"画风：{st}。画面内容：{core}。严格保持「{st}」这一统一画风与色彩基调。"
+
+
 _STORYBOARD_CONTRACT = (
-    '只输出一个 JSON 对象（不要 Markdown 围栏）：{"shots":[{"title":"镜头短标题","prompt":"具体画面描述"}]}。'
-    "每个分镜 prompt 必须独立可画：写清景别、主体动作姿态、环境与光线，并在每条里都带上统一的主角外观与美术风格关键词，"
-    "确保 4 张图连起来像同一条短片。只输出 JSON。"
+    '只输出一个 JSON 对象（不要 Markdown 围栏）：{"style":"全片统一画风（10~25字，写媒介/笔触/色调，若主题指定了画风必须服从）",'
+    '"shots":[{"title":"镜头短标题","prompt":"景别、主体外观动作、环境物件与光线（不要写画风词）"}]}。'
+    "shots 里每条只写画面内容，统一的主角外观描述要在每条中原样保留，画风统一由外层 style 字段表达。只输出 JSON。"
 )
 
 
@@ -406,17 +437,20 @@ def storyboard_from_text(data_dir: str, prompt: str, count: int = 4) -> tuple[li
             if isinstance(it, dict) and str(it.get("prompt") or "").strip():
                 shots.append({"title": str(it.get("title") or f"镜头 {len(shots)+1}")[:30], "prompt": str(it["prompt"]).strip()})
         if len(shots) >= 2:
-            return shots, {"source": "llm"}
+            user_style = _detect_style_in_text(prompt)
+            llm_style = str(obj.get("style") or "").strip(" ，。")[:60]
+            unified = f"{user_style}，{llm_style}" if user_style and user_style not in llm_style else (llm_style or _default_style(prompt))
+            return shots, {"source": "llm", "style": unified}
         raise ValueError("LLM 分镜数量不足")
     except Exception as e:  # noqa: BLE001
         beats = [
-            ("镜头 1 · 全景开场", f"广角全景交代环境全貌，{prompt}，主体首次登场，电影感光线"),
-            ("镜头 2 · 推进中景", f"中景推进聚焦主体动作，{prompt}，环境与主体互动，景深层次分明"),
-            ("镜头 3 · 细节特写", f"特写镜头捕捉材质与光影细节，{prompt}，浅景深，戏剧化高光"),
-            ("镜头 4 · 氛围收束", f"远景拉收束镜头，余韵氛围，{prompt}，色彩统一，留白构图"),
+            ("镜头 1 · 全景开场", f"广角全景交代环境全貌，{prompt}，主体首次登场"),
+            ("镜头 2 · 推进中景", f"中景推进聚焦主体动作，{prompt}，环境与主体互动"),
+            ("镜头 3 · 细节特写", f"特写镜头捕捉主体材质细节，{prompt}，浅景深"),
+            ("镜头 4 · 氛围收束", f"远景拉收束镜头，余韵氛围，{prompt}，留白构图"),
         ]
         shots = [{"title": t, "prompt": p} for t, p in beats[:count]]
-        return shots, {"source": "fallback", "reason": str(e)[:160]}
+        return shots, {"source": "fallback", "reason": str(e)[:160], "style": _default_style(prompt)}
 
 
 def prepare_chain_start(engine: Any, board_id: str, node_id: str, params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -480,11 +514,14 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
     completed: list[dict[str, Any]] = []
     start_idx = 0
     shots: list[dict[str, str]] = []
+    unified_style = str(params.get("style") or "").strip()
     if resume and isinstance(prev_state, dict) and isinstance(prev_state.get("steps"), list) and len(prev_state["steps"]) == len(steps):
         completed = list(prev_state.get("completed") or [])
         start_idx = max(0, min(int(prev_state.get("next_index") or 0), len(steps)))
         if isinstance(prev_state.get("shots"), list):
             shots = [dict(x) for x in prev_state["shots"] if isinstance(x, dict)]
+        if not unified_style and prev_state.get("style"):
+            unified_style = str(prev_state["style"])
         # 若上次全部跑完又点了重试，从头开始新一轮
         if start_idx >= len(steps):
             completed, start_idx = [], 0
@@ -497,6 +534,8 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
     }
     if shots:
         state["shots"] = shots
+    if unified_style:
+        state["style"] = unified_style
 
     def _save_state() -> None:
         b_now = store.get_board(board_id)
@@ -587,13 +626,15 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
                 shot_list, sb_info = storyboard_from_text(data_dir, prompt, int(s.get("shots_count") or 4))
                 check_cancel(cancel_event)
                 shots = shot_list
+                unified_style = unified_style or str(sb_info.get("style") or "").strip() or _default_style(prompt)
                 state["shots"] = shots
-                lines_txt = [f"{k+1}. {sh['title']}\n{sh['prompt']}" for k, sh in enumerate(shots)]
+                state["style"] = unified_style
+                lines_txt = [f"统一画风：{unified_style}", ""] + [f"{k+1}. {sh['title']}\n{sh['prompt']}" for k, sh in enumerate(shots)]
                 note = _place_step_card(
-                    "note", f"分镜脚本 · {len(shots)} 镜", 360.0, min(560.0, 110.0 + len(shots) * 96.0),
+                    "note", f"分镜脚本 · {len(shots)} 镜", 360.0, min(560.0, 126.0 + len(shots) * 96.0),
                     i, [ctrl_id] + ref_ids, "分镜脚本",
-                    prompt_text=prompt, text_content="\n\n".join(lines_txt),
-                    meta_extra={"storyboard": True, "sb_source": sb_info.get("source")},
+                    prompt_text=prompt, text_content="\n".join(lines_txt),
+                    meta_extra={"storyboard": True, "sb_source": sb_info.get("source"), "style": unified_style},
                 )
                 new_ids.append(note["id"])
                 primary_id = note["id"]
@@ -609,9 +650,13 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
                 size_s = str(ch_meta["size"] or "")
 
                 if s.get("from_storyboard") and shots:
+                    step_style = unified_style or str(s.get("style") or params.get("style") or "").strip() or _default_style(prompt)
+                    unified_style = step_style
+                    state["style"] = unified_style
                     for k_sh, sh in enumerate(shots):
                         check_cancel(cancel_event)
-                        sh_prompt = str(sh.get("prompt") or prompt).strip()
+                        raw_sh_prompt = str(sh.get("prompt") or prompt).strip()
+                        sh_prompt = apply_unified_style(raw_sh_prompt, step_style)
                         if s.get("prompt_suffix"):
                             sh_prompt = f"{sh_prompt}，{s['prompt_suffix']}"
                         imgs = canvas_jobs.generate_images(
@@ -626,7 +671,7 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
                                 "image", f"镜头 {k_sh + 1} · {str(sh.get('title') or '')[:12]}", cw, chh, i,
                                 [prev_primary_id or ctrl_id], f"创作链·镜头{k_sh+1}",
                                 asset=imp["asset"], poster=imp.get("poster"), prompt_text=sh_prompt,
-                                meta_extra={"model": model, "prompt": sh_prompt, "shot_index": k_sh, "shot_title": sh.get("title")},
+                                meta_extra={"model": model, "prompt": sh_prompt, "shot_index": k_sh, "shot_title": sh.get("title"), "style": step_style},
                                 col_idx=k_sh,
                             )
                             new_ids.append(nd["id"])
@@ -635,6 +680,9 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
                     base_p = str(s.get("prompt") or (prompt if s.get("prompt_from_chain", True) else "") or prompt).strip()
                     if s.get("prompt_suffix"):
                         base_p = f"{base_p}，{s['prompt_suffix']}" if base_p else str(s["prompt_suffix"])
+                    eff_style = str(s.get("style") or params.get("style") or unified_style or "").strip()
+                    if eff_style:
+                        base_p = apply_unified_style(base_p, eff_style)
                     if not base_p:
                         raise ValueError("生图步骤缺少提示词")
                     imgs = canvas_jobs.generate_images(
@@ -650,7 +698,7 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
                         title_img = f"{s_label} · {model.split('/')[-1][:12]}"
                         nd = _place_step_card("image", title_img, cw, chh, i, [from_id], f"创作链·{i+1}",
                                               asset=imp["asset"], poster=imp.get("poster"), prompt_text=base_p,
-                                              meta_extra={"model": model, "prompt": base_p, "base_url": base_url},
+                                              meta_extra={"model": model, "prompt": base_p, "base_url": base_url, "style": eff_style},
                                               col_idx=k_img)
                         new_ids.append(nd["id"])
                         primary_id = nd["id"]
@@ -677,6 +725,9 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
                 base_edit_prompt = str(s.get("prompt") or prompt or "优化细节").strip()
                 if s.get("prompt_suffix"):
                     base_edit_prompt = f"{base_edit_prompt}，{s['prompt_suffix']}" if base_edit_prompt else str(s["prompt_suffix"])
+                eff_style = str(s.get("style") or params.get("style") or "").strip()
+                if eff_style:
+                    base_edit_prompt = f"{base_edit_prompt}，整体保持「{eff_style}」统一画风"
                 ch_meta = {"key_ref": s.get("key_ref") or params.get("key_ref") or "",
                            "base_url": s.get("base_url") or params.get("image_base_url") or "",
                            "model": s.get("model") or "", "size": s.get("size") or ""}
