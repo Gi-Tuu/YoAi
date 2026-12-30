@@ -249,6 +249,10 @@ def generate_images(
         raise ValueError("请填写生图接口 Base URL")
     if not api_key:
         raise ValueError("未找到对应 API Key（请选择钥匙库里的钥匙或先保存钥匙）")
+    # 魔搭旧版 Qwen/Qwen-Image 已实测失效（排队约 5 分钟后返回 image_generation internal error），
+    # 旧画布卡 meta 里若仍存该模型名，统一改走实测可用的 Qwen-Image-2.1
+    if "modelscope" in base and model.strip() in ("Qwen/Qwen-Image", "Qwen/Qwen-Image:auto"):
+        model = "Qwen/Qwen-Image-2.1"
     gen_url = base if base.endswith("/images/generations") else f"{base}/images/generations"
     payload: dict[str, Any] = {"model": model, "prompt": prompt, "n": 1}
     if size:
@@ -262,31 +266,69 @@ def generate_images(
     refs = list(ref_images or [])
     raw_bytes_out: list[bytes] = []
 
+    def _sleep_cancelable(seconds: float) -> None:
+        if cancel_event is not None and callable(getattr(cancel_event, "wait", None)):
+            cancel_event.wait(seconds)
+        else:
+            import time as _t
+            _t.sleep(seconds)
+
+    def _ms_image_urls(info: dict[str, Any]) -> list[str]:
+        urls = info.get("output_images")
+        if not urls:
+            out_obj = info.get("outputs")
+            if isinstance(out_obj, dict):
+                urls = out_obj.get("output_images") or out_obj.get("images") or out_obj.get("results")
+            elif isinstance(out_obj, list):
+                urls = out_obj
+        out_urls: list[str] = []
+        for it in (urls or []):
+            if isinstance(it, str) and it:
+                out_urls.append(it)
+            elif isinstance(it, dict):
+                u = it.get("url") or it.get("image") or ""
+                if u:
+                    out_urls.append(str(u))
+        return out_urls
+
     def _poll_modelscope_task(task_id: str) -> list[bytes]:
         import time as _t
         poll_url = base.replace("/images/generations", "") + f"/tasks/{task_id}"
-        deadline = _t.time() + max(timeout, 420.0)
+        deadline = _t.time() + max(60.0, float(timeout or 420.0))
+        poll_errs = 0
+        unknown_cnt = 0
         while _t.time() < deadline:
             check_cancel(cancel_event)
-            if cancel_event is not None and callable(getattr(cancel_event, "wait", None)):
-                cancel_event.wait(4.0)
-            else:
-                _t.sleep(4.0)
-            info = _http_json("GET", poll_url, None, api_key,
-                              extra_headers={"X-ModelScope-Task-Type": "image_generation"}, timeout=60)
+            _sleep_cancelable(4.0)
+            check_cancel(cancel_event)
+            try:
+                info = _http_json("GET", poll_url, None, api_key,
+                                  extra_headers={"X-ModelScope-Task-Type": "image_generation"}, timeout=60)
+            except (RuntimeError, OSError) as e:
+                # 轮询期间单次 429/5xx/网络超时抖动不直接杀掉整条创作链，连续失败 4 次才报错
+                poll_errs += 1
+                if poll_errs < 4 and _t.time() < deadline:
+                    continue
+                raise RuntimeError(f"魔搭任务状态查询连续失败（task_id={task_id}）：{str(e)[:200]}") from None
+            poll_errs = 0
             st_s = str(info.get("task_status") or info.get("status") or "").upper()
             if st_s in ("SUCCEED", "SUCCEEDED", "SUCCESS", "COMPLETED"):
-                urls = info.get("output_images") or []
+                urls = _ms_image_urls(info)
                 imgs = [_download_bytes(str(u), timeout=180) for u in urls if u]
                 if imgs:
                     return imgs
                 raise RuntimeError(f"魔搭任务成功但 output_images 为空：{str(info)[:300]}")
             if st_s in ("FAILED", "FAILURE", "CANCELED", "CANCELLED", "ERROR"):
-                raise RuntimeError(f"魔搭生图任务失败（{st_s}）：{str(info.get('message') or info)[:400]}")
+                raise RuntimeError(f"魔搭生图任务失败（{st_s}）：{str(info.get('errors') or info.get('message') or info)[:400]}")
+            if st_s == "UNKNOWN":
+                unknown_cnt += 1
+                if unknown_cnt >= 5:
+                    raise RuntimeError(f"魔搭任务不存在或状态 UNKNOWN（task_id={task_id}）")
         raise TimeoutError(f"魔搭生图任务超时（task_id={task_id}）")
 
     def _apply_res(res: dict[str, Any]) -> bool:
         nonlocal data_list, raw_bytes_out
+        # 注意：魔搭异步提交回执的 task_status=SUCCEED 只代表“已受理”，无 data 时必须拿 task_id 去轮询
         if res.get("task_id") and not res.get("data"):
             raw_bytes_out = _poll_modelscope_task(str(res["task_id"]))
             return True
@@ -294,8 +336,8 @@ def generate_images(
         return False
 
     def _ms_post(p_dict: dict[str, Any]) -> None:
-        import time as _t
         ms_hdr = {"X-ModelScope-Async-Mode": "true"}
+        transient_marks = ("Dequeued", "image_generation internal error", "unknown FC status", "HTTP 429", "HTTP 502", "HTTP 503", "HTTP 504")
         for attempt in range(2):
             check_cancel(cancel_event)
             try:
@@ -303,9 +345,9 @@ def generate_images(
                 _apply_res(res)
                 return
             except RuntimeError as e:
-                # 魔搭免费通道偶发 unknown FC status: Dequeued，重试一次即可恢复
-                if "Dequeued" in str(e) and attempt == 0:
-                    _t.sleep(3)
+                # 魔搭免费通道偶发 Dequeued / internal error / 限流与网关错误，重新提交一次可恢复；模型已下线（长期 RUNNING 后超时）不在这里硬扛
+                if attempt == 0 and any(mk in str(e) for mk in transient_marks):
+                    _sleep_cancelable(3.0)
                     continue
                 raise
 

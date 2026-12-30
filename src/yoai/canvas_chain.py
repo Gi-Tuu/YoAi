@@ -63,18 +63,39 @@ def _img_to_jpeg_b64(path: str, max_side: int = 640) -> str:
 
 def _extract_json_obj(text: str) -> dict[str, Any]:
     t = (text or "").strip()
-    if "```" in t:
-        m = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", t)
-        if m:
-            t = m.group(1)
-    if not t.startswith("{"):
-        i, j = t.find("{"), t.rfind("}")
-        if i >= 0 and j > i:
-            t = t[i:j + 1]
-    obj = json.loads(t)
-    if not isinstance(obj, dict):
-        raise ValueError("LLM 返回的不是 JSON 对象")
-    return obj
+    if not t:
+        raise ValueError("LLM 返回内容为空")
+    if t.startswith("{"):
+        try:
+            obj = json.loads(t)
+            if isinstance(obj, dict):
+                return obj
+        except ValueError:
+            pass
+    # 用 raw_decode 按完整 JSON 边界解析，避免「首个{到最后个}」切片把示例括号或尾注一起切进去
+    dec = json.JSONDecoder()
+    fenced = [m.group(1) for m in re.finditer(r"```(?:json)?\s*([\s\S]*?)```", t)]
+    for chunk in fenced + [t]:
+        found: list[dict[str, Any]] = []
+        pos = 0
+        while pos < len(chunk):
+            j = chunk.find("{", pos)
+            if j < 0:
+                break
+            try:
+                obj, end_rel = dec.raw_decode(chunk[j:])
+            except ValueError:
+                pos = j + 1
+                continue
+            if isinstance(obj, dict) and obj:
+                found.append(obj)
+                pos = j + max(1, int(end_rel))  # 跳过内部嵌套对象，只收集顶层并列 JSON
+            else:
+                pos = j + 1
+        if found:
+            # 同一段文本中模型后写的对象通常是最终答案（前面可能是思考草稿或示例）
+            return found[-1]
+    raise ValueError(f"LLM 输出中未找到可解析的 JSON 对象：{t[:120]}")
 
 
 def llm_json_chat(
@@ -82,8 +103,8 @@ def llm_json_chat(
     system_prompt: str,
     user_prompt: str,
     image_paths: list[str] | None = None,
-    timeout: float = 90.0,
-    max_tokens: int = 3000,
+    timeout: float = 180.0,
+    max_tokens: int = 6000,
 ) -> dict[str, Any]:
     base, key, model = _active_llm(data_dir)
     if not base or not key or not model:
@@ -101,7 +122,8 @@ def llm_json_chat(
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": content},
         ],
-        "max_tokens": max_tokens,
+        # 推理模型（如 Dots）会先消耗大量 reasoning token；预算过小会在正文 content 写出前触发 finish_reason=length
+        "max_tokens": max(int(max_tokens or 0), 6000),
         "temperature": 0.4,
     }
     req = urllib.request.Request(chat_url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"), method="POST")
@@ -153,7 +175,7 @@ def _fallback_spec(prompt: str) -> dict[str, Any]:
     }
 
 
-def spec_from_text(data_dir: str, prompt: str, timeout: float = 90.0) -> tuple[dict[str, Any], dict[str, Any]]:
+def spec_from_text(data_dir: str, prompt: str, timeout: float = 180.0) -> tuple[dict[str, Any], dict[str, Any]]:
     """一句话生成 3D spec；返回 (spec, info)。失败回退兜底 spec 并在 info 记录原因。"""
     try:
         obj = llm_json_chat(data_dir, _SPEC_CONTRACT, f"请为这个三维造型写出参数 JSON：{prompt}", timeout=timeout)
@@ -161,6 +183,11 @@ def spec_from_text(data_dir: str, prompt: str, timeout: float = 90.0) -> tuple[d
         return spec, {"source": "llm"}
     except Exception as e:  # noqa: BLE001
         return _fallback_spec(prompt), {"source": "fallback", "reason": str(e)[:200]}
+
+
+def _clean_shot_title(raw_title: Any, idx: int) -> str:
+    t = re.sub(r"^镜头\s*\d+\s*[·:：\-]?\s*", "", str(raw_title or "").strip())
+    return t[:16] or f"镜头 {idx + 1}"
 
 
 def visual_review(data_dir: str, prompt: str, render_paths: list[str], spec: dict[str, Any]) -> dict[str, Any]:
@@ -177,7 +204,7 @@ def visual_review(data_dir: str, prompt: str, render_paths: list[str], spec: dic
         )
         cur_brief = json.dumps({"name": spec.get("name"), "parts": (spec.get("parts") or [])[:30]}, ensure_ascii=False)
         obj = llm_json_chat(data_dir, "你是三维建模结果质检员，只输出简短 JSON。", instruction + f"\n\n原 spec：{cur_brief[:3500]}",
-                            image_paths=imgs, timeout=75.0, max_tokens=3600)
+                            image_paths=imgs, timeout=180.0, max_tokens=6000)
         verdict = str(obj.get("verdict") or "pass").lower()
         reason = str(obj.get("reason") or "")[:200]
         if verdict == "revise" and isinstance(obj.get("spec"), dict):
@@ -237,9 +264,9 @@ BUILTIN_TEMPLATES: dict[str, dict[str, Any]] = {
         "cost_tag": "免费额度+本地合成",
         "needs_ref": False, "needs_blender": False, "needs_video": False, "needs_ffmpeg": True,
         "steps": [
-            {"type": "image", "title": "主视觉海报", "prompt_from_chain": True, "prompt_suffix": "主视觉海报构图，主体突出有设计感，无水印文字", "size": "1024x1024"},
-            {"type": "image", "title": "场景氛围图", "prompt_from_chain": True, "prompt_suffix": "置于富有故事感的环境中，氛围光烘托，无水印文字", "size": "1024x1024"},
-            {"type": "image", "title": "细节特写图", "prompt_from_chain": True, "prompt_suffix": "材质与工艺细节特写，浅景深，商业摄影质感，无水印文字", "size": "1024x1024"},
+            {"type": "image", "title": "主视觉海报", "prompt_from_chain": True, "prompt_suffix": "主视觉海报构图，主体突出有设计感，无水印文字", "size": "1024x1024", "variant_tag": "主视觉"},
+            {"type": "image", "title": "场景氛围图", "prompt_from_chain": True, "prompt_suffix": "置于富有故事感的环境中，氛围光烘托，无水印文字", "size": "1024x1024", "variant_tag": "场景"},
+            {"type": "image", "title": "细节特写图", "prompt_from_chain": True, "prompt_suffix": "材质与工艺细节特写，浅景深，商业摄影质感，无水印文字", "size": "1024x1024", "variant_tag": "特写"},
             {"type": "concat_video", "title": "套图轮播短片", "duration": 2.2},
         ],
     },
@@ -430,7 +457,7 @@ def storyboard_from_text(data_dir: str, prompt: str, count: int = 4) -> tuple[li
         obj = llm_json_chat(
             data_dir, _STORYBOARD_CONTRACT,
             f"主题：{prompt}\n请拆成 {count} 个节奏连贯的分镜（开场→发展→高潮/特写→收束）。",
-            timeout=75.0, max_tokens=1800,
+            timeout=180.0, max_tokens=6000,
         )
         shots = []
         for it in (obj.get("shots") or [])[:count]:
@@ -444,10 +471,10 @@ def storyboard_from_text(data_dir: str, prompt: str, count: int = 4) -> tuple[li
         raise ValueError("LLM 分镜数量不足")
     except Exception as e:  # noqa: BLE001
         beats = [
-            ("镜头 1 · 全景开场", f"广角全景交代环境全貌，{prompt}，主体首次登场"),
-            ("镜头 2 · 推进中景", f"中景推进聚焦主体动作，{prompt}，环境与主体互动"),
-            ("镜头 3 · 细节特写", f"特写镜头捕捉主体材质细节，{prompt}，浅景深"),
-            ("镜头 4 · 氛围收束", f"远景拉收束镜头，余韵氛围，{prompt}，留白构图"),
+            ("全景开场", f"广角全景交代环境全貌，{prompt}，主体首次登场"),
+            ("推进中景", f"中景推进聚焦主体动作，{prompt}，环境与主体互动"),
+            ("细节特写", f"特写镜头捕捉主体材质细节，{prompt}，浅景深"),
+            ("氛围收束", f"远景拉收束镜头，余韵氛围，{prompt}，留白构图"),
         ]
         shots = [{"title": t, "prompt": p} for t, p in beats[:count]]
         return shots, {"source": "fallback", "reason": str(e)[:160], "style": _default_style(prompt)}
@@ -634,7 +661,7 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
                     "note", f"分镜脚本 · {len(shots)} 镜", 360.0, min(560.0, 126.0 + len(shots) * 96.0),
                     i, [ctrl_id] + ref_ids, "分镜脚本",
                     prompt_text=prompt, text_content="\n".join(lines_txt),
-                    meta_extra={"storyboard": True, "sb_source": sb_info.get("source"), "style": unified_style},
+                    meta_extra={"storyboard": True, "sb_source": sb_info.get("source"), "sb_reason": sb_info.get("reason", ""), "style": unified_style},
                 )
                 new_ids.append(note["id"])
                 primary_id = note["id"]
@@ -645,9 +672,16 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
                            "model": s.get("model") or params.get("image_model") or "",
                            "size": s.get("size") or params.get("size") or "1024x1024"}
                 base_url, api_key, model = engine.resolve_channel(ch_meta, kind="image")
-                if not model:
-                    model = "Qwen/Qwen-Image" if "modelscope" in base_url else "gpt-image-1"
+                if not model or model == "Qwen/Qwen-Image":
+                    model = "Qwen/Qwen-Image-2.1" if "modelscope" in base_url else "gpt-image-1"
                 size_s = str(ch_meta["size"] or "")
+                # 用户在链弹窗勾选“带入参考图”时，纯文生图步骤也真实吃参考图（魔搭 2.1 走 image_url 参考生成）
+                step_ref_bytes: list[bytes] = []
+                if not s.get("from_storyboard"):
+                    for rn in _ref_image_nodes()[:3]:
+                        rp = store.resolve_asset_path(rn["asset"])
+                        if rp.is_file():
+                            step_ref_bytes.append(rp.read_bytes())
 
                 if s.get("from_storyboard") and shots:
                     step_style = unified_style or str(s.get("style") or params.get("style") or "").strip() or _default_style(prompt)
@@ -668,7 +702,7 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
                             cw = 360.0
                             chh = round(cw * min(1.5, max(0.66, (imp.get("height") or 1024) / max(1, imp.get("width") or 1024)))) + 92.0
                             nd = _place_step_card(
-                                "image", f"镜头 {k_sh + 1} · {str(sh.get('title') or '')[:12]}", cw, chh, i,
+                                "image", f"镜头 {k_sh + 1} · {_clean_shot_title(sh.get('title'), k_sh)}", cw, chh, i,
                                 [prev_primary_id or ctrl_id], f"创作链·镜头{k_sh+1}",
                                 asset=imp["asset"], poster=imp.get("poster"), prompt_text=sh_prompt,
                                 meta_extra={"model": model, "prompt": sh_prompt, "shot_index": k_sh, "shot_title": sh.get("title"), "style": step_style},
@@ -687,14 +721,15 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
                         raise ValueError("生图步骤缺少提示词")
                     imgs = canvas_jobs.generate_images(
                         prompt=base_p, base_url=base_url, api_key=api_key, model=model,
-                        size=size_s, timeout=420.0, cancel_event=cancel_event,
+                        size=size_s, ref_images=step_ref_bytes or None, timeout=420.0, cancel_event=cancel_event,
                     )
                     check_cancel(cancel_event)
+                    is_parallel_var = bool(s.get("variant_tag")) or resolved_key in ("concept_variations", "poster_pack")
                     for k_img, raw in enumerate(imgs):
                         imp = store.import_bytes(board_id, raw, filename=f"chain_{i+1}_{k_img}.png")
                         cw = 360.0
                         chh = round(cw * min(1.5, max(0.66, (imp.get("height") or 1024) / max(1, imp.get("width") or 1024)))) + 92.0
-                        from_id = prev_primary_id or ctrl_id
+                        from_id = ctrl_id if is_parallel_var else (prev_primary_id or ctrl_id)
                         title_img = f"{s_label} · {model.split('/')[-1][:12]}"
                         nd = _place_step_card("image", title_img, cw, chh, i, [from_id], f"创作链·{i+1}",
                                               asset=imp["asset"], poster=imp.get("poster"), prompt_text=base_p,
@@ -730,16 +765,18 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
                     base_edit_prompt = f"{base_edit_prompt}，整体保持「{eff_style}」统一画风"
                 ch_meta = {"key_ref": s.get("key_ref") or params.get("key_ref") or "",
                            "base_url": s.get("base_url") or params.get("image_base_url") or "",
-                           "model": s.get("model") or "", "size": s.get("size") or ""}
+                           "model": s.get("model") or params.get("image_model") or "", "size": s.get("size") or ""}
                 base_url, api_key, model = engine.resolve_channel(ch_meta, kind="image")
-                if "modelscope" in base_url and (not model or "edit" not in model.lower()):
-                    model = "Qwen/Qwen-Image-Edit-2509"
+                # 魔搭 Qwen-Image-2.1 原生支持 image_url 参考改图（实测约 28s，而专用 Edit 模型要 3.6 分钟）；
+                # 用户显式指定了模型名时尊重用户选择，不强行覆盖成旧 Edit-2509
+                if not model or model == "Qwen/Qwen-Image":
+                    model = "Qwen/Qwen-Image-2.1" if "modelscope" in base_url else model
                 if not model:
-                    model = "Qwen/Qwen-Image-Edit-2509"
+                    model = "gpt-image-1"
                 if not ref_bytes:
                     imgs = canvas_jobs.generate_images(prompt=base_edit_prompt, base_url=base_url, api_key=api_key,
-                                                       model="Qwen/Qwen-Image" if "modelscope" in base_url else model,
-                                                       size="1024x1024", timeout=420.0, cancel_event=cancel_event)
+                                                       model=model,
+                                                       size=str(s.get("size") or "1024x1024"), timeout=420.0, cancel_event=cancel_event)
                 else:
                     imgs = canvas_jobs.generate_images(prompt=base_edit_prompt, base_url=base_url, api_key=api_key,
                                                        model=model, size=str(s.get("size") or ""),

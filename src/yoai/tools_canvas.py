@@ -326,7 +326,7 @@ def canvas_tool_specs(root: str | Path | None = None, data_dir: Any = None,
     )
     ap["key_ref"]["description"] = "钥匙库中的钥匙名称或 id（生图/视频 API 密钥引用，明文绝不进对话；不填时自动优先用钥匙库魔搭免费生图钥匙）"
     ap["base_url"]["description"] = "可选：覆盖默认生图/视频接口地址（如火山 https://ark.cn-beijing.volces.com/api/v3）"
-    ap["model"]["description"] = "可选：覆盖默认模型名（如 Qwen/Qwen-Image、doubao-seedream-* 等）"
+    ap["model"]["description"] = "可选：覆盖默认模型名（如 Qwen/Qwen-Image-2.1、Tongyi-MAI/Z-Image-Turbo、doubao-seedream-* 等）"
     ap["ref_ids"]["description"] = "参考图卡片 id 列表：会自动连线作为参考/首帧输入"
     ap["wait"]["description"] = "默认 False 后台异步执行（画布卡片会实时转圈显示进度）；True 则等待完成后直接返回新卡片路径"
     a_schema["properties"] = ap

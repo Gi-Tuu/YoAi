@@ -25,7 +25,7 @@ _ENGINE_SINGLETON: "CanvasEngine | None" = None
 _ENGINE_LOCK = threading.Lock()
 
 DEFAULT_MODELSCOPE_BASE = "https://api-inference.modelscope.cn/v1"
-DEFAULT_MODELSCOPE_MODEL = "Qwen/Qwen-Image"
+DEFAULT_MODELSCOPE_MODEL = "Qwen/Qwen-Image-2.1"
 
 
 def _rect_overlap(a: dict[str, Any], b: dict[str, Any], pad: float = 24.0) -> bool:

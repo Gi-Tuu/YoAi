@@ -175,7 +175,8 @@ export function uid(prefix = "n"): string {
 }
 
 export const IMAGE_MODEL_PRESETS: { label: string; value: string }[] = [
-  { label: "Qwen/Qwen-Image（魔搭）", value: "Qwen/Qwen-Image" },
+  { label: "Qwen/Qwen-Image-2.1（魔搭·文生图/改图）", value: "Qwen/Qwen-Image-2.1" },
+  { label: "Tongyi-MAI/Z-Image-Turbo（魔搭·极速文生图）", value: "Tongyi-MAI/Z-Image-Turbo" },
   { label: "自定义模型名…", value: "__custom__" },
 ];
 
@@ -194,15 +195,15 @@ export type ChannelPreset = {
 
 export const CHANNEL_PRESETS: ChannelPreset[] = [
   {
-    id: "ms_qwen_image", kind: "image", label: "魔搭社区 · Qwen-Image 文生图（免费额度）",
-    base_url: "https://api-inference.modelscope.cn/v1", models: ["Qwen/Qwen-Image", "Tongyi-MAI/Z-Image-Turbo"],
-    default_model: "Qwen/Qwen-Image", sizes: ["1024x1024", "1328x1328", "1664x928", "928x1664"],
+    id: "ms_qwen_image", kind: "image", label: "魔搭社区 · Qwen-Image-2.1 文生图（免费额度）",
+    base_url: "https://api-inference.modelscope.cn/v1", models: ["Qwen/Qwen-Image-2.1", "Tongyi-MAI/Z-Image-Turbo"],
+    default_model: "Qwen/Qwen-Image-2.1", sizes: ["1024x1024", "1328x1328", "1664x928", "928x1664"],
     key_hint: "魔搭", cost_tag: "免费额度",
   },
   {
-    id: "ms_qwen_edit", kind: "image", label: "魔搭社区 · Qwen-Image-Edit 参考改图（免费额度）",
-    base_url: "https://api-inference.modelscope.cn/v1", models: ["Qwen/Qwen-Image-Edit-2509", "Qwen/Qwen-Image-Edit"],
-    default_model: "Qwen/Qwen-Image-Edit-2509", sizes: ["", "1024x1024"],
+    id: "ms_qwen_edit", kind: "image", label: "魔搭社区 · Qwen-Image-2.1 参考改图（免费额度）",
+    base_url: "https://api-inference.modelscope.cn/v1", models: ["Qwen/Qwen-Image-2.1", "Qwen/Qwen-Image-Edit", "Qwen/Qwen-Image-Edit-2509"],
+    default_model: "Qwen/Qwen-Image-2.1", sizes: ["", "1024x1024"],
     key_hint: "魔搭", cost_tag: "免费额度",
   },
   {

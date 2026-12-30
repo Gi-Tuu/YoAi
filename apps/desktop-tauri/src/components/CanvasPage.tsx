@@ -422,7 +422,7 @@ export function CanvasPage({ dark, onGoChat, initialBoardId }: {
     const cy = at ? at.y : ((st ? st.height / 3 : 250) - viewRef.current.y) / viewRef.current.z + (Math.random() * 80 - 40);
     const w = type === "note" ? 300 : type === "group" ? 600 : 360;
     const h = type === "note" ? 200 : type === "group" ? 440 : 400;
-    const defMeta: Record<string, unknown> = type === "prompt" ? { kind: "image", model: cap?.default_image?.model || "Qwen/Qwen-Image", base_url: cap?.default_image?.base_url || "", key_ref: cap?.default_image?.key_ref || "", size: "1024x1024" } : {};
+    const defMeta: Record<string, unknown> = type === "prompt" ? { kind: "image", model: cap?.default_image?.model || "Qwen/Qwen-Image-2.1", base_url: cap?.default_image?.base_url || "", key_ref: cap?.default_image?.key_ref || "", size: "1024x1024" } : {};
     const n: CanvasNode = {
       id: uid("n"), type, title: extra?.title || (type === "note" ? "便签" : type === "group" ? "分组" : type === "prompt" ? "AI 生图" : "卡片"),
       text: extra?.text || "", prompt: extra?.prompt || "",
@@ -1210,7 +1210,7 @@ export function CanvasPage({ dark, onGoChat, initialBoardId }: {
       const child = spawnNode("prompt", { x: src.x + src.w + 80, y: src.y }, {
         title: kind === "video" ? "以图为首帧生视频" : "参考改图",
         prompt: kind === "video" ? "" : "保持主体结构，改变画面风格为…",
-        meta: { kind, ref_ids: [src.id], key_ref: cap?.default_image?.key_ref || "", base_url: cap?.default_image?.base_url || "", model: kind === "image" ? (cap?.default_image?.model || "Qwen/Qwen-Image") : "", size: "1024x1024", duration: 5, ratio: "16:9" },
+        meta: { kind, ref_ids: [src.id], key_ref: cap?.default_image?.key_ref || "", base_url: cap?.default_image?.base_url || "", model: kind === "image" ? (cap?.default_image?.model || "Qwen/Qwen-Image-2.1") : "", size: "1024x1024", duration: 5, ratio: "16:9" },
       }, true);
       connectNodes(src.id, child.id, kind === "video" ? "首帧" : "参考图");
     },

@@ -181,7 +181,7 @@ export function CanvasNodeCard(props: {
                   <div className="cv-field full">
                     <label>{kind === "video" ? "视频模型 ID（可下拉选或手填已开通 ID）" : "模型名称（可下拉选或手填）"}</label>
                     <input list={presetListId} value={String(meta.model || "")}
-                      placeholder={kind === "video" ? "如 doubao-seedance-2-6-flash-261215" : "Qwen/Qwen-Image"}
+                      placeholder={kind === "video" ? "如 doubao-seedance-2-6-flash-261215" : "Qwen/Qwen-Image-2.1"}
                       onChange={(e) => cb.onPatchNode(n.id, { meta: { ...meta, model: e.target.value } })} />
                     <datalist id={presetListId}>
                       {CHANNEL_PRESETS.filter((p) => p.kind === (kind === "video" ? "video" : "image")).flatMap((p) => p.models).map((m) => (

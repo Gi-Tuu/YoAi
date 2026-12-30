@@ -252,3 +252,111 @@ def test_runtime_chain_start_atomic_and_templates(tmp_path: Path, monkeypatch):
     # chain.start 返回时控制器卡已同步落盘（无需前端再 spawnNode）
     b = store.get_board(bid)
     assert sum(1 for n in b["nodes"] if n["id"] == res["ctrl_node_id"] and (n.get("meta") or {}).get("kind") == "chain") == 1
+
+
+def test_extract_json_obj_handles_tail_notes_and_multiple_snippets():
+    s = '先给一个示意 {"example": 1} 作为参考，最终参数如下：\n{"name": "灯", "parts": [{"shape": "box", "text": "含}括号"}]}\n以上可直接使用。'
+    obj = canvas_chain._extract_json_obj(s)
+    assert obj["name"] == "灯" and len(obj["parts"]) == 1
+    fenced = '说明\n```json\n{"verdict": "pass", "reason": "符合"}\n```\n完毕'
+    assert canvas_chain._extract_json_obj(fenced)["verdict"] == "pass"
+
+
+class _FastCancel:
+    def is_set(self) -> bool:
+        return False
+
+    def wait(self, timeout: float | None = None) -> bool:
+        return False
+
+
+def test_modelscope_poll_tolerates_transient_errors_and_outputs_container(monkeypatch):
+    posts: list[dict] = []
+    gets: list[str] = []
+
+    def fake_http(method, url, body=None, api_key="", extra_headers=None, timeout=0):
+        if method == "POST":
+            posts.append(body)
+            return {"task_status": "SUCCEED", "task_id": "t1"}
+        gets.append(url)
+        if len(gets) == 1:
+            return {"task_status": "RUNNING", "outputs": {}}
+        if len(gets) == 2:
+            raise RuntimeError("HTTP 502：Bad Gateway")
+        return {"task_status": "SUCCEED", "outputs": {"images": [{"url": "https://oss.example/a.png"}]}}
+
+    monkeypatch.setattr(canvas_jobs, "_http_json", fake_http)
+    monkeypatch.setattr(canvas_jobs, "_download_bytes", lambda u, timeout=0: _png((1, 2, 3)))
+    out = canvas_jobs.generate_images("望远镜", "https://api-inference.modelscope.cn/v1", "k",
+                                      model="Qwen/Qwen-Image", size="1024x1024", timeout=30, cancel_event=_FastCancel())
+    assert len(out) == 1
+    # 旧版 Qwen/Qwen-Image 自动改道实测可用的 2.1；提交回执 SUCCEED 后确实进入轮询并容忍单次 502
+    assert posts[0]["model"] == "Qwen/Qwen-Image-2.1" and len(posts) == 1
+    assert len(gets) == 3
+
+
+def test_modelscope_transient_internal_error_resubmits_once(monkeypatch):
+    post_count = 0
+    task_polls: dict[str, int] = {}
+
+    def fake_http(method, url, body=None, api_key="", extra_headers=None, timeout=0):
+        nonlocal post_count
+        if method == "POST":
+            post_count += 1
+            return {"task_id": f"task_{post_count}"}
+        tid = url.rsplit("/", 1)[-1]
+        task_polls[tid] = task_polls.get(tid, 0) + 1
+        if tid == "task_1":
+            return {"task_status": "FAILED", "errors": {"code": 500, "message": "image_generation internal error"}}
+        return {"task_status": "SUCCEED", "output_images": ["https://oss.example/b.png"]}
+
+    monkeypatch.setattr(canvas_jobs, "_http_json", fake_http)
+    monkeypatch.setattr(canvas_jobs, "_download_bytes", lambda u, timeout=0: _png((4, 5, 6)))
+    out = canvas_jobs.generate_images("猫", "https://api-inference.modelscope.cn/v1", "k",
+                                      model="Qwen/Qwen-Image-2.1", timeout=30, cancel_event=_FastCancel())
+    assert len(out) == 1 and post_count == 2 and task_polls["task_2"] == 1
+
+
+def test_concept_variations_fans_out_from_controller(tmp_path: Path, monkeypatch):
+    store, eng, bid = _mk_engine(tmp_path)
+    monkeypatch.setattr(canvas_chain.canvas_jobs, "generate_images",
+                        lambda prompt, **kw: [_png((len(prompt) % 200, 100, 50))])
+    monkeypatch.setattr(eng, "resolve_channel", lambda meta, kind="image": ("https://api-inference.modelscope.cn/v1", "k", "Qwen/Qwen-Image"))
+    seen_models: list[str] = []
+
+    def fake_gen(prompt, base_url, api_key, model, **kw):
+        seen_models.append(model)
+        return [_png((len(seen_models) * 30, 120, 90))]
+
+    monkeypatch.setattr(canvas_chain.canvas_jobs, "generate_images", fake_gen)
+    eng.run_sync(bid, "run_chain", "", {"template": "concept_variations", "prompt": "雪夜望远镜"}, timeout=60)
+    b = store.get_board(bid)
+    ctrl = next(n for n in b["nodes"] if (n.get("meta") or {}).get("kind") == "chain")
+    imgs = [n for n in b["nodes"] if n["type"] == "image" and (n.get("meta") or {}).get("chain_id") == ctrl["id"]]
+    assert len(imgs) == 3
+    for im in imgs:
+        assert any(e["from"] == ctrl["id"] and e["to"] == im["id"] for e in b["edges"])
+    assert all(seen_m == "Qwen/Qwen-Image-2.1" for seen_m in seen_models)
+
+
+def test_image_step_uses_ref_images_and_edit_step_respects_model(tmp_path: Path, monkeypatch):
+    store, eng, bid = _mk_engine(tmp_path)
+    ref_id, ref_raw = _add_ref_image(store, bid, color=(12, 34, 56))
+    calls: list[dict] = []
+
+    def fake_gen(prompt, base_url, api_key, model, size="", ref_images=None, **kw):
+        calls.append({"model": model, "refs": ref_images, "size": size})
+        return [_png((50, 60, 70))]
+
+    monkeypatch.setattr(canvas_chain.canvas_jobs, "generate_images", fake_gen)
+    monkeypatch.setattr(eng, "resolve_channel",
+                        lambda meta, kind="image": ("https://api-inference.modelscope.cn/v1", "k", meta.get("model") or "Qwen/Qwen-Image-2.1"))
+    steps = [
+        {"type": "image", "title": "带参考出图", "size": "1024x1024"},
+        {"type": "edit_image", "title": "默认改图"},
+        {"type": "edit_image", "title": "指定改图", "model": "Qwen/Qwen-Image-Edit-2509"},
+    ]
+    eng.run_sync(bid, "run_chain", "", {"steps": steps, "chain_label": "机制测试", "prompt": "小夜灯", "ref_ids": [ref_id]}, timeout=60)
+    assert calls[0]["refs"] == [ref_raw]  # image 步骤吃到了勾选带入的参考图
+    assert calls[1]["model"] == "Qwen/Qwen-Image-2.1"  # 改图默认走 2.1 而不是旧 v1 或慢速 Edit
+    assert calls[2]["model"] == "Qwen/Qwen-Image-Edit-2509"  # 用户显式指定的模型不被覆盖
