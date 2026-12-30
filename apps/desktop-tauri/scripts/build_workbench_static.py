@@ -487,6 +487,406 @@ INDEX_GUARD_SCRIPT = """
 """
 
 
+TRAFFIC_PLATFORM_CSS = r"""<style id="yoai-traffic-platform-css">
+#v-traffic #trafficPlatformSeg{flex:none;gap:14px;margin-right:12px}
+#v-traffic #trafficPlatformSeg button,#v-traffic #trafficPlatformSeg button:hover{
+  background:transparent;border:0;border-bottom:2px solid transparent;padding:3px 1px;font-size:12.5px}
+#v-traffic #trafficPlatformSeg button.on,#v-traffic #trafficPlatformSeg button.on:hover{
+  background:transparent;color:var(--brick);border-bottom-color:var(--brick)}
+#cfgTokenHint{margin:2px 0 6px;min-height:0}
+</style>"""
+
+
+GITEE_TRAFFIC_SCRIPT = r"""<script id="yoai-traffic-platforms">
+(function () {
+  function repoKey(pf) { return pf === 'gitee' ? 'yoai-traffic-repo-gitee' : 'yoai-traffic-repo'; }
+
+  window.trafficMetricName = function (m) {
+    return ({ views: '浏览', clones: '克隆', ip: '访问量(IP)', pull: '拉取(PULL)', push: '推送(PUSH)', zip: 'ZIP 下载' })[m] || '流量';
+  };
+
+  function renderTabs(d) {
+    const pf = state.platform || 'github';
+    const tabs = $('#repoTabs');
+    const priorScroll = tabs.scrollLeft;
+    tabs.innerHTML = d.repos.map((r, i) =>
+      '<button class="tab ' + (i === state.repo ? 'on' : '') + '" aria-pressed="' + (i === state.repo) + '" title="' + esc(r.name) + '" data-i="' + i + '">' +
+      '<span>' + esc(r.name.split('/')[1] || r.name) + '</span><small>★ ' + numberOf(r.stars) + '</small></button>').join('');
+    tabs.scrollLeft = priorScroll;
+    tabs.querySelectorAll('.tab').forEach(t => t.onclick = () => {
+      state.repo = +t.dataset.i;
+      try { localStorage.setItem(repoKey(pf), d.repos[state.repo].name); } catch (e) {}
+      selectedRepo = d.repos[state.repo].name;
+      renderTraffic();
+      const chosen = tabs.querySelector('.on');
+      chosen?.focus({ preventScroll: true });
+      chosen?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+  }
+
+  function renderTraffic() {
+    const d = state.traffic; if (!d) return;
+    const pf = state.platform || 'github';
+    if (pf === 'gitee' && ['ip', 'pull', 'push', 'zip'].indexOf(state.metric) < 0) state.metric = 'ip';
+    if (pf === 'github' && ['views', 'clones'].indexOf(state.metric) < 0) state.metric = 'views';
+    document.querySelectorAll('#trafficPlatformSeg button').forEach(b => b.classList.toggle('on', b.dataset.p === pf));
+    renderTabs(d);
+    const r = d.repos[state.repo];
+    selectedRepo = r && r.name || '';
+    $('#trafficBody').hidden = !r || !!r.error;
+    const noticeEl = $('#trafficNotice');
+    if (!r) {
+      noticeEl.textContent = pf === 'gitee' ? '点击「管理仓库」添加 Gitee 仓库。' : '点击「管理仓库」添加 GitHub 仓库。';
+      starRepo = '';
+      return;
+    }
+    if (r.error) {
+      noticeEl.textContent = r.name + ' 读取失败 · ' + r.error;
+      starRepo = '';
+      return;
+    }
+    noticeEl.textContent = r.snapshot_warning ? '自动快照保存失败，请检查本机存储权限。' : (r.partial_error || '');
+    $('#repoName').textContent = pf === 'gitee' ? r.name + (r.private ? ' · 私有' : '') : r.name;
+
+    if (pf === 'gitee') {
+      $('#repoStats').textContent = '关注 ' + numberOf(r.watchers) + '　Fork ' + numberOf(r.forks) + '　Star ' + numberOf(r.stars);
+      const card = (k, label) => {
+        const cur = r[k] || {};
+        return '<button data-m="' + k + '" aria-pressed="' + (k === state.metric) + '">近 30 天' + label +
+          '<strong>' + numberOf(cur.total) + ' <small>今日 ' + numberOf(cur.today) + '</small></strong>' +
+          '<small>近 7 天 ' + numberOf(cur.last7) + ' · 近 14 天 ' + numberOf(cur.last14) + '</small></button>';
+      };
+      $('#trafficKpis').innerHTML = card('ip', '访问量') + card('pull', '拉取 PULL') + card('push', '推送 PUSH') + card('zip', ' ZIP 下载');
+      $('#totalKey').textContent = window.trafficMetricName(state.metric) + '（每日）';
+      $('#uniqueKey').style.display = 'none';
+      drawChart((r[state.metric] || {}).daily || []);
+      $('#refsTitle').innerHTML = '访问概览 <span>今/7天/30天</span>';
+      const rrow = (name, m) => '<div class="row" title="今日 / 近 7 天 / 近 30 天"><span class="t">' + name + '</span><span class="lead"></span><span class="v">' +
+        numberOf(m && m.today) + '<span style="color:var(--weak)"> / ' + numberOf(m && m.last7) + ' / ' + numberOf(m && m.total) + '</span></span></div>';
+      $('#refs').innerHTML = rrow('访问量 IP', r.ip) + rrow('拉取 PULL', r.pull) + rrow('推送 PUSH', r.push) + rrow('ZIP 下载', r.zip);
+      $('#pathsTitle').innerHTML = '仓库概况 <span>Gitee</span>';
+      const prow = (k, v, tip) => '<div class="row"' + (tip ? ' title="' + esc(tip) + '"' : '') + '><span class="t">' + k + '</span><span class="lead"></span><span class="v">' + v + '</span></div>';
+      $('#paths').innerHTML =
+        prow('关注 Watch', numberOf(r.watchers)) +
+        prow('Fork', numberOf(r.forks)) +
+        prow('Release 下载', numberOf(r.downloads), '共 ' + (r.release_count || 0) + ' 个 Release 版本') +
+        prow('数据口径', '近 30 天', '官方 API 近 30 天分桶；高防 IP 访问量统计可能略有误差，更早历史由「历史快照」累计');
+      const twoEl = $('#refs') && $('#refs').parentElement && $('#refs').parentElement.parentElement;
+      if (twoEl) twoEl.style.columnGap = '32px';
+      if ($('#starBox').open && starRepo !== r.name) loadStars(r.name);
+      renderSnapshots(r);
+      renderReleases(r);
+      return;
+    }
+
+    $('#repoStats').textContent = 'Fork ' + numberOf(r.forks) + '　下载 ' + numberOf(r.downloads);
+    const v = r.views, c = r.clones, l = r.longterm || {};
+    function metric(key, title, current, total, days) {
+      const unique = current ? '独立 ' + numberOf(current.uniques) : '检查访问权限';
+      return '<button data-m="' + key + '" aria-pressed="' + (key === state.metric) + '">近 14 天' + title +
+        '<strong>' + numberOf(current && current.total) + ' <small>' + unique + '</small></strong>' +
+        '<small>累计 ' + numberOf(days ? total : null) + (days ? ' · ' + days + ' 天' : '') + '</small></button>';
+    }
+    $('#trafficKpis').innerHTML = metric('views', '浏览', v, l.views, l.days) + metric('clones', '克隆', c, l.clones, l.clone_days);
+    $('#totalKey').textContent = state.metric === 'views' ? '浏览次数' : '克隆次数';
+    $('#uniqueKey').style.display = '';
+    $('#refsTitle').innerHTML = '来源 <span>前五</span>';
+    $('#pathsTitle').innerHTML = '热门页面 <span>前五</span>';
+    const twoElGh = $('#refs') && $('#refs').parentElement && $('#refs').parentElement.parentElement;
+    if (twoElGh) twoElGh.style.columnGap = '';
+    drawChart((r[state.metric] && r[state.metric].daily) || []);
+    if ($('#starBox').open && starRepo !== r.name) loadStars(r.name);
+    const refs = r.referrers || [], paths = r.paths || [];
+    $('#refs').innerHTML = refs.length
+      ? refs.map(x => '<div class="row"><span class="t">' + esc(x.name) + '</span><span class="lead"></span><span class="v">' +
+          x.count + ' <span style="color:var(--weak)">/' + x.uniques + '</span></span></div>').join('')
+      : '<div class="empty">暂无数据</div>';
+    $('#paths').innerHTML = paths.length
+      ? paths.map(x => '<div class="row"><span class="t" title="' + esc(x.path) + '">' + esc(x.title || x.path) +
+          '</span><span class="lead"></span><span class="v">' + x.count +
+          ' <span style="color:var(--weak)">/' + x.uniques + '</span></span></div>').join('')
+      : '<div class="empty">暂无数据</div>';
+    renderSnapshots(r);
+    renderReleases(r);
+  }
+
+  async function loadTraffic(force = false) {
+    const pf = state.platform || 'github';
+    if (state.traffic && (state.traffic.platform || 'github') === pf && !force) return renderTraffic();
+    const request = ++trafficRequest;
+    $('#tMeta').textContent = '正在同步…';
+    try {
+      const d = await fetch('/api/traffic?platform=' + encodeURIComponent(pf) + (force ? '&force=1' : '')).then(r => r.json());
+      if (request !== trafficRequest || pf !== state.platform) return;
+      if (d.error || !Array.isArray(d.repos)) throw new Error(d.error || '无效响应');
+      state.traffic = d;
+      if (!selectedRepo) {
+        try { selectedRepo = localStorage.getItem(repoKey(pf)) || ''; } catch (e) {}
+      }
+      state.repo = Math.max(0, d.repos.findIndex(r => r.name === selectedRepo));
+      renderTraffic();
+      restartAutoRefresh(d.refresh);
+      $('#tMeta').textContent = (d.cached ? '缓存 ' : '更新于 ') + d.at +
+        (pf === 'gitee' && d.token_source === 'keystore' ? ' · 令牌来自钥匙库' : '');
+    } catch (e) {
+      if (request === trafficRequest) $('#tMeta').textContent = '同步失败 · ' + String(e).slice(0, 60);
+    }
+  }
+
+  function renderSnapshots(r) {
+    if ((state.platform || 'github') !== 'gitee') {
+      const all0 = (r.snapshots && r.snapshots.list) || [];
+      const days0 = RANGE_DAYS[state.range] || 0;
+      let sel0 = all0;
+      if (days0) {
+        const cutoff0 = new Date(Date.now() - days0 * 86400000).toISOString().slice(0, 10);
+        sel0 = all0.filter(x => (x.date || '') >= cutoff0);
+      }
+      $('#snapInfo').textContent = all0.length ? '已存 ' + all0.length + ' 条 · 最近 ' + all0[all0.length - 1].date : '还没有快照';
+      $('#snapList').innerHTML = sel0.length
+        ? sel0.map((x, i) => {
+            const prev = all0[all0.length - sel0.length + i - 1];
+            let delta = '';
+            if (prev && prev.views) {
+              const dd = x.views - prev.views, pct = dd / prev.views * 100;
+              delta = ' <span class="' + (dd > 0 ? 'up' : dd < 0 ? 'down' : '') + '">' +
+                      (dd > 0 ? '+' : '') + dd + '（' + (pct > 0 ? '+' : '') + pct.toFixed(0) + '%）</span>';
+            }
+            return '<div>' + x.date + '　浏览 <b>' + x.views + '</b> · 独立 ' + x.uniques + delta + ' · 克隆 ' + numberOf(x.clones) + ' · ★ ' + numberOf(x.stars) + '</div>';
+          }).join('')
+        : '<div class="empty">该时间段暂无快照</div>';
+      const byDate0 = {};
+      sel0.forEach(sn => ((state.metric === 'clones' ? sn.clone_daily : sn.daily) || []).forEach(b => { if (b.d) byDate0[b.d] = b; }));
+      const seq0 = Object.keys(byDate0).sort().map(k => byDate0[k]);
+      if (seq0.length) {
+        const sum = seq0.reduce((a, b) => a + b.c, 0);
+        const peak = seq0.reduce((a, b) => b.c > a.c ? b : a, seq0[0]);
+        $('#snapSummary').innerHTML =
+          '<span class="t">' + sel0.length + ' 期 · 去重后 ' + seq0.length + ' 天</span><span class="lead"></span>' +
+          '<span class="v">合计 ' + sum.toLocaleString() + ' · 日均 ' + Math.round(sum / seq0.length) +
+          ' · 峰值 ' + peak.c + '（' + peak.d + '）</span>';
+      } else {
+        $('#snapSummary').innerHTML = '<span class="t"></span><span class="lead"></span><span class="v"></span>';
+      }
+      return;
+    }
+    const all = (r.snapshots && r.snapshots.list) || [];
+    const days = RANGE_DAYS[state.range] || 0;
+    let sel = all;
+    if (days) {
+      const cutoff = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+      sel = all.filter(x => (x.date || '') >= cutoff);
+    }
+    $('#snapInfo').textContent = all.length ? '已存 ' + all.length + ' 条 · 最近 ' + all[all.length - 1].date : '还没有快照';
+    $('#snapList').innerHTML = sel.length
+      ? sel.map(x => '<div>' + x.date + '　访问 <b>' + numberOf(x.ip) + '</b> · 拉取 ' + numberOf(x.pull) +
+          ' · 推送 ' + numberOf(x.push) + ' · ZIP ' + numberOf(x.zip) + ' · ★ ' + numberOf(x.stars) + '</div>').join('')
+      : '<div class="empty">该时间段暂无快照</div>';
+    const byDate = {};
+    sel.forEach(sn => (((sn.metric_daily || {})[state.metric]) || []).forEach(b => { if (b.d) byDate[b.d] = b; }));
+    const seq = Object.keys(byDate).sort().map(k => byDate[k]);
+    if (seq.length) {
+      const sum = seq.reduce((a, b) => a + b.c, 0);
+      const peak = seq.reduce((a, b) => b.c > a.c ? b : a, seq[0]);
+      $('#snapSummary').innerHTML =
+        '<span class="t">' + sel.length + ' 期 · 去重后 ' + seq.length + ' 天</span><span class="lead"></span>' +
+        '<span class="v">合计 ' + sum.toLocaleString() + ' · 日均 ' + Math.round(sum / seq.length) +
+        ' · 峰值 ' + peak.c + '（' + peak.d + '）</span>';
+    } else {
+      $('#snapSummary').innerHTML = '<span class="t"></span><span class="lead"></span><span class="v"></span>';
+    }
+  }
+
+  async function loadStars(repo) {
+    const box = $('#starWall');
+    starRepo = repo;
+    const pf = state.platform || 'github';
+    $('#starInfo').textContent = '';
+    if (!repo) return;
+    box.innerHTML = '<div class="loading">正在读取 star…</div>';
+    try {
+      const d = await fetch('/api/traffic/stars?repo=' + encodeURIComponent(repo) + (pf === 'gitee' ? '&platform=gitee' : '')).then(r => r.json());
+      if (d.error) throw new Error(d.error);
+      if (starRepo !== repo || pf !== state.platform) return;
+      const list = d.stars || [];
+      const last = list.length ? list[list.length - 1] : null;
+      $('#starInfo').textContent = list.length
+        ? list.length + ' 人' + (last && last.starred_at ? ' · 最近 ' + String(last.starred_at).slice(0, 10) : '')
+        : '还没有 star';
+      box.innerHTML = list.length
+        ? list.map(x => {
+            const name = x.login || '—';
+            const when = x.starred_at ? String(x.starred_at).slice(0, 10) : '';
+            const initial = name.slice(0, 1).toUpperCase();
+            return '<a class="starcell" href="' + (x.url || '#') + '" target="_blank" rel="noreferrer">' +
+              '<span class="ava"><i>' + initial + '</i>' +
+                (x.avatar ? '<img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-avatar-src="/api/avatar?u=' + encodeURIComponent(x.avatar) + '" alt="" loading="lazy" onerror="this.remove()">' : '') +
+              '</span>' +
+              '<span class="n" title="' + name + '">' + name + '</span>' +
+              '<span class="d">' + when + '</span>' +
+            '</a>';
+          }).join('')
+        : '<div class="empty">还没有人 star</div>';
+    } catch (e) {
+      if (starRepo === repo) box.textContent = '读取失败 · ' + String(e).slice(0, 100);
+    }
+  }
+
+  async function loadConfig() {
+    const pf = state.platform || 'github';
+    $('#btnCfgSave').disabled = true;
+    $('#cfgTokenLabel').textContent = pf === 'gitee' ? 'Gitee 私人令牌' : 'GitHub 访问令牌';
+    try {
+      const c = await fetch('/api/traffic/config' + (pf === 'gitee' ? '?platform=gitee' : '')).then(r => r.json());
+      if (c.error) throw new Error(c.error);
+      $('#cfgRepos').value = (c.repos || []).join('\n');
+      $('#cfgToken').value = c.token || '';
+      $('#cfgRefresh').value = c.refresh || 300;
+      $('#cfgTokenHint').textContent = pf === 'gitee'
+        ? (c.token_source === 'keystore' ? '已自动使用「钥匙」库中的 Gitee 令牌；在此粘贴新令牌可覆盖，清空保存恢复用钥匙库。' : '留空则自动使用「钥匙」库名为 Gitee 的令牌。')
+        : '';
+      $('#cfgHint').textContent = pf === 'gitee' ? '当前平台：Gitee' : '仅保存在本机配置文件中';
+      cfgLoaded = true;
+      $('#btnCfgSave').disabled = false;
+    } catch (e) {
+      $('#cfgHint').textContent = '设置读取失败：' + String(e).slice(0, 80);
+    }
+  }
+
+  function switchPlatform(pf) {
+    if (pf !== 'gitee' && pf !== 'github') return;
+    if ((state.platform || 'github') === pf) return;
+    state.platform = pf;
+    state.traffic = null;
+    state.metric = pf === 'gitee' ? 'ip' : 'views';
+    state.repo = 0;
+    selectedRepo = '';
+    starRepo = '';
+    try { localStorage.setItem('yoai-traffic-platform', pf); } catch (e) {}
+    document.querySelectorAll('#trafficPlatformSeg button').forEach(b => b.classList.toggle('on', b.dataset.p === pf));
+    loadTraffic();
+  }
+
+  // 覆盖主脚本全局绑定（主脚本的 go/定时器/桥脚本/事件回调均按全局名解析）
+  window.loadTraffic = loadTraffic;
+  window.renderTraffic = renderTraffic;
+  window.renderSnapshots = renderSnapshots;
+  window.loadStars = loadStars;
+  window.loadConfig = loadConfig;
+
+  document.querySelectorAll('#trafficPlatformSeg button').forEach(btn => {
+    btn.onclick = () => switchPlatform(btn.dataset.p);
+  });
+  $('#btnCfgSave').onclick = async () => {
+    const btn = $('#btnCfgSave'); btn.disabled = true;
+    const pf = state.platform || 'github';
+    try {
+      const body = { repos: $('#cfgRepos').value, token: $('#cfgToken').value, refresh: +$('#cfgRefresh').value };
+      if (pf === 'gitee') body.platform = 'gitee';
+      const res = await fetch('/api/traffic/config', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      }).then(x => x.json());
+      if (!res.ok) throw new Error(res.error || '失败');
+      $('#cfgRepos').value = (res.repos || []).join('\n');
+      $('#cfgRefresh').value = res.refresh;
+      state.traffic = null; restartAutoRefresh();
+      await loadTraffic(true);
+      $('#cfgHint').textContent = '已保存 · 监控 ' + (res.repos || []).length + ' 个仓库';
+      if (pf === 'gitee') {
+        $('#cfgTokenHint').textContent = res.token_source === 'keystore'
+          ? '已自动使用「钥匙」库中的 Gitee 令牌。' : '正在使用上方自定义 Gitee 令牌。';
+      }
+    } catch (e) {
+      $('#cfgHint').textContent = '保存失败：' + String(e).slice(0, 80);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  $('#btnSnap').onclick = async () => {
+    const r = (state.traffic && state.traffic.repos[state.repo]) || {};
+    if (!r.name) return;
+    const pf = state.platform || 'github';
+    $('#btnSnap').disabled = true;
+    try {
+      const body = { repo: r.name };
+      if (pf === 'gitee') body.platform = 'gitee';
+      const res = await fetch('/api/traffic/snapshot', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      }).then(x => x.json());
+      if (!res.ok) throw new Error(res.error || '失败');
+      if (pf !== state.platform) return;
+      state.traffic = null;
+      await loadTraffic(true);
+      $('#snapInfo').textContent += res.status === 'uptodate' ? ' · 今日已保存' : ' · 已保存';
+    } catch (e) {
+      $('#snapInfo').textContent = '保存失败 · ' + String(e).slice(0, 80);
+    } finally {
+      $('#btnSnap').disabled = false;
+    }
+  };
+  // 首次进入时恢复用户上次选择的平台（无则 GitHub；go() 已先按默认 github 发起请求，切换会使旧请求失效）
+  let initPf = 'github';
+  try { initPf = localStorage.getItem('yoai-traffic-platform') || 'github'; } catch (e) {}
+  if (initPf === 'gitee') switchPlatform('gitee');
+})();
+</script>"""
+
+
+def patch_traffic_platforms(html_doc: str) -> str:
+    """在生成的原版静态页上正式注入 GitHub / Gitee 平台切换（确定性锚点替换，失配即报错）。"""
+    replacements = [
+        (
+            "</head>",
+            TRAFFIC_PLATFORM_CSS + "\n</head>",
+        ),
+        (
+            '<header class="ph">\n      <span class="meta" id="tMeta"',
+            '<header class="ph">\n      <div class="seg" id="trafficPlatformSeg" role="group" aria-label="流量平台">'
+            '<button type="button" class="on" data-p="github">GitHub</button>'
+            '<button type="button" data-p="gitee">Gitee</button></div>\n      <span class="meta" id="tMeta"',
+        ),
+        (
+            '<div class="traffic-key"><span id="totalKey">浏览次数</span><span>每日独立人数</span></div>',
+            '<div class="traffic-key"><span id="totalKey">浏览次数</span><span id="uniqueKey">每日独立人数</span></div>',
+        ),
+        ('<h2>来源 <span>前五</span></h2>', '<h2 id="refsTitle">来源 <span>前五</span></h2>'),
+        ('<h2>热门页面 <span>前五</span></h2>', '<h2 id="pathsTitle">热门页面 <span>前五</span></h2>'),
+        (
+            '<label class="fld" for="cfgToken">GitHub 访问令牌</label>',
+            '<label class="fld" for="cfgToken" id="cfgTokenLabel">GitHub 访问令牌</label>',
+        ),
+        (
+            '<input type="checkbox" id="cfgShow" style="accent-color:#8c3f2b">显示 Token</label>',
+            '<input type="checkbox" id="cfgShow" style="accent-color:#8c3f2b">显示 Token</label>\n'
+            '    <div class="qsub" id="cfgTokenHint"></div>',
+        ),
+        (
+            "const state = { view:'home', traffic:null, repo:0, metric:'views', range:'0' };",
+            "const state = { view:'home', traffic:null, repo:0, metric:'views', range:'0', platform:'github' };",
+        ),
+        (
+            "g.save();g.strokeStyle=C.brick;g.lineWidth=1.2;g.setLineDash([4,4]);path('uniques');g.stroke();g.restore();",
+            "if(daily.some(d=>d.uniques!=null)){g.save();g.strokeStyle=C.brick;g.lineWidth=1.2;g.setLineDash([4,4]);path('uniques');g.stroke();g.restore();}",
+        ),
+        (
+            "tip.innerHTML = esc(best.d.date) + '<br>' + (state.metric==='views'?'浏览':'克隆')+' <b>' + best.d.count + '</b> · 独立 ' + best.d.uniques;",
+            "tip.innerHTML = esc(best.d.date) + '<br>' + (window.trafficMetricName ? window.trafficMetricName(state.metric) : '流量')+' <b>' + best.d.count + '</b>' + (best.d.uniques != null ? ' · 独立 ' + best.d.uniques : '');",
+        ),
+    ]
+    for old, new in replacements:
+        if old not in html_doc:
+            raise AssertionError(f"Gitee 流量补丁锚点未找到：{old[:90]!r}")
+        html_doc = html_doc.replace(old, new, 1)
+
+    guard_anchor = '<script id="yoai-embed-guard">'
+    if guard_anchor not in html_doc:
+        raise AssertionError("未找到 embed-guard 脚本锚点")
+    html_doc = html_doc.replace(guard_anchor, GITEE_TRAFFIC_SCRIPT + "\n" + guard_anchor, 1)
+    return html_doc
+
+
 def build_index_html(orig_html: str, embed: dict[str, str]) -> str:
     head_css_blocks = re.findall(r"<style>.*?</style>", orig_html, re.S)
     assert head_css_blocks, "未找到原版 <style>"
@@ -701,7 +1101,7 @@ def build_index_html(orig_html: str, embed: dict[str, str]) -> str:
 </body>
 </html>
 """
-    return html_doc
+    return patch_traffic_platforms(html_doc)
 
 
 def build_notes_html(notes_html: str, notes_css: str) -> str:

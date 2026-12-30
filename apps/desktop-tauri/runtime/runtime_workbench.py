@@ -142,37 +142,62 @@ class RuntimeWorkbenchMixin:
 
         # ---- 流量 traffic ----
         if op == "traffic.overview":
+            platform = str(args.get("platform") or "github").lower()
+            if platform == "gitee":
+                data = st.traffic_overview(force=bool(args.get("force")), platform="gitee")
+                cfg = st.traffic.config_view(platform="gitee")
+                cfg.pop("token", None)
+                data["config"] = cfg
+                return data
             data = st.traffic_overview(force=bool(args.get("force")))
             cfg = st.traffic.config_view()
             cfg.pop("token", None)
             data["config"] = cfg
             return data
         if op == "traffic.config":
-            cfg = st.traffic.config_view()
+            if str(args.get("platform") or "").lower() == "gitee":
+                cfg = st.traffic.config_view(platform="gitee")
+            else:
+                cfg = st.traffic.config_view()
             cfg.pop("token", None)
             return cfg
         if op == "traffic.save_config":
-            st.traffic.save_config(
-                repos=args.get("repos"),
-                token=args.get("token") if args.get("token") is not None else None,
-                refresh=args.get("refresh"),
-            )
+            platform = str(args.get("platform") or "github").lower()
+            if platform == "gitee":
+                st.traffic.save_config(
+                    repos=args.get("repos"),
+                    token=args.get("token") if args.get("token") is not None else None,
+                    refresh=args.get("refresh"),
+                    platform="gitee",
+                )
+            else:
+                st.traffic.save_config(
+                    repos=args.get("repos"),
+                    token=args.get("token") if args.get("token") is not None else None,
+                    refresh=args.get("refresh"),
+                )
             st._notify("traffic")
-            data = st.traffic_overview(force=False)
-            cfg = st.traffic.config_view()
+            data = st.traffic_overview(force=False, platform="gitee") if platform == "gitee" else st.traffic_overview(force=False)
+            cfg = st.traffic.config_view(platform="gitee") if platform == "gitee" else st.traffic.config_view()
             cfg.pop("token", None)
             data["config"] = cfg
             return data
         if op == "traffic.snapshot":
-            res = st.traffic.snapshot_now(str(args.get("repo") or ""))
+            if str(args.get("platform") or "").lower() == "gitee":
+                res = st.traffic.snapshot_now(str(args.get("repo") or ""), platform="gitee")
+            else:
+                res = st.traffic.snapshot_now(str(args.get("repo") or ""))
             st._notify("traffic")
             return res
         if op == "traffic.stars":
+            if str(args.get("platform") or "").lower() == "gitee":
+                return st.traffic.stars_payload(
+                    str(args.get("repo") or ""), force=bool(args.get("force")), platform="gitee")
             return st.traffic.stars_payload(
                 str(args.get("repo") or ""), force=bool(args.get("force")))
         if op == "traffic.avatar":
             url = str(args.get("url") or "").strip()
-            if not url.startswith("https://avatars.githubusercontent.com/"):
+            if not (url.startswith("https://avatars.githubusercontent.com/") or url.startswith("https://gitee.com/") or url.startswith("https://foruda.gitee.com/")):
                 return {"data_url": ""}
             try:
                 return {"data_url": st.traffic_avatar_data_url(url)}

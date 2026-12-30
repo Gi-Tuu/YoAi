@@ -604,7 +604,14 @@ class WorkbenchStore:
 
     # ======================= 流量 traffic =================================
 
-    def traffic_overview(self, force: bool = False) -> dict[str, Any]:
+    def traffic_overview(self, force: bool = False, platform: str = "github") -> dict[str, Any]:
+        if str(platform).lower() == "gitee":
+            data = self.traffic.cached(force=force, platform="gitee")
+            out = dict(data)
+            out["has_token"] = bool(data.get("has_token"))
+            out["config_repos"] = [x.get("name") for x in (data.get("repos") or []) if x.get("name")]
+            out["platform"] = "gitee"
+            return out
         data = self.traffic.cached(force=force)
         cfg = self.traffic.load_config()
         # 给前端附上 current_repo 下标、是否已配 token（不含明文 token）
@@ -613,7 +620,9 @@ class WorkbenchStore:
         out["config_repos"] = list(cfg.get("repos") or [])
         return out
 
-    def traffic_summary_for_agent(self, repo: str = "") -> dict[str, Any]:
+    def traffic_summary_for_agent(self, repo: str = "", platform: str = "github") -> dict[str, Any]:
+        if str(platform).lower() == "gitee":
+            return self._traffic_gitee_summary_for_agent(repo=repo)
         data = self.traffic.cached(force=False)
         items = list(data.get("repos") or [])
         r = normalize_repo(repo) if repo.strip() else ""
@@ -647,6 +656,44 @@ class WorkbenchStore:
             "updated_at": data.get("at"),
             "from_cache": bool(data.get("cached")),
             "has_token": bool(self.traffic.load_config().get("token")),
+            "repos": slim,
+        }
+
+    def _traffic_gitee_summary_for_agent(self, repo: str = "") -> dict[str, Any]:
+        data = self.traffic.cached(force=False, platform="gitee")
+        items = list(data.get("repos") or [])
+        r = normalize_repo(repo) if repo.strip() else ""
+        if r:
+            items = [x for x in items if str(x.get("name")).lower() == r.lower()]
+            if not items:
+                raise ValueError(f"Gitee 监控列表里没有仓库 {r}，当前监控：{', '.join(str(x.get('name')) for x in (data.get('repos') or []))}")
+        slim = []
+        for it in items:
+            slim.append({
+                "platform": "gitee",
+                "name": it.get("name"),
+                "stars": it.get("stars"),
+                "watchers": it.get("watchers"),
+                "forks": it.get("forks"),
+                "visits_ip_30d": (it.get("ip") or {}).get("total") if it.get("ip") else None,
+                "visits_ip_today": (it.get("ip") or {}).get("today") if it.get("ip") else None,
+                "pull_30d": (it.get("pull") or {}).get("total") if it.get("pull") else None,
+                "push_30d": (it.get("push") or {}).get("total") if it.get("push") else None,
+                "zip_download_30d": (it.get("zip") or {}).get("total") if it.get("zip") else None,
+                "release_downloads_total": it.get("downloads"),
+                "release_count": it.get("release_count"),
+                "longterm_stitched": it.get("longterm"),
+                "daily_ip_recent": (it.get("ip") or {}).get("daily", [])[-7:] if it.get("ip") else [],
+                "snapshots_count": (it.get("snapshots") or {}).get("count"),
+                "status": it.get("status"),
+                "error": it.get("error") or "",
+            })
+        return {
+            "platform": "gitee",
+            "updated_at": data.get("at"),
+            "from_cache": bool(data.get("cached")),
+            "has_token": bool(data.get("has_token")),
+            "note": "Gitee 官方口径：访问量(IP)、拉取(PULL)、推送(PUSH)、ZIP下载；API 覆盖最近 30 天（高防 IP 统计可能略有误差）",
             "repos": slim,
         }
 

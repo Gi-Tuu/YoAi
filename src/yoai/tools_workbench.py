@@ -51,20 +51,23 @@ def workbench_query(
     detail: bool = False,
     status: str = "",
     limit: int = 20,
+    platform: str = "",
 ) -> str:
-    """查询 YoAi 私人工作台里的内容（只读）：微信便利贴、备忘、钥匙库（只看掩码不泄露明文）、GitHub 仓库流量。
+    """查询 YoAi 私人工作台里的内容（只读）：微信便利贴、备忘、钥匙库（只看掩码不泄露明文）、GitHub/Gitee 仓库流量。
 
     scope 取值：
     - notes：微信便利贴。query 可搜标题/群名/原文关键词；status 可传 todo（待办）/pending/done/dismissed；
       detail=True 且 query 传便利贴 id 或标题关键词时，返回原文消息、截止时间、链接、补充便签等完整详情。
     - memos：工作台备忘。query 搜标题/标签/正文；detail=True 返回匹配备忘的完整正文；detail=False 返回摘要列表。
     - keys：钥匙库。只返回名称、分组、备注、掩码，绝不返回明文；按名称查找钥匙是否存在、备注是什么。
-    - traffic：GitHub 监控仓库的浏览量/访客/克隆/下载量/长期趋势/来源/Release。query 可传指定仓库 owner/repo（留空查全部）。
+    - traffic：监控仓库的浏览量/访客/克隆/下载量/长期趋势/来源/Release（Gitee 为访问量IP/拉取PULL/推送PUSH/ZIP下载）。
+      query 可传指定仓库 owner/repo（留空查全部）；platform 传 gitee 查询 Gitee（也可 query 写 gitee:owner/repo），默认 github。
     """
     try:
         st = _store()
         sc = str(scope or "").strip().lower()
         q = str(query or "").strip()
+        pf = str(platform or "").strip().lower()
         if sc == "keys":
             items = st.keys_list(reveal=False)
             if q:
@@ -121,7 +124,13 @@ def workbench_query(
             return _dump({"ok": True, **data})
 
         if sc == "traffic":
-            data = st.traffic_summary_for_agent(repo=q)
+            if q.lower().startswith("gitee:"):
+                pf = "gitee"
+                q = q.split(":", 1)[1].strip()
+            if pf == "gitee":
+                data = st.traffic_summary_for_agent(repo=q, platform="gitee")
+            else:
+                data = st.traffic_summary_for_agent(repo=q)
             return _dump({"ok": True, **data})
 
         return _dump({"ok": False, "error": f"不支持的 scope：{scope}（可选 notes / memos / keys / traffic）"})
@@ -190,6 +199,7 @@ def workbench_action(
     pinned: bool | None = None,
     refresh_db: bool = False,
     timeout: int = 45,
+    platform: str = "",
 ) -> str:
     """操作 YoAi 私人工作台的工具（写/执行，敏感动作需用户审批）。
 
@@ -212,7 +222,7 @@ def workbench_action(
       path 可选填新的 base_url，model 可选填模型名。
     - key_exec：用某把钥匙执行 PowerShell 命令（需审批）。target=钥匙名或 id，command=命令（推荐用环境变量 $env:WB_KEY 引用钥匙，
       不要直接写明文；命令与输出里的钥匙明文会自动脱敏），path=工作目录（可选），timeout=超时秒数（默认 45，最大 120）。
-    【流量 traffic】
+    【流量 traffic】（platform 传 gitee 操作 Gitee，默认 github；target/content 里的仓库名也可带 gitee: 前缀）
     - traffic_save_repo：添加或移除监控仓库。target=owner/repo 格式仓库名，content=add（默认）或 remove。
     - traffic_set_repos：覆盖监控仓库列表。content=仓库列表（换行或逗号分隔，如 Gi-Tuu/AMBRACE,Gi-Tuu/YoAi）。
     - traffic_snapshot：立即保存一次流量历史快照（长期曲线用）。target 可选填指定仓库，留空保存全部。
@@ -220,6 +230,9 @@ def workbench_action(
     try:
         st = _store()
         act = str(action or "").strip().lower()
+        pf = str(platform or "").strip().lower()
+        if pf not in ("gitee", "github"):
+            pf = ""
         if not str(target or "").strip() and str(name or "").strip() and act not in ("memo_save", "key_save"):
             target = name
 
@@ -367,32 +380,62 @@ def workbench_action(
             return _dump({"ok": r["exit_code"] == 0, **r})
 
         # ---- 流量 ----
+        if act in ("traffic_save_repo", "traffic_set_repos", "traffic_snapshot"):
+            tgt_probe = str(target or "")
+            content_probe = str(content or "")
+            if tgt_probe.lower().startswith("gitee:"):
+                pf = "gitee"
+            elif act == "traffic_set_repos" and "gitee.com/" in content_probe.lower():
+                pf = "gitee"
         if act == "traffic_save_repo":
             repo = str(target or "").strip()
             op = str(content or "add").strip().lower()
+            if repo.lower().startswith("gitee:"):
+                repo = repo.split(":", 1)[1].strip()
+                pf = "gitee"
             from yoai.workbench_traffic import normalize_repo
             repo = normalize_repo(repo)
             if not repo:
                 raise ValueError("target 须为 owner/repo 格式的仓库名")
-            cur = st.traffic.load_config().get("repos") or []
+            if pf == "gitee":
+                cur = st.traffic.config_view(platform="gitee").get("repos") or []
+            else:
+                cur = st.traffic.load_config().get("repos") or []
             new_list = list(cur)
             if op in ("remove", "del", "delete"):
                 new_list = [x for x in new_list if x.lower() != repo.lower()]
             else:
                 if repo not in new_list:
                     new_list.append(repo)
-            cfg = st.traffic.save_config(repos=new_list)
-            return _dump({"ok": True, "repos": cfg["repos"], "msg": "监控仓库列表已更新并刷新流量数据"})
+            if pf == "gitee":
+                cfg = st.traffic.save_config(repos=new_list, platform="gitee")
+            else:
+                cfg = st.traffic.save_config(repos=new_list)
+            return _dump({"ok": True, "platform": pf or "github", "repos": cfg["repos"], "msg": "监控仓库列表已更新并刷新流量数据"})
 
         if act == "traffic_set_repos":
-            repos = [x.strip() for x in str(content or "").replace("，", ",").replace("\n", ",").split(",") if x.strip()]
+            raw_c = str(content or "")
+            if raw_c.lower().startswith("gitee:"):
+                raw_c = raw_c.split(":", 1)[1]
+                pf = "gitee"
+            repos = [x.strip() for x in raw_c.replace("，", ",").replace("\n", ",").split(",") if x.strip()]
             if not repos:
                 raise ValueError("content 须传入要监控的仓库列表（换行或逗号分隔）")
-            cfg = st.traffic.save_config(repos=repos)
-            return _dump({"ok": True, "repos": cfg["repos"], "msg": "监控仓库列表已更新"})
+            if pf == "gitee":
+                cfg = st.traffic.save_config(repos=repos, platform="gitee")
+            else:
+                cfg = st.traffic.save_config(repos=repos)
+            return _dump({"ok": True, "platform": pf or "github", "repos": cfg["repos"], "msg": "监控仓库列表已更新"})
 
         if act == "traffic_snapshot":
-            r = st.traffic.snapshot_now(repo=target)
+            t_snap = str(target or "").strip()
+            if t_snap.lower().startswith("gitee:"):
+                t_snap = t_snap.split(":", 1)[1].strip()
+                pf = "gitee"
+            if pf == "gitee":
+                r = st.traffic.snapshot_now(repo=t_snap, platform="gitee")
+            else:
+                r = st.traffic.snapshot_now(repo=t_snap)
             return _dump({"ok": r.get("ok", True), "results": r.get("results")})
 
         return _dump({"ok": False, "error": f"不支持的动作：{action}，请查看 workbench_action 的动作清单"})
@@ -505,6 +548,7 @@ def workbench_tool_specs(root: str | Path | None = None, data_dir: Any = None,
     q_props["detail"]["description"] = "True=返回单条完整详情/正文；False（默认）=返回精简列表摘要"
     q_props["status"]["description"] = "仅便利贴有效：todo 待办 / pending / done 已完成 / dismissed 已忽略；留空默认"
     q_props["limit"]["description"] = "列表最多返回多少条（默认 20，最大 50）"
+    q_props["platform"] = {"type": "string", "description": "仅 traffic 有效：gitee 查 Gitee 流量，github（默认/留空）查 GitHub"}
     q_schema["properties"] = q_props
     q_schema["required"] = ["scope"]
 
@@ -530,6 +574,7 @@ def workbench_tool_specs(root: str | Path | None = None, data_dir: Any = None,
     a_props["pinned"]["description"] = "memo_save 可选：True 置顶 / False 取消置顶；不传保持原状"
     a_props["refresh_db"]["description"] = "note_sync 可选：True 重新解密微信库拉新消息（较慢），默认 False 只重扫现有明文库"
     a_props["timeout"]["description"] = "key_exec 命令超时秒数（默认 45，上限 120）"
+    a_props["platform"] = {"type": "string", "description": "仅 traffic_* 动作有效：gitee 操作 Gitee 监控列表/快照，github（默认/留空）操作 GitHub"}
     a_schema["properties"] = a_props
     a_schema["required"] = ["action"]
 

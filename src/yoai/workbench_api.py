@@ -92,9 +92,17 @@ class WorkbenchApi:
 
             if clean == "/api/traffic" and method == "GET":
                 force = qs.get("force", [""])[0] in ("1", "true", "yes")
+                platform = (qs.get("platform") or ["github"])[0].strip().lower()
+                if platform == "gitee":
+                    return self._json(self.store.traffic.cached(force=force, platform="gitee"))
                 data = self.store.traffic.cached(force=force)
                 return self._json(data)
             if clean == "/api/traffic/config" and method == "GET":
+                platform = (qs.get("platform") or ["github"])[0].strip().lower()
+                if platform == "gitee":
+                    cv = dict(self.store.traffic.config_view(platform="gitee"))
+                    cv.pop("token_masked", None)
+                    return self._json(cv)
                 cfg = self.store.traffic.load_config()
                 return self._json({
                     "repos": list(cfg.get("repos") or []),
@@ -107,6 +115,9 @@ class WorkbenchApi:
                 return self._json(self._traffic_snapshot(payload))
             if clean == "/api/traffic/stars" and method == "GET":
                 repo = (qs.get("repo") or [""])[0]
+                platform = (qs.get("platform") or ["github"])[0].strip().lower()
+                if platform == "gitee":
+                    return self._json(self.store.traffic.stars_payload(repo, platform="gitee"))
                 return self._json(self.store.traffic.stars_payload(repo))
             if clean == "/api/avatar" and method == "GET":
                 url = (qs.get("u") or [""])[0]
@@ -289,6 +300,22 @@ class WorkbenchApi:
 
     def _traffic_save_config(self, body: dict[str, Any]) -> dict[str, Any]:
         st = self.store
+        platform = str(body.get("platform") or "github").strip().lower()
+        if platform == "gitee":
+            saved = st.traffic.save_config(
+                repos=body.get("repos"),
+                token=body.get("token") if body.get("token") is not None else None,
+                refresh=body.get("refresh"),
+                platform="gitee",
+            )
+            st._notify("traffic")
+            return {
+                "ok": True,
+                "platform": "gitee",
+                "repos": list(saved.get("repos") or []),
+                "refresh": int(saved.get("refresh") or 300),
+                "token_source": saved.get("token_source") or "",
+            }
         st.traffic.save_config(
             repos=body.get("repos"),
             token=body.get("token") if body.get("token") is not None else None,
@@ -305,7 +332,10 @@ class WorkbenchApi:
     def _traffic_snapshot(self, body: dict[str, Any]) -> dict[str, Any]:
         st = self.store
         repo = str(body.get("repo") or "")
-        res = st.traffic.snapshot_now(repo)
+        if str(body.get("platform") or "").strip().lower() == "gitee":
+            res = st.traffic.snapshot_now(repo, platform="gitee")
+        else:
+            res = st.traffic.snapshot_now(repo)
         results = res.get("results") or []
         st._notify("traffic")
         if not results:
