@@ -29,6 +29,57 @@ def _no_window_flags() -> int:
     return 0
 
 
+class CanvasTaskCancelled(Exception):
+    """画布任务被用户主动取消。"""
+
+
+def check_cancel(cancel_event: Any) -> None:
+    if cancel_event is not None and callable(getattr(cancel_event, "is_set", None)) and cancel_event.is_set():
+        raise CanvasTaskCancelled("任务已取消")
+
+
+def _terminate_proc(proc: Any) -> None:
+    try:
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                proc.kill()
+    except Exception:
+        pass
+
+
+def _run_cmd_cancellable(cmd: list[str], timeout: float, cancel_event: Any = None,
+                         on_proc: Callable[[Any], None] | None = None) -> tuple[int, str, str]:
+    """运行命令行子进程（不弹窗），轮询期间支持取消事件即时中断。"""
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace",
+        creationflags=_no_window_flags(),
+    )
+    if on_proc:
+        try:
+            on_proc(proc)
+        except Exception:
+            pass
+    try:
+        check_cancel(cancel_event)
+        deadline = time.time() + max(1.0, float(timeout))
+        while True:
+            try:
+                out, err = proc.communicate(timeout=0.25)
+                check_cancel(cancel_event)
+                return proc.returncode, out or "", err or ""
+            except subprocess.TimeoutExpired:
+                if cancel_event is not None and callable(getattr(cancel_event, "is_set", None)) and cancel_event.is_set():
+                    raise CanvasTaskCancelled("任务已取消")
+                if time.time() > deadline:
+                    raise TimeoutError(f"子进程执行超过 {int(timeout)} 秒被中止")
+    finally:
+        _terminate_proc(proc)
+
+
 def find_blender() -> str:
     env = os.environ.get("YOAI_BLENDER_PATH", "").strip()
     candidates: list[Path] = []
@@ -76,7 +127,8 @@ def find_ffmpeg() -> str:
 # FFmpeg 本地视频工具（零 API 成本）
 # =====================================================================
 
-def extract_video_frame(video_path: str | Path, out_png: str | Path, at_sec: float = 0.0, width: int = 1280) -> Path:
+def extract_video_frame(video_path: str | Path, out_png: str | Path, at_sec: float = 0.0, width: int = 1280,
+                        cancel_event: Any = None, on_proc: Any = None) -> Path:
     ffmpeg = find_ffmpeg()
     out = Path(out_png)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -86,14 +138,15 @@ def extract_video_frame(video_path: str | Path, out_png: str | Path, at_sec: flo
         "-ss", f"{t:.3f}", "-i", str(video_path),
         "-frames:v", "1", "-vf", f"scale={int(width)}:-2", str(out),
     ]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=90, creationflags=_no_window_flags())
-    if r.returncode != 0 or not out.is_file():
-        raise RuntimeError(f"视频抽帧失败：{(r.stderr or r.stdout).strip()[:300]}")
+    rc, out_s, err_s = _run_cmd_cancellable(cmd, 90, cancel_event, on_proc)
+    if rc != 0 or not out.is_file():
+        raise RuntimeError(f"视频抽帧失败：{(err_s or out_s).strip()[:300]}")
     return out
 
 
 def concat_images_to_video(image_paths: list[str | Path], durations: list[float] | None,
-                           out_mp4: str | Path, width: int = 1280, height: int = 720, fps: int = 24) -> Path:
+                           out_mp4: str | Path, width: int = 1280, height: int = 720, fps: int = 24,
+                           cancel_event: Any = None, on_proc: Any = None) -> Path:
     """把多张图片按各自时长拼接为 mp4（H.264 yuv420p 兼容播放器）。"""
     imgs = [Path(p) for p in image_paths]
     if not imgs:
@@ -117,9 +170,9 @@ def concat_images_to_video(image_paths: list[str | Path], durations: list[float]
     fc = ";".join(parts) + f";{concat_inputs}concat=n={len(imgs)}:v=1:a=0[outv]"
     cmd += ["-filter_complex", fc, "-map", "[outv]", "-c:v", "libx264", "-preset", "veryfast",
             "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out)]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=180, creationflags=_no_window_flags())
-    if r.returncode != 0 or not out.is_file():
-        raise RuntimeError(f"图片拼接视频失败：{(r.stderr or r.stdout).strip()[:400]}")
+    rc, out_s, err_s = _run_cmd_cancellable(cmd, 180, cancel_event, on_proc)
+    if rc != 0 or not out.is_file():
+        raise RuntimeError(f"图片拼接视频失败：{(err_s or out_s).strip()[:400]}")
     return out
 
 
@@ -186,9 +239,11 @@ def generate_images(
     size: str = "",
     ref_images: list[bytes] | None = None,
     extra: dict[str, Any] | None = None,
-    timeout: float = 240.0,
+    timeout: float = 420.0,
+    cancel_event: Any = None,
 ) -> list[bytes]:
     """调用 OpenAI 兼容生图接口，返回生成图片的二进制列表。支持 b64_json 与 url 两种返回。"""
+    check_cancel(cancel_event)
     base = (base_url or "").strip().rstrip("/")
     if not base:
         raise ValueError("请填写生图接口 Base URL")
@@ -205,17 +260,85 @@ def generate_images(
 
     data_list: list[Any] | None = None
     refs = list(ref_images or [])
-    if refs:
-        # 优先尝试 generations + image 字段（火山 Seedream / 部分中转兼容）
+    raw_bytes_out: list[bytes] = []
+
+    def _poll_modelscope_task(task_id: str) -> list[bytes]:
+        import time as _t
+        poll_url = base.replace("/images/generations", "") + f"/tasks/{task_id}"
+        deadline = _t.time() + max(timeout, 420.0)
+        while _t.time() < deadline:
+            check_cancel(cancel_event)
+            if cancel_event is not None and callable(getattr(cancel_event, "wait", None)):
+                cancel_event.wait(4.0)
+            else:
+                _t.sleep(4.0)
+            info = _http_json("GET", poll_url, None, api_key,
+                              extra_headers={"X-ModelScope-Task-Type": "image_generation"}, timeout=60)
+            st_s = str(info.get("task_status") or info.get("status") or "").upper()
+            if st_s in ("SUCCEED", "SUCCEEDED", "SUCCESS", "COMPLETED"):
+                urls = info.get("output_images") or []
+                imgs = [_download_bytes(str(u), timeout=180) for u in urls if u]
+                if imgs:
+                    return imgs
+                raise RuntimeError(f"魔搭任务成功但 output_images 为空：{str(info)[:300]}")
+            if st_s in ("FAILED", "FAILURE", "CANCELED", "CANCELLED", "ERROR"):
+                raise RuntimeError(f"魔搭生图任务失败（{st_s}）：{str(info.get('message') or info)[:400]}")
+        raise TimeoutError(f"魔搭生图任务超时（task_id={task_id}）")
+
+    def _apply_res(res: dict[str, Any]) -> bool:
+        nonlocal data_list, raw_bytes_out
+        if res.get("task_id") and not res.get("data"):
+            raw_bytes_out = _poll_modelscope_task(str(res["task_id"]))
+            return True
+        data_list = res.get("data")
+        return False
+
+    def _ms_post(p_dict: dict[str, Any]) -> None:
+        import time as _t
+        ms_hdr = {"X-ModelScope-Async-Mode": "true"}
+        for attempt in range(2):
+            check_cancel(cancel_event)
+            try:
+                res = _http_json("POST", gen_url, p_dict, api_key, extra_headers=ms_hdr, timeout=timeout)
+                _apply_res(res)
+                return
+            except RuntimeError as e:
+                # 魔搭免费通道偶发 unknown FC status: Dequeued，重试一次即可恢复
+                if "Dequeued" in str(e) and attempt == 0:
+                    _t.sleep(3)
+                    continue
+                raise
+
+    if refs and "modelscope" in base:
+        last_400: RuntimeError | None = None
+        done_ms = False
+        for img_list in (
+            [_b64_data_url(b) for b in refs[:3]],
+            [base64.b64encode(b).decode("ascii") for b in refs[:3]],
+        ):
+            p_ms = dict(payload)
+            p_ms["image_url"] = img_list
+            try:
+                _ms_post(p_ms)
+                done_ms = True
+                break
+            except RuntimeError as e:
+                if "HTTP 400" not in str(e):
+                    raise
+                last_400 = e
+        if not done_ms and last_400 is not None:
+            raise last_400
+    elif refs:
         p2 = dict(payload)
         p2["image"] = [_b64_data_url(b) for b in refs] if len(refs) > 1 else _b64_data_url(refs[0])
         try:
             res = _http_json("POST", gen_url, p2, api_key, timeout=timeout)
-            data_list = res.get("data")
+            _apply_res(res)
         except RuntimeError:
             data_list = None
-        if not data_list:
-            # 回退 multipart /images/edits（OpenAI gpt-image 兼容）
+            raw_bytes_out = []
+        check_cancel(cancel_event)
+        if not data_list and not raw_bytes_out:
             edit_url = base if base.endswith("/images/edits") else (
                 base[: -len("/generations")] + "/edits" if base.endswith("/generations") else f"{base}/images/edits"
             )
@@ -234,8 +357,15 @@ def generate_images(
                 detail = e.read().decode("utf-8", errors="replace")[:400]
                 raise RuntimeError(f"参考图编辑接口报错 HTTP {e.code}：{detail}") from None
     else:
-        res = _http_json("POST", gen_url, payload, api_key, timeout=timeout)
-        data_list = res.get("data")
+        if "modelscope" in base:
+            _ms_post(dict(payload))
+        else:
+            res = _http_json("POST", gen_url, payload, api_key, timeout=timeout)
+            _apply_res(res)
+
+    check_cancel(cancel_event)
+    if raw_bytes_out:
+        return raw_bytes_out
 
     if not isinstance(data_list, list) or not data_list:
         raise RuntimeError("生图接口未返回图片数据（响应缺少 data 列表）")
@@ -265,6 +395,7 @@ def generate_video_volc(
     poll_interval: float = 5.0,
     timeout: float = 600.0,
     progress_cb: Callable[[str], None] | None = None,
+    cancel_event: Any = None,
 ) -> bytes:
     """火山方舟视频生成（Seedance 等）异步任务：提交 + 轮询 + 下载 mp4。
 
@@ -286,13 +417,19 @@ def generate_video_volc(
     if first_frame:
         content.append({"type": "image_url", "image_url": {"url": _b64_data_url(first_frame)}})
     created = _http_json("POST", task_url, {"model": model, "content": content}, api_key, timeout=60)
+    check_cancel(cancel_event)
     task_id = str(created.get("id") or "")
     if not task_id:
         raise RuntimeError(f"视频任务创建失败，未返回任务 id：{str(created)[:200]}")
 
     deadline = time.time() + timeout
     while time.time() < deadline:
-        time.sleep(poll_interval)
+        check_cancel(cancel_event)
+        if cancel_event is not None and callable(getattr(cancel_event, "wait", None)):
+            cancel_event.wait(poll_interval)
+        else:
+            time.sleep(poll_interval)
+        check_cancel(cancel_event)
         info = _http_json("GET", f"{task_url}/{task_id}", None, api_key, timeout=60)
         status = str(info.get("status") or "").lower()
         if progress_cb:
@@ -335,15 +472,39 @@ warnings = []
 model_objs = []
 
 
+def _rgb01(c):
+    named = {"red": [0.8, 0.12, 0.12], "blue": [0.12, 0.32, 0.85], "green": [0.16, 0.65, 0.25],
+             "white": [0.92, 0.92, 0.92], "black": [0.03, 0.03, 0.035], "gray": [0.5, 0.5, 0.5],
+             "grey": [0.5, 0.5, 0.5], "yellow": [0.92, 0.78, 0.15], "orange": [0.9, 0.45, 0.12],
+             "purple": [0.55, 0.25, 0.8], "pink": [0.9, 0.4, 0.6], "gold": [0.85, 0.62, 0.2]}
+    if isinstance(c, str):
+        s = c.strip().lstrip("#")
+        if len(s) == 3 and all(ch in "0123456789abcdefABCDEF" for ch in s):
+            s = "".join(ch * 2 for ch in s)
+        if len(s) == 6 and all(ch in "0123456789abcdefABCDEF" for ch in s):
+            c = [int(s[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
+        elif s.lower() in named:
+            c = named[s.lower()]
+        else:
+            c = [0.5, 0.5, 0.5]
+    if not isinstance(c, (list, tuple)) or len(c) < 3:
+        c = [0.5, 0.5, 0.5]
+    vals = [float(c[0]), float(c[1]), float(c[2])]
+    if max(vals) > 1.5:
+        vals = [v / 255.0 for v in vals]
+    return tuple(max(0.0, min(1.0, v)) for v in vals)
+
+
 def make_mat(name, color, metallic=0.1, roughness=0.45):
     m = bpy.data.materials.new(name=name)
     m.use_nodes = True
+    rgb = _rgb01(color)
     bsdf = m.node_tree.nodes.get("Principled BSDF")
     if bsdf:
-        bsdf.inputs["Base Color"].default_value = (float(color[0]), float(color[1]), float(color[2]), 1.0)
+        bsdf.inputs["Base Color"].default_value = (rgb[0], rgb[1], rgb[2], 1.0)
         bsdf.inputs["Metallic"].default_value = float(metallic)
         bsdf.inputs["Roughness"].default_value = float(roughness)
-    m.diffuse_color = (float(color[0]), float(color[1]), float(color[2]), 1.0)
+    m.diffuse_color = (rgb[0], rgb[1], rgb[2], 1.0)
     return m
 
 
@@ -374,7 +535,18 @@ for idx, p in enumerate(parts):
     op = str(p.get("op") or "add").lower()
     col = p.get("color") or DEFAULT_COLORS[idx % len(DEFAULT_COLORS)]
     mat = make_mat(f"mat_{idx}", col, p.get("metallic", 0.15), p.get("roughness", 0.42))
+    if p.get("emission") is not None or p.get("emission_strength"):
+        try:
+            bsdf_m = mat.node_tree.nodes.get("Principled BSDF") if mat.use_nodes else None
+            ec = p.get("emission") or col
+            if bsdf_m and ec:
+                ec_rgb = _rgb01(ec)
+                bsdf_m.inputs["Emission Color"].default_value = (ec_rgb[0], ec_rgb[1], ec_rgb[2], 1.0)
+                bsdf_m.inputs["Emission Strength"].default_value = float(p.get("emission_strength") or 1.5)
+        except Exception:
+            pass
 
+    custom_mesh = False
     if shape in ("box", "cube"):
         bpy.ops.mesh.primitive_cube_add(size=1.0, location=loc)
         sz = p.get("size") or [2, 2, 2]
@@ -400,15 +572,201 @@ for idx, p in enumerate(parts):
                                          major_segments=64, minor_segments=24, location=loc)
         obj = bpy.context.active_object
         obj.scale = (float(scl[0]), float(scl[1]), float(scl[2]))
+    elif shape in ("lathe", "revolve", "vase", "cup"):
+        prof = p.get("profile") or []
+        if not isinstance(prof, list) or len(prof) < 2:
+            # 默认花瓶剖面（底心→外底→外壁→内沿→内壁→底内）
+            prof = [[0.0, 0.0], [0.7, 0.0], [1.05, 0.35], [0.95, 1.6], [0.75, 2.6], [0.8, 2.75],
+                    [0.68, 2.75], [0.62, 1.6], [0.6, 0.4], [0.0, 0.4]]
+        segs = int(p.get("segments") or 64)
+        verts_l, faces_l = [], []
+        for k in range(segs):
+            a = 2.0 * math.pi * k / segs
+            ca, sa = math.cos(a), math.sin(a)
+            for pt in prof:
+                r = max(float(pt[0]), 0.0)
+                z = float(pt[1])
+                verts_l.append((r * ca, r * sa, z))
+        plen = len(prof)
+        for k in range(segs):
+            kn = (k + 1) % segs
+            for j in range(plen - 1):
+                i0 = k * plen + j
+                i1 = kn * plen + j
+                faces_l.append((i0, i1, i1 + 1, i0 + 1))
+        mesh_l = bpy.data.meshes.new(f"lathe_mesh_{idx}")
+        mesh_l.from_pydata(verts_l, [], faces_l)
+        mesh_l.update()
+        import bmesh as _bm
+        bm_l = _bm.new()
+        bm_l.from_mesh(mesh_l)
+        _bm.ops.remove_doubles(bm_l, verts=list(bm_l.verts), dist=1e-4)
+        _bm.ops.recalc_face_normals(bm_l, faces=list(bm_l.faces))
+        bm_l.to_mesh(mesh_l)
+        bm_l.free()
+        obj = bpy.data.objects.new(f"lathe_{idx}", mesh_l)
+        scene.collection.objects.link(obj)
+        obj.location = loc
+        obj.rotation_euler = tuple(math.radians(float(a)) for a in (rot[0], rot[1], rot[2]))
+        obj.scale = (float(scl[0]), float(scl[1]), float(scl[2]))
+        custom_mesh = True
+        wall = float(p.get("wall_thickness") or 0.0)
+        if wall > 0:
+            sm = obj.modifiers.new(name="Solidify", type='SOLIDIFY')
+            sm.thickness = wall
+            sm.use_even_offset = True
+        for poly in mesh_l.polygons:
+            poly.use_smooth = True
+    elif shape in ("curve", "tube", "pipe"):
+        pts = p.get("points") or [[0, 0, 0], [1, 0, 1], [2, 0, 0]]
+        crv_data = bpy.data.curves.new(f"curve_{idx}", type='CURVE')
+        crv_data.dimensions = '3D'
+        crv_data.resolution_u = 12
+        sp_c = crv_data.splines.new('NURBS')
+        sp_c.points.add(len(pts) - 1)
+        for i, pt in enumerate(pts):
+            sp_c.points[i].co = (float(pt[0]), float(pt[1]), float(pt[2]), 1.0)
+        sp_c.use_endpoint_u = True
+        sp_c.order_u = min(4, len(pts))
+        crv_data.bevel_depth = float(p.get("bevel_depth") or p.get("radius") or 0.18)
+        crv_data.bevel_resolution = 6
+        crv_data.use_fill_caps = True
+        obj = bpy.data.objects.new(f"tube_{idx}", crv_data)
+        scene.collection.objects.link(obj)
+        obj.location = loc
+        obj.rotation_euler = tuple(math.radians(float(a)) for a in (rot[0], rot[1], rot[2]))
+        obj.scale = (float(scl[0]), float(scl[1]), float(scl[2]))
+        activate_only(obj)
+        bpy.ops.object.convert(target='MESH')
+        obj = bpy.context.active_object
+        custom_mesh = True
+    elif shape in ("extrude", "polygon", "poly"):
+        pts2 = p.get("points_2d") or p.get("points") or [[-1, -1], [1, -1], [1, 1], [-1, 1]]
+        depth_e = float(p.get("depth") or p.get("height") or 0.5)
+        c2 = bpy.data.curves.new(f"extrude_curve_{idx}", type='CURVE')
+        c2.dimensions = '2D'
+        c2.fill_mode = 'BOTH'
+        c2.extrude = max(depth_e * 0.5, 0.001)
+        c2.resolution_u = int(p.get("curve_res") or 4)
+        sp2 = c2.splines.new('POLY')
+        sp2.points.add(len(pts2) - 1)
+        for i, pt in enumerate(pts2):
+            sp2.points[i].co = (float(pt[0]), float(pt[1]), 0.0, 1.0)
+        sp2.use_cyclic_u = True
+        obj = bpy.data.objects.new(f"extrude_{idx}", c2)
+        scene.collection.objects.link(obj)
+        activate_only(obj)
+        bpy.ops.object.convert(target='MESH')
+        obj = bpy.context.active_object
+        obj.location = loc
+        obj.rotation_euler = tuple(math.radians(float(a)) for a in (rot[0], rot[1], rot[2]))
+        obj.scale = (float(scl[0]), float(scl[1]), float(scl[2]))
+        custom_mesh = True
+    elif shape == "text":
+        txt = str(p.get("text") or p.get("label") or p.get("content") or "YoAi")
+        c3 = bpy.data.curves.new(f"text_curve_{idx}", type='FONT')
+        c3.body = txt
+        c3.size = float(p.get("size") or 1.0)
+        c3.extrude = float(p.get("extrude") if p.get("extrude") is not None else p.get("depth", 0.2))
+        c3.align_x = 'CENTER'
+        c3.align_y = 'CENTER'
+        if any(ord(ch) > 127 for ch in txt):
+            import os as _os
+            for fp in ["C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf", "C:/Windows/Fonts/simsun.ttc"]:
+                if _os.path.exists(fp):
+                    try:
+                        c3.font = bpy.data.fonts.load(fp, check_existing=True)
+                        break
+                    except Exception:
+                        pass
+        obj = bpy.data.objects.new(f"text_{idx}", c3)
+        scene.collection.objects.link(obj)
+        activate_only(obj)
+        bpy.ops.object.convert(target='MESH')
+        obj = bpy.context.active_object
+        obj.location = loc
+        r_use = rot
+        if not p.get("rotation_deg") and not p.get("rotation"):
+            r_use = [90, 0, 0]
+        obj.rotation_euler = tuple(math.radians(float(a)) for a in (r_use[0], r_use[1], r_use[2]))
+        obj.scale = (float(scl[0]), float(scl[1]), float(scl[2]))
+        custom_mesh = True
+    elif shape in ("import_model", "import"):
+        import os as _os
+        ipath = str(p.get("path") or "")
+        if not _os.path.isfile(ipath):
+            raise RuntimeError(f"导入模型文件不存在：{ipath}")
+        before_ids = {o.name for o in bpy.data.objects}
+        ext_i = _os.path.splitext(ipath)[1].lower()
+        if ext_i in (".glb", ".gltf"):
+            bpy.ops.import_scene.gltf(filepath=ipath)
+        elif ext_i == ".stl":
+            bpy.ops.wm.stl_import(filepath=ipath)
+        elif ext_i == ".obj":
+            bpy.ops.wm.obj_import(filepath=ipath)
+        else:
+            raise RuntimeError(f"import_model 不支持的格式：{ext_i}")
+        added_objs = [o for o in bpy.data.objects if o.name not in before_ids and o.type == 'MESH']
+        if not added_objs:
+            raise RuntimeError(f"导入文件内没有网格：{ipath}")
+        for o in added_objs:
+            o.select_set(False)
+        if len(added_objs) > 1:
+            bpy.ops.object.select_all(action='DESELECT')
+            for o in added_objs:
+                o.select_set(True)
+            bpy.context.view_layer.objects.active = added_objs[0]
+            bpy.ops.object.join()
+            obj = bpy.context.active_object
+        else:
+            obj = added_objs[0]
+        obj.location = (obj.location.x + float(loc[0]), obj.location.y + float(loc[1]), obj.location.z + float(loc[2]))
+        obj.rotation_euler = (float(obj.rotation_euler[0]) + math.radians(float(rot[0])),
+                              float(obj.rotation_euler[1]) + math.radians(float(rot[1])),
+                              float(obj.rotation_euler[2]) + math.radians(float(rot[2])))
+        obj.scale = (obj.scale.x * float(scl[0]), obj.scale.y * float(scl[1]), obj.scale.z * float(scl[2]))
+        custom_mesh = True
     else:
         warnings.append(f"未知部件形状 {shape}，已跳过")
         continue
 
-    obj.rotation_euler = tuple(math.radians(float(a)) for a in (rot[0], rot[1], rot[2]))
+    if not custom_mesh:
+        obj.rotation_euler = tuple(math.radians(float(a)) for a in (rot[0], rot[1], rot[2]))
     activate_only(obj)
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
     obj.name = str(p.get("name") or f"{shape}_{idx}")
+    obj.data.materials.clear()
     obj.data.materials.append(mat)
+
+    # 通用修改器：mirror / array / solidify（先于 bevel 应用，使倒角作用在镜像与阵列后的棱上）
+    mlist = p.get("modifiers") or []
+    if isinstance(mlist, list):
+        for mspec in mlist:
+            try:
+                if not isinstance(mspec, dict):
+                    continue
+                mt = str(mspec.get("type") or "").lower()
+                if mt == "mirror":
+                    mm = obj.modifiers.new(name="MirrorMod", type='MIRROR')
+                    ax = str(mspec.get("axis") or mspec.get("axis_char") or "x").lower()
+                    mm.use_axis = (ax == "x", ax == "y", ax == "z")
+                    mm.use_clip = True
+                    # 镜像参考以模型中心为轴，避免绕世界原点偏离
+                    mm.use_mirror_merge = True
+                elif mt == "array":
+                    ma = obj.modifiers.new(name="ArrayMod", type='ARRAY')
+                    cnt = int(mspec.get("count") or 3)
+                    off = mspec.get("offset") or [2.0, 0, 0]
+                    ma.count = max(1, min(cnt, 64))
+                    ma.use_relative_offset = False
+                    ma.use_constant_offset = True
+                    ma.constant_offset_displace = (float(off[0]), float(off[1]), float(off[2]))
+                elif mt == "solidify":
+                    ms = obj.modifiers.new(name="SolidifyMod", type='SOLIDIFY')
+                    ms.thickness = float(mspec.get("thickness") or 0.06)
+                    ms.use_even_offset = True
+            except Exception as e:
+                warnings.append(f"修改器 {mspec} 应用失败已跳过：{e}")
 
     if bevel > 0:
         mod = obj.modifiers.new(name="Bevel", type='BEVEL')
@@ -563,9 +921,57 @@ for vname, offset in views:
     bpy.ops.render.render(write_still=True)
     renders.append(str(out_png))
 
+# 导出额外请求格式（STL / OBJ，用于 3D 打印或外部建模软件）
+extra_exports = {}
+bpy.ops.object.select_all(action='DESELECT')
+for o_exp in model_objs:
+    try:
+        o_exp.select_set(True)
+    except Exception:
+        pass
+for fmt_e in [str(x).lower() for x in (spec.get("export_formats") or [])]:
+    try:
+        if fmt_e == "stl":
+            pe = out_dir / f"{spec.get('slug') or 'model'}.stl"
+            bpy.ops.wm.stl_export(filepath=str(pe), export_selected_objects=True)
+            extra_exports["stl"] = str(pe)
+        elif fmt_e == "obj":
+            pe = out_dir / f"{spec.get('slug') or 'model'}.obj"
+            bpy.ops.wm.obj_export(filepath=str(pe), export_selected_objects=True)
+            extra_exports["obj"] = str(pe)
+    except Exception as e:
+        warnings.append(f"{fmt_e.upper()} 导出失败：{e}")
+
+# bmesh 几何质检（非流形边、零面积面、面数与包围盒）
+qa_info = {"non_manifold_edges": 0, "zero_area_faces": 0, "faces": 0, "verts": 0, "warnings": []}
+try:
+    import bmesh as _b
+    for o_q in model_objs:
+        bm_q = _b.new()
+        try:
+            bm_q.from_mesh(o_q.data)
+            qa_info["verts"] += len(bm_q.verts)
+            qa_info["faces"] += len(bm_q.faces)
+            qa_info["non_manifold_edges"] += sum(1 for ed in bm_q.edges if not ed.is_manifold)
+            qa_info["zero_area_faces"] += sum(1 for fc in bm_q.faces if fc.calc_area() < 1e-10)
+        finally:
+            bm_q.free()
+    dims = [float(size.x), float(size.y), float(size.z)]
+    mx_d = max(dims) if max(dims) > 0 else 1.0
+    if min(dims) < mx_d * 0.002:
+        qa_info["warnings"].append("模型整体极薄接近平面，如非薄片造型请检查厚度")
+    if qa_info["zero_area_faces"] > 0:
+        qa_info["warnings"].append(f"存在 {qa_info['zero_area_faces']} 个零面积退化面")
+    if qa_info["faces"] > 600000:
+        qa_info["warnings"].append(f"面数偏多（{qa_info['faces']}），导入外部引擎前建议减面")
+except Exception as e:
+    qa_info["warnings"].append(f"几何质检跳过：{e}")
+
 report = {
     "blend": str(blend_path),
     "glb": str(glb_path) if glb_path.exists() else "",
+    "extra_exports": extra_exports,
+    "qa": qa_info,
     "renders": renders,
     "parts": len(model_objs),
     "bbox_size": [round(float(size.x), 3), round(float(size.y), 3), round(float(size.z), 3)],
@@ -576,7 +982,8 @@ print("__YOAI_CANVAS_JSON__" + json.dumps(report, ensure_ascii=False))
 '''
 
 
-def run_blender_scene(spec: dict[str, Any], timeout: float = 240.0) -> dict[str, Any]:
+def run_blender_scene(spec: dict[str, Any], timeout: float = 240.0, cancel_event: Any = None,
+                      on_proc: Any = None) -> dict[str, Any]:
     """在临时目录无头运行 Blender 建模脚本，渲染预览 + 导出 GLB，检查非空渲染后返回产物信息。"""
     from PIL import Image, ImageStat
 
@@ -591,11 +998,10 @@ def run_blender_scene(spec: dict[str, Any], timeout: float = 240.0) -> dict[str,
         safe_spec["slug"] = slug.lower()
         spec_path.write_text(json.dumps(safe_spec, ensure_ascii=False), encoding="utf-8")
 
-        cmd = [blender, "-b", "--factory-startup", "--python", str(script_file), "--",
+        cmd = [blender, "-b", "--factory-startup", "--python-exit-code", "1", "--python", str(script_file), "--",
                str(spec_path), str(work / "out")]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                              encoding="utf-8", errors="replace", creationflags=_no_window_flags())
-        out_text = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        rc, stdout_s, stderr_s = _run_cmd_cancellable(cmd, timeout, cancel_event, on_proc)
+        out_text = stdout_s + "\n" + stderr_s
         marker = "__YOAI_CANVAS_JSON__"
         report: dict[str, Any] | None = None
         for line in out_text.splitlines():
@@ -605,8 +1011,9 @@ def run_blender_scene(spec: dict[str, Any], timeout: float = 240.0) -> dict[str,
                     report = json.loads(payload)
                 except json.JSONDecodeError:
                     pass
-        if proc.returncode != 0 or report is None:
-            raise RuntimeError(f"Blender 建模失败（退出码 {proc.returncode}）：{out_text[-600:]}")
+        check_cancel(cancel_event)
+        if rc != 0 or report is None:
+            raise RuntimeError(f"Blender 建模失败（退出码 {rc}）：{out_text[-600:]}")
 
         # 机制层非空渲染检查：3 张渲染图亮度标准差全部过低说明相机拍空或材质丢失
         render_stddevs: list[float] = []
@@ -631,6 +1038,13 @@ def run_blender_scene(spec: dict[str, Any], timeout: float = 240.0) -> dict[str,
                 dst = dest_dir / f"{src_p.stem}_{uid}{src_p.suffix}"
                 shutil.copy2(src_p, dst)
                 copied[key] = str(dst)
+        copied["extra_exports"] = {}
+        for k_e, sp_e in (report.get("extra_exports") or {}).items():
+            src_p = Path(sp_e)
+            if src_p.is_file():
+                dst_e = dest_dir / f"{src_p.stem}_{uid}{src_p.suffix}"
+                shutil.copy2(src_p, dst_e)
+                copied["extra_exports"][k_e] = str(dst_e)
         for rp in report.get("renders") or []:
             src_p = Path(rp)
             if src_p.is_file():

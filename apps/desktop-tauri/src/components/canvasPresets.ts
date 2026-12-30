@@ -1,6 +1,14 @@
-export type CanvasNodeType = "note" | "prompt" | "image" | "video" | "model3d" | "sequence";
+export type CanvasNodeType = "note" | "prompt" | "image" | "video" | "model3d" | "sequence" | "group";
 
-export type CanvasTask = { status: "running" | "done" | "error"; message?: string; started_at?: number } | null;
+export type CanvasTask = {
+  status: "queued" | "running" | "done" | "error" | "cancelled" | "interrupted";
+  message?: string;
+  started_at?: number;
+  updated_at?: number;
+  job_id?: string;
+  action?: string;
+  params?: Record<string, unknown>;
+} | null;
 
 export type CanvasNode = {
   id: string;
@@ -51,20 +59,37 @@ export type BoardBundle = {
 };
 
 export type ModelSpecPart = {
-  shape: "box" | "cylinder" | "sphere" | "cone" | "torus";
+  shape: "box" | "cube" | "cylinder" | "sphere" | "ball" | "cone" | "torus" | "lathe" | "revolve" | "vase" | "cup"
+    | "curve" | "tube" | "pipe" | "extrude" | "polygon" | "poly" | "text" | "import_model" | "import";
   name?: string;
   size?: [number, number, number];
   radius?: number;
+  radius1?: number;
+  radius2?: number;
   depth?: number;
   major_radius?: number;
   minor_radius?: number;
   location?: [number, number, number];
   rotation_deg?: [number, number, number];
+  rotation?: [number, number, number];
   scale?: [number, number, number];
   bevel?: number;
-  color?: [number, number, number];
+  color?: number[];
   metallic?: number;
   roughness?: number;
+  emission?: number[];
+  emission_strength?: number;
+  profile?: number[][];
+  wall_thickness?: number;
+  points?: number[][];
+  points_2d?: number[][];
+  bevel_depth?: number;
+  extrude?: number;
+  text?: string;
+  label?: string;
+  size_text?: number;
+  path?: string;
+  modifiers?: Record<string, unknown>[];
   op?: "add" | "subtract";
   target?: string;
 };
@@ -152,4 +177,52 @@ export function uid(prefix = "n"): string {
 export const IMAGE_MODEL_PRESETS: { label: string; value: string }[] = [
   { label: "Qwen/Qwen-Image（魔搭）", value: "Qwen/Qwen-Image" },
   { label: "自定义模型名…", value: "__custom__" },
+];
+
+export type ChannelPreset = {
+  id: string;
+  kind: "image" | "video";
+  label: string;
+  base_url: string;
+  models: string[];
+  default_model: string;
+  sizes?: string[];
+  ratios?: string[];
+  key_hint: string;
+  cost_tag: string;
+};
+
+export const CHANNEL_PRESETS: ChannelPreset[] = [
+  {
+    id: "ms_qwen_image", kind: "image", label: "魔搭社区 · Qwen-Image 文生图（免费额度）",
+    base_url: "https://api-inference.modelscope.cn/v1", models: ["Qwen/Qwen-Image", "Tongyi-MAI/Z-Image-Turbo"],
+    default_model: "Qwen/Qwen-Image", sizes: ["1024x1024", "1328x1328", "1664x928", "928x1664"],
+    key_hint: "魔搭", cost_tag: "免费额度",
+  },
+  {
+    id: "ms_qwen_edit", kind: "image", label: "魔搭社区 · Qwen-Image-Edit 参考改图（免费额度）",
+    base_url: "https://api-inference.modelscope.cn/v1", models: ["Qwen/Qwen-Image-Edit-2509", "Qwen/Qwen-Image-Edit"],
+    default_model: "Qwen/Qwen-Image-Edit-2509", sizes: ["", "1024x1024"],
+    key_hint: "魔搭", cost_tag: "免费额度",
+  },
+  {
+    id: "volc_seedream", kind: "image", label: "火山方舟 · Seedream 生图/改图（付费·按张计费）",
+    base_url: "https://ark.cn-beijing.volces.com/api/v3",
+    models: ["doubao-seedream-5-5-261028", "doubao-seedream-5-0-flash-260915", "doubao-seedream-4-0-260415"],
+    default_model: "doubao-seedream-5-0-flash-260915", sizes: ["2K", "1K", "2048x2048", "1024x1024"],
+    key_hint: "火山", cost_tag: "付费·约0.13~0.2元/张",
+  },
+  {
+    id: "openai_image", kind: "image", label: "OpenAI 兼容 · gpt-image（付费）",
+    base_url: "https://api.openai.com/v1", models: ["gpt-image-1", "gpt-image-1.5"],
+    default_model: "gpt-image-1", sizes: ["1024x1024", "1536x1024", "1024x1536"],
+    key_hint: "", cost_tag: "付费",
+  },
+  {
+    id: "volc_seedance", kind: "video", label: "火山方舟 · Seedance 视频（付费·按token计费）",
+    base_url: "https://ark.cn-beijing.volces.com/api/v3",
+    models: ["doubao-seedance-2-6-flash-261215", "doubao-seedance-2-6-261215", "doubao-seedance-2-0-mini-260615", "doubao-seedance-2-0-fast-260128"],
+    default_model: "doubao-seedance-2-6-flash-261215", ratios: ["16:9", "9:16", "1:1", "4:3", "3:4"],
+    key_hint: "火山", cost_tag: "付费·需先开通模型",
+  },
 ];

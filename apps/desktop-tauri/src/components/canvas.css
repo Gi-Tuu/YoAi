@@ -80,9 +80,96 @@
 /* 画布主视口 */
 .cv-stage { flex: 1; min-height: 0; position: relative; overflow: hidden; cursor: grab; touch-action: none; }
 .cv-stage.panning { cursor: grabbing; }
+.cv-stage.box-mode { cursor: crosshair; }
 .cv-stage.drop-active { outline: 2px dashed var(--cv-accent); outline-offset: -10px; }
-.cv-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; width: 0; height: 0; }
+.cv-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; width: 0; height: 0; isolation: isolate; }
 .cv-svg { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
+
+/* 分组外框（位于连线与卡片下方） */
+.cv-group-frame {
+  position: absolute; z-index: -1; border-radius: 16px; cursor: move;
+  border: 2px solid color-mix(in srgb, var(--gf-color, #5b82dc) 50%, transparent);
+  background: color-mix(in srgb, var(--gf-color, #5b82dc) 7%, transparent);
+}
+.cv-group-frame.selected { border-color: var(--gf-color, #5b82dc); }
+.cv-group-head {
+  position: absolute; left: 10px; right: 10px; top: 8px; height: 28px;
+  display: flex; align-items: center; gap: 8px;
+}
+.cv-group-title {
+  flex: 1; min-width: 0; font-weight: 600; font-size: 13px; color: var(--cv-text);
+  background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 3px 6px;
+}
+.cv-group-title:hover, .cv-group-title:focus { border-color: var(--cv-border); background: var(--cv-panel); outline: none; }
+.cv-group-actions { display: flex; gap: 4px; }
+.cv-group-actions button {
+  font-size: 11px; padding: 3px 7px; border-radius: 5px; border: 1px solid var(--cv-border);
+  background: var(--cv-panel); color: var(--cv-text);
+}
+.cv-marquee {
+  position: absolute; z-index: 15; pointer-events: none; border-radius: 4px;
+  border: 1.5px dashed var(--cv-blue); background: rgba(60, 114, 216, 0.1);
+}
+
+/* 小地图 */
+.cv-minimap {
+  position: absolute; right: 14px; bottom: 54px; z-index: 18; width: 196px; height: 138px;
+  background: var(--cv-panel); border: 1px solid var(--cv-border); border-radius: 10px; box-shadow: var(--cv-shadow);
+  overflow: hidden; cursor: pointer; user-select: none;
+}
+.cv-minimap-head {
+  position: absolute; left: 8px; top: 5px; z-index: 2; font-size: 10px; color: var(--cv-dim); pointer-events: none;
+}
+.cv-minimap-map { position: absolute; inset: 0; }
+
+/* 搜索条 */
+.cv-searchbar {
+  position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 35;
+  display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 10px;
+  background: var(--cv-panel); border: 1px solid var(--cv-border-strong); box-shadow: var(--cv-shadow); min-width: 340px;
+}
+.cv-searchbar input {
+  flex: 1; min-width: 0; border: none; background: transparent; outline: none; color: var(--cv-text); font-size: 12.5px;
+}
+.cv-search-count { font-size: 11.5px; color: var(--cv-dim); min-width: 38px; text-align: center; }
+
+/* 队列与任务按钮 */
+.cv-queue-pill {
+  font-size: 11px; padding: 3px 8px; border-radius: 999px; background: var(--cv-accent-soft);
+  color: var(--cv-accent); white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.cv-taskbar { justify-content: space-between; }
+.cv-taskbar-msg { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; overflow: hidden; }
+.cv-taskbar-msg span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-taskbar.cancelled, .cv-taskbar.interrupted { color: #d08a2e; background: rgba(208, 138, 46, 0.09); }
+.cv-task-acts { flex: none; display: flex; gap: 4px; }
+.cv-task-acts button {
+  font-size: 10.5px; padding: 2px 7px; border-radius: 4px; border: 1px solid var(--cv-border-strong);
+  background: var(--cv-panel); color: var(--cv-text);
+}
+.cv-task-acts button.danger { color: #d64d4d; border-color: rgba(214, 77, 77, 0.4); }
+.cv-card.flash-hit { box-shadow: 0 0 0 4px var(--cv-blue), var(--cv-shadow); }
+
+/* 选中卡片上下文条 */
+.cv-sel-context {
+  position: absolute; left: 14px; bottom: 66px; z-index: 19; max-width: 460px;
+  display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 8px;
+  background: var(--cv-panel); border: 1px solid var(--cv-border); color: var(--cv-dim); font-size: 11px; box-shadow: var(--cv-shadow);
+}
+.cv-sel-context button { border: none; background: transparent; color: var(--cv-text); padding: 1px 4px; font-size: 11px; }
+
+.cv-export-modal {
+  width: min(560px, 92vw); background: var(--cv-panel); color: var(--cv-text); border-radius: 14px;
+  border: 1px solid var(--cv-border-strong); box-shadow: 0 24px 70px rgba(0,0,0,.35); padding: 18px;
+  display: flex; flex-direction: column; gap: 12px; max-height: 86vh; overflow-y: auto;
+}
+.cv-export-modal h3 { margin: 0; font-size: 15px; }
+.cv-export-modal p { margin: 0; color: var(--cv-dim); font-size: 12px; line-height: 1.55; }
+.cv-export-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cv-export-row select, .cv-export-row input {
+  flex: 1; min-width: 180px; padding: 6px 9px; border-radius: 7px; border: 1px solid var(--cv-border);
+  background: var(--cv-panel-2); color: var(--cv-text); outline: none;
+}
 .cv-edge-label {
   font-size: 11px; fill: var(--cv-dim); pointer-events: none; user-select: none;
   paint-order: stroke; stroke: var(--cv-panel); stroke-width: 4px; stroke-linejoin: round;
@@ -90,7 +177,7 @@
 
 /* 卡片 */
 .cv-card {
-  position: absolute; display: flex; flex-direction: column; background: var(--cv-panel);
+  position: absolute; z-index: 1; display: flex; flex-direction: column; background: var(--cv-panel);
   border: 1px solid var(--cv-border); border-radius: 12px; box-shadow: var(--cv-shadow);
   overflow: visible; transition: box-shadow .12s, border-color .12s; user-select: none;
 }
@@ -231,3 +318,36 @@
 .cv-render-switcher { display: flex; gap: 8px; }
 .cv-render-switcher button { padding: 5px 12px; border-radius: 6px; border: 1px solid rgba(128,128,128,.3); background: transparent; color: inherit; cursor: pointer; }
 .cv-render-switcher button.active { border-color: var(--cv-accent); color: var(--cv-accent); font-weight: 600; }
+
+
+/* Phase 1-6 canvas additions */
+.cv-stage.space-pan { cursor: grab; }
+.cv-stage.space-pan:active { cursor: grabbing; }
+.cv-collab-bar .cv-collab-input {
+  flex: 1; min-width: 0; border: none; background: transparent; resize: none; outline: none;
+  color: var(--cv-text); font-size: 12.5px; font-family: inherit; line-height: 1.4; max-height: 72px;
+}
+.cv-ctxmenu button.danger { color: #dc4c4c; }
+.cv-ctxmenu button.danger:hover { background: rgba(220, 76, 76, 0.12); color: #c53030; }
+.cv-ctxmenu button:disabled { opacity: 0.4; cursor: default; }
+.cv-context-chip {
+  display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; padding: 3px 8px; border-radius: 6px;
+  background: var(--cv-accent-soft, rgba(200,86,58,.12)); color: var(--cv-accent, #c8563a); font-weight: 600;
+}
+.cv-context-chip button { border: none; background: transparent; color: inherit; cursor: pointer; font-size: 13px; line-height: 1; padding: 0 2px; }
+.cv-context-hint { font-size: 11px; color: var(--cv-dim); background: var(--cv-panel); border: 1px solid var(--cv-border); border-radius: 6px; padding: 2px 7px; }
+.cv-sel-context { display: flex; align-items: center; gap: 6px; pointer-events: auto; }
+.cv-chain-pop {
+  position: absolute; left: 14px; bottom: 108px; z-index: 35; width: 430px; max-width: calc(100% - 28px);
+  background: var(--cv-panel); color: var(--cv-text); border: 1px solid var(--cv-border-strong, var(--cv-border));
+  border-radius: 12px; padding: 12px 14px; box-shadow: var(--cv-shadow);
+}
+.cv-drop-banner {
+  position: absolute; left: 50%; top: 64px; transform: translateX(-50%); z-index: 45; pointer-events: none;
+  padding: 10px 18px; border-radius: 10px; font-size: 13px; font-weight: 600;
+  background: var(--cv-panel); color: var(--cv-accent, #c8563a); border: 1.5px dashed var(--cv-accent, #c8563a);
+  box-shadow: var(--cv-shadow);
+}
+.cv-export-modal { background: var(--cv-panel, #fff); color: var(--cv-text, #222); border: 1px solid var(--cv-border-strong, #ccc); border-radius: 14px; box-shadow: var(--cv-shadow); }
+.cv-export-modal select, .cv-export-modal input { font-family: inherit; }
+.cv-export-modal code { font-size: 11px; opacity: 0.85; }

@@ -161,15 +161,22 @@ def canvas_action(action: str, board_id: str = "", node_id: str = "", target_id:
         fpath = str(extra_params.get("path") or text or "").strip()
         if not fpath:
             return _dump({"ok": False, "error": "node_import 需要本地文件路径（放 params_json.path 或 text）"})
-        imp = st.import_file(bid, fpath)
+        imp = None
         ext = Path(fpath).suffix.lower()
-        ntype = "video" if ext in (".mp4", ".webm", ".mov", ".mkv") else ("model3d" if ext in (".glb", ".gltf", ".obj", ".stl") else "image")
         nx, ny = _next_pos(360, 280)
+        if ext in (".obj", ".stl"):
+            res_c = eng.run_sync(bid, "convert3d", "", {"input_path": str(Path(fpath).resolve()), "formats": ["glb"]}, timeout=240.0)
+            first_id = (res_c.get("created_ids") or [""])[0]
+            saved = st.get_board(bid)["nodes"]
+            saved = next((x for x in saved if x["id"] == first_id), saved[-1] if saved else None)
+            return _dump({"ok": True, "board_id": bid, "node": _summary_node(saved) if saved else None, "converted": True})
+        imp = st.import_file(bid, fpath)
+        ntype = "video" if ext in (".mp4", ".webm", ".mov", ".mkv") else ("model3d" if ext in (".glb", ".gltf") else "image")
         node = {
             "id": f"n_{__import__('uuid').uuid4().hex[:10]}", "type": ntype,
             "title": title or Path(fpath).stem, "asset": imp["asset"], "poster": imp.get("poster"),
             "x": nx, "y": ny, "w": 360.0, "h": 280.0, "prompt": prompt,
-            "meta": {"source_path": str(Path(fpath).resolve())},
+            "meta": ({"glb": imp["asset"], "blend": ""} if ntype == "model3d" else {"source_path": str(Path(fpath).resolve())}),
         }
         saved = st.upsert_node(bid, node)
         return _dump({"ok": True, "board_id": bid, "node": _summary_node(saved)})
@@ -213,12 +220,30 @@ def canvas_action(action: str, board_id: str = "", node_id: str = "", target_id:
                 removed.append(e["id"])
         return _dump({"ok": True, "removed_edges": removed})
 
+    if action == "task_cancel":
+        if not node_id and not str(extra_params.get("job_id") or ""):
+            return _dump({"ok": False, "error": "task_cancel 需要 node_id 或 params_json.job_id"})
+        res = eng.cancel(board_id=bid, node_id=node_id, job_id=str(extra_params.get("job_id") or ""))
+        return _dump(res)
+
+    if action == "task_retry":
+        if not node_id:
+            return _dump({"ok": False, "error": "task_retry 需要 node_id"})
+        try:
+            res = eng.retry(bid, node_id, extra_params)
+            return _dump({"ok": True, "result": res})
+        except Exception as exc:  # noqa: BLE001
+            return _dump({"ok": False, "error": str(exc)[:300]})
+
     action_map = {
         "run_image": "generate_image",
         "run_model3d": "model3d",
         "run_video": "generate_video",
         "run_concat": "concat_video",
         "run_extract_frame": "extract_frame",
+        "run_turntable": "turntable3d",
+        "run_convert3d": "convert3d",
+        "run_chain": "run_chain",
     }
     if action in action_map:
         eng_action = action_map[action]
@@ -277,14 +302,17 @@ def canvas_tool_specs(root: str | Path | None = None, data_dir: Any = None,
     ap = {k: dict(v) for k, v in (a_schema.get("properties") or {}).items()}
     ap["action"]["description"] = (
         "board_create / node_note / node_prompt / node_import / node_update / node_move / node_delete / "
-        "node_connect / node_disconnect / run_image / run_model3d / run_video / run_concat / run_extract_frame"
+        "node_connect / node_disconnect / run_image / run_model3d / run_video / run_concat / run_extract_frame / "
+        "run_turntable（3D 模型 360° 转盘 MP4）/ run_convert3d（导出 STL/OBJ 或转换导入模型）/ run_chain（多步创作链）/ "
+        "task_cancel（取消卡片上正在跑或排队的任务）/ task_retry（按上次参数重试失败或已取消任务）"
     )
     ap["kind"]["description"] = "node_prompt 的任务类型：image（生图）/ video（生视频）/ model3d（3D 建模）"
     ap["params_json"]["description"] = (
-        "附加参数 JSON 字符串。model3d 传 {\"spec\":{\"parts\":[...]}}，部件支持 shape(box/cylinder/sphere/cone/torus)、"
-        "size/radius/depth/major_radius/minor_radius、location/rotation_deg/scale、bevel、color([r,g,b] 0~1)、"
-        "metallic、roughness，op='subtract' 可从主体挖孔；run_concat 传 node_ids 数组指定要拼接的图片顺序；"
-        "run_extract_frame 传 at_sec 指定截帧秒数；node_import 传 path 本地文件路径"
+        "附加参数 JSON。model3d 可传 spec.parts（shape: box/cylinder/sphere/cone/torus/lathe/curve/extrude/text，"
+        "另有 location/rotation_deg/scale/color/bevel/modifiers，挖孔 op='subtract'+target），不传 spec 时按 prompt 自动拼装；"
+        "run_turntable/run_convert3d 传 node_ids 或 target 卡 node_id，run_convert3d 另支持 formats:[stl,obj] 或 asset 导入模型；"
+        "run_chain 传 prompt 与可选 template(idea_to_3d_turntable/refine_and_3d_turntable) 或自定义 steps 数组；"
+        "run_concat 传 node_ids；run_extract_frame 传 at_sec；node_import 传 path"
     )
     ap["key_ref"]["description"] = "钥匙库中的钥匙名称或 id（生图/视频 API 密钥引用，明文绝不进对话；不填时自动优先用钥匙库魔搭免费生图钥匙）"
     ap["base_url"]["description"] = "可选：覆盖默认生图/视频接口地址（如火山 https://ark.cn-beijing.volces.com/api/v3）"

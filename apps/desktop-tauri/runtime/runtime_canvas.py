@@ -108,7 +108,9 @@ class RuntimeCanvasMixin:
                 "capabilities": self._cv_capabilities(st),
             }
         if op == "board.save":
-            return st.save_board(str(args.get("board_id") or ""), args.get("board") or {})
+            return st.save_board(str(args.get("board_id") or ""), args.get("board") or {}, replace=bool(args.get("replace")))
+        if op == "board.restore":
+            return st.restore_board(str(args.get("board_id") or ""), args.get("board") or {})
         if op == "node.upsert":
             return {"node": st.upsert_node(str(args.get("board_id") or ""), args.get("node") or {})}
         if op == "node.patch":
@@ -158,6 +160,59 @@ class RuntimeCanvasMixin:
                 str(args.get("node_id") or ""), args.get("params") if isinstance(args.get("params"), dict) else {},
                 timeout=float(args.get("timeout") or 300.0),
             )
+        if op == "action.cancel":
+            return eng.cancel(
+                board_id=str(args.get("board_id") or ""),
+                node_id=str(args.get("node_id") or ""),
+                job_id=str(args.get("job_id") or ""),
+            )
+        if op == "action.retry":
+            return eng.retry(
+                str(args.get("board_id") or ""), str(args.get("node_id") or ""),
+                args.get("params") if isinstance(args.get("params"), dict) else None,
+            )
+        if op == "queue.status":
+            return eng.queue_snapshot()
+        if op == "asset.reveal":
+            return st.reveal_asset(str(args.get("asset") or args.get("path") or ""))
+        if op == "path.reveal":
+            import subprocess
+            from pathlib import Path
+            p = Path(str(args.get("path") or "")).expanduser().resolve()
+            if not p.exists():
+                raise ValueError(f"路径不存在：{p}")
+            flags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0) or 0)
+            subprocess.Popen(["explorer.exe", "/select,", str(p)], creationflags=flags)
+            return {"ok": True}
+        if op == "board.prune_assets":
+            return st.prune_assets(str(args.get("board_id") or ""))
+        if op == "export.zip":
+            from yoai.canvas_export import export_zip_package
+            return export_zip_package(
+                st, str(args.get("board_id") or ""),
+                [str(x) for x in args["node_ids"]] if isinstance(args.get("node_ids"), list) else None,
+            )
+        if op == "export.memo":
+            from yoai.canvas_export import archive_to_workbench_memo
+            return archive_to_workbench_memo(
+                st, str(args.get("board_id") or ""),
+                [str(x) for x in args["node_ids"]] if isinstance(args.get("node_ids"), list) else None,
+            )
+        if op == "export.project":
+            from yoai.canvas_export import archive_to_project
+            ps = getattr(self, "projects", None)
+            pid = str(args.get("project_id") or "")
+            proj = ps.get(pid) if (ps is not None and pid) else None
+            if proj is None:
+                raise ValueError("请选择一个有效的项目（可在左侧「项目」旁 + 号先创建项目）")
+            return archive_to_project(st, str(args.get("board_id") or ""),
+                                      [str(x) for x in args["node_ids"]] if isinstance(args.get("node_ids"), list) else None,
+                                      proj.path, proj.name)
+        if op == "project.options":
+            ps = getattr(self, "projects", None)
+            if ps is None:
+                return {"projects": []}
+            return {"projects": [{"id": p.id, "name": p.name, "path": p.path} for p in ps.list_projects()]}
         raise ValueError(f"未知画布操作：{op}")
 
     async def _cv_run_request(self, ticket: str, op: str, args: dict[str, Any]) -> None:

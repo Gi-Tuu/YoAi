@@ -8,7 +8,9 @@
 """
 from __future__ import annotations
 
+import collections
 import json
+import os
 import re
 import threading
 import time
@@ -55,8 +57,13 @@ class CanvasEngine:
     def __init__(self, store: CanvasStore | None = None) -> None:
         self.store = store or get_canvas_store()
         self._lock = threading.RLock()
+        self._cv = threading.Condition(self._lock)
         self._running_nodes: set[tuple[str, str]] = set()
-        self._threads: list[threading.Thread] = []
+        self._max_concurrent = max(1, min(8, int(os.environ.get("YOAI_CANVAS_MAX_CONCURRENT", "3") or 3)))
+        self._exec_sem = threading.BoundedSemaphore(self._max_concurrent)
+        self._pending: collections.deque[str] = collections.deque()
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._workers_started = False
 
     # ------------------------------------------------------------------
     # 钥匙与渠道解析
@@ -185,59 +192,343 @@ class CanvasEngine:
         return saved
 
     # ------------------------------------------------------------------
-    # 任务调度
+    # 任务调度（有界并发队列 + 取消 + 重试）
     # ------------------------------------------------------------------
+    def _ensure_workers_locked(self) -> None:
+        if self._workers_started:
+            return
+        self._workers_started = True
+        for i in range(self._max_concurrent):
+            t = threading.Thread(target=self._worker_loop, name=f"yoai-canvas-worker-{i}", daemon=True)
+            t.start()
+
+    def _worker_loop(self) -> None:
+        while True:
+            with self._cv:
+                while not self._pending:
+                    self._cv.wait(timeout=5.0)
+                jid = self._pending.popleft()
+                job = self._jobs.get(jid)
+                if not job or job.get("status") != "queued":
+                    continue
+                job["status"] = "running"
+                self._update_queued_positions_locked()
+            self._execute_job(job)
+
+    def _update_queued_positions_locked(self) -> None:
+        for idx, qid in enumerate(list(self._pending)):
+            j = self._jobs.get(qid)
+            if j and j.get("status") == "queued" and j.get("node_id"):
+                self.store.set_task(
+                    j["board_id"], j["node_id"], "queued",
+                    f"排队中（第 {idx + 1} 位，前面还有任务在跑）…",
+                    extra={"job_id": qid, "action": j["action"], "params": j["params"]},
+                )
+
+    def _register_proc(self, job_id: str, proc: Any) -> None:
+        with self._lock:
+            j = self._jobs.get(job_id)
+            if j is not None:
+                j["procs"].add(proc)
+
+    def _execute_job(self, job: dict[str, Any]) -> None:
+        bid, nid, jid, act = job["board_id"], job["node_id"], job["job_id"], job["action"]
+        extra = {"job_id": jid, "action": act, "params": job["params"]}
+        try:
+            canvas_jobs.check_cancel(job["cancel_event"])
+            with self._exec_sem:
+                canvas_jobs.check_cancel(job["cancel_event"])
+                res = self._execute(bid, act, nid, dict(job["params"]), job_id=jid, cancel_event=job["cancel_event"])
+            canvas_jobs.check_cancel(job["cancel_event"])
+            job["status"] = "done"
+            if nid:
+                self.store.set_task(bid, nid, "done", str(res.get("summary") or "已完成"), extra=extra)
+        except canvas_jobs.CanvasTaskCancelled:
+            job["status"] = "cancelled"
+            if nid:
+                self.store.set_task(bid, nid, "cancelled", "已取消", extra=extra)
+        except Exception as exc:  # noqa: BLE001
+            msg = str(exc) or type(exc).__name__
+            if job["cancel_event"].is_set():
+                job["status"] = "cancelled"
+                if nid:
+                    self.store.set_task(bid, nid, "cancelled", "已取消", extra=extra)
+            else:
+                job["status"] = "error"
+                if nid:
+                    self.store.set_task(bid, nid, "error", msg[:280], extra=extra)
+        finally:
+            with self._lock:
+                if nid:
+                    self._running_nodes.discard((bid, nid))
+
     def run_async(self, board_id: str, action: str, node_id: str = "", params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = dict(params or {})
         bid = self.store.get_board(board_id)["id"]
-        with self._lock:
+        jid = f"job_{uuid.uuid4().hex[:10]}"
+        extra = {"job_id": jid, "action": action, "params": params}
+        with self._cv:
             if node_id and (bid, node_id) in self._running_nodes:
-                return {"started": False, "message": "该卡片已有任务正在运行，请稍候"}
+                return {"started": False, "job_id": "", "message": "该卡片已有任务正在运行或排队，可先取消或等它完成"}
+            self._ensure_workers_locked()
             if node_id:
                 self._running_nodes.add((bid, node_id))
+            self._jobs[jid] = {
+                "job_id": jid, "board_id": bid, "node_id": node_id, "action": action,
+                "params": params, "cancel_event": threading.Event(), "procs": set(),
+                "status": "queued", "created_at": time.time(),
+            }
+            self._pending.append(jid)
+            pos = sum(1 for j in self._jobs.values() if j.get("status") == "queued")
             if node_id:
-                self.store.set_task(bid, node_id, "running", "任务已启动…")
+                self.store.set_task(bid, node_id, "queued", f"已加入队列（排队中，第 {pos} 位）…", extra=extra)
+            else:
+                # 无源卡任务也立即标记为 running，避免前端无反馈
+                pass
+            self._cv.notify()
+        self._cleanup_old_jobs()
+        return {"started": True, "job_id": jid, "status": "queued", "board_id": bid, "node_id": node_id, "action": action, "queue_position": pos}
 
-        def _worker() -> None:
-            try:
-                res = self._execute(bid, action, node_id, params)
-                if node_id:
-                    self.store.set_task(bid, node_id, "done", str(res.get("summary") or "已完成"))
-            except Exception as exc:  # noqa: BLE001
-                msg = str(exc) or type(exc).__name__
-                if node_id:
-                    self.store.set_task(bid, node_id, "error", msg[:280])
-            finally:
-                with self._lock:
-                    self._running_nodes.discard((bid, node_id))
-
-        t = threading.Thread(target=_worker, name=f"yoai-canvas-{action}", daemon=True)
+    def _cleanup_old_jobs(self) -> None:
         with self._lock:
-            self._threads.append(t)
-            self._threads = [x for x in self._threads if x.is_alive() or x is t]
-        t.start()
-        return {"started": True, "board_id": bid, "node_id": node_id, "action": action}
+            if len(self._jobs) < 200:
+                return
+            now = time.time()
+            stale = [k for k, j in self._jobs.items()
+                     if j.get("status") in ("done", "error", "cancelled") and now - j.get("created_at", now) > 3600]
+            for k in stale[:100]:
+                self._jobs.pop(k, None)
 
     def run_sync(self, board_id: str, action: str, node_id: str = "", params: dict[str, Any] | None = None,
                  timeout: float = 300.0) -> dict[str, Any]:
-        """同步执行（供智能体工具 wait=True 或内部直接调用），返回产出卡片摘要。"""
+        """同步执行（供智能体工具 wait=True 或内部直接调用），同样计入全局并发与取消管理。"""
+        params = dict(params or {})
         bid = self.store.get_board(board_id)["id"]
+        jid = f"job_{uuid.uuid4().hex[:10]}"
+        job = {
+            "job_id": jid, "board_id": bid, "node_id": node_id, "action": action,
+            "params": params, "cancel_event": threading.Event(), "procs": set(),
+            "status": "running", "created_at": time.time(),
+        }
+        extra = {"job_id": jid, "action": action, "params": params}
+        with self._lock:
+            if node_id and (bid, node_id) in self._running_nodes:
+                raise RuntimeError("该卡片已有任务正在运行，请稍候")
+            if node_id:
+                self._running_nodes.add((bid, node_id))
+            self._jobs[jid] = job
         if node_id:
-            self.store.set_task(bid, node_id, "running", "执行中…")
+            self.store.set_task(bid, node_id, "running", "执行中…", extra=extra)
         try:
-            result = self._execute(bid, action, node_id, dict(params or {}))
+            with self._exec_sem:
+                result = self._execute(bid, action, node_id, params, job_id=jid, cancel_event=job["cancel_event"])
+            canvas_jobs.check_cancel(job["cancel_event"])
+            job["status"] = "done"
             if node_id:
-                self.store.set_task(bid, node_id, "done", result.get("summary") or "已完成")
+                self.store.set_task(bid, node_id, "done", result.get("summary") or "已完成", extra=extra)
             return result
-        except Exception as exc:
+        except canvas_jobs.CanvasTaskCancelled:
+            job["status"] = "cancelled"
             if node_id:
-                self.store.set_task(bid, node_id, "error", str(exc)[:280])
+                self.store.set_task(bid, node_id, "cancelled", "已取消", extra=extra)
             raise
+        except Exception as exc:
+            job["status"] = "cancelled" if job["cancel_event"].is_set() else "error"
+            if node_id:
+                if job["cancel_event"].is_set():
+                    self.store.set_task(bid, node_id, "cancelled", "已取消", extra=extra)
+                else:
+                    self.store.set_task(bid, node_id, "error", str(exc)[:280], extra=extra)
+            raise
+        finally:
+            with self._lock:
+                if node_id:
+                    self._running_nodes.discard((bid, node_id))
+
+    def cancel(self, board_id: str = "", node_id: str = "", job_id: str = "") -> dict[str, Any]:
+        """取消匹配的任务：排队中的直接移出队列，运行中的发出取消信号并立即终止 Blender/FFmpeg 子进程。"""
+        cancelled: list[str] = []
+        with self._cv:
+            for jid, j in list(self._jobs.items()):
+                if job_id and jid != job_id:
+                    continue
+                if not job_id:
+                    if board_id and j.get("board_id") != board_id:
+                        continue
+                    if node_id and j.get("node_id") != node_id:
+                        continue
+                if j.get("status") not in ("queued", "running"):
+                    continue
+                j["cancel_event"].set()
+                if j["status"] == "queued":
+                    try:
+                        self._pending.remove(jid)
+                    except ValueError:
+                        pass
+                    j["status"] = "cancelled"
+                    if j.get("node_id"):
+                        self._running_nodes.discard((j["board_id"], j["node_id"]))
+                        self.store.set_task(j["board_id"], j["node_id"], "cancelled", "已取消（未开始执行）",
+                                           extra={"job_id": jid, "action": j["action"], "params": j["params"]})
+                else:
+                    for p in list(j.get("procs") or set()):
+                        canvas_jobs._terminate_proc(p)
+                    # 立即刷新界面状态，线程收尾时也会再次确认 cancelled
+                    if j.get("node_id"):
+                        self.store.set_task(j["board_id"], j["node_id"], "cancelled", "正在取消…",
+                                           extra={"job_id": jid, "action": j["action"], "params": j["params"]})
+                cancelled.append(jid)
+            self._update_queued_positions_locked()
+            self._cv.notify_all()
+
+        # 兜底：界面本地补丁把卡片置成了 running 但引擎未记录任务时，也能一键解除卡住状态
+        if board_id and node_id and not cancelled:
+            b = self.store.get_board(board_id)
+            n = self._node_by_id(b, node_id)
+            t = (n or {}).get("task") if n else None
+            if isinstance(t, dict) and t.get("status") in ("running", "queued"):
+                with self._lock:
+                    self._running_nodes.discard((board_id, node_id))
+                self.store.set_task(board_id, node_id, "cancelled", "已取消卡住的任务状态",
+                                   extra={"job_id": t.get("job_id") or "", "action": t.get("action") or ""})
+                cancelled.append(str(t.get("job_id") or "local_stuck"))
+        return {"ok": True, "cancelled": len(cancelled), "job_ids": cancelled}
+
+    def retry(self, board_id: str, node_id: str, params_override: dict[str, Any] | None = None) -> dict[str, Any]:
+        """按节点上次记录的 action/params 重新执行任务。"""
+        b = self.store.get_board(board_id)
+        n = self._node_by_id(b, node_id)
+        if not n:
+            raise ValueError("找不到要重试的卡片")
+        t = n.get("task") if isinstance(n.get("task"), dict) else {}
+        act = str((params_override or {}).get("action") or t.get("action") or "").strip()
+        params = dict(t.get("params") or {}) if isinstance(t.get("params"), dict) else {}
+        for k, v in (params_override or {}).items():
+            if k != "action" and v is not None:
+                params[k] = v
+        if not act and n["type"] == "prompt":
+            kind = str((n.get("meta") or {}).get("kind") or "image")
+            act = {"model3d": "model3d", "video": "generate_video", "image": "generate_image"}.get(kind, "generate_image")
+        if not act:
+            raise ValueError("这张卡片没有可重试的原任务，请对生成它的源任务卡点重试")
+        return self.run_async(board_id, act, node_id, params)
+
+    def queue_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            items = [
+                {"job_id": j["job_id"], "board_id": j["board_id"], "node_id": j["node_id"],
+                 "action": j["action"], "status": j["status"]}
+                for j in self._jobs.values() if j.get("status") in ("queued", "running")
+            ]
+            running = sum(1 for x in items if x["status"] == "running")
+            queued = sum(1 for x in items if x["status"] == "queued")
+            return {"running": running, "queued": queued, "max_concurrent": self._max_concurrent, "items": items}
 
     # ------------------------------------------------------------------
     # 具体任务实现
     # ------------------------------------------------------------------
-    def _execute(self, board_id: str, action: str, node_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    def run_model3d_core(
+        self, board_id: str, spec: dict[str, Any], *, label: str, prompt_label: str,
+        cancel_event: Any = None, on_proc: Any = None, visual_check: bool = False,
+        data_dir: str = "", extra_source_ids: list[str] | None = None,
+        export_formats: list[str] | None = None, progress_cb: Any = None,
+    ) -> tuple[dict[str, Any], list[str], dict[str, Any]]:
+        """参数化建模核心（供 model3d action 与创作链复用，不重复获取并发信号量）。
+
+        视觉自检最多触发 1 轮修正重跑，产出 v1 -> v2 血缘连线；视觉自检异常一律 skipped 不阻塞。
+        返回 (主模型卡(带 _chain_all_ids), 全部模型卡 id 列表, review_info)。
+        """
+        from yoai.canvas_chain import visual_review
+
+        adir = self.store.asset_dir(board_id)
+        src_links = list(dict.fromkeys(str(x) for x in (extra_source_ids or []) if x))
+
+        def _one_pass(sp: dict[str, Any], tag: str, links: list[str], link_label: str) -> dict[str, Any]:
+            if progress_cb:
+                progress_cb(f"Blender 正在建模渲染{tag}（约 10~20 秒）…")
+            run_spec = dict(sp)
+            run_spec["_dest_dir"] = str(adir)
+            if export_formats:
+                run_spec["export_formats"] = export_formats
+            copied = canvas_jobs.run_blender_scene(run_spec, timeout=240.0, cancel_event=cancel_event, on_proc=on_proc)
+            canvas_jobs.check_cancel(cancel_event)
+            canvas_jobs.cleanup_temp_dir(copied.get("work_dir") or "", str(adir))
+            glb_rel = self.store.rel_path(copied["glb"]) if copied.get("glb") else None
+            renders = copied.get("renders") or []
+            thumbs = [self.store._make_image_thumb(self.store.rel_path(r)) for r in renders]
+            thumbs = [t for t in thumbs if t]
+            extra_ex = copied.get("extra_exports") or {}
+            qa_meta = dict((copied.get("report") or {}).get("qa") or {})
+            qa_meta["render_stddevs"] = copied.get("render_stddevs")
+            out_node = self._new_node(
+                "model3d", (prompt_label[:24] or "3D 模型") + tag, 0, 0, 380.0, 360.0,
+                asset=glb_rel, poster=thumbs[0] if thumbs else None, prompt=prompt_label,
+                meta={
+                    "spec": {k: v for k, v in sp.items() if k != "_dest_dir"},
+                    "glb": glb_rel,
+                    "blend": self.store.rel_path(copied["blend"]) if copied.get("blend") else "",
+                    "stl": self.store.rel_path(extra_ex["stl"]) if extra_ex.get("stl") else "",
+                    "obj": self.store.rel_path(extra_ex["obj"]) if extra_ex.get("obj") else "",
+                    "renders": [self.store.rel_path(r) for r in renders],
+                    "preview_thumbs": thumbs,
+                    "bbox_size": (copied.get("report") or {}).get("bbox_size"),
+                    "parts": (copied.get("report") or {}).get("parts"),
+                    "warnings": (copied.get("report") or {}).get("warnings") or [],
+                    "qa": qa_meta,
+                    "view_index": 0,
+                },
+                task={"status": "done", "message": "建模完成" + (f"（{tag}）" if tag else ""), "started_at": int(time.time()), "updated_at": int(time.time())},
+            )
+            saved = self._place_and_link(board_id, links, out_node, label=link_label)
+            saved["_raw_render_paths"] = renders
+            return saved
+
+        base_links = list(dict.fromkeys(src_links + ([src_links[0]] if src_links else [])))
+        v1 = _one_pass(spec, "" if not visual_check else " v1", base_links, "3D 建模")
+        all_ids = [v1["id"]]
+        primary = v1
+        review_info: dict[str, Any] = {}
+
+        if visual_check and data_dir:
+            if progress_cb:
+                progress_cb("正在让模型看一眼首版渲染图做几何/造型自检…")
+            review = visual_review(data_dir, prompt_label, v1.get("_raw_render_paths") or [], spec)
+            review_info = {"verdict": review.get("verdict"), "reason": review.get("reason") or ""}
+            if review.get("verdict") == "revise" and isinstance(review.get("spec"), dict):
+                v2 = _one_pass(review["spec"], " v2", [v1["id"]], "视觉自检修正 v2")
+                for extra_l in base_links:
+                    if extra_l != v1["id"]:
+                        try:
+                            self.store.add_edge(board_id, extra_l, v2["id"], label="修正版输入")
+                        except ValueError:
+                            pass
+                all_ids.append(v2["id"])
+                primary = v2
+                m2 = dict(primary.get("meta") or {})
+                q2 = dict(m2.get("qa") or {})
+                q2["visual_review"] = {**review_info, "applied": True}
+                m2["qa"] = q2
+                primary["meta"] = m2
+                primary = self.store.upsert_node(board_id, primary)
+            else:
+                m1 = dict(v1.get("meta") or {})
+                q1 = dict(m1.get("qa") or {})
+                q1["visual_review"] = {**review_info, "applied": False}
+                m1["qa"] = q1
+                v1 = self.store.upsert_node(board_id, dict(v1, meta=m1))
+                primary = v1 if primary["id"] == v1["id"] else primary
+
+        out_main = dict(primary)
+        out_main.pop("_raw_render_paths", None)
+        out_main["_chain_all_ids"] = list(all_ids)
+        return out_main, all_ids, review_info
+
+    def _execute(self, board_id: str, action: str, node_id: str, params: dict[str, Any],
+                 job_id: str = "", cancel_event: Any = None) -> dict[str, Any]:
+        def _on_proc(p: Any) -> None:
+            if job_id:
+                self._register_proc(job_id, p)
+
         board = self.store.get_board(board_id)
         src = self._node_by_id(board, node_id) if node_id else None
 
@@ -262,6 +553,7 @@ class CanvasEngine:
             images = canvas_jobs.generate_images(
                 prompt=prompt, base_url=base_url, api_key=api_key, model=model,
                 size=str(meta.get("size") or ""), ref_images=ref_bytes, extra=extra,
+                cancel_event=cancel_event,
             )
             adir = self.store.asset_dir(board_id)
             b = self.store.get_board(board_id)
@@ -309,8 +601,12 @@ class CanvasEngine:
                         spec = json.loads(raw_json)
                     except json.JSONDecodeError as e:
                         raise ValueError(f"建模参数不是合法 JSON：{e}") from None
+            mprompt = str(params.get("prompt") or (src.get("prompt") if src else "") or "").strip()
+            spec_info: dict[str, Any] = {}
+            if not isinstance(spec, dict) and mprompt and params.get("auto_spec", True) is not False:
+                from yoai.canvas_chain import spec_from_text
+                spec, spec_info = spec_from_text(str(self._wb_store().app_data_dir), mprompt)
             if not isinstance(spec, dict):
-                # 默认兜底一个小示例模型，方便空卡直接点「建模」也能立刻看到效果
                 spec = {
                     "name": params.get("title") or (src.get("title") if src else "示例模型") or "示例模型",
                     "parts": [
@@ -319,37 +615,106 @@ class CanvasEngine:
                         {"shape": "sphere", "radius": 0.8, "location": [0, 0, 2.7], "color": [0.3, 0.62, 0.88]},
                     ],
                 }
-            adir = self.store.asset_dir(board_id)
-            run_spec = dict(spec)
-            run_spec["_dest_dir"] = str(adir)
-            prompt_label = str(params.get("prompt") or spec.get("name") or (src.get("prompt") if src else "") or "3D 模型")
-            copied = canvas_jobs.run_blender_scene(run_spec, timeout=float(params.get("timeout") or 240.0))
-            canvas_jobs.cleanup_temp_dir(copied.get("work_dir") or "", str(adir))
-            glb_rel = self.store.rel_path(copied["glb"]) if copied.get("glb") else None
-            renders = copied.get("renders") or []
-            thumbs = [self.store._make_image_thumb(self.store.rel_path(r)) for r in renders]
-            thumbs = [t for t in thumbs if t]
-            iso_rel = self.store.rel_path(renders[0]) if renders else None
-            card_w, card_h = 380.0, 360.0
-            out_node = self._new_node(
-                "model3d", prompt_label[:28] or "3D 模型", 0, 0, card_w, card_h,
-                asset=glb_rel, poster=thumbs[0] if thumbs else None,
-                prompt=prompt_label,
-                meta={
-                    "spec": {k: v for k, v in spec.items() if k != "_dest_dir"},
-                    "glb": glb_rel,
-                    "blend": self.store.rel_path(copied["blend"]) if copied.get("blend") else "",
-                    "renders": [self.store.rel_path(r) for r in renders],
-                    "preview_thumbs": thumbs,
-                    "bbox_size": (copied.get("report") or {}).get("bbox_size"),
-                    "parts": (copied.get("report") or {}).get("parts"),
-                    "warnings": (copied.get("report") or {}).get("warnings") or [],
-                    "view_index": 0,
-                },
-                task={"status": "done", "message": "建模完成", "started_at": int(time.time()), "updated_at": int(time.time())},
+            label = str(params.get("label") or mprompt or spec.get("name") or "3D 模型")
+            prompt_label = mprompt or label
+            m_saved, all_ids, _rv = self.run_model3d_core(
+                board_id, spec, label=label, prompt_label=prompt_label,
+                cancel_event=cancel_event, on_proc=_on_proc,
+                visual_check=bool(params.get("visual_check", False)),
+                data_dir=str(self._wb_store().app_data_dir),
+                extra_source_ids=[node_id] if node_id else [],
+                export_formats=[str(x) for x in (params.get("export_formats") or [])] or None,
             )
-            saved = self._place_and_link(board_id, [node_id] if src else [], out_node, label="3D 建模")
-            return {"summary": f"完成 3D 建模（{saved['meta']['parts']} 个部件，含 {len(thumbs)} 视角预览）", "created_ids": [saved["id"]]}
+            return {
+                "summary": f"完成 3D 建模（{m_saved['meta'].get('parts')} 个部件，含 {len(m_saved['meta'].get('preview_thumbs') or [])} 视角预览）",
+                "created_ids": all_ids,
+            }
+
+        if action == "turntable3d":
+            from yoai.canvas_3d import render_turntable_3d
+            b_now = self.store.get_board(board_id)
+            target_id = str(params.get("node_id") or node_id or "")
+            m_node = self._node_by_id(b_now, target_id) if target_id else None
+            if not m_node or m_node["type"] != "model3d":
+                # 兼容传源 prompt 卡时：找最近连出的 model3d 卡
+                ms = [n for n in b_now["nodes"] if n["type"] == "model3d"]
+                m_node = ms[-1] if ms else None
+            if not m_node:
+                raise ValueError("请先选中一张 3D 模型卡再生成 360° 转盘视频")
+            m_meta = m_node.get("meta") or {}
+            src_path = ""
+            if m_meta.get("blend"):
+                src_path = str(self.store.resolve_asset_path(m_meta["blend"]))
+            elif m_node.get("asset"):
+                src_path = str(self.store.resolve_asset_path(m_node["asset"]))
+            if not src_path or not Path(src_path).is_file():
+                raise ValueError("这张 3D 模型卡缺少本地 .blend 或 .glb 模型文件，无法渲染转盘")
+            self.store.set_task(board_id, m_node["id"], "running", "正在渲染 360° 转盘序列帧（Blender 本地渲染，可取消）…",
+                                extra={"action": "turntable3d", "params": {"node_id": m_node["id"], **{k: v for k, v in params.items() if k != "action"}}})
+            adir = self.store.asset_dir(board_id)
+            res_tt = render_turntable_3d(src_path, adir, frames=int(params.get("frames") or 36),
+                                         fps=int(params.get("fps") or 12), cancel_event=cancel_event, on_proc=_on_proc)
+            mp4_rel = self.store.rel_path(res_tt["mp4"])
+            poster_rel = self.store.poster_for_video(mp4_rel, at_sec=0.2)
+            out_node = self._new_node(
+                "video", f"360° 转盘 · {m_node['title'][:18]}", 0, 0, 420.0, 340.0,
+                asset=mp4_rel, poster=poster_rel, prompt=m_node.get("prompt") or "",
+                meta={"model": "Blender 本地渲染", "duration": round(int(params.get("frames") or 36) / max(4, int(params.get("fps") or 12)), 2),
+                      "source_model": m_node["id"], "frame_count": res_tt.get("frame_count")},
+                task={"status": "done", "message": "360° 转盘视频已生成", "started_at": int(time.time()), "updated_at": int(time.time())},
+            )
+            saved = self._place_and_link(board_id, [m_node["id"]], out_node, label="360° 转盘")
+            return {"summary": f"已生成 360° 转盘视频（{res_tt.get('frame_count')} 帧本地渲染，零 API 费用）", "created_ids": [saved["id"]]}
+
+        if action == "convert3d":
+            from yoai.canvas_3d import convert_model_file
+            formats = [str(x).lower() for x in (params.get("formats") or ["stl", "obj"])]
+            adir = self.store.asset_dir(board_id)
+            in_asset = str(params.get("asset") or params.get("input_asset") or "")
+            in_path = str(params.get("input_path") or "")
+            if in_asset:
+                in_path = str(self.store.resolve_asset_path(in_asset))
+            if in_path and Path(in_path).is_file():
+                # 外部模型文件导入并转为 GLB + 预览图落画布
+                res_c = convert_model_file(in_path, adir, input_kind="file", formats=list(dict.fromkeys(["glb"] + formats)),
+                                           render_preview=True, slug="import3d", cancel_event=cancel_event, on_proc=_on_proc)
+                glb_rel = self.store.rel_path(res_c["glb"]) if res_c.get("glb") else None
+                p_rel = self.store.rel_path(res_c["preview"]) if res_c.get("preview") else (self.store.rel_path(res_c["renders"][0]) if res_c.get("renders") else None)
+                out_node = self._new_node(
+                    "model3d", f"导入模型 · {Path(in_path).stem[:20]}", 0, 0, 380.0, 360.0,
+                    asset=glb_rel, poster=p_rel, prompt=str(params.get("prompt") or Path(in_path).name),
+                    meta={"glb": glb_rel, "stl": self.store.rel_path(res_c["stl"]) if res_c.get("stl") else "",
+                          "obj": self.store.rel_path(res_c["obj"]) if res_c.get("obj") else "",
+                          "renders": [self.store.rel_path(r) for r in res_c.get("renders") or []],
+                          "preview_thumbs": [p_rel] if p_rel else [], "qa": res_c.get("qa"),
+                          "bbox_size": (res_c.get("qa") or {}).get("bbox_size"), "source_file": in_path},
+                    task={"status": "done", "message": "模型导入并转换完成", "started_at": int(time.time()), "updated_at": int(time.time())},
+                )
+                saved = self._place_and_link(board_id, [node_id] if src else [], out_node, label="导入转换 3D")
+                return {"summary": f"已把 {Path(in_path).name} 转为 GLB 并渲染预览（面数 {(res_c.get('qa') or {}).get('faces', '?')}）", "created_ids": [saved["id"]]}
+            # 已有 model3d 卡导出额外格式：直接写回该卡 meta.stl / meta.obj，不额外堆卡
+            target_id = str(params.get("node_id") or node_id or "")
+            b_now = self.store.get_board(board_id)
+            m_node = self._node_by_id(b_now, target_id) if target_id else None
+            if not m_node or m_node["type"] != "model3d":
+                raise ValueError("请对一张 3D 模型卡执行导出 STL/OBJ，或提供要导入的模型文件")
+            m_meta = dict(m_node.get("meta") or {})
+            src_path = str(self.store.resolve_asset_path(m_meta["blend"])) if m_meta.get("blend") else (str(self.store.resolve_asset_path(m_node["asset"])) if m_node.get("asset") else "")
+            res_c = convert_model_file(src_path, adir, input_kind="blend" if m_meta.get("blend") else "file",
+                                       formats=formats, render_preview=False, slug="export3d",
+                                       cancel_event=cancel_event, on_proc=_on_proc)
+            exported_names = []
+            for k_f in ("stl", "obj", "glb"):
+                if res_c.get(k_f):
+                    m_meta[k_f] = self.store.rel_path(res_c[k_f])
+                    exported_names.append(f"{k_f.upper()} ({Path(m_meta[k_f]).name})")
+            m_node["meta"] = m_meta
+            self.store.upsert_node(board_id, m_node)
+            return {"summary": f"已导出 {'、'.join(exported_names) or '模型'} 到素材目录（点模型卡「位置」或右键「在文件夹中打开」查看）", "created_ids": []}
+
+        if action == "run_chain":
+            from yoai.canvas_chain import run_chain as _run_chain
+            return _run_chain(self, board_id, node_id, params, cancel_event=cancel_event, on_proc=_on_proc)
 
         if action == "concat_video":
             ids = [str(x) for x in (params.get("node_ids") or [])]
@@ -366,7 +731,9 @@ class CanvasEngine:
             dur = float(params.get("duration") or (src.get("meta", {}).get("duration") if src and isinstance(src.get("meta"), dict) else 2.0) or 2.0)
             adir = self.store.asset_dir(board_id)
             out_mp4 = adir / f"seq_{uuid.uuid4().hex[:10]}.mp4"
-            canvas_jobs.concat_images_to_video(imgs, [dur] * len(imgs), out_mp4)
+            canvas_jobs.concat_images_to_video(imgs, [dur] * len(imgs), out_mp4,
+                                               cancel_event=cancel_event, on_proc=_on_proc)
+            canvas_jobs.check_cancel(cancel_event)
             mp4_rel = self.store.rel_path(out_mp4)
             poster_rel = self.store.poster_for_video(mp4_rel, at_sec=0.0)
             out_node = self._new_node(
@@ -389,7 +756,9 @@ class CanvasEngine:
             at_sec = float(params.get("at_sec") or 0.0)
             adir = self.store.asset_dir(board_id)
             tmp_png = adir / f"frame_{uuid.uuid4().hex[:8]}.png"
-            canvas_jobs.extract_video_frame(self.store.resolve_asset_path(src["asset"]), tmp_png, at_sec=at_sec)
+            canvas_jobs.extract_video_frame(self.store.resolve_asset_path(src["asset"]), tmp_png, at_sec=at_sec,
+                                            cancel_event=cancel_event, on_proc=_on_proc)
+            canvas_jobs.check_cancel(cancel_event)
             imp_rel = self.store.rel_path(tmp_png)
             thumb = self.store._make_image_thumb(imp_rel)
             out_node = self._new_node(
@@ -429,7 +798,9 @@ class CanvasEngine:
                 prompt=prompt, base_url=base_url, api_key=api_key, model=model,
                 first_frame=first_bytes, duration=int(meta.get("duration") or 5),
                 ratio=str(meta.get("ratio") or "16:9"), progress_cb=_prog,
+                cancel_event=cancel_event,
             )
+            canvas_jobs.check_cancel(cancel_event)
             adir = self.store.asset_dir(board_id)
             out_mp4 = adir / f"vid_{uuid.uuid4().hex[:10]}.mp4"
             out_mp4.write_bytes(mp4)

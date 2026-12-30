@@ -15,6 +15,7 @@ import json
 import mimetypes
 import os
 import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -25,7 +26,7 @@ _STORE_SINGLETON: "CanvasStore | None" = None
 _STORE_LOCK = threading.Lock()
 _STORE_PROVIDER: Callable[[], "CanvasStore"] | None = None
 
-_ALLOWED_NODE_TYPES = {"note", "prompt", "image", "video", "model3d", "sequence"}
+_ALLOWED_NODE_TYPES = {"note", "prompt", "image", "video", "model3d", "sequence", "group"}
 # 画布内可接受导入的媒体扩展名（白名单）
 _ALLOWED_MEDIA_EXTS = {
     ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp",
@@ -76,8 +77,9 @@ def _norm_node(raw: dict[str, Any]) -> dict[str, Any]:
     ntype = str(raw.get("type") or "note")
     if ntype not in _ALLOWED_NODE_TYPES:
         ntype = "note"
-    w = min(960.0, max(180.0, _safe_float(raw.get("w"), 320.0)))
-    h = min(900.0, max(120.0, _safe_float(raw.get("h"), 220.0)))
+    max_w, max_h = (4000.0, 3200.0) if ntype == "group" else (960.0, 900.0)
+    w = min(max_w, max(180.0, _safe_float(raw.get("w"), 320.0)))
+    h = min(max_h, max(120.0, _safe_float(raw.get("h"), 220.0)))
     task = raw.get("task") if isinstance(raw.get("task"), dict) else None
     meta = raw.get("meta") if isinstance(raw.get("meta"), dict) else {}
     return {
@@ -117,6 +119,8 @@ class CanvasStore:
         self.thumbs_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._listeners: list[Callable[[str], None]] = []
+        # 启动即恢复上次退出时遗留的 running/queued 僵尸任务状态
+        self.recover_interrupted_tasks()
 
     # ------------------------------------------------------------------
     # 监听与通知
@@ -295,11 +299,12 @@ class CanvasStore:
                              if isinstance(e, dict) and e.get("from") in ids and e.get("to") in ids]
             return data
 
-    def save_board(self, board_id: str, board: dict[str, Any]) -> dict[str, Any]:
-        """整体保存画布布局（前端防抖持久化用）。
+    def save_board(self, board_id: str, board: dict[str, Any], replace: bool = False) -> dict[str, Any]:
+        """整体保存画布布局（前端防抖持久化或撤销还原用）。
 
-        合并策略：若后台某节点任务正在 running，而前端传来的旧快照不是 running，
-        保留服务端最新 task 字段，防止后台任务状态被旧快照覆盖。
+        合并策略：若服务端某节点任务正在 running/queued 且 job_id 与前端快照不一致，
+        保留服务端最新 task 字段。默认合并保留前端尚未看到的新建卡；
+        replace=True（用于撤销/重做精确还原）时不额外合并缺失节点与旧连线。
         """
         with self._lock:
             cur = self.get_board(board_id)
@@ -307,20 +312,22 @@ class CanvasStore:
             nodes = [_norm_node(n) for n in (board.get("nodes") or []) if isinstance(n, dict)]
             for n in nodes:
                 ct = cur_task.get(n["id"])
-                if isinstance(ct, dict) and ct.get("status") == "running":
+                if isinstance(ct, dict) and ct.get("status") in ("running", "queued"):
                     nt = n.get("task")
-                    if not (isinstance(nt, dict) and nt.get("status") == "running"):
+                    same_job = isinstance(nt, dict) and nt.get("status") in ("running", "queued") and (
+                        not ct.get("job_id") or nt.get("job_id") == ct.get("job_id")
+                    )
+                    if not same_job:
                         n["task"] = ct
-            # 防并发覆盖：用户删卡/删连线均走 remove_node/remove_edge 直接改服务端。
-            # 因此服务端存在、而前端防抖快照里缺失的节点与连线，属于前端尚未拉到的新增内容
-            # （例如 agent 刚建的卡），合并保留而不是被旧快照抹掉。
-            for old_n in cur["nodes"]:
-                if old_n["id"] not in {n["id"] for n in nodes}:
-                    nodes.append(old_n)
+            if not replace:
+                for old_n in cur["nodes"]:
+                    if old_n["id"] not in {n["id"] for n in nodes}:
+                        nodes.append(old_n)
             ids = {n["id"] for n in nodes}
             vp = board.get("viewport") if isinstance(board.get("viewport"), dict) else cur["viewport"]
             merged_edges: dict[str, dict[str, Any]] = {}
-            for e in list(cur.get("edges") or []) + list(board.get("edges") or []):
+            edge_sources = list(board.get("edges") or []) if replace else (list(cur.get("edges") or []) + list(board.get("edges") or []))
+            for e in edge_sources:
                 if isinstance(e, dict):
                     ne = _norm_edge(e)
                     if ne["from"] in ids and ne["to"] in ids and not (
@@ -346,7 +353,42 @@ class CanvasStore:
             }
             _atomic_write_json(self._board_path(cur["id"]), merged)
             self._touch_index(cur["id"], merged["title"])
+            if replace:
+                self._notify(cur["id"])
             return {"ok": True, "updated_at": merged["updated_at"]}
+
+    def restore_board(self, board_id: str, board: dict[str, Any]) -> dict[str, Any]:
+        """精确还原画布节点与连线（前端撤销/重做使用）。"""
+        return self.save_board(board_id, board, replace=True)
+
+    def recover_interrupted_tasks(self) -> int:
+        """把画布文件里残留的 running/queued（上次进程未正常收尾）标为 interrupted，支持一键重试。"""
+        recovered = 0
+        now = int(_now())
+        with self._lock:
+            for p in sorted(self.boards_dir.glob("*.json")):
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
+                    continue
+                changed = False
+                for n in data["nodes"]:
+                    t = n.get("task") if isinstance(n, dict) and isinstance(n.get("task"), dict) else None
+                    if t and t.get("status") in ("running", "queued"):
+                        t["status"] = "interrupted"
+                        t["message"] = "上次运行未结束（应用关闭或重启），可点击重试"
+                        t["updated_at"] = now
+                        changed = True
+                        recovered += 1
+                if changed:
+                    data["updated_at"] = now
+                    _atomic_write_json(p, data)
+                    bid = str(data.get("id") or p.stem)
+                    self._touch_index(bid)
+                    self._notify(bid)
+        return recovered
 
     # ------------------------------------------------------------------
     # 节点与连线细粒度操作（agent 工具与单动作复用）
@@ -431,19 +473,30 @@ class CanvasStore:
             self._notify(b["id"])
             return {"removed": edge_id}
 
-    def set_task(self, board_id: str, node_id: str, status: str, message: str = "") -> None:
+    def set_task(self, board_id: str, node_id: str, status: str, message: str = "",
+                 extra: dict[str, Any] | None = None) -> None:
         with self._lock:
             b = self.get_board(board_id)
             hit = next((n for n in b["nodes"] if n["id"] == node_id), None)
             if hit is None:
                 return
             prev = hit.get("task") if isinstance(hit.get("task"), dict) else {}
-            hit["task"] = {
+            td: dict[str, Any] = {
                 "status": status,
-                "message": message[:300],
+                "message": str(message or "")[:300],
                 "started_at": prev.get("started_at") or int(_now()),
                 "updated_at": int(_now()),
             }
+            for k in ("job_id", "action"):
+                val = (extra or {}).get(k, prev.get(k))
+                if val:
+                    td[k] = str(val)
+            if isinstance(prev.get("progress"), dict) and status in ("running", "queued"):
+                td["progress"] = prev["progress"]
+            params = (extra or {}).get("params", prev.get("params"))
+            if isinstance(params, dict):
+                td["params"] = sanitize_task_params(params)
+            hit["task"] = td
             _atomic_write_json(self._board_path(b["id"]), b)
             self._notify(b["id"])
 
@@ -495,6 +548,61 @@ class CanvasStore:
         if ext not in _ALLOWED_MEDIA_EXTS:
             raise ValueError(f"不支持的媒体类型 {ext}（支持图片 / mp4 等视频 / glb 等模型）")
         return self.import_bytes(board_id, src.read_bytes(), filename=src.name, make_thumb=make_thumb)
+
+    def prune_assets(self, board_id: str, min_age_sec: float = 120.0) -> dict[str, Any]:
+        """把本画布 assets 目录里已没有任何卡片引用的素材移入 .trash_assets 回收区（可恢复，不误删刚生成未落卡的文件）。"""
+        with self._lock:
+            b = self.get_board(board_id)
+            bid = b["id"]
+            adir = self._board_asset_dir(bid)
+            referenced: set[str] = set()
+
+            def _collect(val: Any) -> None:
+                if isinstance(val, str) and val.startswith("assets/"):
+                    referenced.add(val.replace("\\", "/"))
+                elif isinstance(val, list):
+                    for x in val:
+                        _collect(x)
+                elif isinstance(val, dict):
+                    for x in val.values():
+                        _collect(x)
+
+            for board_file in self.boards_dir.glob("*.json"):
+                try:
+                    bd = json.loads(board_file.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                for n in bd.get("nodes") or []:
+                    if isinstance(n, dict):
+                        _collect(n.get("asset"))
+                        _collect(n.get("poster"))
+                        _collect(n.get("meta"))
+
+            trash_dir = self.root / ".trash_assets" / bid
+            moved = 0
+            now = time.time()
+            for f in adir.iterdir():
+                if not f.is_file():
+                    continue
+                rel = f.relative_to(self.root).as_posix()
+                if rel in referenced or (now - f.stat().st_mtime) < min_age_sec:
+                    continue
+                try:
+                    trash_dir.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(f), str(trash_dir / f.name))
+                    moved += 1
+                except Exception:
+                    continue
+            return {"ok": True, "moved_to_trash": moved}
+
+    def reveal_asset(self, asset_rel: str) -> dict[str, Any]:
+        """在 Windows 文件管理器中定位素材文件（仅由用户显式点击触发）。"""
+        p = self.resolve_asset_path(asset_rel)
+        if not p.exists():
+            raise ValueError(f"文件不存在：{p}")
+        if os.name == "nt":
+            subprocess.Popen(["explorer.exe", "/select,", str(p)])
+        return {"ok": True, "path": str(p)}
 
     def _make_image_thumb(self, asset_rel: str, max_side: int = 640) -> str | None:
         """为图片 asset 生成 .jpg 缩略图（缓存到 .thumbs 目录），返回相对 canvas root 的路径。"""
@@ -568,3 +676,19 @@ def get_canvas_store() -> CanvasStore:
 def set_canvas_store_provider(fn: Callable[[], CanvasStore] | None) -> None:
     global _STORE_PROVIDER
     _STORE_PROVIDER = fn
+
+
+_SENSITIVE_PARAM_KEYS = {"api_key", "apikey", "key", "token", "access_token", "secret", "password", "authorization"}
+
+
+def sanitize_task_params(params: dict[str, Any], max_chars: int = 16000) -> dict[str, Any]:
+    """保存到 task.params 供重试的参数：剔除任何可能的密钥/令牌字段并限制体积。"""
+    clean = {k: v for k, v in (params or {}).items() if str(k).lower() not in _SENSITIVE_PARAM_KEYS}
+    try:
+        s = json.dumps(clean, ensure_ascii=False, default=str)
+        if len(s) <= max_chars:
+            out = json.loads(s)
+            return out if isinstance(out, dict) else {}
+    except Exception:
+        pass
+    return {"note": "参数过大未完整保存"}
