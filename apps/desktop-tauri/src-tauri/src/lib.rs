@@ -589,9 +589,23 @@ pub(crate) fn shutdown_runtime(state: &RuntimeState) {
     if let Some(mut stdin) = state.stdin.lock().unwrap().take() {
         let _ = writeln!(stdin, "{}", r#"{"v":1,"type":"shutdown"}"#);
         let _ = stdin.flush();
+        // 关闭 stdin 让读线程触发 EOF，配合 shutdown 命令加速优雅退出
+        drop(stdin);
     }
     if let Some(mut child) = state.child.lock().unwrap().take() {
-        let _ = child.kill();
+        // 先给 Python 最多 1.5s 自行完成收尾（取消任务落盘 inflight/trace/usage、关闭 MCP 与桥接），超时再强杀兜底
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        let mut exited = false;
+        while std::time::Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(_)) => { exited = true; break; }
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
+                Err(_) => break,
+            }
+        }
+        if !exited {
+            let _ = child.kill();
+        }
         let _ = child.wait();
     }
     if let Some(guard) = state.guard.lock().unwrap().take() {

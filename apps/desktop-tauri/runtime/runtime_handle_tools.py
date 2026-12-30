@@ -234,7 +234,7 @@ class RuntimeHandleToolsMixin:
                 else:
                     content = json.dumps(normalized, ensure_ascii=False, indent=2) + "\n"
                 path.write_text(content, encoding="utf-8")
-                self.mcp_manager.refresh()
+                await asyncio.to_thread(self.mcp_manager.refresh)
                 await self.send(mcp_ack(message="MCP 配置已保存并重载"))
                 await self.send(mcp_state(status=self.mcp_manager.status()))
             except (ValueError, OSError) as exc:
@@ -243,7 +243,7 @@ class RuntimeHandleToolsMixin:
             if self.mcp_manager is None:
                 await self.send(error("mcp", "MCP 管理器尚未初始化"))
             else:
-                self.mcp_manager.refresh()
+                await asyncio.to_thread(self.mcp_manager.refresh)
                 await self.send(mcp_ack(message="MCP 已重新加载"))
                 await self.send(mcp_state(status=self.mcp_manager.status()))
         elif typ in ("model.config_get", "model.config_set", "model.config_test",

@@ -288,6 +288,15 @@ class RuntimeTaskMixin:
         self._active_task_id, self._active_run_id = task_id, run_id
         self.seq.reset_run(task_id, run_id)
         self.stream_text[run_id] = ""
+        # 在任何 await 之前同步固定本轮的 agent 与会话归属：运行中切会话不能把收尾写到别的会话
+        run_agent = self.agent
+        run_session_id = self._session_id()
+        run_session_name = ""
+        try:
+            run_session_name = str(getattr(self.sessions.current, "name", "") or "") \
+                if self.sessions is not None else ""
+        except Exception:  # noqa: BLE001
+            run_session_name = ""
         await self.send(status(task_id, run_id, self.seq.for_run(task_id, run_id),
                                "running"))
 
@@ -300,8 +309,6 @@ class RuntimeTaskMixin:
             run_final_text = ""
             run_events: list[dict[str, Any]] = []
             run_model_calls = 0
-            run_session_id = self._session_id()
-            run_session_name = ""
             from yoai.models.call_ledger import (
                 add_call_listener, remove_call_listener,
                 current_ledger_path, current_purpose, current_run_id,
@@ -361,11 +368,6 @@ class RuntimeTaskMixin:
                     pass
 
             add_call_listener(_on_call_for_budget)
-            try:
-                if self.sessions is not None and self.sessions.current is not None:
-                    run_session_name = str(getattr(self.sessions.current, "name", "") or "")
-            except Exception:  # noqa: BLE001
-                run_session_name = ""
             tool_timing: dict[str, Any] = {"starts": {}, "duration_ms": 0, "failures": 0}
             usage_start = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
             usage_provider: Any = None
@@ -378,11 +380,10 @@ class RuntimeTaskMixin:
                 if getattr(self, "checkpoints", None) is None:
                     return
                 try:
-                    current = self.sessions.current if self.sessions is not None else None
                     self.checkpoints.save(
                         run_id=run_id, task_id=task_id,
-                        session_id=self._session_id(),
-                        session_name=getattr(current, "name", ""),
+                        session_id=run_session_id,
+                        session_name=run_session_name,
                         input=user_input, reason=reason, error=err,
                         tools=self._run_tools.get(run_id, []),
                         partial_text=self.stream_text.get(run_id, ""),
@@ -427,8 +428,8 @@ class RuntimeTaskMixin:
                         "trial_role": "child",
                     })
 
-                # 本轮用的 agent：门控记录挂在它身上，收尾时要取出来
-                agent = self.agent
+                # 本轮用的 agent：门控记录挂在它身上，收尾时要取出来（用启动时固定的归属）
+                agent = run_agent
                 # 工作模式（Plan/Goal）落策略与迭代上限；模式提示只加给模型输入
                 try:
                     self._apply_agent_mode(agent)
@@ -761,8 +762,7 @@ class RuntimeTaskMixin:
                     duration_ms = max(0, int((time.monotonic() - run_started) * 1000))
                     if self.thinking_store is not None:
                         try:
-                            sid = (self.sessions.current.id
-                                   if self.sessions and self.sessions.current else "")
+                            sid = run_session_id
                             self.thinking_store.append(
                                 session_id=sid, run_id=run_id,
                                 text=think, user_input=user_input,
@@ -948,7 +948,7 @@ class RuntimeTaskMixin:
                 if trace_store is not None and run_session_id:
                     try:
                         u_idx: int | None = None
-                        mem = getattr(getattr(getattr(self, "agent", None), "core", None), "memory", None)
+                        mem = getattr(getattr(run_agent, "core", None), "memory", None)
                         if mem is not None and hasattr(mem, "history_full"):
                             full = mem.history_full()
                             for i in range(len(full) - 1, -1, -1):
@@ -980,7 +980,9 @@ class RuntimeTaskMixin:
                     # 接话短句（"？""再试一次"）继承同会话上一条证据的标签（evidence/tags.py）
                     from yoai.evidence.tags import previous_session_tags
                     prev_tags = previous_session_tags(
-                        self.evidence_store.query(), meta.get("session_id", ""))
+                        self.evidence_store.query(
+                            session_id=str(meta.get("session_id") or run_session_id or "")),
+                        str(meta.get("session_id") or run_session_id or ""))
                     evidence = collector.finish(
                         session_id=meta.get("session_id", ""),
                         task=user_input,
@@ -1008,6 +1010,8 @@ class RuntimeTaskMixin:
                             pass
                         raise
                     self.run_evidence[run_id] = evidence.id
+                    while len(self.run_evidence) > 500:
+                        self.run_evidence.pop(next(iter(self.run_evidence)), None)
                     # 确认事件在落盘之后推（final 已先发）：前端据此标「已计入证据」。
                     try:
                         await self.send(evidence_recorded(
@@ -1062,6 +1066,10 @@ class RuntimeTaskMixin:
 
         def _after_run(_task: asyncio.Task) -> None:
             self.tasks.pop(run_id, None)
+            # 任务彻底结束后的幂等兜底清理：防取消落在收尾段或 shell/seq 计数器残留
+            getattr(self, "_run_shell_cmds", {}).pop(run_id, None)
+            self._user_cancelled.discard(run_id)
+            self.seq.reset_run(task_id, run_id)
             if self._active_chat_run == run_id:
                 self._active_chat_run = None
                 if self.task_queue and not self._queue_pumping:

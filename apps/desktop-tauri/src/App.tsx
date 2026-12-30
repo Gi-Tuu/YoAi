@@ -19,7 +19,7 @@ import { prepareFlight } from "./lib/letterFlight";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ipc } from "./lib/ipc";
-import { useTaskStream } from "./hooks/useTaskStream";
+import { STREAM_MSG_TYPES, useTaskStream } from "./hooks/useTaskStream";
 import { MiniComposer } from "./components/MiniComposer";
 import { usePanelHost } from "./lib/panels";
 import { DeliveryContext, type Delivery } from "./components/FileChanges";
@@ -205,7 +205,8 @@ export default function App() {
         }
       }
       if (m.type === "final" && m.text) setRevealId(m.run_id);
-      setMsgs((prev) => [...prev, m]);
+      // 仅任务流与快照消费的消息进入 msgs；其余设置/权限/文件回包只走下方各自分支，避免整树重渲染
+      if (STREAM_MSG_TYPES.has(m.type)) setMsgs((prev) => [...prev, m]);
       if (m.type === "ready") {
         setReady(true);
         // 导航徽标：握手后拉一次边界与定时状态，之后随 runtime 推送更新

@@ -143,26 +143,35 @@ class RuntimeEvolutionMixin:
 
     async def _push_usage_state(self) -> None:
         """运行观察与成本中心：从本地 usage/audit 日志即时聚合。"""
+        import asyncio
         from yoai.usage_stats import build_usage_report
-        report = build_usage_report(runtime_data_dir())
+        # 全量解析 usage/security 日志在 worker 线程执行，避免大数据量时冻结主事件循环
+        report = await asyncio.to_thread(build_usage_report, runtime_data_dir())
         await self.send(usage_state(report=report))
 
     async def _push_boundary_state(self) -> None:
         """RSI R1：把能力边界统计推给看板（只统计，不触发进化）。"""
+        import asyncio
         from yoai.evidence import build_boundary_report
         if self.evidence_store is None or self.feedback_store is None:
             report = {"window_days": 30, "total": 0, "success": 0,
                       "success_rate": 0.0, "rework": 0, "rework_rate": 0.0, "rows": []}
-        else:
-            report = build_boundary_report(
+            await self.send(boundary_state(report=report))
+            return
+
+        def _compute() -> dict:
+            rep = build_boundary_report(
                 self.evidence_store, self.feedback_store).to_dict()
             # RSI R6.1：节点能力画像（只读统计，不改路由）；失败不影响看板
             try:
                 from yoai.evolution import EvolutionArchive, build_capability_profiles
                 archive = EvolutionArchive(runtime_data_dir() / "evolution" / "evolution.json")
-                report["profiles"] = [p.to_dict() for p in build_capability_profiles(
+                rep["profiles"] = [p.to_dict() for p in build_capability_profiles(
                     archive, self.evidence_store, self.feedback_store)]
             except Exception as exc:  # noqa: BLE001
                 _log(f"capability profile failed: {exc}")
+            return rep
+
+        report = await asyncio.to_thread(_compute)
         await self.send(boundary_state(report=report))
 

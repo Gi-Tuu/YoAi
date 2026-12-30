@@ -113,9 +113,12 @@ class EvidenceStore:
         task_fingerprint: str = "",
         expert_id: str = "",
         parent_id: str = "",
+        session_id: str = "",
     ) -> list[ExecutionEvidence]:
         self._ensure_loaded()
         items = list(self._evidence.values())
+        if session_id:
+            items = [e for e in items if e.get("session_id") == session_id]
         if sample_class:
             items = [e for e in items if e.get("sample_class") == sample_class]
         if task_fingerprint:

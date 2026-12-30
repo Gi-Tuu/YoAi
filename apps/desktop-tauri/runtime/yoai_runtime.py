@@ -340,20 +340,68 @@ def _stdin_commands(rt: Runtime, queue: asyncio.Queue) -> None:
     t.start()
 
 
+# 慢网络探测/指纹测量/回退演练：只读探测且有独立 ack 回包，放到后台任务避免队头阻塞 task.cancel 与审批
+_BG_PROBE_TYPES = frozenset({
+    "model.config_test", "model.fingerprint_run", "model.drill_failover", "search.config_test",
+})
+# 慢且同域需严格保序的重载：域内用同一把锁串行执行，域外命令照常立即处理
+_BG_SERIAL_TYPES = {
+    "mcp.config_set": "mcp_reload",
+    "mcp.reload": "mcp_reload",
+}
+
+
+async def _command_consumer(rt: Any, queue: asyncio.Queue,
+                            bg_tasks: set[asyncio.Task]) -> bool:
+    """主循环只同步处理快命令；慢探测与重载放受跟踪的后台任务，返回 False 表示收到退出指令。"""
+    domain_locks: dict[str, asyncio.Lock] = {}
+
+    def _track(coro: Any) -> None:
+        task = asyncio.create_task(coro)
+        bg_tasks.add(task)
+
+        def _done(t: asyncio.Task) -> None:
+            bg_tasks.discard(t)
+            if not t.cancelled() and t.exception() is not None:
+                _log(f"background command failed: {t.exception()}")
+
+        task.add_done_callback(_done)
+
+    while True:
+        cmd = await queue.get()
+        typ = str(cmd.get("type") or "")
+        if typ == "__eof__":
+            return True
+        if typ in _BG_PROBE_TYPES:
+            _track(rt.handle(cmd))
+            continue
+        if typ in _BG_SERIAL_TYPES:
+            lock = domain_locks.setdefault(_BG_SERIAL_TYPES[typ], asyncio.Lock())
+
+            async def _serial(c: dict[str, Any] = cmd, lk: asyncio.Lock = lock) -> bool | None:
+                async with lk:
+                    return await rt.handle(c)
+
+            _track(_serial())
+            continue
+        if not await rt.handle(cmd):
+            return False
+
+
 async def amain() -> None:
     rt = Runtime()
     if hasattr(rt, "_ensure_bridge_poller"):
         rt._ensure_bridge_poller()
     queue: asyncio.Queue = asyncio.Queue()
+    bg_tasks: set[asyncio.Task] = set()
     _stdin_commands(rt, queue)   # 启动 daemon 读线程（非协程，不需要 create_task）
     try:
-        while True:
-            cmd = await queue.get()
-            if cmd.get("type") == "__eof__":
-                break
-            if not await rt.handle(cmd):
-                break
+        await _command_consumer(rt, queue, bg_tasks)
     finally:
+        for t in list(bg_tasks):
+            t.cancel()
+        if bg_tasks:
+            await asyncio.gather(*list(bg_tasks), return_exceptions=True)
         if hasattr(rt, "_stop_bridge_poller"):
             try:
                 await rt._stop_bridge_poller()

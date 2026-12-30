@@ -41,6 +41,12 @@ const emptyRun = (taskId: string, runId: string, input: string): RunState => ({
   startedAt: Date.now(),
 });
 
+// 任务流消费的消息类型：其余消息（设置/用量/权限/画布回包等）无需进入 App 的 msgs 状态
+export const STREAM_MSG_TYPES: ReadonlySet<string> = new Set([
+  "snapshot", "message.updated", "status", "event", "final",
+  "evidence.recorded", "approval.request", "file.changed",
+]);
+
 export function useTaskStream(messages: RuntimeMsg[]) {
   const [runs, setRuns] = useState<Map<string, RunState>>(() => new Map());
   const [activeRunId, setActiveRunId] = useState<string>("");
@@ -50,7 +56,8 @@ export function useTaskStream(messages: RuntimeMsg[]) {
   const processed = useRef(0);
 
   const flush = useCallback((batch: RuntimeMsg[]) => {
-    if (!batch.length) return;
+    // 纯 delta 片段不改动 runs（回复以 final 为准），不新建 Map 引用
+    if (!batch.some((m) => !(m.type === "event" && m.event === "delta"))) return;
     setRuns((prev) => {
       // 复制 Map 外壳 + 受影响的 run 对象（结构共享，不重建全部历史）
       const next = new Map(prev);

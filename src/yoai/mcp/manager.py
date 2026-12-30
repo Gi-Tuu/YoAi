@@ -161,6 +161,7 @@ class McpManager:
         self.path = Path(data_dir) / "mcp" / "servers.json"
         self.timeout = timeout
         self._lock = threading.RLock()
+        self._refresh_lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
@@ -223,9 +224,10 @@ class McpManager:
     # --- 生命周期 ---
     def refresh(self) -> list[ToolSpec]:
         """重新读取配置并重建 MCP 工具（坏 server 不影响其它 server）。"""
-        self._run(self._refresh_async())
-        with self._lock:
-            return list(self._specs)
+        with self._refresh_lock:
+            self._run(self._refresh_async())
+            with self._lock:
+                return list(self._specs)
 
     async def _refresh_async(self) -> None:
         for client in list(self._clients.values()):
