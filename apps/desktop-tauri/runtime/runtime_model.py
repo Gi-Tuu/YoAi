@@ -43,6 +43,26 @@ from runtime_helpers import (
 )
 
 
+from functools import lru_cache as _lru_cache
+
+
+@_lru_cache(maxsize=8192)
+def _estimate_tokens_cached(text: str) -> int:
+    from yai_core.kernel.context import estimate_tokens
+    return estimate_tokens(text)
+
+
+def _msg_cost_tokens_fast(message: Any, image_cost_tokens: int) -> int:
+    """与 yai_core.message_cost_tokens 完全同结果；纯文本消息走 lru_cache。"""
+    from yai_core.kernel.context import message_cost_tokens
+    tool_calls = getattr(message, "tool_calls", None)
+    parts = getattr(message, "parts", None)
+    content = getattr(message, "content", "")
+    if not tool_calls and not parts and isinstance(content, str):
+        return _estimate_tokens_cached(content)
+    return message_cost_tokens(message, image_cost_tokens=image_cost_tokens)
+
+
 class RuntimeModelMixin:
     def _current_task_id(self) -> str:
         return getattr(self, "_active_task_id", "")
@@ -184,7 +204,10 @@ class RuntimeModelMixin:
             _trigger_tokens = int(getattr(_comp_policy, "max_tokens", 0) or 0) or int(
                 int(getattr(self.agent, "_context_max_tokens", _ctx_max_tokens) or _ctx_max_tokens) * 0.85)
             state["context_usage"] = {
-                "used": int(context.budget_usage()),
+                "used": int(sum(
+                    _msg_cost_tokens_fast(m, getattr(context, "image_cost_tokens", 1000))
+                    for m in context.messages
+                )),
                 "limit": max(1, _trigger_tokens),
                 "unit": "tokens",
             }

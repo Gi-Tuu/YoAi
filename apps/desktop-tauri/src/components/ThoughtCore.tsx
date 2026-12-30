@@ -4,6 +4,8 @@ import "./thoughtCore.css";
 type Props={label:string;tool?:number;start?:number;motion:boolean;settled?:boolean};
 const tau=Math.PI*2;
 const cap=(n:number)=>Math.max(0,Math.min(1,n));
+const GRID_X=new Float64Array(4096),GRID_Y=new Float64Array(4096);
+for(let i=0;i<4096;i++){GRID_X[i]=(i%64+.5)/2;GRID_Y[i]=((i>>6)+.5)/2;}
 
 export function ThoughtCore({label,tool,start,motion,settled}:Props){
   const canvas=useRef<HTMLCanvasElement>(null);
@@ -87,13 +89,21 @@ export function ThoughtCore({label,tool,start,motion,settled}:Props){
           drops.push([16+r*Math.cos(u)+px*3,16+r*Math.sin(u)+py*3,2.15-i*.38]);
         }
         drops.push([cx+px*8,cy+py*8,reach*2.2]);
+        // 外提坐标与半径平方，保持 5 项从左到右求和顺序不变，像素值逐字节一致
+        const dx0=drops[0]![0]!,dy0=drops[0]![1]!,dr0=drops[0]![2]!**2;
+        const dx1=drops[1]![0]!,dy1=drops[1]![1]!,dr1=drops[1]![2]!**2;
+        const dx2=drops[2]![0]!,dy2=drops[2]![1]!,dr2=drops[2]![2]!**2;
+        const dx3=drops[3]![0]!,dy3=drops[3]![1]!,dr3=drops[3]![2]!**2;
+        const dx4=drops[4]![0]!,dy4=drops[4]![1]!,dr4=drops[4]![2]!**2;
+        const gx=GRID_X,gy=GRID_Y;
         for(let i=0;i<4096;i++){
-          const x=(i%64+.5)/2,y=((i>>6)+.5)/2;
-          let density=0;
-          for(const d of drops){
-            const dx=x-d[0]!,dy=y-d[1]!;
-            density+=d[2]!**2/(dx*dx+dy*dy+.15);
-          }
+          const x=gx[i]!,y=gy[i]!;
+          let density=0,ax=0,ay=0;
+          ax=x-dx0;ay=y-dy0;density+=dr0/(ax*ax+ay*ay+.15);
+          ax=x-dx1;ay=y-dy1;density+=dr1/(ax*ax+ay*ay+.15);
+          ax=x-dx2;ay=y-dy2;density+=dr2/(ax*ax+ay*ay+.15);
+          ax=x-dx3;ay=y-dy3;density+=dr3/(ax*ax+ay*ay+.15);
+          ax=x-dx4;ay=y-dy4;density+=dr4/(ax*ax+ay*ay+.15);
           const edge=cap(2-density),offset=i*4;
           pixels.data[offset]=28+edge*24+finish*150;
           pixels.data[offset+1]=48+edge*21;

@@ -408,6 +408,10 @@ def resolve_model_name(provider) -> str:
     return model
 
 
+from functools import lru_cache as _lru_cache
+
+
+@_lru_cache(maxsize=2048)
 def clean_final_text(text: str) -> str:
     """清理最终回复里的 <tool_output> 内嵌块（旧端主窗口逻辑）。"""
     import html as _html

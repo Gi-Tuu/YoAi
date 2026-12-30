@@ -1,9 +1,9 @@
 import { createPortal } from "react-dom";
 /** 定稿和历史共用的 Markdown 排版。保留高亮节点，只在复制时提取纯文本。 */
-import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import rehypeHighlight from "rehype-highlight";
+import rehypeHighlightCached from "../lib/rehypeHighlightCached";
 
 import { langPreviewKind } from "../lib/previewFile";
 import { cleanProtocolMarkup } from "../lib/cleanToolMarkup";
@@ -28,15 +28,21 @@ function CodeBlock({ lang, children }: { lang: string; children: ReactNode }) {
   const [wrap,setWrap]=useState(false);
   const [fold,setFold]=useState(false);
   const [fullH,setFullH]=useState(false);
-  const raw = extractText(children).replace(/\n$/, "");
+  // children 引用在组件内部状态（折叠/换行/全高/复制）切换时保持不变，memo 避免重扫高亮节点树
+  const { raw, firstLine, isLong } = useMemo(() => {
+    const text = extractText(children).replace(/\n$/, "");
+    const nl = text.indexOf("\n");
+    const head = nl < 0 ? text : text.slice(0, nl);
+    let breaks = 0;
+    for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) breaks++;
+    return { raw: text, firstLine: head, isLong: breaks > 12 };
+  }, [children]);
   const kind = langPreviewKind(lang, raw);
   const [mode, setMode] = useState<"code" | "preview">("code");
   useStickyHeaderClip(headRef, block, mode === "code" && !fold);
   const ft = fileType(lang ? `x.${lang}` : "x.txt");
-  const firstLine = raw.split("\n")[0] || "";
   const nameMatch = /^(?:\s*(?:#|\/\/|<!--|--)\s*)([\w./\\-]+\.[A-Za-z]{1,6})\s*(?:-->)?$/.exec(firstLine);
   const label = nameMatch?.[1] || (kind === "svg" ? "SVG 矢量图" : kind === "html" ? "HTML 页面" : lang || "code");
-  const isLong = raw.split("\n").length > 12;
   const copy = async () => {
     try { await navigator.clipboard.writeText(raw || (block.current?.textContent ?? "").replace(/\n$/, "")); setCopied(true); setTimeout(() => setCopied(false), 1200); }
     catch { /* 剪贴板不可用时静默 */ }
@@ -100,39 +106,53 @@ function LinkPreview({href,title,children}:{href?:string;title?:string;children?
   </a>;
 }
 
+type MdComponents = NonNullable<ComponentProps<typeof ReactMarkdown>["components"]>;
+
+// 插件与渲染组件引用保持模块级恒定：避免每次渲染重建 img/a/table/pre 函数类型，
+// 否则 React 会把代码块、表格、链接整棵 DOM 拆毁重挂载（内部状态也会丢）。
+const MD_REMARK_PLUGINS = [remarkGfm];
+const MD_REHYPE_PLUGINS = [rehypeHighlightCached];
+
+function buildMdComponents(local: boolean): MdComponents {
+  return {
+    img({src,alt,title}){
+      return local?<span>{alt||"图片"}</span>:<img src={src} alt={alt} title={title}/>;
+    },
+    a({href,children,title}){
+      if(local)return <span title={href}>{children}</span>;
+      return <LinkPreview href={href} title={title}>{children}</LinkPreview>;
+    },
+    table({children}){
+      return <div className="read-table"><table onPointerOver={e=>{
+        const cell=(e.target as HTMLElement).closest("td,th");
+        if(!(cell instanceof HTMLTableCellElement))return;
+        const table=e.currentTarget;
+        if(table.dataset.col===String(cell.cellIndex))return;
+        table.dataset.col=String(cell.cellIndex);
+        for(const row of Array.from(table.rows)){
+          row.querySelector(".column-lit")?.classList.remove("column-lit");
+          row.cells[cell.cellIndex]?.classList.add("column-lit");
+        }
+      }}>{children}</table></div>;
+    },
+    pre({ node, children }) {
+      const code = node?.children[0];
+      const classes = code?.type === "element" ? code.properties.className : [];
+      const lang = /language-([\w+-]+)/.exec(String(classes))?.[1] ?? "";
+      return <CodeBlock lang={lang}>{children}</CodeBlock>;
+    },
+  };
+}
+
+const MD_COMPONENTS_NORMAL = buildMdComponents(false);
+const MD_COMPONENTS_LOCAL = buildMdComponents(true);
+
 export const Markdown = memo(function Markdown({ text,local=false }: { text: string;local?:boolean }) {
   return (
     <div className="reading">
       <div className="md-body">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]}
-        components={{
-          img({src,alt,title}){
-            return local?<span>{alt||"图片"}</span>:<img src={src} alt={alt} title={title}/>;
-          },
-          a({href,children,title}){
-            if(local)return <span title={href}>{children}</span>;
-            return <LinkPreview href={href} title={title}>{children}</LinkPreview>;
-          },
-          table({children}){
-            return <div className="read-table"><table onPointerOver={e=>{
-              const cell=(e.target as HTMLElement).closest("td,th");
-              if(!(cell instanceof HTMLTableCellElement))return;
-              const table=e.currentTarget;
-              if(table.dataset.col===String(cell.cellIndex))return;
-              table.dataset.col=String(cell.cellIndex);
-              for(const row of Array.from(table.rows)){
-                row.querySelector(".column-lit")?.classList.remove("column-lit");
-                row.cells[cell.cellIndex]?.classList.add("column-lit");
-              }
-            }}>{children}</table></div>;
-          },
-          pre({ node, children }) {
-            const code = node?.children[0];
-            const classes = code?.type === "element" ? code.properties.className : [];
-            const lang = /language-([\w+-]+)/.exec(String(classes))?.[1] ?? "";
-            return <CodeBlock lang={lang}>{children}</CodeBlock>;
-          },
-        }}
+      <ReactMarkdown remarkPlugins={MD_REMARK_PLUGINS} rehypePlugins={MD_REHYPE_PLUGINS}
+        components={local ? MD_COMPONENTS_LOCAL : MD_COMPONENTS_NORMAL}
       >{cleanProtocolMarkup(text)}</ReactMarkdown>
       </div>
     </div>
