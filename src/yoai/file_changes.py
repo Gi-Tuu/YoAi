@@ -67,6 +67,15 @@ class FileChangeStore:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.path = self.data_dir / "file_changes.jsonl"
         self.max_records = max(1, int(max_records))
+        # 记录列表缓存（带文件签名校验）：append 后直接回填缓存，避免每次 snapshot 重解析几十 MB 全文 JSONL
+        self._records_cache: tuple[tuple[int, int], list[dict[str, Any]]] | None = None
+
+    def _sig(self) -> tuple[int, int] | None:
+        try:
+            st = self.path.stat()
+        except OSError:
+            return None
+        return (int(st.st_mtime_ns), int(st.st_size))
 
     def append(
         self, *, session_id: str, project_id: str, path: str, action: str,
@@ -91,25 +100,45 @@ class FileChangeStore:
         }
         with _LOCK:
             records = self._load_unlocked()
+            before_len = len(records)
             records.append(rec)
             # 裁剪：保留最近 max_records 条
             records = records[-self.max_records:]
-            fd, tmp = tempfile.mkstemp(dir=str(self.data_dir), prefix=".changes-", suffix=".tmp")
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    for r in records:
-                        fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+            if before_len < self.max_records:
+                # 未超上限：纯追加单行（不整文件重写，不重写已有 diff 文本）
+                line = json.dumps(rec, ensure_ascii=False) + "\n"
+                with self.path.open("a", encoding="utf-8") as fh:
+                    fh.write(line)
                     fh.flush()
                     os.fsync(fh.fileno())
-                os.replace(tmp, self.path)
-            finally:
-                if os.path.exists(tmp):
-                    os.unlink(tmp)
+                sig = self._sig()
+                if sig is not None:
+                    self._records_cache = (sig, list(records))
+            else:
+                fd, tmp = tempfile.mkstemp(dir=str(self.data_dir), prefix=".changes-", suffix=".tmp")
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        fh.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records))
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                    os.replace(tmp, self.path)
+                finally:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+                sig = self._sig()
+                if sig is not None:
+                    self._records_cache = (sig, list(records))
+                else:
+                    self._records_cache = None
         return rec
 
     def _load_unlocked(self) -> list[dict[str, Any]]:
-        if not self.path.exists():
+        sig = self._sig()
+        if sig is None:
             return []
+        # 外层 list 拷贝返回，防止调用方 append/切片改到缓存列表本身（元素只读）
+        if self._records_cache is not None and self._records_cache[0] == sig:
+            return list(self._records_cache[1])
         out: list[dict[str, Any]] = []
         try:
             for line in self.path.read_text(encoding="utf-8").splitlines():
@@ -123,7 +152,9 @@ class FileChangeStore:
                     continue
         except OSError:
             return []
-        return out
+        if self._sig() == sig:
+            self._records_cache = (sig, out)
+        return list(out)
 
     def load(self, *, session_id: str = "", project_id: str = "") -> list[dict[str, Any]]:
         """查询记录（可按会话/项目过滤），新的在前。"""
@@ -205,6 +236,7 @@ class FileChangeStore:
 
     def clear(self) -> None:
         with _LOCK:
+            self._records_cache = None
             try:
                 self.path.unlink(missing_ok=True)
             except OSError:

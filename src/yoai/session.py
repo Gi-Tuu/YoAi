@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 from contextlib import closing
 import tempfile
 import uuid
@@ -107,6 +108,8 @@ class SessionManager:
         self._sessions: dict[str, Session] = {}
         self._agents: dict[str, YoAiAgent] = {}   # session_id -> 实例缓存
         self._current_id: str | None = None
+        self._lock = threading.RLock()
+        self._ts_cache: dict[str, tuple[tuple[int, int], list[tuple[Any, Any]], list[str]]] = {}
         self._load_index()
 
     # --- 索引持久化 ---
@@ -314,8 +317,9 @@ class SessionManager:
             )
             self._agents[sid] = agent
 
-        self._sessions[sid].last_active = _now()
-        self._save_index()
+        with self._lock:
+            self._sessions[sid].last_active = _now()
+            self._save_index()
         return self._agents[sid]
 
     def replace_model_factory(self, factory: Callable[[], Any]) -> None:
@@ -327,23 +331,44 @@ class SessionManager:
         return self.agent_for()
 
     def touch(self, session_id: str | None = None, *, delta: int = 1) -> None:
-        sid = session_id or self._current_id
-        if sid and sid in self._sessions:
-            self._sessions[sid].message_count += delta
-            self._sessions[sid].last_active = _now()
-            self._save_index()
+        with self._lock:
+            sid = session_id or self._current_id
+            if sid and sid in self._sessions:
+                self._sessions[sid].message_count += delta
+                self._sessions[sid].last_active = _now()
+                self._save_index()
 
-    def history_timestamps(self, session_id: str, messages: list[ChatMessage]) -> list[str]:
-        """Read UTC timestamps for the exact history snapshot returned by Core."""
-        if not messages or session_id not in self._sessions:
-            return []
+    def _db_ro_paths(self, session_id: str) -> tuple[str, str]:
+        """返回 (sqlite 只读 URI, 用于 stat 的原始文件路径)。"""
         db = (self._history_dir / f"{session_id}.db").resolve()
         # Tauri 以 \\?\E:\... 扩展路径启动 runtime 时，Path.as_uri() 会生成
         # file://%3F/E%3A/... 这种非法 URI，导致 sqlite 报错后静默返回空时间戳。
         raw = str(db)
         if raw.startswith("\\\\?\\"):
             raw = raw[4:]
-        db_uri = Path(raw).as_uri() + "?mode=ro"
+        return Path(raw).as_uri() + "?mode=ro", raw
+
+    @staticmethod
+    def _db_sig(raw_path: str) -> tuple[int, int] | None:
+        try:
+            st = os.stat(raw_path)
+        except OSError:
+            return None
+        return (int(st.st_mtime_ns), int(st.st_size))
+
+    def history_timestamps(self, session_id: str, messages: list[ChatMessage]) -> list[str]:
+        """Read UTC timestamps for the exact history snapshot returned by Core."""
+        if not messages or session_id not in self._sessions:
+            return []
+        db_uri, raw_path = self._db_ro_paths(session_id)
+        sig = self._db_sig(raw_path)
+        if sig is not None:
+            with self._lock:
+                hit = self._ts_cache.get(session_id)
+                if hit is not None and hit[0] == sig:
+                    if hit[1] == [(m.role, m.content) for m in messages]:
+                        return list(hit[2])
+                    return []
         try:
             with closing(sqlite3.connect(db_uri, uri=True)) as conn:
                 rows = conn.execute(
@@ -353,17 +378,37 @@ class SessionManager:
         except sqlite3.Error:
             return []
         # If the store changed between reads, showing no time is safer than mismatching rows.
-        if [(role, content) for role, content, _ in rows] != [(m.role, m.content) for m in messages]:
-            return []
-        return [created.replace(" ", "T") + "Z" for _, _, created in rows]
+        rc_rows = [(role, content) for role, content, _ in rows]
+        matched = rc_rows == [(m.role, m.content) for m in messages]
+        result = [created.replace(" ", "T") + "Z" for _, _, created in rows] if matched else []
+        if sig is not None and self._db_sig(raw_path) == sig:
+            with self._lock:
+                self._ts_cache[session_id] = (sig, rc_rows, result)
+                while len(self._ts_cache) > 32:
+                    self._ts_cache.pop(next(iter(self._ts_cache)))
+        return list(result)
 
     def history_len(self, session_id: str | None = None) -> int:
         """从持久化记忆读该会话历史条数（跨会话恢复验证用）。"""
         sid = session_id or self._current_id
         if not sid or sid not in self._sessions:
             return 0
-        store = SqliteStore(self._history_dir / f"{sid}.db", scope=sid)
-        return len(store.history())
+        db_uri, _raw_path = self._db_ro_paths(sid)
+        try:
+            with closing(sqlite3.connect(db_uri, uri=True)) as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM history WHERE scope = ?", (sid,)
+                ).fetchone()
+            return int(row[0]) if row else 0
+        except sqlite3.Error:
+            store = SqliteStore(self._history_dir / f"{sid}.db", scope=sid)
+            try:
+                return len(store.history())
+            finally:
+                try:
+                    store.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def status(self) -> dict[str, Any]:
         return {

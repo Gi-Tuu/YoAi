@@ -287,6 +287,18 @@ def _message_costs(message: dict[str, Any]) -> tuple[int, int]:
     return chars + pchars, tokens + ptokens
 
 
+def _over_values(chars: int, tokens: int, max_chars: int | None,
+                 max_tokens: int | None, tools_tokens: int) -> bool:
+    """与 _over_budget 完全同口径的预算判定，直接复用已算好的增量总量（O(1)）。"""
+    if not max_tokens and not max_chars:
+        return False
+    if max_chars and chars > max_chars:
+        return True
+    if max_tokens and (tokens + max(0, tools_tokens)) > max_tokens:
+        return True
+    return False
+
+
 def _truncate_text(text: str, max_chars: int, *, note: str = "") -> str:
     """保留头尾 + 中间省略标记，总长尽量不超过 max_chars。"""
     if max_chars <= 0:
@@ -679,6 +691,16 @@ class ContextGovernor:
         # 1/2. 工具结果：新的截断到上限；较早的折叠成结构化存根（长结果顺手落句柄可回读）
         prev_tool_sig: tuple[str, str, str] | None = None
         last_tool_idx = -1
+        norm_args_cache: dict[int, str] = {}
+
+        def _norm_args_for(idx: int, raw_args: str) -> str:
+            # 同一工具结果在相邻去重与只读去重两处共用规范化参数，避免重复 json.loads/dumps
+            if idx not in norm_args_cache:
+                try:
+                    norm_args_cache[idx] = json.dumps(json.loads(raw_args), ensure_ascii=False, sort_keys=True)
+                except Exception:
+                    norm_args_cache[idx] = str(raw_args or "")
+            return norm_args_cache[idx]
         for idx in tool_indices:
             msg = out[idx]
             content = msg.get("content")
@@ -715,10 +737,7 @@ class ContextGovernor:
 
             # V2 相同连续重复调用且结果未变：第 2 次起替换为极短防重提示
             if self.slim_v2 and len(content) > 160:
-                try:
-                    norm_args = json.dumps(json.loads(meta_args), ensure_ascii=False, sort_keys=True)
-                except Exception:
-                    norm_args = str(meta_args or "")
+                norm_args = _norm_args_for(idx, meta_args)
                 sig = (tool_name, norm_args, content)
                 # 两次工具结果之间只隔着 assistant 的 tool_call 决策（中间无新用户消息或其他工具结果）
                 only_assistant_between = (
@@ -762,10 +781,7 @@ class ContextGovernor:
                     continue
                 if len(content) <= 200 or "只读结果复用：" in content[:60]:
                     continue
-                try:
-                    norm_args = json.dumps(json.loads(meta_args or "{}"), ensure_ascii=False, sort_keys=True)
-                except Exception:  # noqa: BLE001
-                    norm_args = str(meta_args or "")
+                norm_args = _norm_args_for(idx, meta_args)
                 key = (tool_name, norm_args)
                 _wo, inner, _wc = _unwrap_tool_output(content)
                 prev = seen_reads.get(key)
@@ -827,8 +843,27 @@ class ContextGovernor:
                 msg["tool_calls"] = new_calls
 
         # 3.5 成本经济软线（仅 V2）：超软线时先收紧旧工具存根与早期 assistant 长文，不动用户消息
+        # 增量维护每条消息成本与总量：后续预算检查 O(1)，单条修改只重算该条，避免整表反复 json.dumps/estimate_tokens。
+        _costs: list[tuple[int, int]] = [
+            _message_costs(m if isinstance(m, dict) else {"content": m}) for m in out
+        ]
+        _cur_chars = sum(c for c, _ in _costs)
+        _cur_tokens = sum(t for _, t in _costs)
+
+        def _refresh_at(i: int) -> None:
+            nonlocal _cur_chars, _cur_tokens
+            item = out[i] if isinstance(out[i], dict) else {"content": out[i]}
+            nc, nt = _message_costs(item)
+            oc, ot = _costs[i]
+            _cur_chars += nc - oc
+            _cur_tokens += nt - ot
+            _costs[i] = (nc, nt)
+
+        def _over_now() -> bool:
+            return _over_values(_cur_chars, _cur_tokens, self.max_chars, self.max_tokens, tools_tokens)
+
         if (self.slim_v2 and self.soft_max_tokens > 0
-                and self._msgs_tokens(out, tools_tokens) > self.soft_max_tokens
+                and (_cur_tokens + tools_tokens) > self.soft_max_tokens
                 and (not self.max_tokens or self.soft_max_tokens >= 4000)):
             keep_from = tool_indices[-2] if len(tool_indices) >= 2 else (tool_indices[0] if tool_indices else len(out))
             for idx in tool_indices:
@@ -845,8 +880,9 @@ class ContextGovernor:
                     structured=True, call_args=meta_args, handle="")
                 if folded != content:
                     msg["content"] = folded
+                    _refresh_at(idx)
                     stats["tool_results_folded"] += 1
-            if self._msgs_tokens(out, tools_tokens) > self.soft_max_tokens:
+            if (_cur_tokens + tools_tokens) > self.soft_max_tokens:
                 user_idx = [i for i, m in enumerate(out)
                             if isinstance(m, dict) and m.get("role") == "user"]
                 protect_from = user_idx[-2] if len(user_idx) >= 2 else (user_idx[0] if user_idx else len(out))
@@ -856,10 +892,11 @@ class ContextGovernor:
                         c = msg.get("content")
                         if isinstance(c, str) and len(c) > 600:
                             msg["content"] = _truncate_text(c, 450, note=" · 历史要点软线")
+                            _refresh_at(idx)
                             stats["messages_shrunk"] += 1
 
         # 4. 总量超预算：逐层收紧
-        if self._over_budget(out, tools_tokens):
+        if _over_now():
             # 4a. 所有工具结果再收紧一档（最近的保留稍多，其余压到短存根）
             for idx in tool_indices:
                 msg = out[idx]
@@ -872,9 +909,11 @@ class ContextGovernor:
                     folded = _fold_tool_output(content, str(msg.get("name") or ""), cap)
                     if folded != content:
                         msg["content"] = folded
+                        _refresh_at(idx)
                         stats["tool_results_folded"] += 1
             # 4b. 所有 assistant 工具参数折叠为预览
-            for msg in out:
+            for _mi in range(len(out)):
+                msg = out[_mi]
                 if not isinstance(msg, dict) or msg.get("role") != "assistant":
                     continue
                 calls = msg.get("tool_calls")
@@ -898,10 +937,11 @@ class ContextGovernor:
                         stats["tool_args_folded"] += 1
                 if changed_calls:
                     msg["tool_calls"] = new_calls
+                    _refresh_at(_mi)
 
         # 4c. 仍超预算：按完整用户轮丢弃最旧历史（保留 keep_recent_rounds 轮）
         dropped_indices: set[int] = set()
-        if self._over_budget(out, tools_tokens):
+        if _over_now():
             segments: list[list[int]] = []
             cur: list[int] = []
             for idx, msg in enumerate(out):
@@ -918,7 +958,8 @@ class ContextGovernor:
             if cur:
                 segments.append(cur)
             dropped_msgs = 0
-            while segments and len(segments) > self.keep_recent_rounds and self._over_budget(out, tools_tokens):
+            # out 在本循环内未被修改，进入循环前超预算为真时每次都为真，无需反复重算整表成本
+            while segments and len(segments) > self.keep_recent_rounds:
                 seg = segments.pop(0)
                 dropped_indices.update(seg)
                 dropped_msgs += len(seg)
@@ -940,17 +981,22 @@ class ContextGovernor:
                 else:
                     out.insert(0, {"role": "system", "content": note})
                 stats["messages_dropped"] += dropped_msgs
+                _costs = [
+                    _message_costs(m if isinstance(m, dict) else {"content": m}) for m in out
+                ]
+                _cur_chars = sum(c for c, _ in _costs)
+                _cur_tokens = sum(t for _, t in _costs)
 
         # 5. 最后兜底：逐条缩短（保护 system；最后一条 user 最后才动）
         shrunk_indices: set[int] = set()
-        if self._over_budget(out, tools_tokens):
+        if _over_now():
             last_user_idx = max(
                 (i for i, m in enumerate(out)
                  if isinstance(m, dict) and m.get("role") == "user"),
                 default=-1,
             )
             for _ in range(400):
-                if not self._over_budget(out, tools_tokens):
+                if not _over_now():
                     break
                 best_idx = -1
                 best_size = 0
@@ -980,20 +1026,18 @@ class ContextGovernor:
                     break
                 out[best_idx] = {**msg, "content": _truncate_text(
                     content, target_len, note=" · 预算兜底")}
+                _refresh_at(best_idx)
                 shrunk_indices.add(best_idx)
             stats["messages_shrunk"] = len(shrunk_indices)
 
         # 统计最终体量与变化标记
-        final_chars = final_tokens = 0
-        for m in out:
-            c, t = _message_costs(m if isinstance(m, dict) else {"content": m})
-            final_chars += c
-            final_tokens += t
+        final_chars = _cur_chars
+        final_tokens = _cur_tokens
         stats["final_chars"] = final_chars
         stats["final_tokens"] = final_tokens
         stats["saved_tokens"] = max(0, orig_tokens - final_tokens)
         stats["messages_out"] = len(out)
-        stats["over_budget"] = self._over_budget(out, tools_tokens)
+        stats["over_budget"] = _over_now()
         stats["changed"] = bool(
             stats["messages_dropped"] or stats["messages_shrunk"]
             or stats["tool_results_truncated"] or stats["tool_results_folded"]

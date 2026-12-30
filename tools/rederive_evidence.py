@@ -188,7 +188,7 @@ READONLY_TOOLS = frozenset({
     "list_tools", "find_tools", "get_task_plan", "file_ro_inspect", "proj_inspect",
     "grep_search", "glob_files", "git_inspect", "file_outline",
     "search_symbols", "find_references", "lsp",
-    "schedule_query", "workbench_query",
+    "schedule_query", "workbench_query", "connector_query",
     # 电脑操作/Blender 只读感知（与 bootstrap.READONLY_ALLOWED 同步，有守护测试）
     "computer_inspect",
     "blender_inspect",

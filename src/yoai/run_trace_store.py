@@ -10,10 +10,21 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import threading
+from bisect import bisect_right
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+
+def _file_sig(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (int(st.st_mtime_ns), int(st.st_size))
 
 MAX_RUN_RECORDS = 300
 MAX_EVENTS_PER_RUN = 120
@@ -124,8 +135,19 @@ class RunTraceStore:
     def __init__(self, data_dir: str | Path) -> None:
         self.data_dir = Path(data_dir)
         self.dir = self.data_dir / "sessions" / "run_traces"
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._audit_cache: tuple[int, int, dict[str, list[dict[str, Any]]]] | None = None
+        self._trace_cache: dict[str, tuple[tuple[int, int], list[dict[str, Any]]]] = {}
+        self._usage_cache: tuple[tuple[int, int], dict[Any, list[dict[str, Any]]]] | None = None
+        self._legacy_cache: dict[str, tuple[tuple, list[dict[str, Any]]]] = {}
+        self._merged_cache: dict[str, tuple[tuple, list[dict[str, Any]]]] = {}
+        self._line_counts: dict[str, int] = {}
+
+    @staticmethod
+    def _bounded_put(cache: dict, key: Any, value: Any, limit: int = 64) -> None:
+        cache[key] = value
+        while len(cache) > limit:
+            cache.pop(next(iter(cache)))
 
     def _path(self, session_id: str) -> Path:
         safe = "".join(c for c in str(session_id) if c.isalnum() or c in "-_")
@@ -155,28 +177,50 @@ class RunTraceStore:
                 path = self._path(session_id)
                 with path.open("a", encoding="utf-8") as fh:
                     fh.write(json.dumps(record, ensure_ascii=False) + "\n")
-                self._trim(path)
+                key = str(path)
+                known = self._line_counts.get(key)
+                if known is not None and known + 1 <= MAX_RUN_RECORDS:
+                    # 未达上限且已知行数：直接追加即可，避免每写一轮就把整份轨迹读一遍
+                    self._line_counts[key] = known + 1
+                else:
+                    self._trim(path)
         except OSError:
             pass
 
     def _trim(self, path: Path) -> None:
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
-            if len(lines) > MAX_RUN_RECORDS:
-                path.write_text("\n".join(lines[-MAX_RUN_RECORDS:]) + "\n", encoding="utf-8")
+            with self._lock:
+                lines = path.read_text(encoding="utf-8").splitlines()
+                if len(lines) > MAX_RUN_RECORDS:
+                    # 原子替换：防止裁剪中途崩溃把整份轨迹文件写成半截
+                    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".yoai-trace-", suffix=".tmp")
+                    try:
+                        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                            fh.write("\n".join(lines[-MAX_RUN_RECORDS:]) + "\n")
+                            fh.flush()
+                        os.replace(tmp, path)
+                    finally:
+                        if os.path.exists(tmp):
+                            os.unlink(tmp)
+                self._line_counts[str(path)] = min(len(lines), MAX_RUN_RECORDS)
         except OSError:
             pass
 
     def load(self, session_id: str) -> list[dict[str, Any]]:
         path = self._path(session_id)
-        if not path.exists():
+        key = str(path)
+        sig = _file_sig(path)
+        if sig is None:
             return []
-        out: list[dict[str, Any]] = []
-        try:
-            with self._lock:
+        with self._lock:
+            hit = self._trace_cache.get(key)
+            if hit is not None and hit[0] == sig:
+                return [dict(x) for x in hit[1]]
+            try:
                 raw = path.read_text(encoding="utf-8")
-        except OSError:
-            return []
+            except OSError:
+                return []
+        out: list[dict[str, Any]] = []
         for line in raw.splitlines():
             try:
                 obj = json.loads(line)
@@ -184,7 +228,10 @@ class RunTraceStore:
                 continue
             if isinstance(obj, dict) and obj.get("run_id"):
                 out.append(obj)
-        return out
+        with self._lock:
+            if _file_sig(path) == sig:
+                self._bounded_put(self._trace_cache, key, (sig, out))
+        return [dict(x) for x in out]
 
     def _audit_by_run(self) -> dict[str, list[dict[str, Any]]]:
         """读取工具审计日志（带文件 mtime/size 缓存，避免每次快照重扫）。"""
@@ -215,27 +262,57 @@ class RunTraceStore:
         self._audit_cache = (sig[0], sig[1], grouped)
         return grouped
 
-    def _legacy_from_usage(self, session_id: str) -> list[dict[str, Any]]:
+    def _usage_by_session(self, sig: tuple[int, int]) -> dict[Any, list[dict[str, Any]]] | None:
+        """按文件 (mtime, size) 缓存 usage.jsonl 并按 session_id 分组，避免每次快照逐行重扫全文件。"""
+        with self._lock:
+            if self._usage_cache is not None and self._usage_cache[0] == sig:
+                return self._usage_cache[1]
         p = self.data_dir / "runs" / "usage.jsonl"
-        if not p.exists():
-            return []
         try:
             raw = p.read_text(encoding="utf-8")
         except OSError:
-            return []
-        usage_rows: list[dict[str, Any]] = []
+            return None
+        grouped: dict[Any, list[dict[str, Any]]] = {}
         for line in raw.splitlines():
-            if str(session_id) not in line:
+            if not line.strip():
                 continue
             try:
                 obj = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(obj, dict) and obj.get("run_id") and obj.get("session_id") == session_id:
-                usage_rows.append(obj)
+            if isinstance(obj, dict) and obj.get("run_id"):
+                sid = obj.get("session_id")
+                if isinstance(sid, (str, int)):
+                    grouped.setdefault(sid, []).append(obj)
+        with self._lock:
+            if _file_sig(p) == sig:
+                self._usage_cache = (sig, grouped)
+        return grouped
+
+    def _legacy_from_usage(self, session_id: str) -> list[dict[str, Any]]:
+        p = self.data_dir / "runs" / "usage.jsonl"
+        usig = _file_sig(p)
+        if usig is None:
+            return []
+        audit_path = self.data_dir / "audit" / "security.jsonl"
+        asig = _file_sig(audit_path) or (0, 0)
+        ckey = str(session_id)
+        with self._lock:
+            hit = self._legacy_cache.get(ckey)
+            if hit is not None and hit[0] == (usig, asig):
+                return [dict(r) for r in hit[1]]
+        grouped = self._usage_by_session(usig)
+        if grouped is None:
+            return []
+        try:
+            usage_rows = grouped.get(session_id, [])
+        except TypeError:
+            usage_rows = []
         audit_map = self._audit_by_run()
         out: list[dict[str, Any]] = []
         for row in usage_rows:
+            if row.get("session_id") != session_id:
+                continue
             rid = str(row["run_id"])
             ep = _parse_epoch(row.get("ts"))
             local_iso = (
@@ -253,10 +330,20 @@ class RunTraceStore:
                 "input": "",
                 "legacy": True,
             })
-        return out
+        with self._lock:
+            self._bounded_put(self._legacy_cache, ckey, ((usig, asig), out))
+        return [dict(r) for r in out]
 
     def merged_traces(self, session_id: str) -> list[dict[str, Any]]:
         """合并新轨迹与旧用量/审计重建轨迹（同 run_id 以新轨迹为准），按时间升序返回。"""
+        usig = _file_sig(self.data_dir / "runs" / "usage.jsonl") or (0, 0)
+        asig = _file_sig(self.data_dir / "audit" / "security.jsonl") or (0, 0)
+        tsig = _file_sig(self._path(session_id)) or (0, 0)
+        csig = (usig, asig, tsig)
+        with self._lock:
+            hit = self._merged_cache.get(session_id)
+            if hit is not None and hit[0] == csig:
+                return [dict(r) for r in hit[1]]
         by_id: dict[str, dict[str, Any]] = {}
         for tr in self._legacy_from_usage(session_id):
             by_id[str(tr["run_id"])] = tr
@@ -264,7 +351,9 @@ class RunTraceStore:
             by_id[str(tr["run_id"])] = tr
         rows = list(by_id.values())
         rows.sort(key=lambda r: (_parse_epoch(r.get("at")) or 0.0))
-        return rows
+        with self._lock:
+            self._bounded_put(self._merged_cache, session_id, (csig, rows))
+        return [dict(r) for r in rows]
 
 
 def match_traces_to_history(
@@ -277,7 +366,40 @@ def match_traces_to_history(
     优先使用新轨迹记录的 user_index 定位提问；老轨迹用结束时间向前找最近 user。
     同一提问下的 assistant（含已隐藏的报错行）中，选不晚于 run 结束 +15s 且未被占用的那条。
     """
+    n = len(entries)
     user_positions = [i for i, (role, _) in enumerate(entries) if role == "user"]
+    # 预建索引（各只扫一遍 entries）：消除「每条轨迹都全表扫 user/assistant」的 O(T×N) 退化
+    next_user_arr = [n] * (n + 1)
+    nxt = n
+    for i in range(n - 1, -1, -1):
+        next_user_arr[i] = nxt
+        if entries[i][0] == "user":
+            nxt = i
+    seg_assistants: dict[int, list[int]] = {}
+    all_assistants: list[int] = []
+    for k, up in enumerate(user_positions):
+        end = user_positions[k + 1] if k + 1 < len(user_positions) else n
+        seg_assistants[up] = [i for i in range(up + 1, end) if entries[i][0] == "assistant"]
+    for i, (role, _) in enumerate(entries):
+        if role == "assistant":
+            all_assistants.append(i)
+
+    # user 时间戳若非降序（正常时序），用二分找最后一个 <= tr_ep+3 的 user；乱序则回退原线性筛选
+    mono_u_pos: list[int] = []
+    mono_u_ep: list[float] = []
+    mono_ok = True
+    prev_ep: float | None = None
+    for up in user_positions:
+        ep = entries[up][1]
+        if ep is None:
+            continue
+        if prev_ep is not None and ep < prev_ep:
+            mono_ok = False
+            break
+        prev_ep = ep
+        mono_u_pos.append(up)
+        mono_u_ep.append(ep)
+
     used_assistant: set[int] = set()
     out: dict[int, dict[str, Any]] = {}
     for tr in traces:
@@ -287,27 +409,29 @@ def match_traces_to_history(
         if ui is not None:
             try:
                 ui_i = int(ui)
-                if 0 <= ui_i < len(entries) and entries[ui_i][0] == "user":
+                if 0 <= ui_i < n and entries[ui_i][0] == "user":
                     u_idx = ui_i
             except (TypeError, ValueError):
                 pass
         if u_idx is None:
-            candidates = [
-                i for i in user_positions
-                if tr_ep is not None and entries[i][1] is not None and entries[i][1] <= tr_ep + 3
-            ]
-            if candidates:
-                u_idx = candidates[-1]
-            elif user_positions:
+            if tr_ep is not None and mono_ok:
+                j = bisect_right(mono_u_ep, tr_ep + 3) - 1
+                if j >= 0:
+                    u_idx = mono_u_pos[j]
+            else:
+                candidates = [
+                    i for i in user_positions
+                    if tr_ep is not None and entries[i][1] is not None and entries[i][1] <= tr_ep + 3
+                ]
+                if candidates:
+                    u_idx = candidates[-1]
+            if u_idx is None and user_positions:
                 u_idx = user_positions[0]
         if u_idx is None:
             continue
         # 严格限定在本提问到下一条提问之间，避免跨轮抢占后续 assistant
-        next_u = next((i for i in user_positions if i > u_idx), len(entries))
-        after_turn = [
-            i for i in range(u_idx + 1, next_u)
-            if entries[i][0] == "assistant" and i not in used_assistant
-        ]
+        seg_all = seg_assistants.get(u_idx, [])
+        after_turn = [i for i in seg_all if i not in used_assistant]
         if after_turn:
             within = [
                 i for i in after_turn
@@ -315,13 +439,15 @@ def match_traces_to_history(
             ]
             a_idx = (within[-1] if within else after_turn[-1])
         else:
-            after = [
-                i for i in range(u_idx + 1, len(entries))
-                if entries[i][0] == "assistant" and i not in used_assistant
-            ]
-            if not after:
+            start = bisect_right(all_assistants, u_idx)
+            a_idx = -1
+            for j in range(start, len(all_assistants)):
+                cand = all_assistants[j]
+                if cand not in used_assistant:
+                    a_idx = cand
+                    break
+            if a_idx < 0:
                 continue
-            a_idx = after[0]
         used_assistant.add(a_idx)
         out[a_idx] = tr
     return out
