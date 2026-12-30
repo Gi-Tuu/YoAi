@@ -32,7 +32,7 @@ export const FinalAnswer = memo(function FinalAnswer({ text, revealing, finish, 
         }) : [];
     const start = performance.now();
     let frame = 0, cursor = 0, height = 0, warm = 0, hot = 0;
-    let left = 0, width = 0, y = 0;
+    let left = 0, width = 0, y = 0, lastMask = "";
     const tick = () => {
       const elapsed = performance.now() - start;
       if (elapsed >= total + (bands.length ? 220 : 0)) { finish(); return; }
@@ -56,7 +56,8 @@ export const FinalAnswer = memo(function FinalAnswer({ text, revealing, finish, 
       const at = stops[cursor - 1]!.at;
       const travel = Math.min(46, (stops[cursor]?.at ?? total) - at);
       const x = left + (width + 4) * Math.min(1, (elapsed - at) / Math.max(1, travel));
-      body.style.maskImage = `linear-gradient(#000 ${y}px, transparent ${y}px),linear-gradient(90deg,#000 ${x - 5}px,transparent ${x + 3}px)`;
+      const nextMask = `linear-gradient(#000 ${y}px, transparent ${y}px),linear-gradient(90deg,#000 ${x - 5}px,transparent ${x + 3}px)`;
+      if (nextMask !== lastMask) { lastMask = nextMask; body.style.maskImage = nextMask; }
       while (hot < cursor && elapsed - stops[hot]!.at > tipMs) hot++;
       while (warm < hot && elapsed - stops[warm]!.at > traceMs) warm++;
       bands.forEach(({ span }, i) => {

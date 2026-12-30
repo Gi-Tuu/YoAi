@@ -1,4 +1,4 @@
-import {memo,type ReactNode} from "react";
+import {memo,useMemo,type ReactNode} from "react";
 import {common,createLowlight} from "lowlight";
 import type {DiffOp} from "../types/ipc";
 
@@ -17,8 +17,26 @@ export function fileType(path:string){
   return {language,badge:ext.replace(/[^a-z0-9]/g,"").slice(0,4).toUpperCase()||"TXT",color:typeof color==="string"?color:undefined};
 }
 
+// 纯函数缓存：相同行对复用同一对 Set 引用，使 Code 组件的 memo 在重复渲染时真正命中。
+// Set 结果对外只读（调用方仅 has/size），FIFO 上限防止无限增长。
+const CHANGES_CACHE_MAX = 512;
+const changesCache = new Map<string, readonly [Set<number>, Set<number>]>();
+
 // Align code points, retaining UTF-16 offsets for syntax tokens. Bound quadratic work on long lines.
 export function changes(a:string,b:string){
+  const key=`${a.length}:${a}|${b}`;
+  const hit=changesCache.get(key);
+  if(hit)return hit;
+  const result=computeChanges(a,b);
+  if(changesCache.size>=CHANGES_CACHE_MAX){
+    const oldest=changesCache.keys().next().value;
+    if(oldest!==undefined)changesCache.delete(oldest);
+  }
+  changesCache.set(key,result);
+  return result;
+}
+
+function computeChanges(a:string,b:string){
   const left=new Set<number>(),right=new Set<number>();
   const A=Array.from(a),B=Array.from(b);
   if(!A.length||!B.length||A.length*B.length>50000)return [left,right] as const;
@@ -89,7 +107,7 @@ const Code=memo(function Code({text,language,marks}:{text:string;language:string
 export function DiffLines({ops,language,split,limit,context,more,expand}:{
   ops:DiffOp[];language:string;split:boolean;limit:number;context:boolean;more:()=>void;expand:()=>void
 }){
-  const rows=pairRows(ops);
+  const rows=useMemo(()=>pairRows(ops),[ops]);
   const output:ReactNode[]=[];
   function line(op?:DiffOp,marks?:Set<number>,old=false){
     if(!op)return <div className="ink-gap"/>;

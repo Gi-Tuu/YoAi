@@ -1,7 +1,7 @@
 import {ThoughtCore} from "./ThoughtCore";
 /** 可独立展开执行记录和思考内容的过程面板。 */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { ProcEvent } from "../hooks/useTaskStream";
 import { useOverlayState } from "./OverlayBar";
@@ -74,12 +74,12 @@ interface Props {
 const ROW_HEIGHT = 32;
 const VISIBLE_ROWS = 8;
 
-function ProcessRow({ event }: { event: ProcEvent }) {
+const ProcessRow = memo(function ProcessRow({ event }: { event: ProcEvent }) {
   const row = describe(event);
   return <div className={`proc-row ${row.kind}`} title={row.text}>
     <span className="proc-label">[{row.label}]</span> {row.text}
   </div>;
-}
+});
 
 function LongProcessList({ events }: { events: ProcEvent[] }) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -207,11 +207,13 @@ function ProcessWarning({event}:{event:ProcEvent}){
   </div>;
 }
 
-function ProgressFeed({ events, live, awaiting }: { events: ProcEvent[]; live: boolean; awaiting?:boolean }) {
+const ProgressFeed = memo(function ProgressFeed({ events, live, awaiting }: { events: ProcEvent[]; live: boolean; awaiting?:boolean }) {
   const [all, setAll] = useState(false);
-  const steps = events.filter(e => EVENT_LABELS[e.name] &&
-    !["strategy_selected", "tier_changed", "done"].includes(e.name));
-  const rows = buildFeedRows(steps);
+  const rows = useMemo(() => {
+    const steps = events.filter(e => EVENT_LABELS[e.name] &&
+      !["strategy_selected", "tier_changed", "done"].includes(e.name));
+    return buildFeedRows(steps);
+  }, [events]);
   return <div className="progress-feed" data-live={live}>
     {rows.length > VISIBLE_ROWS && !all &&
       <button className="process-toggle" onClick={() => setAll(true)}>查看更早的 {rows.length - VISIBLE_ROWS} 条动态</button>}
@@ -262,7 +264,7 @@ function ProgressFeed({ events, live, awaiting }: { events: ProcEvent[]; live: b
     })}
 
   </div>;
-}
+});
 
 export function phaseOf(events:ProcEvent[],awaiting=false){
   if(awaiting)return {label:"等待你的授权"};
@@ -355,7 +357,7 @@ function LiveComputerSteer() {
   return <ComputerSteerCard state={state} />;
 }
 
-export function ProcessPanel({ events, thinking, awaiting, live = false, elapsed, start, motion=true, completed }: Props) {
+export const ProcessPanel = memo(function ProcessPanel({ events, thinking, awaiting, live = false, elapsed, start, motion=true, completed }: Props) {
   const [folded, setFolded] = useState(()=>{
     try{return localStorage.getItem("yoai.process.folded")==="1"}catch{return false}
   });
@@ -419,4 +421,4 @@ export function ProcessPanel({ events, thinking, awaiting, live = false, elapsed
       {live && <LiveComputerSteer />}
     </section>
   );
-}
+});

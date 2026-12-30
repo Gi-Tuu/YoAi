@@ -29,6 +29,7 @@ import { WindowControls } from "./components/WindowControls";
 import { InkSun } from "./components/InkSun";
 import { SettingsGear, SettingsPage } from "./components/SettingsPage";
 import { useMemoryFlight } from "./components/memoryFlight";
+import { useStableCallback } from "./lib/useStableCallback";
 import { matchSlashCommands } from "./lib/commands";
 import { ShareStudio } from "./components/ShareStudio";
 import type { Entry } from "./lib/folio";
@@ -56,6 +57,8 @@ export default function App() {
   const [fixing,setFixing]=useState("");
   const bypassFix=useRef("");
   const [input, setInput] = useState("");
+  const inputRef = useRef(input);
+  inputRef.current = input;
   const [pending, setPending] = useState<QueuedMessage[]>(() => loadPendingQueue());
   const [queueSlot,setQueueSlot] = useState<HTMLDivElement|null>(null);
   const [paused,setPaused] = useState(false);
@@ -134,7 +137,7 @@ export default function App() {
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const contextBarRef = useRef<HTMLButtonElement>(null);
   const miniActiveRef = useRef(false);
-  const commandMatches = matchSlashCommands(input);
+  const commandMatches = useMemo(() => matchSlashCommands(input), [input]);
   const stickBottomRef = useRef(true);   // 用户是否在底部（主动上滚则暂停自动跟随）
   // 每个会话离开时的滚动位置：切回会话/从别的页面回到对话时原样恢复
   const scrollMemoryRef = useRef<Record<string, { top: number; atBottom: boolean }>>({});
@@ -437,7 +440,7 @@ export default function App() {
   const queueView=useMemo(()=>({
     items:pending.map(({id,text})=>({id,text})),paused,editing:editingQueuedId,draft:editingQueuedText,motion
   }),[pending,paused,editingQueuedId,editingQueuedText,motion]);
-  const queueAction=(action:QueueAction)=>{
+  const queueAction=useStableCallback((action:QueueAction)=>{
     if(action.kind==="pause"){setPaused(action.value);return;}
     const item=pending.find(q=>q.id===action.id);
     if(!item)return;
@@ -461,7 +464,7 @@ export default function App() {
     }
     if(action.kind==="remove" && pending.length===1)setPaused(false);
     if(editingQueuedId===item.id){setEditingQueuedId(null);setEditingQueuedText("");}
-  };
+  });
 
   const recover = useCallback((item: InterruptedTurn | CheckpointItem) => {
     if (!ready || recovery.current || item.session_id !== snap?.current_id) return;
@@ -609,7 +612,7 @@ export default function App() {
       return !represented;
     });
   }, [runList, snap]);
-  const shareConversation = (only?:number) => {
+  const shareConversation = useStableCallback((only?:number) => {
     const rows:Entry[]=history.filter(h=>h.role==="user"||h.role==="assistant");
     for(const run of runList){
       rows.push({role:"user",text:run.input,at:new Date(run.startedAt).toLocaleString()});
@@ -618,7 +621,7 @@ export default function App() {
     }
     if(!rows.length)return setToast("还没有可分享的消息");
     setSharing({rows,only});
-  };
+  });
   const assistantByUser=useMemo(()=>{
     const indices=new Map<number,number>();
     let user:number|undefined;
@@ -645,7 +648,7 @@ export default function App() {
   const [trail,setTrail]=useState<Visit[]>([]);
   const origin=trail.at(-1);
   const backLabel=origin?.page==="workHome"?"返回今日概览":!origin||origin.page==="chat"?"返回对话":"返回上一页";
-  const back=(source?:HTMLElement)=>{
+  const back=useStableCallback((source?:HTMLElement)=>{
     if(page==="chat"||floating||settingsOpen)return;
     const next=origin?.page??"chat";
     pulse(next,source,undefined,undefined,true);
@@ -656,7 +659,7 @@ export default function App() {
       focusJob(origin.job);setArchiveTarget(origin.archive);
     }
     setPage(next);
-  };
+  });
   useEffect(()=>{
     if(page==="chat"){setTrail(old=>old.length?[]:old);return}
     if(settingsOpen||floating)return;
@@ -669,7 +672,7 @@ export default function App() {
     window.addEventListener("mouseup",sideButton);
     return ()=>{window.removeEventListener("mousedown",sideButton);window.removeEventListener("mouseup",sideButton)};
   },[page,settingsOpen,floating,origin]);
-  const navigate = (next: PageId, source?: HTMLElement) => {
+  const navigate = useStableCallback((next: PageId, source?: HTMLElement) => {
     if(next==="business")focusBusiness(undefined);
     if(next==="goals")focusGoal(undefined);
     if(next==="schedule")focusJob(undefined);
@@ -692,7 +695,7 @@ export default function App() {
       pulse(next,source);
     }
     setPage(next);
-  };
+  });
   const [shareTarget,setShareTarget]=useState<string|null>(null);
   useEffect(()=>{
     if(!shareTarget)return;
@@ -708,15 +711,15 @@ export default function App() {
     return ()=>clearTimeout(timer);
   },[shareTarget,snap?.current_id]);
 
-  const enterSession = (id: string, source?: HTMLElement, request = () => ipc.switchSession(id)) => {
+  const enterSession = useStableCallback((id: string, source?: HTMLElement, request: () => Promise<void> = () => ipc.switchSession(id)) => {
     setShareTarget(null);
     if (id === snap?.current_id) { navigate("chat", source); return; }
     const abort = pulse("chat", source?.isConnected ? source : undefined, id, snap?.current_id);
     setPage("chat");
     void request().catch(error => { abort(); setErr(String(error)); });
-  };
+  });
 
-  function shareSession(id:string,source:HTMLElement){
+  const shareSession = useStableCallback((id:string,source:HTMLElement)=>{
     if(id===snap?.current_id){setShareTarget(null);shareConversation();return}
     if(working||pending.length){
       setToast("当前还有任务或待发送消息，请处理后再分享其他会话");
@@ -727,7 +730,7 @@ export default function App() {
       throw error;
     }));
     setShareTarget(id);
-  }
+  });
 
   const sessionLabel = useCallback((s: { name: string; created_at?: string }) => {
     if (!s.created_at) return s.name;
@@ -773,10 +776,10 @@ export default function App() {
     }
     return [...groups];
   },[files,runList]);
-  const choose=(run:string)=>setDelivery({
+  const choose=useStableCallback((run:string)=>setDelivery({
     run,session:snap?.current_id??"",name:sessions.find(s=>s.id===snap?.current_id)?.name||"当前会话",
     motion,records:files.filter(r=>r.run_id===run)
-  });
+  }));
   useLayoutEffect(()=>{
     if(!delivery)return;
     const readonly=delivery.session!==snap?.current_id;
@@ -784,15 +787,19 @@ export default function App() {
     if(delivery.readonly!==readonly||motion!==delivery.motion||records.length!==delivery.records.length||
        records.some((r,i)=>r!==delivery.records[i]))setDelivery({...delivery,records,readonly,motion});
   },[delivery,files,snap?.current_id,motion]);
-  function revert(session:string,id:string){
+  const revert = useStableCallback((session:string,id:string)=>{
     if(!session||session!==snap?.current_id||!files.some(r=>r.id===id))return;
     void ipc.revertFile(session,id).catch(e=>setErr(String(e)));
-  }
-  function answerApproval(id:string,allow:boolean,seq:number) {
+  });
+  const answerApproval = useStableCallback((id:string,allow:boolean,seq:number) => {
     const run = runs.get(id);
     if (run?.approval?.seq !== seq) return;
     void ipc.replyApproval(run.taskId,id,allow,seq).catch(e=>setErr(String(e)));
-  }
+  });
+  const deliveryCtxValue = useMemo(() => ({ view: delivery, choose, revert }), [delivery, choose, revert]);
+  const queueCtxValue = useMemo(() => ({ ...queueView, act: queueAction, slot: queueSlot }), [queueView, queueAction, queueSlot]);
+  const stableOpenSettings = useStableCallback(openSettings);
+  const stablePulse = useStableCallback(pulse);
   usePanelHost({delivery,revert,snap,ready,theme,runs,queue:queueView,queueAction,run:runTerminalCommand,answer:answerApproval,error:setErr,
     returned:id=>{
       if(id.startsWith("today-")){
@@ -929,7 +936,7 @@ export default function App() {
         page={page}
         space={space}
         setSpace={setSpace}
-        pulse={pulse}
+        pulse={stablePulse}
         navigate={navigate}
         find={find}
         snap={snap}
@@ -945,7 +952,7 @@ export default function App() {
         setPins={setPins}
         navFlags={navFlags}
         offlineDemo={offlineDemo}
-        openSettings={openSettings}
+        openSettings={stableOpenSettings}
       />
       <div id="rail-dock" className="rail-dock" data-open={settingsOpen}>
         <SettingsGear active={settingsOpen} onClick={()=>{
@@ -985,8 +992,8 @@ export default function App() {
         )}
 
         {page === "chat" && (
-          <DeliveryContext.Provider value={{view:delivery,choose,revert}}>
-          <QueueContext.Provider value={{...queueView,act:queueAction,slot:queueSlot}}>
+          <DeliveryContext.Provider value={deliveryCtxValue}>
+          <QueueContext.Provider value={queueCtxValue}>
           <ChatLayout
             chatScrollRef={chatScrollRef}
             composerRef={composerRef}
@@ -1006,7 +1013,7 @@ export default function App() {
             offlineDemo={offlineDemo}
             updating={updating}
             fixing={fixing}
-            input={input}
+            inputRef={inputRef}
             toasts={toasts}
             bypassFix={bypassFix}
             history={history}

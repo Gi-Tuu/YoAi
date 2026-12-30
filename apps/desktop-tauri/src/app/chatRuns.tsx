@@ -1,5 +1,5 @@
 import {useGlyphFlow} from "../components/glyphFlow";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Approval } from "../components/Approval";
 import { parseAttachmentBlocks, type ParsedAttachment } from "../lib/attachmentBlocks";
@@ -122,7 +122,7 @@ function AttachmentThumb({ item }: { item: ParsedAttachment }) {
   );
 }
 
-export function UserMessage({ latest, text, at, idx, onCopy, onShare, onEdit, onRetract, onFeedback }: {
+export const UserMessage = memo(function UserMessage({ latest, text, at, idx, onCopy, onShare, onEdit, onRetract, onFeedback }: {
   latest?: boolean; text: string; at?: string | number; idx?: number;
   onCopy: (text: string) => void | Promise<boolean>; onShare: (text: string) => void;
   onEdit?: (index: number, text: string) => void;
@@ -146,10 +146,10 @@ export function UserMessage({ latest, text, at, idx, onCopy, onShare, onEdit, on
       onRetract={onRetract && idx !== undefined ? () => onRetract(idx) : undefined}
       onFeedback={(kind) => onFeedback(kind, cleanText)} />
   </div>;
-}
+});
 
 /** 历史消息：优先按持久化 run_trace 回放完整执行过程与状态；老记录回退思考与用时。 */
-export function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate, onCopy, onShare, onRegenerate, onFork, onFeedback, runTrace, isError }: {
+export const HistoryRun = memo(function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate, onCopy, onShare, onRegenerate, onFork, onFeedback, runTrace, isError }: {
   text: string; thinking?: ThinkingRecord; durationMs?: number; at?: string; idx?: number; canRegenerate?: boolean;
   onCopy: (text: string) => void | Promise<boolean>; onShare: (text: string) => void;
   onRegenerate: (index: number, text: string) => void;
@@ -158,11 +158,11 @@ export function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate,
   runTrace?: HistoryEntry["run_trace"]; isError?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const events = useMemo<ProcEvent[]>(() => (runTrace?.events ?? []).map((e) => ({
+    seq: e.seq, name: e.name, data: e.data ?? {}, at: e.at ?? 0,
+  })), [runTrace]);
   const duration = durationMs != null ? "用时 " + formatDuration(durationMs) : "";
   if (runTrace) {
-    const events: ProcEvent[] = (runTrace.events ?? []).map((e) => ({
-      seq: e.seq, name: e.name, data: e.data ?? {}, at: e.at ?? 0,
-    }));
     const hadError = events.some((e) =>
       e.name === "error" || e.name === "permission_denied" || e.name === "budget_exceeded");
     const st = runTrace.state || "done";
@@ -207,9 +207,9 @@ export function HistoryRun({ text, thinking, durationMs, at, idx, canRegenerate,
         onFeedback={(kind) => onFeedback(kind, text)} />
     </article>
   );
-}
+});
 
-export function ChatRun({ assistantIndex, run, motion, revealing, finish, follow, canRegenerate, onApproval, onCopy, onShare, onRegenerate, onFork, onFeedback }: {
+export const ChatRun = memo(function ChatRun({ assistantIndex, run, motion, revealing, finish, follow, canRegenerate, onApproval, onCopy, onShare, onRegenerate, onFork, onFeedback }: {
   assistantIndex?: number; run: RunState; motion?:boolean; revealing: boolean; finish: () => void; follow: () => void; canRegenerate?: boolean;
   onApproval: (runId: string, allow: boolean, seq: number) => void;
   onCopy: (text: string) => void | Promise<boolean>; onShare: (text: string) => void;
@@ -274,4 +274,4 @@ export function ChatRun({ assistantIndex, run, motion, revealing, finish, follow
                 answer={allow => run.approval && onApproval(run.runId, allow, run.approval.seq)} />
     </article>
   );
-}
+});

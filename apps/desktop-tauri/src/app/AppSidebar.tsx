@@ -1,5 +1,5 @@
 import {DreamFrame} from "../components/DreamFrame";
-import type { Dispatch, SetStateAction } from "react";
+import { memo, type Dispatch, type SetStateAction } from "react";
 import dayLogo from "../assets/yoai-day.png";
 import nightLogo from "../assets/yoai-night.png";
 import { Landscape } from "../components/Landscape";
@@ -42,7 +42,7 @@ export interface AppSidebarProps {
   openSettings: (target: Destination | null) => void;
 }
 
-export function AppSidebar({
+function AppSidebarInner({
   settingsOpen, theme, railScrollRef, page, space, setSpace, pulse, back, backLabel, navigate, find, snap, sessions, ready, busy,
   setErr, enterSession, shareSession, sessionLabel, setDialog, pins, setPins, navFlags, offlineDemo, openSettings,
 }: AppSidebarProps) {
@@ -80,3 +80,4 @@ export function AppSidebar({
     </nav>
   );
 }
+export const AppSidebar = memo(AppSidebarInner);

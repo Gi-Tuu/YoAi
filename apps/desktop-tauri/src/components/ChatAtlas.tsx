@@ -50,6 +50,14 @@ function locate(stops:Stop[],el:HTMLElement){
   }
   return stops[Math.max(0,lo-1)];
 }
+function sameStops(a:Stop[],b:Stop[]){
+  if(a.length!==b.length)return false;
+  for(let i=0;i<a.length;i++){
+    const x=a[i]!,y=b[i]!;
+    if(x.key!==y.key||x.top!==y.top||x.text!==y.text||x.user!==y.user||x.time!==y.time||x.node!==y.node)return false;
+  }
+  return true;
+}
 function measure(el:HTMLElement,rows:Map<number,Entry>):Stop[]{
   const base=el.getBoundingClientRect().top-el.scrollTop;
   return Array.from(el.querySelectorAll<HTMLElement>(".user-turn,.chat-run"),(node,i)=>{
@@ -147,7 +155,8 @@ function AtlasRail({viewport,book,dark,motion,enabled}:Pick<Props,"viewport"|"da
     let frame=0;
     function refresh(){
       const list=measure(el!,book.rows);
-      setStops(list);
+      // 位置与内容没变时复用旧数组引用，避免正文高度变化触发整条刻度栏重渲染
+      setStops(prev=>sameStops(prev,list)?prev:list);
       select(locate(list,el!)?.key??"");
     }
     refresh();
@@ -161,9 +170,13 @@ function AtlasRail({viewport,book,dark,motion,enabled}:Pick<Props,"viewport"|"da
   useEffect(()=>{
     const el=viewport.current;
     if(!enabled||!el)return;
-    const sync=()=>select(locate(stops,el)?.key??"");
-    el.addEventListener("scroll",sync);
-    return ()=>el.removeEventListener("scroll",sync);
+    let raf=0;
+    const sync=()=>{
+      if(raf)return;
+      raf=requestAnimationFrame(()=>{raf=0;select(locate(stops,el)?.key??"");});
+    };
+    el.addEventListener("scroll",sync,{passive:true});
+    return ()=>{el.removeEventListener("scroll",sync);if(raf)cancelAnimationFrame(raf);};
   },[enabled,stops,viewport]);
   function onDrag(y:number|null){
     const el=viewport.current;

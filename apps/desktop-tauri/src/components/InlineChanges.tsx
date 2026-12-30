@@ -1,4 +1,4 @@
-import {memo,useEffect,useLayoutEffect,useRef,useState} from "react";
+import {memo,useCallback,useEffect,useLayoutEffect,useRef,useState} from "react";
 import type {FileChangeRecord as RecordItem} from "../types/ipc";
 import {DiffLines,fileType} from "./diffLines";
 import {FilePreviewBox} from "./FileRenderPreview";
@@ -53,6 +53,14 @@ function Card({r,auto,motion,download,revert,manual,onToggle}:Actions&{
     setShowPreview(next);
     if(next&&!open)onToggle(true);
   }
+  const onMore=useCallback(()=>setLimit(n=>n+200),[]);
+  const onExpand=useCallback(()=>{
+    expand(true);
+    requestAnimationFrame(()=>{
+      const box=scroll.current,change=box?.querySelector<HTMLElement>('[data-kind=add],[data-kind=remove]');
+      if(box&&change)box.scrollTop=Math.max(0,change.offsetTop-90);
+    });
+  },[]);
   return <section className="ink-change" data-open={open} data-auto={auto&&manual===undefined}>
     <div className="ink-top" ref={headRef}>
       <div className="ink-top-row">
@@ -85,10 +93,7 @@ function Card({r,auto,motion,download,revert,manual,onToggle}:Actions&{
         <div className="ink-scroll" ref={scroll} tabIndex={open?0:-1} aria-label={file+" 改动"}>
           {split&&<div className="ink-pair ink-labels"><span>修改前</span><span>修改后</span></div>}
           {code.length?<Diff ops={code} language={type.language} split={split} limit={limit} context={context}
-            more={()=>setLimit(n=>n+200)} expand={()=>{expand(true);requestAnimationFrame(()=>{
-              const box=scroll.current,change=box?.querySelector<HTMLElement>('[data-kind=add],[data-kind=remove]');
-              if(box&&change)box.scrollTop=Math.max(0,change.offsetTop-90);
-            })}}/>:<div className="ink-empty">{created?r.after??"未提供文件内容":"没有可展示的行级差异"}</div>}
+            more={onMore} expand={onExpand}/>:<div className="ink-empty">{created?r.after??"未提供文件内容":"没有可展示的行级差异"}</div>}
         </div>
         </>}
       </div>}

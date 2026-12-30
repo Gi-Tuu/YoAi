@@ -15,7 +15,7 @@ import { QueueList } from "./Queue";
  * - 查看文件：runtime 只读 fs.list/fs.read，路径限制在项目根或工作区内。
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { DeskMark } from "./DeskMark";
 import { popOut, panelId, answerFromPanel, usePanelField } from "../lib/panels";
 import { SideCards } from "./SideCards";
@@ -65,7 +65,7 @@ function formatResult(value: unknown): string {
   }
 }
 
-export function ToolDock({ onGoals, snap = null, runs, ready, onRunCommand, onError }: Props) {
+function ToolDockInner({ onGoals, snap = null, runs, ready, onRunCommand, onError }: Props) {
   const notes=useNotesEnabled();
   const [filesOpen, setFilesOpen] = useState(false);
   const [notice, setNotice] = useState("");
@@ -206,3 +206,4 @@ export function ToolDock({ onGoals, snap = null, runs, ready, onRunCommand, onEr
   }
   return <SideCards ready={ready} onGoals={onGoals} snap={snap} extraCards={[{id:"fileHub",title:"文件",body:null,width:540,height:496,tabs:[find("files"),find("reader"),find("delivery")]},...toolCards]} onFilesOpen={setFilesOpen} toolNotice={notice} />;
 }
+export const ToolDock = memo(ToolDockInner);

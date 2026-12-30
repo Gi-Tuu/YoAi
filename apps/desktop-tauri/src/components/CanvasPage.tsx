@@ -668,16 +668,19 @@ export function CanvasPage({ dark, onGoChat, initialBoardId }: {
   }, [screenToWorld]);
 
   useEffect(() => {
-    const onMove = (e: MouseEvent) => {
+    // 拖拽事件按屏幕帧合并提交，避免高回报率鼠标一帧触发多次 React 渲染；松手前同步冲刷保证位置零滞后。
+    let rafId = 0;
+    let pendingX = 0, pendingY = 0, dirty = false;
+    const applyMove = (clientX: number, clientY: number) => {
       const d = dragRef.current;
       if (!d) return;
       if (d.kind === "pan") {
-        const nx = d.origX + (e.clientX - d.startX), ny = d.origY + (e.clientY - d.startY);
+        const nx = d.origX + (clientX - d.startX), ny = d.origY + (clientY - d.startY);
         setView((v) => ({ ...v, x: nx, y: ny }));
       } else if (d.kind === "move") {
         const z = viewRef.current.z;
-        const dx = (e.clientX - d.startX) / z, dy = (e.clientY - d.startY) / z;
-        if (Math.abs(e.clientX - d.startX) + Math.abs(e.clientY - d.startY) > 3) d.moved = true;
+        const dx = (clientX - d.startX) / z, dy = (clientY - d.startY) / z;
+        if (Math.abs(clientX - d.startX) + Math.abs(clientY - d.startY) > 3) d.moved = true;
         const posMap: Record<string, { x: number; y: number }> = {};
         for (const id of d.nodeIds) { const o = d.origins[id]; if (o) posMap[id] = { x: Math.round(o.x + dx), y: Math.round(o.y + dy) }; }
         const next = nodesRef.current.map((n) => { const pp = posMap[n.id]; return pp ? { ...n, x: pp.x, y: pp.y } : n; });
@@ -685,23 +688,33 @@ export function CanvasPage({ dark, onGoChat, initialBoardId }: {
         setNodes(next);
       } else if (d.kind === "resize") {
         const z = viewRef.current.z;
-        const w = Math.round(Math.max(d.origW > 500 ? 260 : 240, d.origW + (e.clientX - d.startX) / z));
-        const h = Math.round(Math.max(d.origH > 800 ? 200 : 170, Math.min(3200, d.origH + (e.clientY - d.startY) / z)));
+        const w = Math.round(Math.max(d.origW > 500 ? 260 : 240, d.origW + (clientX - d.startX) / z));
+        const h = Math.round(Math.max(d.origH > 800 ? 200 : 170, Math.min(3200, d.origH + (clientY - d.startY) / z)));
         d.moved = true;
         const next = nodesRef.current.map((n) => n.id === d.nodeId ? { ...n, w, h } : n);
         nodesRef.current = next;
         setNodes(next);
       } else if (d.kind === "link") {
-        const w = screenToWorld(e.clientX, e.clientY);
+        const w = screenToWorld(clientX, clientY);
         d.curX = w.x; d.curY = w.y;
         setLinkDraft({ fromId: d.fromId, curX: w.x, curY: w.y });
       } else if (d.kind === "marquee") {
-        const w = screenToWorld(e.clientX, e.clientY);
+        const w = screenToWorld(clientX, clientY);
         d.curX = w.x; d.curY = w.y;
         setMarqueeBox({ x: Math.min(d.startX, w.x), y: Math.min(d.startY, w.y), w: Math.abs(w.x - d.startX), h: Math.abs(w.y - d.startY) });
       }
     };
+    const flushPending = () => {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      if (dirty) { dirty = false; applyMove(pendingX, pendingY); }
+    };
+    const onMove = (e: MouseEvent) => {
+      if (!dragRef.current) return;
+      pendingX = e.clientX; pendingY = e.clientY; dirty = true;
+      if (!rafId) rafId = requestAnimationFrame(() => { rafId = 0; flushPending(); });
+    };
     const onUp = (e: MouseEvent) => {
+      flushPending();
       const d = dragRef.current;
       if (!d) return;
       dragRef.current = null;
@@ -734,7 +747,11 @@ export function CanvasPage({ dark, onGoChat, initialBoardId }: {
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
-    return () => { window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
   }, [connectNodes, histBump, scheduleSave, screenToWorld, showTip]);
 
   const onWheel = useCallback((e: React.WheelEvent) => {
