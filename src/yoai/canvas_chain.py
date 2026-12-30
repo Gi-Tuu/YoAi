@@ -61,11 +61,11 @@ def _img_to_jpeg_b64(path: str, max_side: int = 640) -> str:
         return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def _extract_json_obj(text: str) -> dict[str, Any]:
+def _extract_json_obj(text: str, expect: str = "") -> dict[str, Any]:
     t = (text or "").strip()
     if not t:
         raise ValueError("LLM 返回内容为空")
-    if t.startswith("{"):
+    if t.startswith("{") and not expect:
         try:
             obj = json.loads(t)
             if isinstance(obj, dict):
@@ -93,9 +93,13 @@ def _extract_json_obj(text: str) -> dict[str, Any]:
             else:
                 pos = j + 1
         if found:
-            # 同一段文本中模型后写的对象通常是最终答案（前面可能是思考草稿或示例）
-            return found[-1]
-    raise ValueError(f"LLM 输出中未找到可解析的 JSON 对象：{t[:120]}")
+            if expect:
+                matched = [d for d in found if d.get(expect) is not None and d.get(expect) != [] and d.get(expect) != ""]
+                if matched:
+                    return matched[-1]
+            if not expect:
+                return found[-1]
+    raise ValueError(f"LLM 输出中未找到含 {expect or '有效'} 字段的 JSON 对象：{t[:120]}")
 
 
 def llm_json_chat(
@@ -103,8 +107,9 @@ def llm_json_chat(
     system_prompt: str,
     user_prompt: str,
     image_paths: list[str] | None = None,
-    timeout: float = 180.0,
-    max_tokens: int = 6000,
+    timeout: float = 240.0,
+    max_tokens: int = 12000,
+    expect: str = "",
 ) -> dict[str, Any]:
     base, key, model = _active_llm(data_dir)
     if not base or not key or not model:
@@ -122,16 +127,29 @@ def llm_json_chat(
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": content},
         ],
-        # 推理模型（如 Dots）会先消耗大量 reasoning token；预算过小会在正文 content 写出前触发 finish_reason=length
-        "max_tokens": max(int(max_tokens or 0), 6000),
+        # 结构化子任务不需要长思考：低推理档避免推理 token 耗尽输出预算导致正文 JSON 被截断
+        "max_tokens": max(int(max_tokens or 0), 12000),
         "temperature": 0.4,
+        "reasoning_effort": "low",
     }
-    req = urllib.request.Request(chat_url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"), method="POST")
-    req.add_header("Authorization", f"Bearer {key}")
-    req.add_header("Content-Type", "application/json")
-    try:
+
+    def _do_post(pl: dict[str, Any]) -> dict[str, Any]:
+        req = urllib.request.Request(chat_url, data=json.dumps(pl, ensure_ascii=False).encode("utf-8"), method="POST")
+        req.add_header("Authorization", f"Bearer {key}")
+        req.add_header("Content-Type", "application/json")
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+            return json.loads(resp.read().decode("utf-8"))
+
+    try:
+        try:
+            data = _do_post(payload)
+        except urllib.error.HTTPError as e1:
+            # 部分 OpenAI 兼容网关不支持 reasoning_effort 字段（HTTP 400），去掉该可选参数重试一次
+            if e1.code != 400:
+                raise
+            pl2 = dict(payload)
+            pl2.pop("reasoning_effort", None)
+            data = _do_post(pl2)
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace")[:220]
         raise RuntimeError(f"LLM 接口 HTTP {e.code}：{detail}") from None
@@ -142,7 +160,7 @@ def llm_json_chat(
         text = str(msg.get("content") or "")
         if not text and msg.get("reasoning_content"):
             text = str(msg.get("reasoning_content") or "")
-    return _extract_json_obj(text)
+    return _extract_json_obj(text, expect=expect)
 
 
 def _validate_spec(obj: dict[str, Any], name_hint: str) -> dict[str, Any]:
@@ -175,10 +193,10 @@ def _fallback_spec(prompt: str) -> dict[str, Any]:
     }
 
 
-def spec_from_text(data_dir: str, prompt: str, timeout: float = 180.0) -> tuple[dict[str, Any], dict[str, Any]]:
+def spec_from_text(data_dir: str, prompt: str, timeout: float = 240.0) -> tuple[dict[str, Any], dict[str, Any]]:
     """一句话生成 3D spec；返回 (spec, info)。失败回退兜底 spec 并在 info 记录原因。"""
     try:
-        obj = llm_json_chat(data_dir, _SPEC_CONTRACT, f"请为这个三维造型写出参数 JSON：{prompt}", timeout=timeout)
+        obj = llm_json_chat(data_dir, _SPEC_CONTRACT, f"请为这个三维造型写出参数 JSON：{prompt}", timeout=timeout, expect="parts")
         spec = _validate_spec(obj, prompt[:24])
         return spec, {"source": "llm"}
     except Exception as e:  # noqa: BLE001
@@ -204,7 +222,7 @@ def visual_review(data_dir: str, prompt: str, render_paths: list[str], spec: dic
         )
         cur_brief = json.dumps({"name": spec.get("name"), "parts": (spec.get("parts") or [])[:30]}, ensure_ascii=False)
         obj = llm_json_chat(data_dir, "你是三维建模结果质检员，只输出简短 JSON。", instruction + f"\n\n原 spec：{cur_brief[:3500]}",
-                            image_paths=imgs, timeout=180.0, max_tokens=6000)
+                            image_paths=imgs, timeout=240.0, max_tokens=12000, expect="verdict")
         verdict = str(obj.get("verdict") or "pass").lower()
         reason = str(obj.get("reason") or "")[:200]
         if verdict == "revise" and isinstance(obj.get("spec"), dict):
@@ -457,7 +475,7 @@ def storyboard_from_text(data_dir: str, prompt: str, count: int = 4) -> tuple[li
         obj = llm_json_chat(
             data_dir, _STORYBOARD_CONTRACT,
             f"主题：{prompt}\n请拆成 {count} 个节奏连贯的分镜（开场→发展→高潮/特写→收束）。",
-            timeout=180.0, max_tokens=6000,
+            timeout=240.0, max_tokens=12000, expect="shots",
         )
         shots = []
         for it in (obj.get("shots") or [])[:count]:

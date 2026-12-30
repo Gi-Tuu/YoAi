@@ -260,6 +260,35 @@ def test_extract_json_obj_handles_tail_notes_and_multiple_snippets():
     assert obj["name"] == "灯" and len(obj["parts"]) == 1
     fenced = '说明\n```json\n{"verdict": "pass", "reason": "符合"}\n```\n完毕'
     assert canvas_chain._extract_json_obj(fenced)["verdict"] == "pass"
+    multi = '{"example": 1} 然后最终答案是 {"name": "杯子", "parts": [{"shape": "lathe"}]}'
+    assert canvas_chain._extract_json_obj(multi, expect="parts")["name"] == "杯子"
+
+
+def test_llm_json_chat_falls_back_when_reasoning_effort_rejected(monkeypatch, tmp_path):
+    import urllib.error
+    seen_bodies: list[dict] = []
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return json.dumps({"choices": [{"message": {"content": '{"parts":[{"shape":"box"}]}'}}]}).encode("utf-8")
+
+    def fake_urlopen(req, timeout=0):
+        seen_bodies.append(json.loads(req.data.decode("utf-8")))
+        if len(seen_bodies) == 1:
+            raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", hdrs=None, fp=io.BytesIO(b'unknown param reasoning_effort'))
+        return _Resp()
+
+    monkeypatch.setattr(canvas_chain.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(canvas_chain, "_active_llm", lambda dd: ("https://llm.example/v1", "k", "m"))
+    obj = canvas_chain.llm_json_chat(str(tmp_path), "sys", "usr", expect="parts")
+    assert obj["parts"][0]["shape"] == "box"
+    assert len(seen_bodies) == 2 and "reasoning_effort" in seen_bodies[0] and "reasoning_effort" not in seen_bodies[1]
 
 
 class _FastCancel:
