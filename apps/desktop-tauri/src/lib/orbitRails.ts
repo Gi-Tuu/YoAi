@@ -81,7 +81,7 @@ function railFor(el:HTMLElement,axis:Axis,layer:HTMLElement){
     scrollTo((horizontal?el.scrollLeft:el.scrollTop)+amount);
   },{passive:false});
 
-  function place(box:DOMRect,style:CSSStyleDeclaration,moving:boolean,hasCapsule:boolean){
+  function place(box:DOMRect,style:Pick<CSSStyleDeclaration,"direction"|"flexDirection">,moving:boolean,hasCapsule:boolean){
     reverse=horizontal?style.direction==="rtl":style.flexDirection==="column-reverse";
     const client=horizontal?el.clientWidth:el.clientHeight;
     max=(horizontal?el.scrollWidth:el.scrollHeight)-client;
@@ -123,37 +123,52 @@ export function installOrbitRails(){
   const layer=document.createElement("div");
   layer.className="orbit-layer";
   document.body.append(layer);
+  type SurfaceMeta={ovX:string;ovY:string;direction:string;flexDirection:string;isOwned:boolean};
   const surfaces=new Map<HTMLElement,Partial<Record<Axis,ReturnType<typeof railFor>>>>();
+  const metas=new Map<HTMLElement,SurfaceMeta>();
   let frame=0,serial=0;
   const moved=new Set<EventTarget>();
+  function unwatch(el:HTMLElement){
+    const rails=surfaces.get(el);
+    if(rails){
+      rails.x?.dispose();rails.y?.dispose();
+      surfaces.delete(el);el.removeAttribute("data-orbit-surface");
+    }
+    metas.delete(el);
+    sizes.unobserve(el);
+  }
   function refresh(){
     frame=0;
     const hasCapsule=!!document.querySelector(".app-shell > .window-controls");
     for(const [el,rails] of surfaces){
-      if(!el.isConnected||!el.matches(selector)){
-        rails.x?.dispose();rails.y?.dispose();sizes.unobserve(el);
-        surfaces.delete(el);el.removeAttribute("data-orbit-surface");continue;
-      }
+      if(!el.isConnected){unwatch(el);continue}
       const box=el.getBoundingClientRect();
       const onscreen=box.width>0&&box.height>0&&box.bottom>0&&box.right>0&&box.left<innerWidth&&box.top<innerHeight;
       if(!onscreen&&!rails.x&&!rails.y)continue;
-      const style=getComputedStyle(el);
+      // overflow/direction/owned 只在 class/style 属性变动时失效重读，滚动帧不重复 getComputedStyle/matches
+      let meta=metas.get(el);
+      if(!meta){
+        const cs=getComputedStyle(el);
+        meta={ovX:cs.overflowX,ovY:cs.overflowY,direction:cs.direction,flexDirection:cs.flexDirection,isOwned:el.matches(owned)};
+        metas.set(el,meta);
+      }
       for(const axis of ["x","y"] as const){
         const x=axis==="x";
         const size=x?el.clientWidth:el.clientHeight;
         const needed=onscreen&&size>22&&(x?el.scrollWidth:el.scrollHeight)>size
-          &&scrollable.test(x?style.overflowX:style.overflowY)&&!(!x&&el.matches(owned));
+          &&scrollable.test(x?meta.ovX:meta.ovY)&&!(!x&&meta.isOwned);
         if(!needed){
           rails[axis]?.dispose();delete rails[axis];continue;
         }
         if(!el.id)el.id="orbit-surface-"+(++serial);
         const rail=rails[axis]??=railFor(el,axis,layer);
-        rail.place(box,style,moved.has(el),hasCapsule);
+        rail.place(box,meta,moved.has(el),hasCapsule);
       }
     }
     moved.clear();
   }
   function schedule(){if(!frame)frame=requestAnimationFrame(refresh)}
+  function clearMeta(){metas.clear();schedule()}
   const sizes=new ResizeObserver(schedule);
   function watch(el:Element){
     if(!(el instanceof HTMLElement)||surfaces.has(el)||layer.contains(el)||el.closest(".pulse-previous"))return;
@@ -177,6 +192,10 @@ export function installOrbitRails(){
         if(stripClip((m.target as Element).getAttribute("style"))===stripClip(m.oldValue))continue;
       }
       changed=true;
+      if(m.type==="attributes"&&m.target instanceof HTMLElement){
+        metas.delete(m.target);
+        if(surfaces.has(m.target)&&!m.target.matches(selector))unwatch(m.target);
+      }
       if(m.type==="attributes"&&m.target instanceof Element&&m.target.matches(selector))watch(m.target);
       for(const node of m.addedNodes)if(node instanceof Element)scan(node);
     }
@@ -186,16 +205,17 @@ export function installOrbitRails(){
   changes.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,
     attributeFilter:["class","style","open","hidden"],attributeOldValue:true});
   const events=["yoai:settings-settled","resize","input","load","transitionend","animationend","toggle","pointerup"] as const;
-  for(const name of events)window.addEventListener(name,schedule,true);
+  for(const name of events)window.addEventListener(name,name==="resize"||name==="yoai:settings-settled"?clearMeta:schedule,true);
   document.addEventListener("scroll",onScroll,true);
   schedule();
   return ()=>{
     changes.disconnect();sizes.disconnect();cancelAnimationFrame(frame);
     document.removeEventListener("scroll",onScroll,true);
-    for(const name of events)window.removeEventListener(name,schedule,true);
+    for(const name of events)window.removeEventListener(name,name==="resize"||name==="yoai:settings-settled"?clearMeta:schedule,true);
     for(const [el,rails] of surfaces){
       rails.x?.dispose();rails.y?.dispose();el.removeAttribute("data-orbit-surface");
     }
+    metas.clear();
     layer.remove();
   };
 }

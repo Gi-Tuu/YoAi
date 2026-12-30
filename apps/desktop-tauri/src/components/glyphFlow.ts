@@ -83,7 +83,17 @@ export function useGlyphFlow(enabled:boolean){
     if(!host||!enabled||!Intl.Segmenter||typeof Highlight==="undefined"||!window.CSS?.highlights||
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)return;
     const active=new Map<HTMLElement,NonNullable<ReturnType<typeof startFlow>>>();
-    let frame=0;
+    const deferred=new Map<HTMLElement,boolean>();
+    let pointerHeld=false,frame=0;
+    // 用户按住鼠标拖拽划词期间暂停新起 CSS.highlights 流动，避免 Range 区间变动和原生选区重绘互相打断；
+    // 松开后对仍挂载的元素照常补上，视觉表现不变。
+    const onPointerDown=(e:PointerEvent)=>{if(e.button===0)pointerHeld=true};
+    const onPointerUp=()=>{
+      if(!pointerHeld)return;
+      pointerHeld=false;
+      const items=Array.from(deferred);deferred.clear();
+      for(const [el,initial] of items)if(el.isConnected&&host.contains(el))add(el,initial);
+    };
     function draw(now:number){
       frame=0;
       for(const [el,flow] of active){
@@ -93,6 +103,7 @@ export function useGlyphFlow(enabled:boolean){
     }
     function add(el:HTMLElement,initial=false){
       if(active.has(el))return;
+      if(pointerHeld){deferred.set(el,initial);return}
       const panel=el.closest(".process-panel");
       if(panel && panel.getAttribute("data-writing")!=="true")return;
       const flow=startFlow(el,el.matches(".who")?35:el.matches("time")?175:initial&&panel?230:0);
@@ -108,8 +119,17 @@ export function useGlyphFlow(enabled:boolean){
       }
     });
     observer.observe(host,{childList:true,subtree:true});
+    window.addEventListener("pointerdown",onPointerDown,true);
+    window.addEventListener("pointerup",onPointerUp,true);
+    window.addEventListener("pointercancel",onPointerUp,true);
+    window.addEventListener("blur",onPointerUp);
     return ()=>{
       observer.disconnect();cancelAnimationFrame(frame);
+      window.removeEventListener("pointerdown",onPointerDown,true);
+      window.removeEventListener("pointerup",onPointerUp,true);
+      window.removeEventListener("pointercancel",onPointerUp,true);
+      window.removeEventListener("blur",onPointerUp);
+      deferred.clear();
       for(const flow of active.values())flow.clear();
     };
   },[enabled]);

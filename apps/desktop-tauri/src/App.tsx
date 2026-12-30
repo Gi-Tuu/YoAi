@@ -555,10 +555,39 @@ export default function App() {
     return () => document.removeEventListener("mouseup", onMouseUp);
   }, []);
 
-  // 滚动/缩放时让「临时问这段」实时跟随选区：直接改按钮 DOM 位置，滚动过程零 React 重渲染
+  // 滚动/缩放时让「临时问这段」实时跟随选区：直接改按钮 DOM 位置，滚动过程零 React 重渲染。
+  // 选区不变且仅聊天容器自身滚动时，选区在内容流里的相对位置恒定，用 scrollTop 差值纯算术推算，
+  // 不再每帧读取 Range.getBoundingClientRect（多行 union 测量会强制同步布局）。
   useEffect(() => {
     if (!selTip) return;
     let raf = 0;
+    let needMeasure = true;
+    let lastScrollTop = 0;
+    let box = new DOMRect(0, 0, 0, 0);
+    let cTop = 0, cBottom = 0, xCenterOffset = selTip.x;
+    const renderPos = (curScrollTop: number) => {
+      const el = selTipBtnRef.current;
+      if (!el) return;
+      if (box.height > 0) {
+        const curTop = box.top - curScrollTop + cTop;
+        const curBottom = box.top - curScrollTop + cBottom;
+        const out = curBottom < box.top || curTop > box.bottom;
+        const display = out ? "none" : "";
+        if (el.style.display !== display) el.style.display = display;
+        if (out) return;
+      } else if (el.style.display !== "") {
+        el.style.display = "";
+      }
+      const x = box.left + xCenterOffset;
+      const curBottom = box.top - curScrollTop + cBottom;
+      const minTop = box.height > 0 ? box.top + 8 : 8;
+      const maxTop = box.height > 0
+        ? Math.min(window.innerHeight - 46, box.bottom - 36)
+        : window.innerHeight - 46;
+      const y = Math.max(minTop, Math.min(maxTop, curBottom + 8));
+      if (el.style.left !== `${x}px`) el.style.left = `${x}px`;
+      if (el.style.top !== `${y}px`) el.style.top = `${y}px`;
+    };
     const update = () => {
       raf = 0;
       const el = selTipBtnRef.current;
@@ -574,26 +603,23 @@ export default function App() {
         setSelTip(null);
         return;
       }
-      const rect = range.getBoundingClientRect();
-      const box = scroller.getBoundingClientRect();
-      if (box.height > 0) {
-        // 选区完全滚出聊天可视区时暂时隐藏，滚回来自动恢复（不销毁按钮与文案状态）
-        const out = rect.bottom < box.top || rect.top > box.bottom;
-        el.style.display = out ? "none" : "";
-        if (out) return;
+      if (needMeasure || scroller.scrollTop === lastScrollTop) {
+        needMeasure = false;
+        const rect = range.getBoundingClientRect();
+        box = scroller.getBoundingClientRect();
+        lastScrollTop = scroller.scrollTop;
+        cTop = rect.top - box.top + lastScrollTop;
+        cBottom = rect.bottom - box.top + lastScrollTop;
+        xCenterOffset = rect.left + rect.width / 2 - box.left;
       }
-      const x = rect.left + rect.width / 2;
-      const minTop = box.height > 0 ? box.top + 8 : 8;
-      const maxTop = box.height > 0
-        ? Math.min(window.innerHeight - 46, box.bottom - 36)
-        : window.innerHeight - 46;
-      const y = Math.max(minTop, Math.min(maxTop, rect.bottom + 8));
-      el.style.left = `${x}px`;
-      el.style.top = `${y}px`;
+      renderPos(scroller.scrollTop);
     };
-    const schedule = () => {
+    const schedule = (e?: Event) => {
+      if (e && e.type === "scroll" && e.target !== chatScrollRef.current) needMeasure = true;
+      if (e && e.type !== "scroll") needMeasure = true;
       if (!raf) raf = requestAnimationFrame(update);
     };
+    schedule();
     document.addEventListener("scroll", schedule, { capture: true, passive: true });
     document.addEventListener("selectionchange", schedule);
     window.addEventListener("resize", schedule);

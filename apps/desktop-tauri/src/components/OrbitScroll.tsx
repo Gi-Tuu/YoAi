@@ -74,6 +74,7 @@ export function orbitMotion(track:HTMLElement){
   let previous = 0;
   let frame = 0;
   let last = 0;
+  let lastAria = "", lastTransform = "";
   function settle(now: number) {
     const dt = Math.max(1, Math.min(50, now - last));
     last = now;
@@ -93,8 +94,10 @@ export function orbitMotion(track:HTMLElement){
   }
   const place = (ratio:number, travel:number, moving:boolean) => {
     const y = ratio * Math.max(0,travel-22);
-    dot.style.transform = `translateY(${y}px)`;
-    track.setAttribute("aria-valuenow", String(Math.round(ratio * 100)));
+    const transform = `translateY(${y}px)`;
+    if(transform!==lastTransform){dot.style.transform = transform;lastTransform = transform;}
+    const aria = String(Math.round(ratio * 100));
+    if(aria!==lastAria){track.setAttribute("aria-valuenow", aria);lastAria = aria;}
     if (moving && y !== previous && !reduced?.matches) {
       const tail = tails[y > previous ? 0 : 1]!;
       tail.distance = Math.min(120, tail.distance + Math.abs(y - previous));

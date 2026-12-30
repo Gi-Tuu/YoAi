@@ -28,15 +28,14 @@ export function ThoughtCore({label,tool,start,motion,settled}:Props){
     const c=ctx, pixels=c.createImageData(64,64);
     const reduce=window.matchMedia?.("(prefers-reduced-motion: reduce)");
     let px=0,py=0,tx=0,ty=0,vx=0,vy=0,reach=0,flight=0,t=0,finish=0;
+    let pointerX=0,pointerY=0,pointerDirty=false;
     let frame=0,previous=0,visible=true;
+    // pointermove 高频触发时只记坐标，getBoundingClientRect 合并到 rAF 绘制帧里最多每帧读一次
     function point(e:PointerEvent){
       if(!motion||!visible||reduce?.matches||e.pointerType==="touch")return;
-      const r=el!.getBoundingClientRect(),dx=e.clientX-r.left-r.width/2,dy=e.clientY-r.top-r.height/2;
-      const d=Math.hypot(dx,dy),a=cap(1-d/105);
-      const pull=a*a*(3-2*a)/Math.max(18,d);
-      tx=dx*pull;ty=dy*pull;
+      pointerX=e.clientX;pointerY=e.clientY;pointerDirty=true;
     }
-    function release(){tx=ty=0}
+    function release(){tx=ty=0;pointerDirty=false}
     function draw(now:number){
       frame=0;
       if(!visible||document.hidden)return;
@@ -47,6 +46,14 @@ export function ThoughtCore({label,tool,start,motion,settled}:Props){
       t+=dt;
       const {tool,settled}=activity.current;
       finish=cap(finish+(settled?dt*2.6:0));
+      if(pointerDirty){
+        pointerDirty=false;
+        if(visible){
+          const r=el!.getBoundingClientRect(),dx=pointerX-r.left-r.width/2,dy=pointerY-r.top-r.height/2;
+          const d=Math.hypot(dx,dy),a=cap(1-d/105),pull=a*a*(3-2*a)/Math.max(18,d);
+          tx=dx*pull;ty=dy*pull;
+        }
+      }
       const target=tool!=null&&!settled?1:0;
       flight+=(target-flight)*(1-Math.exp(-dt*8));
       vx+=(tx-px)*dt*145;vy+=(ty-py)*dt*145;
