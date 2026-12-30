@@ -188,6 +188,20 @@ class RuntimeSideChatMixin:
         agent = self._sc_agent
         done_text = ""
         err_text = ""
+        pending_pieces: list[str] = []
+        loop = asyncio.get_running_loop()
+        last_delta_at = 0.0
+
+        async def _flush_delta() -> None:
+            nonlocal last_delta_at
+            if not pending_pieces:
+                return
+            chunk = "".join(pending_pieces)
+            pending_pieces.clear()
+            last_delta_at = loop.time()
+            await self.send({"v": PROTOCOL_VERSION, "type": "sidechat.delta",
+                             "id": turn_id, "text": chunk})
+
         try:
             async for ev in agent.astream(text):
                 if epoch != self._sc_epoch or not self._sc_open:
@@ -198,8 +212,9 @@ class RuntimeSideChatMixin:
                     piece = str(data.get("text", ""))
                     if piece and turn is not None:
                         turn["a"] = str(turn.get("a") or "") + piece
-                        await self.send({"v": PROTOCOL_VERSION, "type": "sidechat.delta",
-                                         "id": turn_id, "text": piece})
+                        pending_pieces.append(piece)
+                        if loop.time() - last_delta_at >= 0.04:
+                            await _flush_delta()
                 elif name == "tool_call":
                     tname = str(data.get("tool") or data.get("name") or "")
                     if tname and turn is not None:
@@ -207,6 +222,7 @@ class RuntimeSideChatMixin:
                         if tname not in tools:
                             tools.append(tname)
                             turn["tools"] = tools
+                            await _flush_delta()
                             await self._sidechat_push()
                 elif name == "done":
                     done_text = str(data.get("final_text", ""))
@@ -228,6 +244,7 @@ class RuntimeSideChatMixin:
                     if err_text:
                         turn["error"] = err_text
                 self._sc_busy = False
+                await _flush_delta()
                 await self._sidechat_push()
 
     async def _sidechat_close(self) -> None:
@@ -236,6 +253,10 @@ class RuntimeSideChatMixin:
         task = self._sc_task
         if task is not None and not task.done():
             task.cancel()
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=1.5)
+            except (asyncio.CancelledError, Exception):
+                pass
         for fut in list((self._sc_approvals or {}).values()):
             if fut is not None and not fut.done():
                 try:

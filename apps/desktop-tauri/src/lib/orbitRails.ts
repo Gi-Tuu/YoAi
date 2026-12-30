@@ -48,7 +48,7 @@ function railFor(el:HTMLElement,axis:Axis,layer:HTMLElement){
   layer.append(track);
   const motion=orbitMotion(track);
   let offset=0,length=0,max=0,reverse=false,grip=0;
-  let previousRatio=-1,previousCross=NaN;
+  let previousRatio=-1,previousCross=NaN,lastVisAt=0,lastVisible=true;
   function scrollTo(n:number){
     if(horizontal)el.scrollLeft=n;
     else el.scrollTop=n;
@@ -95,9 +95,15 @@ function railFor(el:HTMLElement,axis:Axis,layer:HTMLElement){
     offset=start;
     length=client-inset;
     const center=offset+11+ratio*(length-22);
-    const target=document.elementsFromPoint(horizontal?center:cross,horizontal?cross:center)
-      .find(node=>!layer.contains(node));
-    const visible=!!target&&el.contains(target);
+    const now=performance.now();
+    // 全栈命中检测（elementsFromPoint）代价高：位置/滚动未变时最多每 250ms 复查一次遮挡，移动或缩放时立即复查
+    if(resized||moving||now-lastVisAt>250){
+      const target=document.elementsFromPoint(horizontal?center:cross,horizontal?cross:center)
+        .find(node=>!layer.contains(node));
+      lastVisible=!!target&&el.contains(target);
+      lastVisAt=now;
+    }
+    const visible=lastVisible;
     if(track.hidden===visible)track.hidden=!visible;
     if(!visible||(!resized&&previousRatio===ratio))return;
     previousCross=cross;
@@ -166,6 +172,10 @@ export function installOrbitRails(){
     for(const m of records){
       if(layer.contains(m.target))continue;
       if(m.target instanceof Element&&m.target.closest(".orbit-track,.pulse-previous"))continue;
+      if(m.type==="attributes"&&m.attributeName==="style"){
+        const stripClip=(s:string|null)=>(s??"").replace(/-webkit-clip-path\s*:[^;]*;?|clip-path\s*:[^;]*;?/gi,"").replace(/\s+/g,"");
+        if(stripClip((m.target as Element).getAttribute("style"))===stripClip(m.oldValue))continue;
+      }
       changed=true;
       if(m.type==="attributes"&&m.target instanceof Element&&m.target.matches(selector))watch(m.target);
       for(const node of m.addedNodes)if(node instanceof Element)scan(node);
@@ -174,7 +184,7 @@ export function installOrbitRails(){
   });
   scan(document.body);
   changes.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,
-    attributeFilter:["class","style","open","hidden"]});
+    attributeFilter:["class","style","open","hidden"],attributeOldValue:true});
   const events=["yoai:settings-settled","resize","input","load","transitionend","animationend","toggle","pointerup"] as const;
   for(const name of events)window.addEventListener(name,schedule,true);
   document.addEventListener("scroll",onScroll,true);

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import type { SideChatStateMsg } from "../types/ipc";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import type { SideChatDeltaMsg, SideChatStateMsg } from "../types/ipc";
 import { ipc } from "../lib/ipc";
 import { Markdown } from "./Markdown";
 import "./SideChatDrawer.css";
@@ -12,15 +12,18 @@ type Props = {
   onSetError: (msg: string) => void;
 };
 
-export function SideChatDrawer({ open, state, draft, onClose, onSetError }: Props) {
+export const SideChatDrawer = memo(function SideChatDrawer({ open, state, draft, onClose, onSetError }: Props) {
   const [text, setText] = useState("");
   const [sendError, setSendError] = useState("");
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const stickBottomRef = useRef(true);
+  const tailTurnLen = state?.turns.at(-1)?.a.length ?? 0;
 
   useEffect(() => {
     if (!draft) return;
     setText(draft.text);
+    stickBottomRef.current = true;
     setTimeout(() => {
       inputRef.current?.focus();
       const len = draft.text.length;
@@ -29,8 +32,10 @@ export function SideChatDrawer({ open, state, draft, onClose, onSetError }: Prop
   }, [draft]);
 
   useEffect(() => {
-    if (open) bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight });
-  }, [open, state?.turns.length, state?.turns.map(t => t.a.length).join(",")]);
+    if (open && stickBottomRef.current && bodyRef.current) {
+      bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
+    }
+  }, [open, state?.turns.length, tailTurnLen]);
 
   if (!open) return null;
 
@@ -41,6 +46,7 @@ export function SideChatDrawer({ open, state, draft, onClose, onSetError }: Prop
   const send = () => {
     const q = text.trim();
     if (!q || busy) return;
+    stickBottomRef.current = true;
     setSendError("");
     void ipc.sendSideChat(q).catch((e) => setSendError(String(e)));
     setText("");
@@ -79,7 +85,10 @@ export function SideChatDrawer({ open, state, draft, onClose, onSetError }: Prop
       </div>
       <p className="sidechat-note">不进任务栏、不插队主任务；上下文冻结在开启时刻，关闭后本次问答销毁。</p>
 
-      <div className="sidechat-body" ref={bodyRef}>
+      <div className="sidechat-body" ref={bodyRef} onScroll={() => {
+        const el = bodyRef.current;
+        if (el) stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+      }}>
         {!state?.turns.length && (
           <div className="sidechat-empty">
             <p>这里是主对话的<strong>旁路小窗</strong>：想问个名词、确认个细节、划段话问清楚，都不会打断或混进主任务。</p>
@@ -131,4 +140,76 @@ export function SideChatDrawer({ open, state, draft, onClose, onSetError }: Prop
       </div>
     </aside>
   );
+});
+
+// ---- 侧聊独立宿主：自订阅消息与流式 delta，绝不触达 <App> 顶层状态 ----
+let hostOpenFn: ((prefill?: string) => void) | null = null;
+
+export function openSideChatDrawer(prefill?: string): void {
+  hostOpenFn?.(prefill);
+}
+
+export function SideChatHost({ onSetError }: { onSetError: (msg: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [state, setState] = useState<SideChatStateMsg | null>(null);
+  const [draft, setDraft] = useState<{ text: string; nonce: number } | null>(null);
+  const deltaBuf = useRef(new Map<string, string>());
+  const rafRef = useRef(0);
+  const onSetErrorRef = useRef(onSetError);
+  onSetErrorRef.current = onSetError;
+
+  const flushDeltas = useCallback(() => {
+    rafRef.current = 0;
+    const buf = deltaBuf.current;
+    if (!buf.size) return;
+    const entries = Array.from(buf.entries());
+    buf.clear();
+    setState((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        turns: prev.turns.map((t) => {
+          const add = entries.find(([id]) => id === t.id)?.[1];
+          return add ? { ...t, a: t.a + add } : t;
+        }),
+      };
+    });
+  }, []);
+
+  const openDrawer = useCallback((prefill?: string) => {
+    setOpen(true);
+    void ipc.openSideChat().catch((e) => onSetErrorRef.current(String(e)));
+    if (prefill && prefill.trim()) setDraft({ text: prefill, nonce: Date.now() });
+  }, []);
+
+  useEffect(() => {
+    hostOpenFn = openDrawer;
+    return () => { if (hostOpenFn === openDrawer) hostOpenFn = null; };
+  }, [openDrawer]);
+
+  useEffect(() => {
+    const off = ipc.onMessage((m) => {
+      if (m.type === "sidechat.state") {
+        // sidechat.state 携带 Python 端完整 turns 快照，直接覆盖；未刷入的前端 delta 已包含在内
+        if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = 0; }
+        deltaBuf.current.clear();
+        setState(m);
+        setOpen(m.open);
+      } else if (m.type === "sidechat.delta") {
+        const d = m as SideChatDeltaMsg;
+        const prevText = deltaBuf.current.get(d.id) ?? "";
+        deltaBuf.current.set(d.id, prevText + d.text);
+        if (!rafRef.current) rafRef.current = requestAnimationFrame(flushDeltas);
+      } else if (m.type === "error" && m.stage === "sidechat") {
+        onSetErrorRef.current(m.message);
+      }
+    });
+    return () => {
+      off();
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    };
+  }, [flushDeltas]);
+
+  return <SideChatDrawer open={open} state={state} draft={draft}
+    onClose={() => setOpen(false)} onSetError={onSetError} />;
 }

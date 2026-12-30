@@ -33,8 +33,8 @@ import { useStableCallback } from "./lib/useStableCallback";
 import { matchSlashCommands } from "./lib/commands";
 import { ShareStudio } from "./components/ShareStudio";
 import type { Entry } from "./lib/folio";
-import type { CheckpointItem, InterruptedTurn, ModelFingerprintEventMsg, RuntimeMsg, SideChatDeltaMsg, SideChatStateMsg, SnapshotMsg, PermissionLevel } from "./types/ipc";
-import { SideChatDrawer } from "./components/SideChatDrawer";
+import type { CheckpointItem, InterruptedTurn, ModelFingerprintEventMsg, RuntimeMsg, SnapshotMsg, PermissionLevel } from "./types/ipc";
+import { SideChatHost, openSideChatDrawer } from "./components/SideChatDrawer";
 import { AppSidebar } from "./app/AppSidebar";
 import { ComposerPanel } from "./app/ComposerPanel";
 import { ChatLayout } from "./app/ChatLayout";
@@ -115,9 +115,6 @@ export default function App() {
   const [commandTabPulling, setCommandTabPulling] = useState(false);
   const commandPullTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dialog, setDialog] = useState<SessionDialog | null>(null);
-  const [sideChatOpen, setSideChatOpen] = useState(false);
-  const [sideState, setSideState] = useState<SideChatStateMsg | null>(null);
-  const [sideDraft, setSideDraft] = useState<{ text: string; nonce: number } | null>(null);
   const [selTip, setSelTip] = useState<{ x: number; y: number; text: string } | null>(null);
   const [theme, applyTheme] = useTheme();
   const { settingsTarget, setSettingsTarget, settingsOpen, openSettings, toggleThemeFromSun } =
@@ -195,6 +192,7 @@ export default function App() {
   useEffect(() => {
     const off = ipc.onMessage((m) => {
       if(m.type==="search.results")return;
+      if (m.type === "sidechat.state" || m.type === "sidechat.delta" || (m.type === "error" && m.stage === "sidechat")) return;
       const pending = recovery.current;
       if (pending && m.type === "status" && m.run_id === pending.id) {
         if (m.state === "queued") setLink("queued");
@@ -233,15 +231,6 @@ export default function App() {
           composerRef.current?.insertAttachment(m.attachment);
         }
       }
-      if (m.type === "sidechat.state") {
-        setSideState(m);
-        setSideChatOpen(m.open);
-      }
-      if (m.type === "sidechat.delta") {
-        const d = m as SideChatDeltaMsg;
-        setSideState(prev => prev ? { ...prev, turns: prev.turns.map(t => t.id === d.id ? { ...t, a: t.a + d.text } : t) } : prev);
-      }
-      if (m.type === "error" && m.stage === "sidechat") setErr(m.message);
       if (m.type === "message.updated") {
         setToast(m.kind === "retract" ? "已撤回该提问及其回答" :
           m.kind === "edit" ? "已按编辑内容重新生成" : "已重新生成回答");
@@ -383,9 +372,7 @@ export default function App() {
     const text = input.trim();
     if (/^\/(临时对话|临时问|sidechat)(?:\s|$)/i.test(text)) {
       const rest = text.replace(/^\/(临时对话|临时问|sidechat)\s*/i, "");
-      setSideChatOpen(true);
-      void ipc.openSideChat().catch((e) => setErr(String(e)));
-      if (rest) setSideDraft({ text: rest, nonce: Date.now() });
+      openSideChat(rest || undefined);
       composerRef.current?.clear();
       setInput("");
       return;
@@ -541,9 +528,7 @@ export default function App() {
   }, []);
 
   const openSideChat = useCallback((prefill?: string) => {
-    setSideChatOpen(true);
-    void ipc.openSideChat().catch((e) => setErr(String(e)));
-    if (prefill && prefill.trim()) setSideDraft({ text: prefill, nonce: Date.now() });
+    openSideChatDrawer(prefill);
     setSelTip(null);
   }, []);
 
@@ -1195,8 +1180,7 @@ export default function App() {
             .catch((e) => setErr(String(e)));
         }}
       />
-      <SideChatDrawer open={sideChatOpen} state={sideState} draft={sideDraft}
-        onClose={() => setSideChatOpen(false)} onSetError={setErr} />
+      <SideChatHost onSetError={setErr} />
       {selTip && (
         <button type="button" className="sidechat-selection-tip" style={{ left: selTip.x, top: selTip.y }}
           onMouseDown={(e) => e.preventDefault()}
