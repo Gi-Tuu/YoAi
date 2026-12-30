@@ -45,6 +45,9 @@ def canvas_query(scope: str = "nodes", board_id: str = "", node_id: str = "",
     if scope == "boards":
         boards = st.list_boards()
         return _dump({"boards": boards, "total": len(boards)})
+    if scope == "templates":
+        from yoai.canvas_chain import list_templates
+        return _dump({"templates": list_templates()}, cap=6000)
     b = st.get_board(board_id)
     bid = b["id"]
     if node_id:
@@ -260,12 +263,16 @@ def canvas_action(action: str, board_id: str = "", node_id: str = "", target_id:
             run_params["size"] = size
         if ref_ids:
             run_params["ref_ids"] = ref_ids
-        # 若 node_id 为空但给了 ref_ids，挑第一张作为源卡（保证后台状态与位置锚点可用）
-        use_node = node_id or (ref_ids[0] if ref_ids else "")
+        # run_chain 的 node_id 只能是链控制器卡；ref_ids 只是参考素材，绝不能拿参考图当控制器卡（否则会污染其 meta.kind）
+        use_node = "" if eng_action == "run_chain" else (node_id or (ref_ids[0] if ref_ids else ""))
         try:
             if wait:
                 res = eng.run_sync(bid, eng_action, use_node, run_params, timeout=360.0)
             else:
+                if eng_action == "run_chain":
+                    from yoai.canvas_chain import prepare_chain_start
+                    ctrl_id, run_params = prepare_chain_start(eng, bid, node_id, run_params)
+                    use_node = ctrl_id
                 res = eng.run_async(bid, eng_action, use_node, run_params)
             created_summaries = []
             for cid in res.get("created_ids") or []:
@@ -290,7 +297,7 @@ def canvas_tool_specs(root: str | Path | None = None, data_dir: Any = None,
 
     q_schema = dict(q.input_schema)
     qp = {k: dict(v) for k, v in (q_schema.get("properties") or {}).items()}
-    qp["scope"]["description"] = "boards=列出所有画布；nodes=查看某画布中的卡片列表（默认 nodes）"
+    qp["scope"]["description"] = "boards=列出所有画布；nodes=查看某画布中的卡片列表（默认 nodes）；templates=查看可一键运行的创作链模板目录"
     qp["board_id"]["description"] = "画布 id（留空默认当前第一块画布）"
     qp["node_id"]["description"] = "指定卡片 id 时返回该卡完整详情、素材文件绝对路径与上下游血缘"
     qp["query"]["description"] = "按标题/文本/提示词关键词过滤卡片"
@@ -311,7 +318,9 @@ def canvas_tool_specs(root: str | Path | None = None, data_dir: Any = None,
         "附加参数 JSON。model3d 可传 spec.parts（shape: box/cylinder/sphere/cone/torus/lathe/curve/extrude/text，"
         "另有 location/rotation_deg/scale/color/bevel/modifiers，挖孔 op='subtract'+target），不传 spec 时按 prompt 自动拼装；"
         "run_turntable/run_convert3d 传 node_ids 或 target 卡 node_id，run_convert3d 另支持 formats:[stl,obj] 或 asset 导入模型；"
-        "run_chain 传 prompt 与可选 template(idea_to_3d_turntable/refine_and_3d_turntable) 或自定义 steps 数组；"
+        "run_chain 传 prompt 与可选 template（auto=智能选链；或 concept_variations/idea_to_3d_turntable/refine_and_3d_turntable/"
+        "poster_pack/storyboard_video/refine_pack/image_to_video/product_ad_clip）或自定义 steps 数组（支持 image/edit_image/model3d/"
+        "turntable3d/generate_video/storyboard/concat_video 步骤）；用 ref_ids 传入参考图卡片 id（会自动连线且不会被当作控制器卡）；"
         "run_concat 传 node_ids；run_extract_frame 传 at_sec；node_import 传 path"
     )
     ap["key_ref"]["description"] = "钥匙库中的钥匙名称或 id（生图/视频 API 密钥引用，明文绝不进对话；不填时自动优先用钥匙库魔搭免费生图钥匙）"

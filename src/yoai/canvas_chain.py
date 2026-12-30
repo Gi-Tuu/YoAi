@@ -189,8 +189,26 @@ def visual_review(data_dir: str, prompt: str, render_paths: list[str], spec: dic
 
 
 BUILTIN_TEMPLATES: dict[str, dict[str, Any]] = {
+    "concept_variations": {
+        "label": "概念多方案探索（3 种方向）",
+        "short": "概念多方案",
+        "desc": "一句话快速出 3 张不同构图/风格方向的概念图，适合没定方向时先看效果",
+        "flow": "3 张概念方案图",
+        "cost_tag": "免费额度",
+        "needs_ref": False, "needs_blender": False, "needs_video": False, "needs_ffmpeg": False,
+        "steps": [
+            {"type": "image", "title": "方案 A · 经典构图", "prompt_from_chain": True, "prompt_suffix": "经典稳妥构图，主体清晰完整，视觉焦点明确", "size": "1024x1024", "variant_tag": "方案 A"},
+            {"type": "image", "title": "方案 B · 氛围叙事", "prompt_from_chain": True, "prompt_suffix": "环境氛围叙事构图，光影层次丰富，电影感", "size": "1024x1024", "variant_tag": "方案 B"},
+            {"type": "image", "title": "方案 C · 特写冲击", "prompt_from_chain": True, "prompt_suffix": "近景特写与透视张力，强调材质细节与视觉冲击", "size": "1024x1024", "variant_tag": "方案 C"},
+        ],
+    },
     "idea_to_3d_turntable": {
         "label": "创意概念 → 参数化 3D → 360° 转盘视频（免费额度 + 本地建模）",
+        "short": "概念→3D转盘",
+        "desc": "概念主视觉 → 参数化 3D（含看图自检修正）→ 本地 Blender 渲染 360° 转盘 MP4",
+        "flow": "概念图 → 3D 建模 → 360° 转盘",
+        "cost_tag": "免费额度+本地建模",
+        "needs_ref": False, "needs_blender": True, "needs_video": False, "needs_ffmpeg": True,
         "steps": [
             {"type": "image", "title": "概念主视觉", "prompt_from_chain": True, "size": "1024x1024"},
             {"type": "model3d", "title": "参数化 3D 模型", "visual_check": True},
@@ -199,6 +217,11 @@ BUILTIN_TEMPLATES: dict[str, dict[str, Any]] = {
     },
     "refine_and_3d_turntable": {
         "label": "概念图 → 参考图精修改款 → 3D 建模 → 360° 转盘",
+        "short": "精修→3D→转盘",
+        "desc": "概念初稿先参考改图精修质感，再建模出 3D 并渲染 360° 转盘",
+        "flow": "概念图 → 精修改款 → 3D → 360° 转盘",
+        "cost_tag": "免费额度+本地建模",
+        "needs_ref": False, "needs_blender": True, "needs_video": False, "needs_ffmpeg": True,
         "steps": [
             {"type": "image", "title": "概念初稿", "prompt_from_chain": True, "size": "1024x1024"},
             {"type": "edit_image", "title": "参考图精修细节", "prompt_suffix": "在保持主体结构与构图的前提下，提升材质质感与细节完成度，背景干净"},
@@ -206,12 +229,136 @@ BUILTIN_TEMPLATES: dict[str, dict[str, Any]] = {
             {"type": "turntable3d", "title": "360° 转盘展示视频", "frames": 36, "fps": 12},
         ],
     },
+    "poster_pack": {
+        "label": "海报套图与轮播短片",
+        "short": "海报套图",
+        "desc": "围绕同一主题出主视觉、场景氛围、细节特写 3 张套图，再自动拼成轮播 MP4",
+        "flow": "3 张套图 → 轮播短片",
+        "cost_tag": "免费额度+本地合成",
+        "needs_ref": False, "needs_blender": False, "needs_video": False, "needs_ffmpeg": True,
+        "steps": [
+            {"type": "image", "title": "主视觉海报", "prompt_from_chain": True, "prompt_suffix": "主视觉海报构图，主体突出有设计感，无水印文字", "size": "1024x1024"},
+            {"type": "image", "title": "场景氛围图", "prompt_from_chain": True, "prompt_suffix": "置于富有故事感的环境中，氛围光烘托，无水印文字", "size": "1024x1024"},
+            {"type": "image", "title": "细节特写图", "prompt_from_chain": True, "prompt_suffix": "材质与工艺细节特写，浅景深，商业摄影质感，无水印文字", "size": "1024x1024"},
+            {"type": "concat_video", "title": "套图轮播短片", "duration": 2.2},
+        ],
+    },
+    "storyboard_video": {
+        "label": "分镜脚本 → 逐镜画面 → 短片",
+        "short": "分镜短片",
+        "desc": "LLM 拆出 4 个分镜脚本，逐镜生成画面卡，本地 FFmpeg 合成短片（零付费视频 API）",
+        "flow": "4 个分镜 → 逐镜画面 → 合成短片",
+        "cost_tag": "免费额度+本地合成",
+        "needs_ref": False, "needs_blender": False, "needs_video": False, "needs_ffmpeg": True,
+        "steps": [
+            {"type": "storyboard", "title": "分镜脚本", "shots_count": 4},
+            {"type": "image", "title": "分镜画面", "from_storyboard": True, "size": "1664x928"},
+            {"type": "concat_video", "title": "分镜短片成片", "duration": 2.4},
+        ],
+    },
+    "refine_pack": {
+        "label": "参考图精修与多风格变体",
+        "short": "改图多方案",
+        "desc": "拿选中或上游参考图改出材质精修、光影氛围、风格化 3 个平行版本，并生成对比轮播",
+        "flow": "参考图 → 3 个改图方案 → 对比短片",
+        "cost_tag": "免费额度+本地合成",
+        "needs_ref": True, "needs_blender": False, "needs_video": False, "needs_ffmpeg": True,
+        "steps": [
+            {"type": "edit_image", "title": "材质精修", "prompt_suffix": "保持主体造型与构图不变，提升材质质感与细节完成度", "base_on_first_ref": True, "size": ""},
+            {"type": "edit_image", "title": "光影氛围", "prompt_suffix": "保持主体结构不变，优化为电影感专业布光与更有层次的背景", "base_on_first_ref": True, "size": ""},
+            {"type": "edit_image", "title": "风格化变体", "prompt_suffix": "保持主体清晰可辨识，尝试更鲜明的艺术色彩与风格化表现", "base_on_first_ref": True, "size": ""},
+            {"type": "concat_video", "title": "方案对比轮播", "duration": 2.2},
+        ],
+    },
+    "image_to_video": {
+        "label": "参考图动起来（图生视频）",
+        "short": "图生视频",
+        "desc": "把选中或上游图片作为首帧交给视频模型生成 5 秒动态短片（需火山视频钥匙）",
+        "flow": "参考图片 → 5 秒动态视频",
+        "cost_tag": "付费·需火山视频Key",
+        "needs_ref": True, "needs_blender": False, "needs_video": True, "needs_ffmpeg": True,
+        "steps": [
+            {"type": "generate_video", "title": "图生视频短片", "duration": 5, "ratio": "16:9"},
+        ],
+    },
+    "product_ad_clip": {
+        "label": "产品主图 → 广告动态短片",
+        "short": "产品广告片",
+        "desc": "生成一张商业产品主视觉（也可选产品图改底图），再延展成 5 秒动态广告片段",
+        "flow": "产品主视觉 → 广告动态片段",
+        "cost_tag": "含付费视频·需火山Key",
+        "needs_ref": False, "needs_blender": False, "needs_video": True, "needs_ffmpeg": True,
+        "steps": [
+            {"type": "image", "title": "产品主视觉", "prompt_from_chain": True, "prompt_suffix": "商业产品摄影主视觉，棚拍级布光，背景干净高级，主体居中完整", "size": "1024x1024"},
+            {"type": "generate_video", "title": "广告动态片段", "duration": 5, "ratio": "16:9"},
+        ],
+    },
 }
+
+AUTO_TEMPLATE_META: dict[str, Any] = {
+    "key": "auto", "label": "智能选链（按一句话自动挑模板）", "short": "智能选链",
+    "desc": "根据你的描述与是否选中参考图自动挑一条最合适的链：不挑方向时默认出 3 张概念方案",
+    "flow": "自动匹配流程", "cost_tag": "按选中链",
+    "needs_ref": False, "needs_blender": False, "needs_video": False, "needs_ffmpeg": False,
+}
+
+
+def list_templates() -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = [dict(AUTO_TEMPLATE_META)]
+    for k, tpl in BUILTIN_TEMPLATES.items():
+        out.append({
+            "key": k, "label": str(tpl["label"]), "short": str(tpl.get("short") or tpl["label"]),
+            "desc": str(tpl.get("desc") or ""), "flow": str(tpl.get("flow") or ""),
+            "cost_tag": str(tpl.get("cost_tag") or ""),
+            "needs_ref": bool(tpl.get("needs_ref")), "needs_blender": bool(tpl.get("needs_blender")),
+            "needs_video": bool(tpl.get("needs_video")), "needs_ffmpeg": bool(tpl.get("needs_ffmpeg")),
+            "step_titles": [str(s.get("title") or s.get("type")) for s in (tpl.get("steps") or [])],
+        })
+    return out
+
+
+def _collect_ref_ids(params: dict[str, Any]) -> list[str]:
+    ids: list[str] = []
+    for x in list(params.get("ref_ids") or []) + list(params.get("source_node_ids") or []):
+        s = str(x or "").strip()
+        if s and s not in ids:
+            ids.append(s)
+    return ids
+
+
+def pick_auto_template(prompt: str, has_ref: bool) -> str:
+    """零额外 LLM 开销的确定性选链规则（同输入在断点重试时结果一致）。"""
+    p = (prompt or "").lower()
+    is_3d = any(k in p for k in ("3d", "三维", "建模", "立体模型", "雕塑", "blender")) or ("模型" in p and not any(k in p for k in ("模型车模型图", "角色模型设定图")))
+    if is_3d:
+        return "refine_and_3d_turntable" if any(k in p for k in ("精修", "材质升级", "改款")) else "idea_to_3d_turntable"
+    if any(k in p for k in ("分镜", "故事板", "多镜头", "镜头脚本", "storyboard")):
+        return "storyboard_video"
+    if any(k in p for k in ("动起来", "图生视频", "让它动", "首帧")) or (has_ref and "视频" in p):
+        return "image_to_video"
+    if "视频" in p and any(k in p for k in ("广告", "产品片", "宣传片", "动态短片")):
+        return "product_ad_clip"
+    if "套图" in p or "组图" in p or ("海报" in p and any(w in p for w in ("套", "组", "系列", "一套", "多张", "几张", "轮播", "三张", "3张"))):
+        return "poster_pack"
+    if has_ref and any(k in p for k in ("改", "精修", "风格", "配色", "版本", "方案", "变体")):
+        return "refine_pack"
+    if "短片" in p or "小短剧" in p:
+        return "storyboard_video"
+    return "concept_variations"
+
+
+def resolve_template_key(params: dict[str, Any]) -> str:
+    if isinstance(params.get("steps"), list) and params.get("steps"):
+        return ""
+    tpl_key = str(params.get("template") or "idea_to_3d_turntable")
+    if tpl_key == "auto":
+        return pick_auto_template(str(params.get("prompt") or ""), bool(_collect_ref_ids(params)))
+    return tpl_key if tpl_key in BUILTIN_TEMPLATES else "idea_to_3d_turntable"
 
 
 def normalize_steps(params: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
     raw_steps = params.get("steps")
-    label = "自定义创作链"
+    label = str(params.get("chain_label") or "自定义创作链")
     if isinstance(raw_steps, list) and raw_steps:
         steps = []
         for i, s in enumerate(raw_steps[:12]):
@@ -226,43 +373,105 @@ def normalize_steps(params: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
                 st = "model3d"
             elif st in ("turntable", "spin", "rotate"):
                 st = "turntable3d"
-            elif st in ("video", "gen_video"):
+            elif st in ("video", "gen_video", "i2v", "img2video"):
                 st = "generate_video"
+            elif st in ("script", "shots", "story_board"):
+                st = "storyboard"
+            elif st in ("slideshow", "montage"):
+                st = "concat_video"
             steps.append(dict(s, type=st))
         return steps, label
-    tpl_key = str(params.get("template") or "idea_to_3d_turntable")
+    tpl_key = resolve_template_key(params)
     tpl = BUILTIN_TEMPLATES.get(tpl_key) or BUILTIN_TEMPLATES["idea_to_3d_turntable"]
     return [dict(s) for s in tpl["steps"]], str(tpl["label"])
+
+
+_STORYBOARD_CONTRACT = (
+    '只输出一个 JSON 对象（不要 Markdown 围栏）：{"shots":[{"title":"镜头短标题","prompt":"具体画面描述"}]}。'
+    "每个分镜 prompt 必须独立可画：写清景别、主体动作姿态、环境与光线，并在每条里都带上统一的主角外观与美术风格关键词，"
+    "确保 4 张图连起来像同一条短片。只输出 JSON。"
+)
+
+
+def storyboard_from_text(data_dir: str, prompt: str, count: int = 4) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    count = max(2, min(int(count or 4), 6))
+    try:
+        obj = llm_json_chat(
+            data_dir, _STORYBOARD_CONTRACT,
+            f"主题：{prompt}\n请拆成 {count} 个节奏连贯的分镜（开场→发展→高潮/特写→收束）。",
+            timeout=75.0, max_tokens=1800,
+        )
+        shots = []
+        for it in (obj.get("shots") or [])[:count]:
+            if isinstance(it, dict) and str(it.get("prompt") or "").strip():
+                shots.append({"title": str(it.get("title") or f"镜头 {len(shots)+1}")[:30], "prompt": str(it["prompt"]).strip()})
+        if len(shots) >= 2:
+            return shots, {"source": "llm"}
+        raise ValueError("LLM 分镜数量不足")
+    except Exception as e:  # noqa: BLE001
+        beats = [
+            ("镜头 1 · 全景开场", f"广角全景交代环境全貌，{prompt}，主体首次登场，电影感光线"),
+            ("镜头 2 · 推进中景", f"中景推进聚焦主体动作，{prompt}，环境与主体互动，景深层次分明"),
+            ("镜头 3 · 细节特写", f"特写镜头捕捉材质与光影细节，{prompt}，浅景深，戏剧化高光"),
+            ("镜头 4 · 氛围收束", f"远景拉收束镜头，余韵氛围，{prompt}，色彩统一，留白构图"),
+        ]
+        shots = [{"title": t, "prompt": p} for t, p in beats[:count]]
+        return shots, {"source": "fallback", "reason": str(e)[:160]}
+
+
+def prepare_chain_start(engine: Any, board_id: str, node_id: str, params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """同步准备好链控制器卡与规范化参数（先落盘再入队，避免前端本地未落盘导致双控制器卡）。"""
+    store = engine.store
+    b = store.get_board(board_id)
+    prompt = str(params.get("prompt") or "").strip()
+    ref_ids = [rid for rid in _collect_ref_ids(params) if engine._node_by_id(b, rid) is not None]
+    resolved_key = resolve_template_key(params)
+    _, chain_label = normalize_steps({**params, "template": resolved_key or str(params.get("template") or "")})
+
+    ctrl = engine._node_by_id(b, node_id) if node_id else None
+    if ctrl is None or (ctrl.get("type") != "prompt"):
+        ctrl_node = engine._new_node(
+            "prompt", f"创作链 · {prompt[:20] or chain_label}", 80, 80, 380.0, 320.0,
+            prompt=prompt or chain_label,
+            meta={"kind": "chain", "chain_label": chain_label, "template_key": resolved_key or str(params.get("template") or "")},
+        )
+        ctrl = engine._place_and_link(board_id, ref_ids, ctrl_node, label="参考来源")
+    else:
+        m0 = dict(ctrl.get("meta") or {})
+        m0.update({"kind": "chain", "chain_label": chain_label, "template_key": resolved_key or m0.get("template_key") or ""})
+        patch: dict[str, Any] = {"meta": m0}
+        if prompt:
+            patch["prompt"] = prompt
+            patch["title"] = f"创作链 · {prompt[:20] or chain_label}"
+        ctrl = store.patch_node(board_id, ctrl["id"], patch)
+        for rid in ref_ids:
+            if rid != ctrl["id"]:
+                try:
+                    store.add_edge(board_id, rid, ctrl["id"], label="参考来源")
+                except ValueError:
+                    pass
+
+    out_params = dict(params)
+    out_params["template"] = resolved_key or str(params.get("template") or "idea_to_3d_turntable")
+    out_params["chain_label"] = chain_label
+    if ref_ids:
+        out_params["ref_ids"] = ref_ids
+    return str(ctrl["id"]), out_params
 
 
 def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
               cancel_event: Any = None, on_proc: Any = None) -> dict[str, Any]:
     """在画布上按顺序执行创作链：每步落卡连线，状态持久化，失败/取消可重试断点续跑。"""
     store = engine.store
+    ctrl_id, params = prepare_chain_start(engine, board_id, node_id, params)
     prompt = str(params.get("prompt") or "").strip()
     steps, chain_label = normalize_steps(params)
     if not steps:
         raise ValueError("创作链没有任何步骤")
+    resolved_key = str(params.get("template") or "")
+    ref_ids = [str(x) for x in (params.get("ref_ids") or [])]
 
-    board = store.get_board(board_id)
-    ctrl = engine._node_by_id(board, node_id) if node_id else None
-    if ctrl is None:
-        # 无控制器卡时自动建一张 chain 任务卡作为整条链的调度与重试入口
-        ctrl_node = engine._new_node(
-            "prompt", f"创作链 · {prompt[:22] or chain_label}", 0, 0, 360.0, 250.0,
-            prompt=prompt or chain_label,
-            meta={"kind": "chain", "chain_label": chain_label},
-        )
-        ctrl = engine._place_and_link(board_id, [str(x) for x in (params.get("source_node_ids") or [])], ctrl_node, label="创作链")
-        ctrl_id = ctrl["id"]
-    else:
-        ctrl_id = ctrl["id"]
-        meta0 = dict(ctrl.get("meta") or {})
-        meta0["kind"] = "chain"
-        meta0["chain_label"] = chain_label
-        ctrl["meta"] = meta0
-        store.upsert_node(board_id, ctrl)
-
+    ctrl = engine._node_by_id(store.get_board(board_id), ctrl_id)
     data_dir = str(engine._wb_store().app_data_dir)
     adir = store.asset_dir(board_id)
 
@@ -270,19 +479,24 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
     resume = params.get("resume", True) is not False and params.get("fresh") is not True
     completed: list[dict[str, Any]] = []
     start_idx = 0
+    shots: list[dict[str, str]] = []
     if resume and isinstance(prev_state, dict) and isinstance(prev_state.get("steps"), list) and len(prev_state["steps"]) == len(steps):
         completed = list(prev_state.get("completed") or [])
         start_idx = max(0, min(int(prev_state.get("next_index") or 0), len(steps)))
+        if isinstance(prev_state.get("shots"), list):
+            shots = [dict(x) for x in prev_state["shots"] if isinstance(x, dict)]
         # 若上次全部跑完又点了重试，从头开始新一轮
         if start_idx >= len(steps):
             completed, start_idx = [], 0
 
     state: dict[str, Any] = {
-        "status": "running", "template": str(params.get("template") or "idea_to_3d_turntable"),
+        "status": "running", "template": resolved_key,
         "label": chain_label, "steps": steps, "completed": completed,
         "next_index": start_idx, "prompt": prompt, "error": "",
         "updated_at": int(time.time()),
     }
+    if shots:
+        state["shots"] = shots
 
     def _save_state() -> None:
         b_now = store.get_board(board_id)
@@ -292,6 +506,7 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
             m_now["kind"] = "chain"
             m_now["chain_state"] = state
             m_now["chain_label"] = chain_label
+            m_now["template_key"] = resolved_key
             cn["meta"] = m_now
             store.upsert_node(board_id, cn)
 
@@ -302,31 +517,56 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
 
     def _place_step_card(ntype: str, title: str, w: float, h: float, idx: int, link_from: list[str],
                          label: str, asset: str | None = None, poster: str | None = None,
-                         prompt_text: str = "", meta_extra: dict[str, Any] | None = None) -> dict[str, Any]:
+                         prompt_text: str = "", meta_extra: dict[str, Any] | None = None,
+                         col_idx: int = 0, text_content: str = "") -> dict[str, Any]:
         b_now = store.get_board(board_id)
-        anchor = engine._node_by_id(b_now, link_from[0]) if link_from else ctrl
-        step_x = (anchor["x"] + anchor["w"] + 56) if anchor else (ctrl["x"] + ctrl["w"] + 56 + idx * 420)
-        # 让整条链尽量沿水平流铺开，避免全叠在同一列
-        step_x = max(step_x, ctrl["x"] + ctrl["w"] + 60 + idx * 420)
-        step_y = ctrl["y"] + (idx % 2) * 40
+        link_clean = [x for x in dict.fromkeys(str(y) for y in link_from) if x]
+        link_cards = [c for c in (engine._node_by_id(b_now, fid) for fid in link_clean) if c is not None]
+        anchor = link_cards[0] if link_cards else engine._node_by_id(b_now, ctrl_id) or ctrl
+        right_edge = max((c["x"] + c["w"] for c in link_cards), default=anchor["x"] + anchor["w"])
+        step_x = max(right_edge + 60.0, ctrl["x"] + ctrl["w"] + 60.0 + idx * 60.0) + col_idx * (w + 32.0)
+        step_y = ctrl["y"] + (idx % 2) * 24
         from yoai.canvas_engine import find_free_spot
         nx, ny = find_free_spot(b_now["nodes"], step_x, step_y, w, h)
         m_all = dict(meta_extra or {})
         m_all["chain_id"] = ctrl_id
         m_all["chain_step"] = idx
+        if col_idx:
+            m_all["chain_col"] = col_idx
         node = engine._new_node(
             ntype, title, nx, ny, w, h, asset=asset, poster=poster,
-            prompt=prompt_text, meta=m_all,
+            prompt=prompt_text, text=text_content, meta=m_all,
             task={"status": "done", "message": f"创作链步骤 {idx + 1}/{len(steps)} 完成", "started_at": int(time.time()), "updated_at": int(time.time())},
         )
         saved = store.upsert_node(board_id, node)
-        for fid in dict.fromkeys(link_from):
+        for fid in link_clean:
             if fid and fid != saved["id"]:
                 try:
                     store.add_edge(board_id, fid, saved["id"], label=label)
                 except ValueError:
                     pass
         return saved
+
+    def _ref_image_nodes(extra_ids: list[str] | None = None) -> list[dict[str, Any]]:
+        b_now = store.get_board(board_id)
+        cand_ids = list(extra_ids or []) + ref_ids + [e["from"] for e in b_now["edges"] if e["to"] == ctrl_id]
+        out_n: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for cid in cand_ids:
+            if cid in seen:
+                continue
+            seen.add(cid)
+            n = engine._node_by_id(b_now, str(cid))
+            if n and n.get("type") == "image" and n.get("asset") and n["id"] != ctrl_id:
+                out_n.append(n)
+        return out_n
+
+    def _first_frame_node() -> dict[str, Any] | None:
+        prev_n = engine._node_by_id(store.get_board(board_id), prev_primary_id) if prev_primary_id else None
+        if prev_n and prev_n.get("type") == "image" and prev_n.get("asset"):
+            return prev_n
+        refs = _ref_image_nodes()
+        return refs[0] if refs else None
 
     _save_state()
     prev_primary_id = str((completed[-1].get("primary_id") or "")) if (completed and start_idx > 0) else ""
@@ -343,10 +583,22 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
         primary_id = prev_primary_id
 
         try:
-            if stype == "image":
-                p_img = str(s.get("prompt") or (prompt if s.get("prompt_from_chain", True) else "") or prompt).strip()
-                if not p_img:
-                    raise ValueError("生图步骤缺少提示词")
+            if stype == "storyboard":
+                shot_list, sb_info = storyboard_from_text(data_dir, prompt, int(s.get("shots_count") or 4))
+                check_cancel(cancel_event)
+                shots = shot_list
+                state["shots"] = shots
+                lines_txt = [f"{k+1}. {sh['title']}\n{sh['prompt']}" for k, sh in enumerate(shots)]
+                note = _place_step_card(
+                    "note", f"分镜脚本 · {len(shots)} 镜", 360.0, min(560.0, 110.0 + len(shots) * 96.0),
+                    i, [ctrl_id] + ref_ids, "分镜脚本",
+                    prompt_text=prompt, text_content="\n\n".join(lines_txt),
+                    meta_extra={"storyboard": True, "sb_source": sb_info.get("source")},
+                )
+                new_ids.append(note["id"])
+                primary_id = note["id"]
+
+            elif stype == "image":
                 ch_meta = {"key_ref": s.get("key_ref") or params.get("key_ref") or "",
                            "base_url": s.get("base_url") or params.get("image_base_url") or "",
                            "model": s.get("model") or params.get("image_model") or "",
@@ -354,33 +606,74 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
                 base_url, api_key, model = engine.resolve_channel(ch_meta, kind="image")
                 if not model:
                     model = "Qwen/Qwen-Image" if "modelscope" in base_url else "gpt-image-1"
-                imgs = canvas_jobs.generate_images(
-                    prompt=p_img, base_url=base_url, api_key=api_key, model=model,
-                    size=str(ch_meta["size"]), timeout=420.0, cancel_event=cancel_event,
-                )
-                check_cancel(cancel_event)
-                for k_img, raw in enumerate(imgs):
-                    imp = store.import_bytes(board_id, raw, filename=f"chain_{i+1}_{k_img}.png")
-                    cw = 360.0
-                    chh = round(cw * min(1.5, max(0.66, (imp.get("height") or 1024) / max(1, imp.get("width") or 1024)))) + 92.0
-                    from_id = prev_primary_id or ctrl_id
-                    nd = _place_step_card("image", f"{s_label} · {model.split('/')[-1][:14]}", cw, chh, i, [from_id], f"创作链·{i+1}",
-                                          asset=imp["asset"], poster=imp.get("poster"), prompt_text=p_img,
-                                          meta_extra={"model": model, "prompt": p_img, "base_url": base_url})
-                    new_ids.append(nd["id"])
-                    primary_id = nd["id"]
+                size_s = str(ch_meta["size"] or "")
+
+                if s.get("from_storyboard") and shots:
+                    for k_sh, sh in enumerate(shots):
+                        check_cancel(cancel_event)
+                        sh_prompt = str(sh.get("prompt") or prompt).strip()
+                        if s.get("prompt_suffix"):
+                            sh_prompt = f"{sh_prompt}，{s['prompt_suffix']}"
+                        imgs = canvas_jobs.generate_images(
+                            prompt=sh_prompt, base_url=base_url, api_key=api_key, model=model,
+                            size=size_s, timeout=420.0, cancel_event=cancel_event,
+                        )
+                        for raw in imgs:
+                            imp = store.import_bytes(board_id, raw, filename=f"chain_{i+1}_shot{k_sh+1}.png")
+                            cw = 360.0
+                            chh = round(cw * min(1.5, max(0.66, (imp.get("height") or 1024) / max(1, imp.get("width") or 1024)))) + 92.0
+                            nd = _place_step_card(
+                                "image", f"镜头 {k_sh + 1} · {str(sh.get('title') or '')[:12]}", cw, chh, i,
+                                [prev_primary_id or ctrl_id], f"创作链·镜头{k_sh+1}",
+                                asset=imp["asset"], poster=imp.get("poster"), prompt_text=sh_prompt,
+                                meta_extra={"model": model, "prompt": sh_prompt, "shot_index": k_sh, "shot_title": sh.get("title")},
+                                col_idx=k_sh,
+                            )
+                            new_ids.append(nd["id"])
+                            primary_id = nd["id"]
+                else:
+                    base_p = str(s.get("prompt") or (prompt if s.get("prompt_from_chain", True) else "") or prompt).strip()
+                    if s.get("prompt_suffix"):
+                        base_p = f"{base_p}，{s['prompt_suffix']}" if base_p else str(s["prompt_suffix"])
+                    if not base_p:
+                        raise ValueError("生图步骤缺少提示词")
+                    imgs = canvas_jobs.generate_images(
+                        prompt=base_p, base_url=base_url, api_key=api_key, model=model,
+                        size=size_s, timeout=420.0, cancel_event=cancel_event,
+                    )
+                    check_cancel(cancel_event)
+                    for k_img, raw in enumerate(imgs):
+                        imp = store.import_bytes(board_id, raw, filename=f"chain_{i+1}_{k_img}.png")
+                        cw = 360.0
+                        chh = round(cw * min(1.5, max(0.66, (imp.get("height") or 1024) / max(1, imp.get("width") or 1024)))) + 92.0
+                        from_id = prev_primary_id or ctrl_id
+                        title_img = f"{s_label} · {model.split('/')[-1][:12]}"
+                        nd = _place_step_card("image", title_img, cw, chh, i, [from_id], f"创作链·{i+1}",
+                                              asset=imp["asset"], poster=imp.get("poster"), prompt_text=base_p,
+                                              meta_extra={"model": model, "prompt": base_p, "base_url": base_url},
+                                              col_idx=k_img)
+                        new_ids.append(nd["id"])
+                        primary_id = nd["id"]
 
             elif stype == "edit_image":
-                ref_node = engine._node_by_id(store.get_board(board_id), prev_primary_id)
+                base_on_first_ref = s.get("base_on_first_ref") is True
+                explicit_ref_ids = [str(x) for x in (s.get("ref_ids") or [])]
+                src_nodes: list[dict[str, Any]] = []
+                if explicit_ref_ids or base_on_first_ref:
+                    src_nodes = _ref_image_nodes(explicit_ref_ids)
+                else:
+                    prev_n = engine._node_by_id(store.get_board(board_id), prev_primary_id) if prev_primary_id else None
+                    if prev_n and prev_n.get("type") == "image" and prev_n.get("asset"):
+                        src_nodes = [prev_n]
+                    else:
+                        src_nodes = _ref_image_nodes(explicit_ref_ids)
                 ref_bytes: list[bytes] = []
-                if ref_node and ref_node.get("asset"):
-                    p_ref = store.resolve_asset_path(ref_node["asset"])
+                ref_node_ids: list[str] = []
+                for rn in src_nodes[:4]:
+                    p_ref = store.resolve_asset_path(rn["asset"])
                     if p_ref.is_file():
-                        ref_bytes = [p_ref.read_bytes()]
-                for extra_rid in (s.get("ref_ids") or []):
-                    rn = engine._node_by_id(store.get_board(board_id), str(extra_rid))
-                    if rn and rn.get("asset"):
-                        ref_bytes.append(store.resolve_asset_path(rn["asset"]).read_bytes())
+                        ref_bytes.append(p_ref.read_bytes())
+                        ref_node_ids.append(rn["id"])
                 base_edit_prompt = str(s.get("prompt") or prompt or "优化细节").strip()
                 if s.get("prompt_suffix"):
                     base_edit_prompt = f"{base_edit_prompt}，{s['prompt_suffix']}" if base_edit_prompt else str(s["prompt_suffix"])
@@ -393,7 +686,6 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
                 if not model:
                     model = "Qwen/Qwen-Image-Edit-2509"
                 if not ref_bytes:
-                    # 没有上游图时退化为直接文生图，不让链条断死
                     imgs = canvas_jobs.generate_images(prompt=base_edit_prompt, base_url=base_url, api_key=api_key,
                                                        model="Qwen/Qwen-Image" if "modelscope" in base_url else model,
                                                        size="1024x1024", timeout=420.0, cancel_event=cancel_event)
@@ -402,11 +694,13 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
                                                        model=model, size=str(s.get("size") or ""),
                                                        ref_images=ref_bytes, timeout=420.0, cancel_event=cancel_event)
                 check_cancel(cancel_event)
-                for raw in imgs:
-                    imp = store.import_bytes(board_id, raw, filename=f"chain_edit_{i+1}.png")
-                    nd = _place_step_card("image", f"{s_label} · 参考改图", 360.0, 440.0, i, [prev_primary_id or ctrl_id], f"创作链·{i+1}",
+                link_edit = list(dict.fromkeys(ref_node_ids + [ctrl_id]))
+                for k_ed, raw in enumerate(imgs):
+                    imp = store.import_bytes(board_id, raw, filename=f"chain_edit_{i+1}_{k_ed}.png")
+                    nd = _place_step_card("image", s_label, 360.0, 440.0, i, link_edit, f"创作链·{i+1}",
                                           asset=imp["asset"], poster=imp.get("poster"), prompt_text=base_edit_prompt,
-                                          meta_extra={"model": model, "prompt": base_edit_prompt})
+                                          meta_extra={"model": model, "prompt": base_edit_prompt},
+                                          col_idx=k_ed)
                     new_ids.append(nd["id"])
                     primary_id = nd["id"]
 
@@ -418,10 +712,11 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
                     spec_in, spec_info = spec_from_text(data_dir, mprompt)
                 check_cancel(cancel_event)
                 vcheck = s.get("visual_check", True) is not False
+                src_extra = [x for x in dict.fromkeys([prev_primary_id, ctrl_id] + ref_ids) if x]
                 m_saved, _, review_info = engine.run_model3d_core(
                     board_id, spec_in, label=f"参数化建模 · {mprompt[:14]}",
                     prompt_label=mprompt, cancel_event=cancel_event, on_proc=on_proc,
-                    visual_check=vcheck, data_dir=data_dir, extra_source_ids=[prev_primary_id, ctrl_id],
+                    visual_check=vcheck, data_dir=data_dir, extra_source_ids=src_extra,
                     progress_cb=lambda msg, i=i: _progress(f"创作链 {i + 1}/{len(steps)}：{msg}"),
                 )
                 m_meta = dict(m_saved.get("meta") or {})
@@ -431,7 +726,6 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
                     m_meta["qa"] = dict(m_meta.get("qa") or {}, spec_source=spec_info)
                 clean_saved = {k: v for k, v in m_saved.items() if not k.startswith("_")}
                 store.upsert_node(board_id, dict(clean_saved, meta=m_meta))
-                # run_model3d_core 若视觉自检触发修正会产生 v1 与 v2 两张卡，created 列表都收集
                 new_ids = [x for x in (m_saved.get("_chain_all_ids") or [m_saved["id"]]) if x]
                 primary_id = m_saved["id"]
                 _ = review_info
@@ -439,9 +733,14 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
             elif stype == "turntable3d":
                 src_id = str(s.get("node_id") or prev_primary_id or "")
                 src_n = engine._node_by_id(store.get_board(board_id), src_id) if src_id else None
+                if not src_n or src_n.get("type") != "model3d":
+                    src_n = None
                 if not src_n:
-                    # 向前找最近一张 model3d 卡
-                    cand_ms = [n for n in store.get_board(board_id)["nodes"] if n["type"] == "model3d" and n["id"] in [c for item in completed for c in item.get("node_ids", [])]]
+                    b_cur = store.get_board(board_id)
+                    chain_m_ids = [cid for item in completed for cid in item.get("node_ids", [])]
+                    cand_ms = [n for n in b_cur["nodes"] if n["type"] == "model3d" and n["id"] in chain_m_ids]
+                    if not cand_ms:
+                        cand_ms = [n for n in b_cur["nodes"] if n["type"] == "model3d" and (n.get("meta") or {}).get("chain_id") == ctrl_id]
                     src_n = cand_ms[-1] if cand_ms else None
                 if not src_n or not (src_n.get("meta") or {}).get("blend"):
                     raise ValueError("转盘视频步骤找不到带 .blend 工程的上游 3D 模型卡（请放在 3D 建模步骤之后）")
@@ -459,34 +758,71 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
             elif stype == "concat_video":
                 b_now = store.get_board(board_id)
                 ids_in = [str(x) for x in (s.get("node_ids") or [])]
-                img_nodes = [n for n in b_now["nodes"] if n["type"] == "image" and n.get("asset")
-                             and (not ids_in or n["id"] in ids_in or n["id"] in prev_primary_id)]
-                if not ids_in and not img_nodes:
-                    img_nodes = [n for n in b_now["nodes"] if n["type"] == "image" and n.get("asset") and (n.get("meta") or {}).get("chain_id") == ctrl_id]
+                img_nodes: list[dict[str, Any]] = []
+                if ids_in:
+                    img_nodes = [engine._node_by_id(b_now, x) for x in ids_in]
+                    img_nodes = [n for n in img_nodes if n and n.get("type") == "image" and n.get("asset")]
+                else:
+                    # 1) 优先严格按本链已完成步骤里的图片产出顺序收集（分镜顺序 / 变体顺序准确）
+                    completed_img_ids: list[str] = []
+                    for item in completed:
+                        for cid in (item.get("node_ids") or []):
+                            if cid not in completed_img_ids:
+                                completed_img_ids.append(str(cid))
+                    for cid in completed_img_ids:
+                        n = engine._node_by_id(b_now, cid)
+                        if n and n.get("type") == "image" and n.get("asset"):
+                            img_nodes.append(n)
+                    # 2) 断点续跑或跨步缺失时，回退到本链 chain_id 名下的图（按步骤号/镜头号排，不抓无关旧图）
+                    if not img_nodes:
+                        chain_imgs = [n for n in b_now["nodes"]
+                                      if n.get("type") == "image" and n.get("asset")
+                                      and (n.get("meta") or {}).get("chain_id") == ctrl_id]
+                        chain_imgs.sort(key=lambda n: (
+                            int((n.get("meta") or {}).get("chain_step") or 0),
+                            int((n.get("meta") or {}).get("shot_index") if (n.get("meta") or {}).get("shot_index") is not None else (n.get("meta") or {}).get("chain_col") or 0),
+                            float(n.get("x") or 0),
+                        ))
+                        img_nodes = chain_imgs
+                img_nodes = img_nodes[:16]
                 if not img_nodes:
-                    raise ValueError("序列合成步骤需要画布上已有图片卡")
-                imgs_p = [str(store.resolve_asset_path(n["asset"])) for n in img_nodes[:12]]
-                dur = float(s.get("duration") or 1.5)
+                    raise ValueError("序列合成步骤找不到本链生成的图片卡（请先在本链生成图片）")
+                imgs_p = [str(store.resolve_asset_path(n["asset"])) for n in img_nodes]
+                dur = float(s.get("duration") or 1.8)
                 out_mp4 = adir / f"chain_concat_{uuid.uuid4().hex[:8]}.mp4"
-                canvas_jobs.concat_images_to_video(imgs_p, [dur] * len(imgs_p), out_mp4, cancel_event=cancel_event, on_proc=on_proc)
+                out_w = int(s.get("width") or 1280)
+                out_h = int(s.get("height") or 720)
+                canvas_jobs.concat_images_to_video(imgs_p, [dur] * len(imgs_p), out_mp4,
+                                                   width=out_w, height=out_h,
+                                                   cancel_event=cancel_event, on_proc=on_proc)
                 mp4_rel = store.rel_path(out_mp4)
                 poster_rel = store.poster_for_video(mp4_rel)
-                nd = _place_step_card("video", s_label, 420.0, 320.0, i, [prev_primary_id or ctrl_id], f"创作链·{i+1}·合成",
+                link_concat = list(dict.fromkeys([n["id"] for n in img_nodes] + [ctrl_id]))
+                nd = _place_step_card("video", s_label, 420.0, 320.0, i, link_concat, f"创作链·{i+1}·合成",
                                       asset=mp4_rel, poster=poster_rel, prompt_text=prompt,
-                                      meta_extra={"duration": round(len(imgs_p) * dur, 2), "source_ids": [n["id"] for n in img_nodes[:12]]})
+                                      meta_extra={"duration": round(len(imgs_p) * dur, 2), "source_ids": [n["id"] for n in img_nodes]})
                 new_ids.append(nd["id"])
                 primary_id = nd["id"]
 
             elif stype == "generate_video":
                 vprompt = str(s.get("prompt") or prompt).strip()
                 ch_meta = {"key_ref": s.get("key_ref") or params.get("key_ref") or "",
-                           "base_url": s.get("base_url") or params.get("video_base_url") or "https://ark.cn-beijing.volces.com/api/v3",
+                           "base_url": s.get("base_url") or params.get("video_base_url") or "",
                            "model": s.get("model") or params.get("video_model") or ""}
                 base_url, api_key, model = engine.resolve_channel(ch_meta, kind="video")
+                if not base_url:
+                    base_url = "https://ark.cn-beijing.volces.com/api/v3"
+                if not model and ("volces" in base_url or "ark" in base_url):
+                    model = "doubao-seedance-2-6-flash-261215"
+                if not model:
+                    raise ValueError("未确定视频模型名：请在钥匙备注或参数里配置视频模型 ID")
+
+                ff_node = None if s.get("no_first_frame") else _first_frame_node()
                 first_bytes = None
-                prev_n = engine._node_by_id(store.get_board(board_id), prev_primary_id)
-                if prev_n and prev_n.get("type") == "image" and prev_n.get("asset"):
-                    first_bytes = store.resolve_asset_path(prev_n["asset"]).read_bytes()
+                if ff_node and ff_node.get("asset"):
+                    fp = store.resolve_asset_path(ff_node["asset"])
+                    if fp.is_file():
+                        first_bytes = fp.read_bytes()
                 mp4_b = canvas_jobs.generate_video_volc(
                     prompt=vprompt, base_url=base_url, api_key=api_key, model=model, first_frame=first_bytes,
                     duration=int(s.get("duration") or 5), ratio=str(s.get("ratio") or "16:9"),
@@ -496,9 +832,11 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
                 out_mp4 = adir / f"chain_vid_{uuid.uuid4().hex[:8]}.mp4"
                 out_mp4.write_bytes(mp4_b)
                 mp4_rel = store.rel_path(out_mp4)
-                nd = _place_step_card("video", s_label, 420.0, 310.0, i, [prev_primary_id or ctrl_id], f"创作链·{i+1}·AI视频",
+                link_vid = list(dict.fromkeys(([ff_node["id"]] if ff_node else []) + [prev_primary_id or ctrl_id, ctrl_id]))
+                nd = _place_step_card("video", f"{s_label}{'（图生）' if first_bytes else ''}", 420.0, 310.0, i, link_vid, f"创作链·{i+1}·AI视频",
                                       asset=mp4_rel, poster=store.poster_for_video(mp4_rel), prompt_text=vprompt,
-                                      meta_extra={"model": model})
+                                      meta_extra={"model": model, "mode": "img2video" if first_bytes else "text2video",
+                                                  "duration": int(s.get("duration") or 5), "source_image": ff_node["id"] if ff_node else ""})
                 new_ids.append(nd["id"])
                 primary_id = nd["id"]
 
@@ -536,9 +874,9 @@ def run_chain(engine: Any, board_id: str, node_id: str, params: dict[str, Any],
     state["error"] = ""
     state["updated_at"] = int(time.time())
     _save_state()
-    store.set_task(board_id, ctrl_id, "done", f"创作链已完成（{len(steps)} 个步骤）", extra=task_extra)
+    store.set_task(board_id, ctrl_id, "done", f"创作链已完成（{len(steps)} 个步骤，{len(last_created_ids)} 张产物卡）", extra=task_extra)
     return {
-        "summary": f"创作链已完成（{len(steps)} 个步骤，产出 {len(last_created_ids)} 张卡片）",
+        "summary": f"{chain_label} 已完成（{len(steps)} 步，{len(last_created_ids)} 张卡）",
         "created_ids": last_created_ids, "chain_id": ctrl_id,
     }
 

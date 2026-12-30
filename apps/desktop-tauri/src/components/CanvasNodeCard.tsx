@@ -1,6 +1,6 @@
 import { type Model3DSpec, MODEL3D_PRESETS, CHANNEL_PRESETS, type CanvasNode, type KeyOption } from "./canvasPresets";
 
-const NODE_KIND_LABEL: Record<string, string> = { image: "AI 生图", model3d: "3D 建模", video: "AI 视频" };
+const NODE_KIND_LABEL: Record<string, string> = { image: "AI 生图", model3d: "3D 建模", video: "AI 视频", chain: "创作链" };
 
 export type NodeCardCallbacks = {
   onMouseDownCard: (e: React.MouseEvent, n: CanvasNode) => void;
@@ -146,7 +146,7 @@ export function CanvasNodeCard(props: {
               }
               onChange={(e) => cb.onPatchNode(n.id, { prompt: e.target.value })} />
 
-            {kind !== "model3d" && (
+            {kind !== "model3d" && kind !== "chain" && (
               <details className="cv-adv">
                 <summary>渠道与参数{meta.model ? ` · ${String(meta.model).split("/").pop()}` : ""}</summary>
                 <div className="cv-adv-grid">
@@ -227,6 +227,41 @@ export function CanvasNodeCard(props: {
               </details>
             )}
 
+            {kind === "chain" && (() => {
+              const cs = (meta.chain_state || null) as {
+                status?: string; next_index?: number; error?: string; label?: string;
+                steps?: { title?: string; type?: string }[];
+              } | null;
+              const steps = Array.isArray(cs?.steps) ? cs.steps : [];
+              const nextIdx = Number(cs?.next_index || 0);
+              const st = String(cs?.status || "");
+              return (
+                <div style={{ flexShrink: 0, margin: "6px 8px 2px", padding: "6px 8px", borderRadius: 8, border: "1px solid var(--cv-border)", background: "var(--cv-panel-2)", fontSize: 11.5 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", color: "var(--cv-dim)", marginBottom: steps.length ? 4 : 0 }}>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{String(meta.chain_label || cs?.label || "多步创作链")}</span>
+                    {steps.length > 0 && <span style={{ flexShrink: 0 }}>{st === "done" ? `${steps.length}/${steps.length}` : `${Math.min(nextIdx, steps.length)}/${steps.length}`}</span>}
+                  </div>
+                  {steps.length > 0 && (
+                    <div style={{ maxHeight: 92, overflowY: "auto" }}>
+                      {steps.map((stItem, idx) => {
+                        const doneStep = st === "done" || idx < nextIdx;
+                        const curStep = !doneStep && idx === nextIdx && (st === "running" || st === "queued");
+                        return (
+                          <div key={idx} style={{ display: "flex", gap: 6, lineHeight: 1.55, color: doneStep || curStep ? "var(--cv-text)" : "var(--cv-dim)" }}>
+                            <span style={{ width: 14, flexShrink: 0 }}>{doneStep ? "✓" : curStep ? "▸" : "○"}</span>
+                            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{stItem.title || stItem.type || `步骤 ${idx + 1}`}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {st === "error" && cs?.error && (
+                    <div style={{ color: "#dc4c4c", fontSize: 10.5, marginTop: 3, lineHeight: 1.35 }}>{String(cs.error).slice(0, 80)}</div>
+                  )}
+                </div>
+              );
+            })()}
+
             {kind === "model3d" && (
               <div className="cv-adv" style={{ padding: "6px 10px" }}>
                 <div className="cv-field">
@@ -301,6 +336,24 @@ export function CanvasNodeCard(props: {
               title="把提示词交给 YoAi 设计零件拼装并建模（消耗少量对话 token）"
               onClick={() => cb.onAskYoAiModel(n)}>让 YoAi 自由设计建模</button>
           </>
+        )}
+        {kind === "chain" && !taskBusy && (
+          <button className="cv-btn primary" style={{ flex: 1 }} onClick={() => {
+            const prevParams = task?.params ? { ...task.params } : {};
+            const st = String((meta.chain_state as { status?: string } | undefined)?.status || "");
+            cb.onRunAction("run_chain", n, {
+              ...prevParams,
+              prompt: n.prompt || String(prevParams.prompt || ""),
+              template: String(meta.template_key || prevParams.template || "auto"),
+              resume: true,
+              ...(st === "done" ? { fresh: true } : {}),
+            });
+          }}>
+            {(() => {
+              const st = String((meta.chain_state as { status?: string } | undefined)?.status || "");
+              return st === "done" ? "↻ 再跑一轮" : st ? "▶ 从断点继续" : "▶ 开始创作链";
+            })()}
+          </button>
         )}
         {n.type === "model3d" && (
           <>

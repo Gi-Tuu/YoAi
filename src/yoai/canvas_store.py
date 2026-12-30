@@ -308,17 +308,36 @@ class CanvasStore:
         """
         with self._lock:
             cur = self.get_board(board_id)
-            cur_task = {n["id"]: n.get("task") for n in cur["nodes"]}
+            cur_by_id = {n["id"]: n for n in cur["nodes"]}
             nodes = [_norm_node(n) for n in (board.get("nodes") or []) if isinstance(n, dict)]
             for n in nodes:
-                ct = cur_task.get(n["id"])
-                if isinstance(ct, dict) and ct.get("status") in ("running", "queued"):
-                    nt = n.get("task")
-                    same_job = isinstance(nt, dict) and nt.get("status") in ("running", "queued") and (
-                        not ct.get("job_id") or nt.get("job_id") == ct.get("job_id")
-                    )
-                    if not same_job:
+                cn = cur_by_id.get(n["id"]) or {}
+                ct = cn.get("task")
+                nt = n.get("task")
+                if isinstance(ct, dict):
+                    if ct.get("status") in ("running", "queued"):
+                        same_job = isinstance(nt, dict) and nt.get("status") in ("running", "queued") and (
+                            not ct.get("job_id") or nt.get("job_id") == ct.get("job_id")
+                        )
+                        if not same_job:
+                            n["task"] = ct
+                    elif not isinstance(nt, dict) or int(ct.get("updated_at") or 0) >= int(nt.get("updated_at") or 0):
+                        # 服务端刚完成的任务状态比前端防抖快照新时，保留服务端状态（含重试 action/params）
                         n["task"] = ct
+                # 创作链断点状态由后台推进，前端防抖旧快照不得覆盖服务端较新的 chain_state
+                cmeta = cn.get("meta") if isinstance(cn.get("meta"), dict) else {}
+                cs = cmeta.get("chain_state")
+                if isinstance(cs, dict):
+                    nmeta = dict(n.get("meta") or {})
+                    ncs = nmeta.get("chain_state")
+                    ncs_upd = int(ncs.get("updated_at") or 0) if isinstance(ncs, dict) else 0
+                    if ncs_upd <= int(cs.get("updated_at") or 0):
+                        nmeta["chain_state"] = cs
+                        if cmeta.get("template_key") and not nmeta.get("template_key"):
+                            nmeta["template_key"] = cmeta["template_key"]
+                        if cmeta.get("chain_label") and not nmeta.get("chain_label"):
+                            nmeta["chain_label"] = cmeta["chain_label"]
+                        n["meta"] = nmeta
             if not replace:
                 for old_n in cur["nodes"]:
                     if old_n["id"] not in {n["id"] for n in nodes}:

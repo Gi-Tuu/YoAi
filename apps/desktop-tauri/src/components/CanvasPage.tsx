@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ipc } from "../lib/ipc";
 import { Canvas3DModal } from "./Canvas3DModal";
 import {
-  MODEL3D_PRESETS, type BoardBundle, type BoardSummary, type CanvasBoard, type CanvasCapabilities, type CanvasEdge,
+  CHAIN_TEMPLATES_FALLBACK, MODEL3D_PRESETS,
+  type BoardBundle, type BoardSummary, type CanvasBoard, type CanvasCapabilities, type CanvasEdge, type ChainTemplateInfo,
   type CanvasNode, type KeyOption,
 } from "./canvasPresets";
 import { CanvasNodeCard, type NodeCardCallbacks } from "./CanvasNodeCard";
@@ -100,9 +101,11 @@ export function CanvasPage({ dark, onGoChat, initialBoardId }: {
   const [collabInput, setCollabInput] = useState("");
   const [ctxTargetId, setCtxTargetId] = useState<string>("");
   const [chainOpen, setChainOpen] = useState(false);
-  const [chainTpl, setChainTpl] = useState("idea_to_3d_turntable");
+  const [chainTpl, setChainTpl] = useState("auto");
   const [chainPrompt, setChainPrompt] = useState("");
   const [chainRunning, setChainRunning] = useState(false);
+  const [chainTpls, setChainTpls] = useState<ChainTemplateInfo[]>(CHAIN_TEMPLATES_FALLBACK);
+  const [chainUseRef, setChainUseRef] = useState(true);
 
   const [exportOpen, setExportOpen] = useState(false);
   const [exportProjects, setExportProjects] = useState<ProjectOption[]>([]);
@@ -265,6 +268,8 @@ export function CanvasPage({ dark, onGoChat, initialBoardId }: {
       const pull = () => {
         if (Date.now() - lastLocalSaveAt.current < 350) return;
         if (dragRef.current) return;
+        // 本地还有未落盘的拖动/编辑时推迟拉取，避免后台任务广播把刚拖动的卡退回旧位置
+        if (saveTimer.current) { timer = window.setTimeout(pull, 350); return; }
         void (async () => {
           try {
             const bundle = (await ipc.canvasRequest("board.get", { board_id: boardIdRef.current })) as BoardBundle;
@@ -320,11 +325,11 @@ export function CanvasPage({ dark, onGoChat, initialBoardId }: {
       const saved = (await ipc.canvasRequest("board.save", {
         board_id: bid, replace: false,
         board: { title: curBoard.title, viewport: { x: viewRef.current.x, y: viewRef.current.y, scale: viewRef.current.z }, nodes: nodesRef.current, edges: edgesRef.current },
-      })) as CanvasBoard;
+      })) as { updated_at?: number };
       lastLocalSaveAt.current = Date.now();
       setSaveState("saved");
       setDirty(false);
-      setBoards((prev) => prev.map((b) => b.id === bid ? { ...b, title: saved.title, updated_at: saved.updated_at, node_count: (saved.nodes || []).length } : b));
+      setBoards((prev) => prev.map((b) => b.id === bid ? { ...b, title: curBoard.title, updated_at: saved?.updated_at || b.updated_at } : b));
     } catch (e) {
       setSaveState("error");
       showTip(`自动保存失败：${String((e as Error)?.message || e)}`);
@@ -1039,23 +1044,75 @@ export function CanvasPage({ dark, onGoChat, initialBoardId }: {
     }
   }, [buildNodeContextText, collabInput, ctxTargetId, showTip]);
 
+  useEffect(() => {
+    let alive = true;
+    ipc.canvasRequest<{ templates: ChainTemplateInfo[] }>("chain.templates", {})
+      .then((res) => { if (alive && res?.templates?.length) setChainTpls(res.templates); })
+      .catch(() => { /* 老 runtime 未实现时用本地兜底模板目录 */ });
+    return () => { alive = false; };
+  }, []);
+
+  const getChainRefIds = useCallback(() => {
+    const out: string[] = [];
+    if (ctxTargetId) {
+      const t = nodesRef.current.find((n) => n.id === ctxTargetId && n.type === "image");
+      if (t) out.push(t.id);
+    }
+    for (const id of selectedRef.current) {
+      const n = nodesRef.current.find((x) => x.id === id && x.type === "image");
+      if (n && !out.includes(n.id)) out.push(n.id);
+    }
+    return out;
+  }, [ctxTargetId]);
+
   const startChain = useCallback(async () => {
     const p = (chainPrompt || collabInput).trim();
-    if (!p) { showTip("请先填一句创作描述，比如「赛博朋克风格的复古蒸汽火车头」"); return; }
+    if (!p) { showTip("请先填一句创作描述，比如「森林小屋的四季分镜」或「赛博朋克咖啡机」"); return; }
     setChainRunning(true);
     setChainOpen(false);
     try {
-      const ctrl = spawnNode("prompt", undefined, {
-        title: `创作链 · ${p.slice(0, 20)}`, prompt: p, w: 370, h: 260,
-        meta: { kind: "chain", chain_label: chainTpl },
-      });
-      await runBoardAction("run_chain", ctrl, { template: chainTpl, prompt: p, resume: true });
+      if (saveTimer.current) await persistNow();
+      const bid = boardIdRef.current;
+      const refIds = chainUseRef ? getChainRefIds() : [];
+      const params: Record<string, unknown> = {
+        template: chainTpl, prompt: p, resume: true, fresh: true,
+        ...(refIds.length ? { ref_ids: refIds } : {}),
+      };
+      let ctrlId = "";
+      let resolvedKey = chainTpl;
+      try {
+        const res = await ipc.canvasRequest<{ ctrl_node_id?: string; node_id?: string; resolved_template?: string }>("chain.start", {
+          board_id: bid, params,
+        });
+        ctrlId = res.ctrl_node_id || res.node_id || "";
+        resolvedKey = res.resolved_template || chainTpl;
+      } catch {
+        // 兼容未提供 chain.start 的旧 runtime：让后端 run_chain 自己建控制器卡（不在前端预 spawn 避免双卡）
+        const res = await runBoardAction("run_chain", null, params);
+        ctrlId = String((res as { node_id?: string } | null)?.node_id || "");
+      }
+      // 立即拉一次最新画布节点，让链卡与参考连线马上出现（不重置当前视图与选区）
+      try {
+        const bundle = await ipc.canvasRequest<BoardBundle>("board.get", { board_id: bid });
+        if (String(bundle.board.id) === boardIdRef.current && !dragRef.current) {
+          nodesRef.current = bundle.board.nodes;
+          edgesRef.current = bundle.board.edges;
+          boardRef.current = bundle.board;
+          setBoard(bundle.board);
+          setNodes(bundle.board.nodes);
+          setEdges(bundle.board.edges);
+          const fetched = await fetchMediaUrls(bundle.board.nodes || []);
+          setUrls((prev) => ({ ...prev, ...fetched }));
+        }
+      } catch { /* canvas.changed 后续也会推送刷新 */ }
+      if (ctrlId) setSelected([ctrlId]);
       setChainPrompt("");
-      showTip("创作链已启动：会在画布上从左到右逐步生成卡片与连线，控制器卡可随时取消或断点重试");
+      const chosenInfo = chainTpls.find((t) => t.key === resolvedKey);
+      showTip(`创作链已启动：${chosenInfo?.short || "自动串联"}（控制器卡可看进度、取消或断点续跑）`);
     } finally {
       setChainRunning(false);
     }
-  }, [chainPrompt, chainTpl, collabInput, runBoardAction, showTip, spawnNode]);
+  }, [chainPrompt, chainTpl, collabInput, chainUseRef, chainTpls, fetchMediaUrls, getChainRefIds, persistNow, runBoardAction, showTip]);
 
   // 右键菜单回调
   const onContextMenuCard = useCallback((e: React.MouseEvent, n: CanvasNode) => {
@@ -1428,25 +1485,63 @@ export function CanvasPage({ dark, onGoChat, initialBoardId }: {
             <button className="cv-btn ghost" style={{ fontSize: 11, padding: "2px 7px" }} onClick={() => onGoChat?.()}>回到对话</button>
           </div>
 
-          {chainOpen && (
-            <div className="cv-chain-pop">
-              <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>⚡ 一句话多步创作链（画布卡片自动串联与连线）</div>
-              <select className="cv-select" value={chainTpl} onChange={(e) => setChainTpl(e.target.value)} style={{ marginBottom: 6 }}>
-                <option value="idea_to_3d_turntable">概念生图 → 参数化 3D（含看图自检修正）→ 360° 转盘视频</option>
-                <option value="refine_and_3d_turntable">概念生图 → 免费参考图精修 → 3D 建模 → 360° 转盘视频</option>
-              </select>
-              <input className="cv-input" style={{ width: "100%", marginBottom: 6, boxSizing: "border-box" }}
-                value={chainPrompt} placeholder="一句话描述，如：赛博朋克风的复古未来主义咖啡机"
-                onChange={(e) => setChainPrompt(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void startChain(); }} />
-              <div style={{ fontSize: 11, color: "var(--cv-dim)", marginBottom: 8 }}>
-                默认走魔搭免费生图 + 本机 Blender 渲染（零付费 API）；任何一步失败会自动停住，保留已完成卡片，点链卡「重试」断点续跑。
+          {chainOpen && (() => {
+            const curTpl = chainTpls.find((t) => t.key === chainTpl) || chainTpls[0];
+            const refCount = getChainRefIds().length;
+            const depNotes: string[] = [];
+            if (curTpl?.needs_blender && cap && !cap.blender_available) depNotes.push("未检测到 Blender，3D 建模步会停住");
+            if (curTpl?.needs_video) depNotes.push("需钥匙库里有火山（Ark）视频钥匙");
+            if (curTpl?.needs_ref && refCount === 0) depNotes.push("未选中图片参考卡，将按提示词自由发挥");
+            return (
+              <div className="cv-chain-pop">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                  <span style={{ fontWeight: 600, fontSize: 13 }}>⚡ 一键创作链（自动排布、连线与推进）</span>
+                  <span style={{ fontSize: 11, color: "var(--cv-dim)" }}>{chainTpls.length - 1} 条预设</span>
+                </div>
+                <div className="cv-chain-tpl-grid">
+                  {chainTpls.map((t) => (
+                    <button
+                      key={t.key}
+                      type="button"
+                      className={`cv-chain-tpl${t.key === "auto" ? " cv-chain-tpl-wide" : ""}${chainTpl === t.key ? " active" : ""}`}
+                      onClick={() => setChainTpl(t.key)}
+                      title={t.label}
+                    >
+                      <div className="cv-chain-tpl-top">
+                        <span>{t.short}</span>
+                        <span className="cv-chain-cost">{t.cost_tag}</span>
+                      </div>
+                      <div className="cv-chain-flow">{t.flow}</div>
+                    </button>
+                  ))}
+                </div>
+                {curTpl && (
+                  <div style={{ fontSize: 11.5, color: "var(--cv-dim)", marginBottom: 7, lineHeight: 1.4 }}>
+                    {curTpl.desc}
+                    {depNotes.length > 0 && <div style={{ color: "var(--cv-accent)", marginTop: 2 }}>{depNotes.join(" · ")}</div>}
+                  </div>
+                )}
+                <input className="cv-input" style={{ width: "100%", marginBottom: 6, boxSizing: "border-box" }}
+                  value={chainPrompt} placeholder="一句话描述，如：森林小屋四季分镜短片 / 复古未来主义咖啡机"
+                  onChange={(e) => setChainPrompt(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void startChain(); }} />
+                {refCount > 0 && (
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, color: "var(--cv-dim)", marginBottom: 8, cursor: "pointer" }}>
+                    <input type="checkbox" checked={chainUseRef} onChange={(e) => setChainUseRef(e.target.checked)} />
+                    带入画布上已选中的 {refCount} 张图片作为参考 / 首帧（自动连线）
+                  </label>
+                )}
+                <div style={{ fontSize: 11, color: "var(--cv-dim)", marginBottom: 8 }}>
+                  生图优先走魔搭免费额度；任一步失败会停住并保留已完成卡，点链卡「从断点继续」接着跑。
+                </div>
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                  <button className="cv-btn" onClick={() => setChainOpen(false)}>取消</button>
+                  <button className="cv-btn primary" disabled={chainRunning} onClick={() => void startChain()}>
+                    {chainRunning ? "正在启动…" : "开始创作链"}
+                  </button>
+                </div>
               </div>
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
-                <button className="cv-btn" onClick={() => setChainOpen(false)}>取消</button>
-                <button className="cv-btn primary" disabled={chainRunning} onClick={() => void startChain()}>开始创作链</button>
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           <div className="cv-collab-bar">
             <span className="cv-collab-tag">YoAi</span>

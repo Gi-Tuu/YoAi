@@ -116,14 +116,30 @@ class CanvasEngine:
             chosen = None
             if kind == "image" and not base_url:
                 chosen = ms or image_named
+            elif kind == "video":
+                # 视频任务优先匹配钥匙库里的火山/Ark/Seedance/视频钥匙，避免拿聊天模型的 key 去调火山
+                def _is_video_key(k: dict[str, Any]) -> bool:
+                    blob = f"{k.get('name', '')} {k.get('service', '')} {k.get('note', '')}".lower()
+                    return any(t in blob for t in ("火山", "volces", "ark.cn", "seedance", "视频")) and not ("modelscope" in blob)
+
+                chosen = next((k for k in keys if _is_video_key(k)), None)
             if chosen:
                 api_key = str(wb.resolve_key("", key_id=str(chosen["id"])).get("key") or "")
                 note = str(chosen.get("note") or "")
                 if not base_url:
                     urls = re.findall(r"https?://[^\s\"'<>，。,）)]+", note)
-                    base_url = urls[0] if urls else (DEFAULT_MODELSCOPE_BASE if ms else "")
+                    if urls:
+                        base_url = urls[0]
+                    elif kind == "video":
+                        base_url = "https://ark.cn-beijing.volces.com/api/v3"
+                    else:
+                        base_url = DEFAULT_MODELSCOPE_BASE if ms else ""
                 if not model:
-                    model = DEFAULT_MODELSCOPE_MODEL if (ms and "modelscope" in base_url) else ""
+                    if kind == "video":
+                        m = re.search(r"(?:model|模型)\s*[:=：]?\s*([A-Za-z0-9_.\-/]+)", note)
+                        model = m.group(1) if m else ""
+                    else:
+                        model = DEFAULT_MODELSCOPE_MODEL if (ms and "modelscope" in base_url) else ""
             else:
                 # 兜底：用当前模型配置的 api_key 与 base_url（很多中转站同一 key 下有生图模型）
                 from yoai.model_config import ModelConfig

@@ -226,3 +226,29 @@ export const CHANNEL_PRESETS: ChannelPreset[] = [
     key_hint: "火山", cost_tag: "付费·需先开通模型",
   },
 ];
+
+export type ChainTemplateInfo = {
+  key: string;
+  label: string;
+  short: string;
+  desc: string;
+  flow: string;
+  cost_tag: string;
+  needs_ref?: boolean;
+  needs_blender?: boolean;
+  needs_video?: boolean;
+  needs_ffmpeg?: boolean;
+  step_titles?: string[];
+};
+
+export const CHAIN_TEMPLATES_FALLBACK: ChainTemplateInfo[] = [
+  { key: "auto", label: "智能选链（按一句话自动挑模板）", short: "智能选链", desc: "根据描述与是否选中参考图自动挑一条最合适的链；不特指流程时默认出 3 张概念方案", flow: "自动匹配流程", cost_tag: "按选中链" },
+  { key: "concept_variations", label: "概念多方案探索", short: "概念多方案", desc: "快速出 3 张不同构图方向的概念图，适合先看方向", flow: "3 张概念方案图", cost_tag: "免费额度", needs_ffmpeg: false },
+  { key: "idea_to_3d_turntable", label: "创意概念 → 3D → 360° 转盘", short: "概念→3D转盘", desc: "概念图建模 3D（含看图自检）并本地渲染转盘 MP4", flow: "概念图 → 3D 建模 → 360° 转盘", cost_tag: "免费额度+本地建模", needs_blender: true, needs_ffmpeg: true },
+  { key: "refine_and_3d_turntable", label: "概念精修 → 3D → 转盘", short: "精修→3D→转盘", desc: "先参考改图精修质感，再建 3D 并渲染转盘", flow: "概念图 → 精修 → 3D → 转盘", cost_tag: "免费额度+本地建模", needs_blender: true, needs_ffmpeg: true },
+  { key: "poster_pack", label: "海报套图与轮播短片", short: "海报套图", desc: "主视觉、场景氛围、细节特写 3 张套图加轮播 MP4", flow: "3 张套图 → 轮播短片", cost_tag: "免费额度+本地合成", needs_ffmpeg: true },
+  { key: "storyboard_video", label: "分镜脚本 → 逐镜画面 → 短片", short: "分镜短片", desc: "LLM 拆 4 个分镜逐镜生图，本地合成完整短片（零付费视频 API）", flow: "4 个分镜 → 逐镜画面 → 短片", cost_tag: "免费额度+本地合成", needs_ffmpeg: true },
+  { key: "refine_pack", label: "参考图精修与多风格变体", short: "改图多方案", desc: "基于选中参考图平行改出 3 个版本并生成对比短片", flow: "参考图 → 3 个改图方案 → 短片", cost_tag: "免费额度+本地合成", needs_ref: true, needs_ffmpeg: true },
+  { key: "image_to_video", label: "参考图动起来（图生视频）", short: "图生视频", desc: "以选中图片为首帧生成 5 秒动态短片（需火山视频钥匙）", flow: "参考图片 → 5 秒动态视频", cost_tag: "付费·需火山Key", needs_ref: true, needs_video: true },
+  { key: "product_ad_clip", label: "产品主图 → 广告动态短片", short: "产品广告片", desc: "产品主视觉延展成 5 秒广告动态片段（需火山视频钥匙）", flow: "产品主视觉 → 广告短片", cost_tag: "含付费视频·需火山Key", needs_video: true },
+];

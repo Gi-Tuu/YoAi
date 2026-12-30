@@ -171,6 +171,16 @@ class RuntimeCanvasMixin:
                 str(args.get("board_id") or ""), str(args.get("node_id") or ""),
                 args.get("params") if isinstance(args.get("params"), dict) else None,
             )
+        if op == "chain.templates":
+            from yoai.canvas_chain import list_templates
+            return {"templates": list_templates()}
+        if op == "chain.start":
+            from yoai.canvas_chain import prepare_chain_start
+            bid = str(args.get("board_id") or "")
+            params = dict(args.get("params") or {}) if isinstance(args.get("params"), dict) else {}
+            ctrl_id, resolved = prepare_chain_start(eng, bid, str(args.get("node_id") or ""), params)
+            res = eng.run_async(bid, "run_chain", ctrl_id, resolved)
+            return {**res, "ctrl_node_id": ctrl_id, "resolved_template": resolved.get("template")}
         if op == "queue.status":
             return eng.queue_snapshot()
         if op == "asset.reveal":
