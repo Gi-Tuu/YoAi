@@ -38,7 +38,7 @@ Core 负责"一次任务怎么完成"（规划、工具执行、权限、事件�
 | MCP 外部工具 | 能用 | stdio / Streamable HTTP / SSE；暂不支持 OAuth |
 | 技能包（Skill） | 能用 | 脚本包 / 资源包、本地与远程市场、签名链与 CT 回执校验、依赖隔离安装 |
 | 多智能体通讯 | 能用 | 群聊、外部智能体单聊（CLI 模板 / OpenAI 兼容 API / 信箱桥 MCP 自定义接入），会话与智能体可重命名、清空、删除、启停；分级接入（能自动回答的 / 只能唤起的）诚实标注 |
-| 长期记忆层（temporal memory） | 能用 / 持续演进 | 事件时间线、宽窗口证据、时间版本、词项+窗口证据分离检索与防跨人串答去噪；LoCoMo 285 题同题配对已在两个模型上反超全上下文直读（见下文"评测"） |
+| 长期记忆层（temporal memory） | 能用 / 持续演进 | 双层记忆（摘要事件 + 原话情景索引 `*.utterances.json`）：事件时间线、宽窗口证据、时间版本、词项+原话融合检索；LoCoMo 285 题反超全上下文直读，LongMemEval-S 长历史 100 题 59.0%→92.0%、未见留出集纯原话层 83.0% 高于 `raw` 79.0%（见下文"评测"，judge 口径见说明） |
 | RSI 自我进化 | 实验 | R0–R6.3 全链接通（含能力画像、基因维度与 Thompson 路由），自动触发与路由默认关闭，晋升必须人工批准；收益仍在观察期 |
 | Windows 正式安装包 | 能用（未做商业代码签名） | NSIS / MSI 内置可移植 Python 3.13 与依赖，目标机无需预装 Python；会话数据写入用户 AppData；更新包使用独立的 minisign updater 签名并带启动失败自动回滚守卫 |
 | 开机自启与重启恢复 | 能用（需在设置中开启） | 写入当前用户启动项（`HKCU\...\Run`），登录后带 `--autostart` 静默驻留托盘；调度器启动时补记中断运行、按策略重试/补跑错过任务，被打断的前台对话提示重新发送 |
@@ -267,6 +267,31 @@ Core 源码不需要私有补丁。
 与 Dots 侧 cat4 单跳事实（-3.59 点），留待后续通用机制继续改进。原始评测产物目录（本地）：
 `bench_results/locomo_tr_v4_compact_285/` 与 `bench_results/locomo_v2_full_285/`（含 `paired_comparison.json`）。
 
+**LongMemEval-S 真长历史（S 集，每题 ~48 个会话、~11 万 token）机制补全（2026-12-31）**：
+此前 87.2% 的口径是每题只给少量证据会话的 Oracle 口径；在 **真长历史 S 集**上，基线摘要记忆仅 **59.0%**。
+通过纯代码机制补全（不加手册/工具描述规则、不改判分器、0 付费 token）后，在同一批冻结的摘要记忆库、
+同一答题模型 `dots3-note-prev` 下做严格同题配对：
+
+| 方案（LongMemEval-S 100 题分层抽样，seed=20261231） | 准确率 | 说明 |
+|---|---|---|
+| 基线（v1 摘要事件记忆） | 59.0% | 跨会话聚合 37.0%、单会话助手 45.5% |
+| 纯检索/去重/治理折叠修复（不动记忆库） | 61.0% | 跨会话聚合升至 48.1% |
+| **双层记忆：原话情景层 + 检索/治理修复（干净只读复测）** | **92.0%** | 跨会话 88.9%、时间推理 96.3%、用户单会话 100%；修好 36 / 退化 3 |
+| v2 高密度摘要回放 + 原话层（全链路） | 89.0% | 更密的 LLM 摘要回放并未超过「普通摘要 + 原话层」 |
+| `raw`（同模型直接读全部原文对照） | 80.0% | 含 8 题安全审核拒绝/空回复；其 92 题有效作答子集为 84.8% vs 记忆 92.4% |
+
+在另外抽出的 **100 道完全未见留出题**（与原 100 题零重叠）上，仅离线建纯原话索引（不抽摘要、0 模型 token 写入）
+即取得 **`memory` 83.0% vs `raw` 79.0%**（0 空回复 vs `raw` 5 空回复，拒答识别均为 7/7）。
+
+核心机制：① 新增原话情景索引层（`*.utterances.json` sidecar，长发言分片重叠存 + BM25/短语检索，0 模型 token），
+补全摘要模型漏抽导致「整轮原话从未入库」的架构漏洞；② `memory_query` 融合事件摘要与原话命中、修复去重吞数字；
+③ 出站上下文治理对 `memory_query` 保留最近 4 次完整、更早折叠为蒸馏事实行。生产默认开启原话层（可用
+`utterance_index_enabled=False` 关闭，只读评测即显式关闭以保证零写回）。
+
+> 口径提醒：judge 为免费 `glm-4-flash`（非官方 gpt-4o，抽查发现约 1/100 量级误判），不可与官方榜单横比。
+> 详见 [`LongMemEval-S基线测评报告_2026-12-31.md`](LongMemEval-S基线测评报告_2026-12-31.md) 与
+> [`LongMemEval-S机制补全报告_2026-12-31.md`](LongMemEval-S机制补全报告_2026-12-31.md)；复现脚本 `bench/run_longmemeval_s.py`。
+
 ## 原生「无限画布」（视频 / 生图 / 3D 建模协作）
 
 无限画布是 YoAi 内置的可视化创作空间，由 YoAi 本体通过原生工具（`canvas_query` / `canvas_action` 等）直接读取与操作，无需 ComfyUI：
@@ -292,7 +317,7 @@ Core 源码不需要私有补丁。
 | 权限与会话隔离 | [`PERMISSION-SESSION-ISOLATION.md`](docs/PERMISSION-SESSION-ISOLATION.md) |
 | 终端与浏览器工具 | [`TERMINAL-AND-BROWSER.md`](docs/TERMINAL-AND-BROWSER.md) |
 | 联网搜索增强 | [`WEB_SEARCH.md`](docs/WEB_SEARCH.md) |
-| 记忆评测与根因复盘 | [`FINAL-SUMMARY.md`](docs/FINAL-SUMMARY.md) · [`ASSISTANT-ROOT-CAUSE-BREAKTHROUGH.md`](docs/ASSISTANT-ROOT-CAUSE-BREAKTHROUGH.md) |
+| 记忆评测与根因复盘 | [`FINAL-SUMMARY.md`](docs/FINAL-SUMMARY.md) · [`ASSISTANT-ROOT-CAUSE-BREAKTHROUGH.md`](docs/ASSISTANT-ROOT-CAUSE-BREAKTHROUGH.md) · [`LongMemEval-S机制补全报告_2026-12-31.md`](LongMemEval-S机制补全报告_2026-12-31.md) |
 | 多智能体通讯与外部接入 | [`COMMUNICATION-PLAN.md`](docs/COMMUNICATION-PLAN.md) · [`AGENT-PROBE.md`](docs/AGENT-PROBE.md) · [`BRIDGE-MAILBOX.md`](docs/BRIDGE-MAILBOX.md) |
 
 ## 开发与贡献
@@ -315,7 +340,7 @@ Core 源码不需要私有补丁。
 - Windows 正式安装包未做 Authenticode 商业代码签名，首次下载运行可能出现 Windows SmartScreen 提示；应用内自动更新使用独立的 minisign 更新签名（私钥仅存于发布者本机，不进仓库）与启动失败自动回滚。公网最新 Release 落后于本机迭代版本时，「检查更新」提示已是最新版属正常现象。
 - 手机端说明：Android App 源码与 APK 构建产物在独立目录/仓库维护（未发布到应用商店，需手动安装 APK）；手机遥控定时任务与发图派任务要求手机与电脑经中继在线且已完成端到端加密握手（离线指令直接丢弃不补发）。桌面默认不自动接受手机派来的任务，需在电脑互联面板点「接受」或手动开启「自动接受已配对手机派来的任务 / 图片」。v0.16.5/v0.16.6 的通知栏按钮、分片发图与任务遥控已通过公网中继协议级实测，真机 UI 点击验收尚未完成。
 - MCP 未支持 OAuth；技能市场不会下载未登记的地址。
-- 长期记忆以本机存储为主，跨设备记忆实时同步未做；开放推断类复杂问题与部分单跳事实召回仍有提升空间（见「评测」）。
+- 长期记忆以本机存储为主，跨设备记忆实时同步未做；LongMemEval-S 真长历史单跳与跨会话检索已由双层记忆大幅改善，开放推断类复杂问题与裁判噪声仍有改进空间（见「评测」）。
 - 进化树正在从"补工具 / 补标签"转向"按能力偏好选节点"的新设计，见 [`RSI-TREE-V2-DESIGN.md`](docs/RSI-TREE-V2-DESIGN.md)。
 - 弱网 / 低带宽专项适配未做（互联中继链路已有自动重连，但未做弱网 QoS 与图片分片弱网重传增强）。
 

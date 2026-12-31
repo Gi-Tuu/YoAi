@@ -52,10 +52,10 @@ def _event_view(e: dict[str, Any]) -> dict[str, Any]:
 
 
 def _compact_evidence(evidence: str, topic: str, what: str, max_chars: int = 380) -> str:
-    """从多轮证据窗口中抽出与主题最相关的 1~2 个完整发言行（保留说话人前缀与相对时间词）。
+    """从多轮证据窗口中抽出与主题最相关的完整发言行/句子（保留说话人前缀与相对时间词）。
 
-    单句短证据原样保留；多行窗口按查询词与事件词重叠打分，优先带上相邻因果问答句，
-    避免把整段 5 轮无关寒暄塞给模型触发上下文截断。
+    单句短证据原样保留；多行窗口按查询词与事件词重叠打分，优先带上相邻因果问答句；
+    单行超长时进一步切到句级围绕查询命中居中截取，避免答案在长段后半句被头部硬切丢掉。
     """
     import re
     from yoai.temporal_memory import _match_keys, _STOPWORDS
@@ -70,7 +70,7 @@ def _compact_evidence(evidence: str, topic: str, what: str, max_chars: int = 380
     def _keys(txt: str) -> set[str]:
         out: set[str] = set()
         for tok in re.findall(r"[a-z0-9]+", txt.lower()):
-            if tok not in _STOPWORDS and len(tok) > 1:
+            if tok not in _STOPWORDS and (len(tok) > 1 or tok.isdigit()):
                 out.update(_match_keys(tok))
         return out
 
@@ -101,9 +101,57 @@ def _compact_evidence(evidence: str, topic: str, what: str, max_chars: int = 380
     one = lines[best_i]
     if len(one) <= max_chars:
         return one
-    cut = one[:max_chars - 3]
-    sp = cut.rfind(" ")
-    return (cut[:sp] if sp > max_chars // 2 else cut) + "..."
+
+    # 单行超长：保留短说话人/日期前缀，围绕句级得分最高句组装，而非从头硬切
+    prefix = ""
+    body = one
+    m_pre = re.match(r"^(\[[^\]]+\]\s*[^:]{1,20}:\s*)", one)
+    if m_pre:
+        prefix = m_pre.group(1)
+        body = one[m_pre.end():]
+    else:
+        sp_idx = one.find(": ")
+        if 0 < sp_idx <= 32:
+            prefix = one[: sp_idx + 2]
+            body = one[sp_idx + 2:]
+    segs = [s.strip() for s in re.split(r"(?<=[.!?;])\s+", body) if s.strip()]
+    if len(segs) > 1:
+        s_scores = [
+            2.5 * len(_keys(s) & qk) + 1.0 * len(_keys(s) & wk)
+            + (0.8 if re.search(r"\d|\b(last|ago|yesterday|week|month|year)\b", s.lower()) else 0.0)
+            for s in segs
+        ]
+        bi = max(range(len(segs)), key=lambda k: s_scores[k])
+        s_pick = [bi]
+        for nb in (bi + 1, bi - 1):
+            if 0 <= nb < len(segs):
+                cand_ids = sorted(set(s_pick) | {nb})
+                cand_txt = prefix + " ".join(segs[k] for k in cand_ids)
+                if len(cand_txt) <= max_chars and s_scores[nb] >= max(2.0, s_scores[bi] * 0.3):
+                    s_pick = cand_ids
+        out_s = (prefix + " ".join(segs[k] for k in s_pick)).strip()
+        if len(out_s) <= max_chars and out_s != one:
+            return out_s
+        one = prefix + segs[bi] if (prefix + segs[bi]).strip() else segs[bi]
+
+    # 单句仍超长：围绕最稀有查询词命中位置开窗，而非从第 0 字符切掉答案尾部
+    low_one = one.lower()
+    pos = -1
+    for tok in sorted((k for k in qk if len(k) >= 3), key=len, reverse=True):
+        p = low_one.find(tok)
+        if p >= 0:
+            pos = p
+            break
+    if pos < 0:
+        pos = 0
+    inner_cap = max(40, max_chars - 4)
+    start = max(0, min(pos - inner_cap // 3, len(one) - inner_cap))
+    end = min(len(one), start + inner_cap)
+    sp_r = one.rfind(" ", start, end)
+    if sp_r > start + inner_cap // 2:
+        end = sp_r
+    chunk = one[max(0, start):end].strip()
+    return ("…" if start > 0 else "") + chunk + ("…" if end < len(one) else "")
 
 
 def _compact_event_view(e: dict[str, Any], topic: str, ev_max: int = 380) -> dict[str, Any]:
@@ -119,28 +167,110 @@ def _what_sig(what: str) -> set[str]:
     from yoai.temporal_memory import _match_keys, _STOPWORDS
     s: set[str] = set()
     for tok in re.findall(r"[a-z0-9]+", str(what or "").lower()):
-        if tok not in _STOPWORDS and len(tok) > 2:
+        # 数字（含 1~2 位如 5/20/30）必须保留在签名中，否则不同数量/日期的事件会被误判重复
+        if tok not in _STOPWORDS and (len(tok) > 2 or tok.isdigit()):
             s.update(_match_keys(tok))
     return s
 
 
+def _num_sig(what: str) -> frozenset[str]:
+    """抽取事件中的数值集合（含小数/千分位归一），用于防止不同数值事件被去重合并。"""
+    import re
+    out = set()
+    for n in re.findall(r"\d[\d,]*(?:\.\d+)?", str(what or "")):
+        clean = n.replace(",", "")
+        try:
+            out.add(str(float(clean)).rstrip("0").rstrip(".") if "." in clean else str(int(clean)))
+        except ValueError:
+            out.add(clean)
+    return frozenset(out)
+
+
 def _dedup_similar_events(events: list[dict[str, Any]], thresh: float = 0.72) -> list[dict[str, Any]]:
-    """合并 overlap 回放窗口造成的近似重复事件，避免计数虚高和挤占展示位。"""
+    """合并 overlap 回放窗口造成的近似重复事件，避免计数虚高和挤占展示位。
+
+    两条硬约束：
+    1. 数值集合不同的事件永不合并（如 5 km 与 20 km、$20 与 $50 是不同事实/更新）；
+    2. 真重复合并时把互补的原文证据行并入保留项（浅拷贝，不改调用方原 dict），不因去重丢证据。
+    """
     kept: list[dict[str, Any]] = []
     sigs: list[set[str]] = []
+    nums: list[frozenset[str]] = []
     for e in events:
         sig = _what_sig(str(e.get("what", "")))
-        dup = False
+        ns = _num_sig(str(e.get("what", "")))
+        dup_i = -1
         if sig:
-            for s in sigs:
+            for i, (s, n) in enumerate(zip(sigs, nums)):
+                if n != ns:
+                    continue
                 uni = len(sig | s)
                 if uni and len(sig & s) / uni >= thresh:
-                    dup = True
+                    dup_i = i
                     break
-        if not dup:
-            kept.append(e)
+        if dup_i < 0:
+            kept.append(dict(e) if isinstance(e, dict) else e)
             sigs.append(sig)
+            nums.append(ns)
+        else:
+            old_ev = str(kept[dup_i].get("evidence") or "")
+            new_ev = str(e.get("evidence") or "")
+            if new_ev and len(old_ev) < 1400:
+                extra_lines = [ln for ln in new_ev.split("\n") if ln.strip() and ln.strip() not in old_ev]
+                if extra_lines:
+                    merged = (old_ev + "\n" + "\n".join(extra_lines)).strip()[:1500]
+                    kept[dup_i] = {**kept[dup_i], "evidence": merged}
     return kept
+
+
+def _utterance_views(
+    u_hits: list[dict[str, Any]],
+    target: str,
+    existing_event_views: list[dict[str, Any]],
+    *,
+    limit: int = 4,
+) -> list[dict[str, Any]]:
+    """把原话片段层命中转成与事件同构的精简视图，并去掉已被事件证据覆盖的冗余片段。"""
+    import re
+    norm_ev = [re.sub(r"\s+", " ", str(v.get("evidence") or "").lower()) for v in existing_event_views]
+    picked: list[dict[str, Any]] = []
+    picked_sigs: list[set[str]] = []
+
+    def _ctoks(s: str) -> set[str]:
+        return {w for w in re.findall(r"[a-z0-9]+", s.lower()) if len(w) >= 3}
+
+    for h in u_hits or []:
+        txt = str(h.get("text") or "").strip()
+        if not txt:
+            continue
+        body = _compact_evidence(txt, target, target, max_chars=190) or txt[:185]
+        body_clean = body.lstrip("-*0123456789. \n") or txt[:115]
+        day = str(h.get("date") or "")
+        spk = "assistant" if h.get("speaker") == "assistant" else "user"
+        frag = re.sub(r"\s+", " ", body_clean[:42].lower())
+        if len(frag) >= 24 and any(frag in ev for ev in norm_ev):
+            continue  # 该原句已经出现在某条事件证据里，不重复占位
+        csig = _ctoks(body_clean)
+        dup = False
+        for s in picked_sigs:
+            uni = len(csig | s)
+            if uni and len(csig & s) / uni >= 0.65:
+                dup = True
+                break
+        if dup:
+            continue
+        what_body = re.sub(r"\s+", " ", body_clean).strip()
+        what = (f"[{'助手原话' if spk == 'assistant' else '用户原话'}] " + what_body[:102])[:120]
+        picked.append({
+            "what": what,
+            "event_time": day,
+            "speaker": spk,
+            "evidence": f"[{day}] {spk}: {what_body[:185]}" if day else f"{spk}: {what_body[:185]}",
+        })
+        picked_sigs.append(csig)
+        if len(picked) >= max(0, int(limit)):
+            break
+    return picked
 
 
 def _pack_budget(views: list[dict[str, Any]], budget_chars: int = 3050) -> list[dict[str, Any]]:
@@ -223,20 +353,29 @@ class PersonalCapabilities:
                 return {"error": "mode=related 时必须提供 topic（或 key/tag）"}
             n = max(1, min(30, int(limit or 8)))
             raw_hits = self.related_events(target, limit=max(n * 3, 24))
-            dedup = _dedup_similar_events(raw_hits, thresh=0.76)
-            views = [_compact_event_view(e, target, 380) for e in dedup]
-            return _pack_budget(views[:max(n, 12)], 3050)
+            dedup = _dedup_similar_events(raw_hits, thresh=0.78)
+            ev_views = [_compact_event_view(e, target, 300) for e in dedup]
+            u_hits = self._tmem.search_utterances(target, limit=8) if self._tmem is not None else []
+            u_views = _utterance_views(u_hits, target, ev_views[:max(n, 15)], limit=4)
+            if u_views:
+                head_n = min(len(ev_views), max(n - len(u_views), 6))
+                views = (ev_views[:head_n] + u_views + ev_views[head_n:])[:max(n, 15)]
+            else:
+                views = ev_views[:max(n, 15)]
+            return _pack_budget(views, 3050)
         if m in ("summary", "summarize_theme"):
             target = str(topic or key or tag or "").strip()
             if not target:
                 return {"error": "mode=summary 时必须提供 topic（或 key/tag）"}
             raw_hits = self.related_events(target, limit=200)
-            dedup = _dedup_similar_events(raw_hits, thresh=0.72)
-            views = [_compact_event_view(e, target, 220) for e in dedup]
+            dedup = _dedup_similar_events(raw_hits, thresh=0.74)
+            views = [_compact_event_view(e, target, 190) for e in dedup]
+            shown = _pack_budget(views, 2900)
             return {
                 "topic": target,
                 "count": len(dedup),
-                "events": _pack_budget(views, 2950),
+                "shown": len(shown),
+                "events": shown,
             }
         if m in ("topics", "all_topics"):
             return self.all_topics()
@@ -861,7 +1000,7 @@ class MemoryWriteGate:
             return False, "这是本轮的临时安排，用户没有要求记录"
         return True, "普通事件记录"
 
-    def authorized_transcript(self, text: str, source: str) -> str | None:
+    def authorized_transcript(self, text: str, source: str, *, record: bool = True) -> str | None:
         """规则兜底 / 数字补充（不经过工具）写入前取"允许写的那部分原话"；None = 不写。
 
         - 否定 → 不写；
@@ -870,7 +1009,8 @@ class MemoryWriteGate:
         - 其他 → 去掉临时待办分句后的原话（没有待办分句时原样返回）。
         """
         if self.unattended:
-            self.records.append(GateRecord(tool=source, allowed=False, reason="无人值守不写长期记忆"))
+            if record:
+                self.records.append(GateRecord(tool=source, allowed=False, reason="无人值守不写长期记忆"))
             return None
         intent = classify_turn(text) if self.intent is None else self.intent
         if intent.negated:
@@ -886,12 +1026,26 @@ class MemoryWriteGate:
         else:
             parts = [c for c in intent.clauses if c not in intent.plan_clauses]
         authorized = "，".join(dict.fromkeys(p for p in parts if p)) or None
-        self.records.append(GateRecord(
-            tool=source, allowed=authorized is not None,
-            reason=("" if authorized is not None
-                    else ("否定指令" if intent.negated else "临时安排")),
-        ))
+        if record:
+            self.records.append(GateRecord(
+                tool=source, allowed=authorized is not None,
+                reason=("" if authorized is not None
+                        else ("否定指令" if intent.negated else "临时安排")),
+            ))
         return authorized
+
+    def episodic_transcript(self, text: str) -> str | None:
+        """原话情景索引层的门控口径：保留完整对话原话（含计划安排，带时间戳可考），
+        只尊重明确的「别记/忘掉」否定指令与无人值守禁写——不像长期事实写入那样丢弃临时计划分句，
+        否则用户事后问「我上次说要去哪出差」时原话层反而缺失。
+        """
+        if self.unattended:
+            return None
+        intent = classify_turn(text) if self.intent is None else self.intent
+        if intent.negated:
+            return None
+        clean = str(text or "").strip()
+        return clean or None
 
     def allow_transcript_write(self, text: str, source: str) -> bool:
         return self.authorized_transcript(text, source) is not None

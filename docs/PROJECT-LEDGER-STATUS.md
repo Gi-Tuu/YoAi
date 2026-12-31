@@ -89,6 +89,7 @@
 - **注册与证据（12-16）**：两套工具在 `agent.py` 随 `builtin_tools` 注册，`YOAI_COMPUTER=0` / `YOAI_BLENDER=0` 可关；`bootstrap.py` 智能/只读白名单加感知类 6 个（`screen_info/screen_capture/window_list/desktop_tree/blender_info/blender_inspect`），执行类 6 个一个不放行；`tools/rederive_evidence.py` 只读名单同步；证据标签新增 `computer`、`modeling` 两个能力桶（词典 + 模型分类表 + 工具映射三处同口径）。因工具总数 55→67 超过原聚焦预算 64 导致子代理触发工具聚焦、脚本化模型轮次被吃——`YOAI_SCHEMA_BUDGET` 默认 64→80 并更新守护测试。全量 **694 passed / 9 skipped**（新测试 `tests/test_computer_tools.py` 20 项 + `tests/test_blender_tools.py` 18 项，含 Blender 真机往返 1 项）。
 - **电脑操作 P1 闭环 `computer_task`（12-16，对标 Skydive）**：新增 `src/yoai/computer_agent.py`，把「看→想→做→再看」做成一个执行类工具（`computer_task(goal, max_steps=12, time_limit_s=150)`）。每轮感知=前台窗口+UIA 控件树（装了可选依赖 `uiautomation` 2.0.29 + comtypes，`desktop_tree` 现在真机 available=true；按前台窗口 rect 过滤屏幕外幽灵节点/去重/可交互优先，带屏幕物理像素中心坐标，密码框标 `IsPassword` 且 `key_action('type')` 检测到焦点是密码框直接拒绝）；模型只回一个 JSON（thought/actions/done/summary，容错解析 ```json 围栏/前后废话/截断修复），动作复用 `computer_batch` 执行（每轮≤8 步），步数/时长双上限、急停即停、审计落 `computer/audit.jsonl`。真实网关实测（只读目标，动作禁用）：1 步 5.1s 正确报出前台窗口标题与进程，观察含 6 个真实控件。**视觉通路已实测并预留**：讯飞 `/v1/models` 只有 `spark-x2.6`，带 `image_url` 的请求返回 200 但模型在 reasoning 里明说「图片的 base64 是文本模型读不了的」；`deepseek/deepseek-v4.1-flash-1017` 带图 400 `no category route found` → 当前网关没有能看图的模型。`computer_agent` 预留 `YOAI_VISION_BASE_URL / YOAI_VISION_API_KEY / YOAI_VISION_MODEL` 三件套：齐全时把每轮最新截图压成 JPEG data URI（最长边≤1600、q80）作为 `image_url` 块附在观察消息末尾，提示模型网格是 0–1000 归一化坐标（可 `coord='norm'`），不配则纯文本感知。权限：`computer_task` 不在 smart/readonly 白名单、进 `NEVER_UNATTENDED` 与子代理排除集、证据标签归 `computer`。测试 `tests/test_computer_agent.py` 16 项（脚本化模型多轮、非法 JSON 重试、步数/急停/模型错误、动作裁剪、视觉附件、权限与密码框拒绝），全量 **710 passed / 9 skipped**。**尚未做**：真机三任务验收（记事本写字保存/浏览器搜索打开/设置改选项——需要在你不用电脑时跑，避免抢焦点）。
 - **建模 Skill 包 + 建模基准（12-16，P4 后续/P5 起步）**：新增 `skills/blender-modeling/`（`skill.json` + `playbook.md`）：流程提示词写死「需求清单→灰模→细节→材质→三点布光相机→渲图自查→迭代→交付」，`playbook.md` 给 Blender 5.3 实测写法（`shade_smooth_by_angle` 可用；Principled BSDF 输入是 `Transmission Weight`/`Coat Weight` 等新名；`--factory-startup` 下引擎只有 `BLENDER_EEVEE`；含马克杯骨架、材质参数表、灯光相机 `look_at`、7 条回看清单与避坑）。新增 `tools/install_skill.py` 走 SkillMarket 正式安装链路（`auto_install_deps=False`，零额外依赖）。新增 `tools/modeling_bench.py`：两个任务 `mug`/`earbuds_case` 让真模型在工作区自主用 blender 工具建模，按 `.blend` 摘要（网格数/面数/材质/相机/灯光/尺度/部件命名）+ 渲染 PNG（≥320px、非纯色灰度标准差>6、>4KB）客观判分，不采信模型自述。**真跑发现**：Core `AgentCore` 默认 `max_iters=6` 对多步建模不够（首跑 145s 只调了 blender_info/blender_run 就触发轮次上限收尾）；已给 `YoAiAgent` 加 `max_iters` 参数 / `YOAI_MAX_ITERS` 环境变量（默认仍 6，钳制 1–50，兼容旧 Core 签名探测），建模基准用 14；后续复跑遇到网关侧长时间无响应（550s 超时，未产出脚本），待网关空闲再跑。测试：`tests/test_blender_skill_package.py` 4 项 + `tests/test_modeling_bench.py` 5 项，全量 **719 passed / 9 skipped**。
+- **LongMemEval-S 真长历史记忆全面补全（12-31）**：基线在 S 集 100 题（~11 万 token/题）仅 59.0%（raw 80.0%）；根因定位为摘要漏抽导致未选中轮次原话不入库、数字去重误删小数字、治理器折叠切碎多轮检索成果。机制层落地双层记忆（`TemporalMemory` 原话 sidecar 索引 + `memory_query` 融合原话视图 + `ContextGovernor` 对 `memory_query` 保留最近 4 次完整/旧结果蒸馏事实存根 + 数值护栏去重），生产钩子默认写原话层（`episodic_transcript` 门控、`utterance_index_enabled` 开关），零手册/工具描述改动。干净只读复测 100 题 **92.0%**，未见留出集纯原话层 **83.0% vs raw 79.0%**；全量 pytest **1572 passed / 9 skipped**。详见根目录两份 LongMemEval-S 报告。
 - **下一步**：见 `PROJECT-LEDGER-PLAN.md`；PR #1–#12 全部 squash 合并进 master（另有 2 个构建/样式修复提交 `0a868a3` / `dc20ca7`）。23:55 你拍板 **R6 开发暂收**：R6.1–R6.3 先跑一段真实数据再评估，R6.4 暂不开工、不作为待办反复提；当前只做 RSI 真实数据观察。
 
 ## A. 成绩与评测
@@ -101,6 +102,8 @@
 | 确定性铁证 | assistant 专项 A/B 66.7%→96.7%，修对9/弄坏0，p=0.0039 | ASSISTANT-ROOT-CAUSE-BREAKTHROUGH.md |
 | 批量口径（历史） | 71.8%（500题，低温）/ 63.0% 对照；非产品真实水平 | SELF-MEMORY-STABILITY.md |
 | 最新评测产物 | `bench_results/lme-bailian-500/`（当前可复现基线）、`lme-inc-500-fix/`（原始） | — |
+| LongMemEval-S 真长历史基线（2026-12-31） | S 集 100 题（每题 ~48 会话 / ~11 万 token，非 Oracle）：`memory` **59.0%** vs `raw` **80.0%**（judge 免费 glm-4-flash） | LongMemEval-S基线测评报告_2026-12-31.md |
+| LongMemEval-S 双层记忆机制补全（2026-12-31） | 同一批冻结摘要库同题配对：`memory` **59.0%→92.0%**（跨会话 37.0→88.9%、时间推理 70.4→96.3%），`raw` 80.0%；100 题未见留出集纯原话层 **83.0%** vs `raw` **79.0%**（judge 非官方，不与官方榜单横比） | LongMemEval-S机制补全报告_2026-12-31.md |
 | 网关迁移 | 算里key到期(401)→百炼同款ds；30题76.7%=76.7%，**全量436/500=436/500**，68翻转34:34对称McNemar p≈1 | MODEL-GATEWAY-CANDIDATES.md |
 | 评测成本/缓存 | 全量1.13亿token(31977次调用)；缓存命中62.2%省36%；实际¥106(空闲)/¥211(高峰)，错峰是最大杠杆 | lme-bailian-500/usage_stats.json |
 | 生产写入保障 | A/B/C已实施：按来源计数可观测 + 确定性兜底(opt-in) + 数字补充(opt-in)；**真实生产验证兜底接管成功**(中文事实信号bug已修) | PRODUCTION-MEMORY-WRITE-PLAN.md |
@@ -145,14 +148,14 @@
 
 | 项 | 当前状态 | 备注 |
 |---|---|---|
-| 时间记忆层 | `temporal_memory.py`，生产默认启用（可关） | YoAi 内覆盖层，原 Core 零改动 |
-| 记忆写入 | 生产 = 主对话顺带调 remember_event；单轮低温抽取已验证可行，未接生产 | SINGLE-TURN-MEMORY-FEASIBILITY.md |
+| 时间记忆层 | `temporal_memory.py` 双层记忆（摘要事件 + 原话情景索引 sidecar），生产默认启用（可用 `utterance_index_enabled=False` 关原话层） | YoAi 内覆盖层，原 Core 零改动 |
+| 记忆写入 | 生产 = 主对话顺带调 remember_event 写摘要事件 + 轮末本地确定性写原话索引（0 模型 token、过 `episodic_transcript` 门控） | MEMORY-WRITE-IMPROVEMENT.md |
 | 生产温度 | 未改（单轮验证无需调温） | — |
 | 截断 bug | 已修（`--max-chars 0` 设默认） | 根因级修复 |
 | judge 环境 | env 回退 bug 已修（加 Core 目录回退） | score_longmemeval.py |
 | 进化机制 | 接线完成，价值未证实，暂停 | EVOLUTION-WIRING.md |
-| assistant 弱项 | 根因（截断）已修，专项 96.7%；剩余波动来自自记随机性 | — |
-| 全量测试 | **240 passed**, 50 warnings | 2026-11-24 16:40 实跑 |
+| assistant 弱项 | 原话层融合检索解决摘要实体漏记/列表只记首项：LongMemEval-S 100 题 assistant 单会话 45.5%→90.9%（v2 全链路 100%） | ASSISTANT-WEAKNESS.md、LongMemEval-S机制补全报告_2026-12-31.md |
+| 全量测试 | **1572 passed / 9 skipped**（含新增 9 项双层记忆机制测试） | 2026-12-31 实跑 |
 | Anthropic路径 | 多tool_result合并到一条user消息，根治HTTP400 tool_use无result(生产复现)；thinking块回传已由Core官方实现接管 | ANTHROPIC-TOOL-RESULT-400.md |
 | **模型迁移(2026-11-24)** | 主对话 DeepSeek Anthropic 网关路径 → **Core 官方 AnthropicProvider**（YoAi 包装层保留异常降级+stall 重试）；peer 聊天仍走旧 adapter；prompt_cache 默认关；真实网关两轮工具循环验证无 400 | MODEL-MIGRATION-CORE-ANTHROPIC.md |
 | Core thinking 分支 | d4a2204 已合并进 Core main 并 **push origin**（Gitee dd07fb4..d4a2204）；Core 相关测试 63 passed | MODEL-MIGRATION-CORE-ANTHROPIC.md |

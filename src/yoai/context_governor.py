@@ -358,7 +358,47 @@ def _structured_stub_body(inner: str, tool_name: str, call_args: str, budget: in
             pass
         return s[:78]
 
-    if name in ("web_search", "web_search_multi") or '"results"' in inner[:200]:
+    if name == "memory_query":
+        # 记忆检索存根：解析结构化结果，保留精简的「- [日期] 事实」行列表而非切 JSON 碎片。
+        # 多轮记忆检索时，前几次查到的关键事实在最终作答轮仍完整可读。
+        obj: Any = None
+        try:
+            obj = json.loads(inner)
+        except Exception:  # noqa: BLE001
+            obj = None
+        items: list[Any] = []
+        if isinstance(obj, list):
+            items = obj
+        elif isinstance(obj, dict):
+            if isinstance(obj.get("events"), list):
+                items = obj["events"]
+                total_c = obj.get("count")
+                if isinstance(total_c, int) and total_c > len(items):
+                    pass
+        mem_rows: list[str] = []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            w = " ".join(str(it.get("what") or "").split())
+            if not w:
+                continue
+            dt = str(it.get("event_time") or "").strip()[:10]
+            sp = str(it.get("speaker") or "").strip()
+            tag_sp = ("A:" if sp == "assistant" else "") if sp in ("user", "assistant") else ""
+            line_txt = f"- [{dt}] {tag_sp}{w}" if dt else f"- {tag_sp}{w}"
+            if len(line_txt) > 155:
+                cut_l = line_txt[:152]
+                sp_r = cut_l.rfind(" ")
+                line_txt = (cut_l[:sp_r] if sp_r > 70 else cut_l) + "…"
+            cand_rows = "\n".join(mem_rows + [line_txt])
+            if mem_rows and len(cand_rows) > budget - 24:
+                break
+            mem_rows.append(line_txt)
+        omitted = max(0, len(items) - len(mem_rows))
+        if omitted > 0:
+            mem_rows.append(f"…(存根省略其余 {omitted} 条，可再次调用 memory_query 查具体主题)")
+        body = "\n".join(mem_rows) if mem_rows else inner[: min(300, budget)]
+    elif name in ("web_search", "web_search_multi") or '"results"' in inner[:200]:
         # 搜索类：尝试 JSON 解析，保留状态 + 前 4 条标题/URL/核心摘要
         obj: Any = None
         try:
@@ -688,6 +728,18 @@ class ContextGovernor:
         else:
             recent_tool_start = None
 
+        # 记忆检索结果承载事实与原句证据，最后作答常要综合前几次检索结论；
+        # 仅按全局 keep_recent_tools=2 折叠会把前几轮检索到的原句证据丢掉。
+        # 因此 memory_query 单独保留最近 4 次完整，更早的仍折叠成蒸馏事实存根。
+        _tn_by_idx: dict[int, str] = {}
+        for _i in tool_indices:
+            _cid = str(out[_i].get("tool_call_id") or "")
+            _tn_by_idx[_i] = str(out[_i].get("name") or "") or call_meta.get(_cid, ("", ""))[0]
+        _mem_tool_indices = [_i for _i in tool_indices if _tn_by_idx.get(_i) == "memory_query"]
+        mem_recent_start: int | None = (
+            _mem_tool_indices[-4] if len(_mem_tool_indices) > 4 else None
+        )
+
         # 1/2. 工具结果：新的截断到上限；较早的折叠成结构化存根（长结果顺手落句柄可回读）
         prev_tool_sig: tuple[str, str, str] | None = None
         last_tool_idx = -1
@@ -709,15 +761,22 @@ class ContextGovernor:
             cid = str(msg.get("tool_call_id") or "")
             meta_nm, meta_args = call_meta.get(cid, ("", "{}"))
             tool_name = str(msg.get("name") or "") or meta_nm
-            is_old = recent_tool_start is not None and idx < recent_tool_start
+            is_old = (
+                (mem_recent_start is not None and idx < mem_recent_start)
+                if tool_name == "memory_query"
+                else (recent_tool_start is not None and idx < recent_tool_start)
+            )
             _wo, inner, _wc = _unwrap_tool_output(content)
             # 旧工具结果更早落可回读句柄（>=700 字符即可），避免折叠成存根后丢失全文入口
             handle_min = (min(4000, max(700, self.old_tool_output_max_chars + 80))
                           if is_old else None)
             handle = self._save_handle(inner, session_id, min_chars=handle_min) if self.slim_v2 else ""
             if is_old:
+                # 记忆检索结果的旧工具输出折叠时给足精简条目存根空间（蒸馏后的 what 行极紧凑），
+                # 避免多轮检索后前几轮查到的记忆事实全部丢失，导致最终作答「查过却看不见」。
+                fold_cap = max(self.old_tool_output_max_chars, 1100) if tool_name == "memory_query" else self.old_tool_output_max_chars
                 folded = _fold_tool_output(
-                    content, tool_name, self.old_tool_output_max_chars,
+                    content, tool_name, fold_cap,
                     structured=self.slim_v2, call_args=meta_args, handle=handle)
                 if folded != content:
                     msg["content"] = folded

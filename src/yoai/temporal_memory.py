@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from yoai.shared_state import SharedJsonFile, synced
+from yoai.shared_state import SharedJsonFile, file_signature, synced
 
 
 def _now() -> str:
@@ -35,6 +35,41 @@ _STOPWORDS = frozenset({
     "with", "that", "this", "from", "have", "has", "had", "you", "your", "about", "tell",
     "between", "mention", "mentioned", "user", "said", "say", "talk", "talked",
 })
+
+_U_STOP = frozenset({
+    "the", "a", "an", "is", "are", "was", "were", "do", "does", "did", "you", "your",
+    "i", "me", "my", "we", "our", "what", "which", "who", "when", "where", "how",
+    "many", "much", "can", "could", "please", "tell", "about", "it", "this", "that",
+    "to", "of", "for", "in", "on", "at", "and", "or", "with", "from", "by", "as",
+    "be", "been", "have", "has", "had", "s", "t", "he", "she", "they", "them", "his", "her",
+})
+
+
+def _split_utterance_text(text: str, *, max_chars: int = 850, overlap: int = 110) -> list[str]:
+    """把一轮长发言切成重叠片段：优先在换行/句号边界落刀，避免切断实体与数字。"""
+    import re
+    t = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(t) <= max_chars:
+        return [t] if t else []
+    out: list[str] = []
+    start = 0
+    n = len(t)
+    while start < n:
+        end = min(n, start + max_chars)
+        if end < n:
+            window = t[max(start + max_chars // 2, end - 220): end + 1]
+            cuts = [m.end() for m in re.finditer(r"[.!?]\s+", window)]
+            cut_pos = (max(start + max_chars // 2, end - 220) + cuts[-1]) if cuts else -1
+            if cut_pos <= start:
+                cut_pos = end
+            end = min(n, cut_pos)
+        piece = t[start:end].strip()
+        if piece:
+            out.append(piece)
+        if end >= n:
+            break
+        start = max(start + 1, end - overlap)
+    return out
 
 
 def _ends_cvc(s: str) -> bool:
@@ -228,10 +263,22 @@ class TemporalMemory(SharedJsonFile):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._events: list[dict[str, Any]] = []
+        # 原话片段层（双层记忆底层）：与摘要事件并存，独立 sidecar 文件 + 独立签名缓存。
+        # 解决「摘要模型漏写某句细节时，该轮原话连 evidence 都没机会进库」的架构漏洞。
+        self._u_path = self.path.with_name(f"{self.path.stem}.utterances.json")
+        self._utterances: list[dict[str, str]] = []
+        self._u_sig: tuple[int, int] | None = None
+        self._u_built = False
+        self._u_docs_terms: list[dict[str, int]] = []
+        self._u_df: dict[str, int] = {}
+        self._u_dl: list[int] = []
+        self._u_avgdl = 1.0
+        self._u_ngrams: list[set[str]] = []
         # 写入可观测（阶段A）：只计条数/来源，不记内容、不落盘。
         # 生产侧此前无指标，"模型记0条"会悄悄发生；这里提供基线数据。
         self.write_stats: dict[str, Any] = self._empty_write_stats()
         self._init_shared()   # 多会话共享同一文件：读写前自动同步（见 shared_state.py）
+        self._load_utters()
 
     def _reset_state(self) -> None:
         self._events = []     # 只清文件数据；write_stats 是本实例的计数，不随文件重载
@@ -280,6 +327,173 @@ class TemporalMemory(SharedJsonFile):
             if os.path.exists(tmp):
                 os.unlink(tmp)
         self._mark_saved()
+
+    # ---------- 原话片段索引层（0 模型 token 的确定性检索底座） ----------
+
+    def _sync_utters_locked(self) -> None:
+        sig = file_signature(self._u_path)
+        if sig != self._u_sig:
+            self._load_utters()
+
+    def _load_utters(self) -> None:
+        self._u_built = False
+        self._u_docs_terms, self._u_df, self._u_dl, self._u_ngrams = [], [], {}, []
+        raw: Any = None
+        try:
+            if self._u_path.exists():
+                raw = json.loads(self._u_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            raw = None
+        self._utterances = [
+            {"d": str(r.get("d", "")), "r": str(r.get("r", "user")), "x": str(r.get("x", ""))}
+            for r in (raw if isinstance(raw, list) else [])
+            if isinstance(r, dict) and str(r.get("x", "")).strip()
+        ]
+        self._u_sig = file_signature(self._u_path)
+
+    def _save_utters_locked(self) -> None:
+        fd, tmp = tempfile.mkstemp(
+            dir=str(self._u_path.parent), prefix=".yoai-uttr-", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(self._utterances, fh, ensure_ascii=False, separators=(",", ":"))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self._u_path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        self._u_sig = file_signature(self._u_path)
+        self._u_built = False
+
+    def _build_utters_index_locked(self) -> None:
+        if self._u_built:
+            return
+        docs_terms: list[dict[str, int]] = []
+        df: dict[str, int] = {}
+        dls: list[int] = []
+        ngrams: list[set[str]] = []
+        for u in self._utterances:
+            toks = [t for t in _text_tokens(u["x"].lower()) if len(t) >= 2 or t.isdigit()]
+            tf: dict[str, int] = {}
+            for t in toks:
+                for k in (_match_keys(t) or (t,)):
+                    tf[k] = tf.get(k, 0) + 1
+            for k in tf:
+                df[k] = df.get(k, 0) + 1
+            docs_terms.append(tf)
+            dls.append(max(1, len(toks)))
+            bg: set[str] = set()
+            for a, b in zip(toks, toks[1:]):
+                if a not in _U_STOP and b not in _U_STOP:
+                    bg.add(f"{a} {b}")
+            ngrams.append(bg)
+        self._u_docs_terms, self._u_df, self._u_dl = docs_terms, df, dls
+        self._u_avgdl = (sum(dls) / len(dls)) if dls else 1.0
+        self._u_ngrams = ngrams
+        self._u_built = True
+
+    def remember_utterances(
+        self, turns: list[dict[str, Any]], *, session_date: str = "", max_turn_chars: int = 850
+    ) -> int:
+        """把原始对话轮写入原话片段索引（确定性分片、去重，0 模型 token）。
+
+        长发言按段落/句号边界切成 ~max_turn_chars 重叠片段，避免长推荐列表后半段被截掉。
+        调用方负责先过 MemoryWriteGate（生产链路在 agent._transcript_supplements 内已过滤）。
+        """
+        import re
+        day_default_m = re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})", str(session_date or ""))
+        day_default = (
+            f"{day_default_m.group(1)}-{int(day_default_m.group(2)):02d}-{int(day_default_m.group(3)):02d}"
+            if day_default_m else str(session_date or "")[:10]
+        )
+        added = 0
+        with self._sync_lock:
+            self._sync_utters_locked()
+            existing = {(u["d"], u["x"]) for u in self._utterances}
+            for turn in turns or []:
+                if not isinstance(turn, dict):
+                    continue
+                raw_role = str(turn.get("role") or turn.get("speaker") or "").strip().lower()
+                role = "assistant" if "assistant" in raw_role else ("user" if "user" in raw_role else "")
+                if not role:
+                    continue
+                txt = str(turn.get("content") or turn.get("text") or "").strip()
+                if len(txt) < 4:
+                    continue
+                day = day_default
+                raw_d = str(turn.get("date") or turn.get("event_time") or "").strip()
+                m_d = re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})", raw_d) or re.search(
+                    r"(\d{4})-(\d{1,2})-(\d{1,2})", str(turn.get("speaker") or "")
+                )
+                if m_d:
+                    day = f"{m_d.group(1)}-{int(m_d.group(2)):02d}-{int(m_d.group(3)):02d}"
+                for piece in _split_utterance_text(txt, max_chars=max_turn_chars):
+                    key = (day, piece)
+                    if key in existing:
+                        continue
+                    self._utterances.append({"d": day, "r": role, "x": piece})
+                    existing.add(key)
+                    added += 1
+            if added:
+                if len(self._utterances) > 60000:  # 极端长期累计上限：保最近 6 万片
+                    self._utterances = self._utterances[-60000:]
+                self._save_utters_locked()
+        return added
+
+    def search_utterances(self, query: str, *, limit: int = 8) -> list[dict[str, str]]:
+        """在原话片段层做 BM25 + 相邻短语加成检索，按分数降序返回原文片段。"""
+        import math
+        raw_q = _text_tokens(str(query or "").lower())
+        q_terms: list[str] = []
+        seen_q: set[str] = set()
+        for t in raw_q:
+            if t in _U_STOP or (len(t) < 2 and not t.isdigit()):
+                continue
+            for k in (_match_keys(t) or (t,)):
+                if k not in _U_STOP and k not in seen_q:
+                    seen_q.add(k)
+                    q_terms.append(k)
+        if not q_terms:
+            return []
+        q_clean = [t for t in raw_q if t not in _U_STOP and len(t) >= 2]
+        q_bigrams = {f"{a} {b}" for a, b in zip(q_clean, q_clean[1:])}
+
+        with self._sync_lock:
+            self._sync_utters_locked()
+            if not self._utterances:
+                return []
+            self._build_utters_index_locked()
+            n_docs = len(self._u_docs_terms)
+            k1, b = 1.4, 0.75
+            need_cov = min(3, len(q_terms))
+            scored: list[tuple[float, int]] = []
+            for i, tf in enumerate(self._u_docs_terms):
+                distinct_hit = 0
+                s = 0.0
+                for t in q_terms:
+                    f = tf.get(t, 0)
+                    if not f:
+                        continue
+                    distinct_hit += 1
+                    idf = math.log(1.0 + (n_docs - self._u_df.get(t, 0) + 0.5) / (self._u_df.get(t, 0) + 0.5))
+                    s += idf * (f * (k1 + 1.0)) / (f + k1 * (1.0 - b + b * self._u_dl[i] / self._u_avgdl))
+                if s <= 0 or distinct_hit == 0:
+                    continue
+                # 多词查询覆盖率因子：只蹭到 1 个泛词的文档不应压过命中 2~3 个主题词的文档
+                cov = 0.45 + 0.55 * min(1.0, distinct_hit / need_cov)
+                phrase_bonus = 1.6 * sum(1 for bg in q_bigrams if bg in self._u_ngrams[i])
+                scored.append((s * cov + phrase_bonus, i))
+            scored.sort(key=lambda x: -x[0])
+            return [
+                {
+                    "date": str(self._utterances[i]["d"]),
+                    "speaker": str(self._utterances[i]["r"]),
+                    "text": str(self._utterances[i]["x"]),
+                }
+                for _sc, i in scored[: max(1, int(limit or 8))]
+            ]
 
     @synced
     def remember_event(
@@ -371,7 +585,7 @@ class TemporalMemory(SharedJsonFile):
     def related_events(self, topic: str, limit: int = 20) -> list[dict[str, Any]]:
         """按细粒度主题取相关事件（跨会话聚合的核心）。
 
-        采用多字段加权 Okapi BM25（topics/tag 权重高，what 主字段，evidence 原文片段补充召回），
+        采用多字段加权 Okapi BM25（what 主字段、topics 次主字段、tag 与 evidence 原文片段辅助召回），
         以 IDF 抑制人名等泛词、突出稀有内容词，并给完整短语/相邻词组命中加成；只返回有实际
         词项命中的事件，避免高频人名查询退化成"按时间最老前 N 条"。
         """
@@ -403,7 +617,7 @@ class TemporalMemory(SharedJsonFile):
             bigrams.append(f"{q_tokens[i]} {q_tokens[i + 1]}")
 
         # 构建各字段 BM25 统计（事件量千级时纯 Python 数毫秒完成）
-        field_weights = {"what": 1.0, "topics": 2.2, "tag": 1.4, "evidence": 0.45}
+        field_weights = {"what": 1.0, "topics": 1.6, "tag": 1.2, "evidence": 0.8}
         docs_by_field: dict[str, list[dict[str, int]]] = {f: [] for f in field_weights}
         df_by_field: dict[str, Counter[str]] = {f: Counter() for f in field_weights}
         for e in self._events:
@@ -506,9 +720,9 @@ class TemporalMemory(SharedJsonFile):
                     core_s += 2.5 if core_s > 0 else 0.0
                 elif bg in ev_low and core_s > 0:
                     ev_s += 0.3
-            # 证据窗口只作补充：evidence 加分封顶在 core 得分的 60%（无 core 命中时最多 +0.8 兜底），
-            # 防止 5 轮窗口里无关句子里的词把婚礼/学步等无关事件顶到主题前列。
-            score = core_s + min(ev_s, core_s * 0.6 + 0.8)
+            # 证据窗口作补充但不喧宾夺主：evidence 加分封顶在 core 得分的 80%（无 core 命中时最多 +1.2 兜底），
+            # 既让 what 摘要没写全的细节句能抬升真正相关事件，又防止 5 轮窗口无关句子把婚礼/学步等无关事件顶到前列。
+            score = core_s + min(ev_s, core_s * 0.8 + 1.2)
 
             core_has_content = False
             if content_keys:

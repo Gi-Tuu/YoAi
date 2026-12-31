@@ -120,3 +120,33 @@ AMBRACE 后端是 Python + SQLAlchemy + FastAPI，记忆层在 `backend/app/memo
 66 题/145 题的正向信号值得记，但不足以支撑默认化决策。
 
 产物：`bench_results/lme-full-ctrl/`、`bench_results/lme-full-numsupp/`（各 500 题 + score）。
+
+---
+
+## 附：原话情景索引层（双层记忆架构，2026-12-31）
+
+**问题根因**：仅靠模型抽取 `remember_event(what)` 摘要写入时，一旦模型把某句原话概括掉或漏抽（例如把
+「习惯在 7 pm 停止查工作邮件」概括成「调整晚间作息」），`link_evidence_to_events` 只给已抽中的事件挂
+附近原句，未被选成摘要主题的整轮原话就会**彻底丢失、永不入库**。这正是摘要式记忆长期落后原文直读的
+架构性原因，靠加正则或堆抽取 prompt 规则无法根治。
+
+**机制方案（代码层，0 模型 token，不改工具描述/系统手册）**：
+- `TemporalMemory` 新增独立的原话片段索引（sidecar 文件 `<stem>.utterances.json`，主 `tmem` JSON 格式不变）：
+  - `remember_utterances(turns, session_date="")`：按段落/句号边界切成 ~850 字重叠片段（长列表尾部不被截断），
+    按 `(day, 整片文本)` 精确幂等去重，自带 mtime 签名缓存与多实例共享锁，重写仅写 sidecar 不触发主文件重写。
+  - `search_utterances(query, limit)`：BM25（含 `_match_keys` 词干归一）+ 相邻短语命中加成 + 多词覆盖率因子，
+    纯 Python 本地计算，对全量历史原话直接检索。
+- 写入侧（`agent.py` 轮次收尾）：默认开启（`YoAiAgent(..., utterance_index_enabled=True)`，默认 True）；
+  隐私口径走 `MemoryWriteGate.episodic_transcript`——只拦明确否定（`negated`）与无人值守（`unattended`），
+  **保留计划/临时安排原话**（情景索引带日期时间，用户事后问「我上次说去哪出差」仍需可查）。
+- 读取侧（`PersonalCapabilities.memory_query` `related` 分支）：事件摘要视图与原话片段视图（标记「用户原话/
+  助手原话」+ `[日期] speaker: 原句`）融合去重后按 3050 字符预算装填；无原话索引的旧数据行为完全不变。
+- 出站上下文治理（`ContextGovernor`）：`memory_query` 单独保留最近 4 次完整结果（其他工具仍保留最近 2 次），
+  更早的 `memory_query` 结果折叠为蒸馏事实存根（上限 1100 字符），避免多轮检索后早期证据被切碎。
+- 只读评测或回放场景可传 `utterance_index_enabled=False`，QA agent 绝不向记忆库写回任何东西。
+
+**配对实测（LongMemEval-S 100 题，seed=20261231，摘要事件库与基线逐字节一致）**：原摘要层基线 59.0%，
+纯检索/治理修复 61.0%，加入原话层并保留最近 4 次检索完整后干净只读复测达 **92.0%**（跨会话 37.0%→88.9%），
+超过同模型 `raw` 原文直读的 80.0%；100 道未见留出题仅用纯原话层（0 摘要事件）也拿到 **83.0% vs `raw` 79.0%**。
+完整配对表与裁判口径说明见根目录 `LongMemEval-S机制补全报告_2026-12-31.md`。
+

@@ -94,6 +94,7 @@ class YoAiAgent:
         tool_filter: Any = None,
         memory_fallback: bool = False,
         number_supplement: bool = False,
+        utterance_index_enabled: bool = True,
         memory_intent_routing: bool = True,
         builtin_tools: bool = False,
         workspace_root: str | Path | None = None,
@@ -126,6 +127,9 @@ class YoAiAgent:
         默认 False（保守，不改既有行为）；验证后再决定是否设默认。
         number_supplement: 阶段C——无条件叠加"数字+名词"事实抽取。默认 False：
         全量A/B已证不显著（63.0%→63.2%, p=1.0），仅数字密集场景按需开启。
+        utterance_index_enabled: 原话情景索引层开关，默认 True——每轮收尾将门控允许的原话
+        以本地确定性分片写入 `<stem>.utterances.json` sidecar（0 模型 token），供
+        `memory_query` 原话层检索补全摘要漏写的细节；只读评测/回放环境可显式传 False。
         memory_intent_routing: 默认 True——YoAi 工具优先路由：只要有工具就走 REACT
         注入完整 schema，让模型自己决定调不调。根治 DIRECT"不给 schema 却给工具目录"
         导致模型吐 DSML 被拒的静默失败（2026-11-24）。不再靠关键词表打地鼠。
@@ -154,6 +158,7 @@ class YoAiAgent:
         self._init_temporal_memory(temporal_memory, data_dir)
         self.memory_fallback = bool(memory_fallback)
         self.number_supplement = bool(number_supplement)
+        self.utterance_index_enabled = bool(utterance_index_enabled)
         # 长期记忆写入门控（2026-12-09）：按用户本轮原话决定 remember_fact / remember_event
         # 能不能跨会话落盘；临时安排、否定、转述、旧轮授权都不自动放行（见 capabilities.py）。
         self.memory_gate = MemoryWriteGate()
@@ -1495,10 +1500,28 @@ class YoAiAgent:
             # 收尾兜底：最后事件后未 drain 的增量（异常收尾等），补发
             for extra in _drain_model_events():
                 yield extra
-        # 阶段B/C：确定性补充（均 opt-in，默认关闭；失败不能反噬主任务）
+        # 阶段B/C：确定性补充（失败不能反噬主任务）
         # 不经过工具，所以同样先问长期记忆门控：否定指令或临时安排时不补写。
         try:
-            if self.temporal_memory is None or not (self.memory_fallback or self.number_supplement):
+            if self.temporal_memory is None:
+                return
+            # 原话片段索引（默认开启的底层记忆层）：0 模型 token，只存门控授权的原话，
+            # 防止模型摘要漏写细节时整轮原话彻底丢失、永不可检索。
+            # utterance_index_enabled=False 时（如只读评测/回放环境）完全不写原话 sidecar。
+            if self.utterance_index_enabled:
+                try:
+                    auth_u = self.memory_gate.episodic_transcript(task)
+                    if auth_u and auth_u.strip():
+                        u_turns = [{"role": "user", "content": auth_u}]
+                        if final_text and auth_u == task:
+                            u_turns.append({"role": "assistant", "content": final_text})
+                        from datetime import datetime as _dt_now
+                        self.temporal_memory.remember_utterances(
+                            u_turns, session_date=_dt_now.now().date().isoformat()
+                        )
+                except Exception as exc:  # noqa: BLE001 - 原话索引失败不影响主链路
+                    _log.debug("utterance index supplement skipped: %s", exc)
+            if not (self.memory_fallback or self.number_supplement):
                 return
             self._transcript_supplements(task, final_text)
         finally:
